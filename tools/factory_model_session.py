@@ -81,9 +81,22 @@ def _environment(home: Path) -> dict[str, str]:
 
 def _executable(selected: Path | None) -> Path:
     executable = str(selected) if selected is not None else shutil.which("codex")
+    retry = "Retry with tools/factory-stand-login --codex /path/to/codex (keep the same --root)"
     if not executable:
-        raise ModelSessionError("Codex CLI is not installed; select it with --codex")
-    return Path(executable).resolve(strict=True)
+        raise ModelSessionError(f"Codex CLI was not found in PATH; {retry}")
+    source = "--codex" if selected is not None else "PATH"
+    try:
+        program = Path(executable).resolve(strict=True)
+        metadata = program.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        raise ModelSessionError(f"Codex CLI selected via {source} does not exist; {retry}") from None
+    except (OSError, RuntimeError):
+        raise ModelSessionError(f"Codex CLI selected via {source} cannot be accessed; check path permissions; {retry}") from None
+    if not stat.S_ISREG(metadata.st_mode):
+        raise ModelSessionError(f"Codex CLI selected via {source} is not a regular file; {retry}")
+    if not os.access(program, os.X_OK):
+        raise ModelSessionError(f"Codex CLI selected via {source} is not executable; check execute permissions; {retry}")
+    return program
 
 
 def login(root: Path, *, executable: Path | None = None) -> None:

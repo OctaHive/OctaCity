@@ -35,6 +35,63 @@ class FactoryModelSessionTests(unittest.TestCase):
         program.chmod(0o700)
         return program
 
+    def run_login_cli(self, *arguments, path=None):
+        environment = dict(os.environ)
+        if path is not None:
+            environment["PATH"] = str(path)
+        return subprocess.run([sys.executable,
+            str(Path(session.__file__).with_name("factory-stand-login")),
+            "--root", str(self.root), *arguments], env=environment,
+            capture_output=True, text=True, timeout=10)
+
+    def test_login_cli_missing_from_path_explains_search_and_override(self):
+        result = self.run_login_cli(path=self.base / "empty-path")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("not found in PATH", result.stderr)
+        self.assertIn("tools/factory-stand-login --codex /path/to/codex", result.stderr)
+        self.assertNotIn("not installed", result.stderr)
+        self.assertFalse(self.root.exists())
+
+    def test_login_cli_invalid_override_explains_reason_and_recovery(self):
+        missing = self.base / "missing-codex"
+        nonexecutable = self.native("raise AssertionError('must not run')")
+        nonexecutable.chmod(0o600)
+        directory = self.base / "directory"
+        directory.mkdir()
+        for program, reason in ((missing, "does not exist"),
+                (nonexecutable, "not executable"), (directory, "not a regular file")):
+            with self.subTest(reason=reason):
+                result = self.run_login_cli("--codex", str(program))
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("--codex", result.stderr)
+                self.assertIn(reason, result.stderr)
+                self.assertIn("tools/factory-stand-login --codex /path/to/codex", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertFalse(self.root.exists())
+
+    def test_login_cli_accepts_native_client_from_path_or_override(self):
+        native = self.native("""
+import json,os,sys
+from pathlib import Path
+if sys.argv[-1] == 'login':
+    path = Path(os.environ['CODEX_HOME']) / 'auth.json'
+    path.write_text(json.dumps({'auth_mode':'chatgpt','tokens':{'access_token':'fixture','refresh_token':'fixture'}}))
+    path.chmod(0o600)
+    sys.exit(0)
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request['method']
+    if method == 'initialized': continue
+    results = {'initialize':{},'account/read':{'account':{'type':'chatgpt'}},
+        'account/rateLimits/read':{'rateLimits':{}},'model/list':{'data':[{'model':'fixture-model'}]}}
+    print(json.dumps({'id':request['id'],'result':results[method]}), flush=True)
+""")
+        for arguments in ((), ("--codex", str(native))):
+            with self.subTest(arguments=arguments):
+                result = self.run_login_cli(*arguments, path=self.base)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("Stand model session is ready", result.stdout)
+
     def owned_session(self):
         home = session.session_directory(self.root)
         with state.private_umask():
@@ -229,7 +286,7 @@ for line in sys.stdin:
         reference = session.credential_reference(self.root)
         check = reference["access_check"]
         result = subprocess.run([check["program"], *check["arguments"]], capture_output=True, text=True,
-            timeout=check["timeout_seconds"], env={"PATH": os.defpath})
+            timeout=check["timeout_seconds"], env={"PATH": os.defpath, "HOME": str(self.personal)})
         self.assertEqual(result.returncode, 84)
         self.assertNotIn("canary", result.stdout + result.stderr)
         self.assertEqual(json.loads((session.session_directory(self.root) / 'session.json').read_text())["executable"], str(native))
