@@ -37,6 +37,8 @@ class FactoryModelSessionTests(unittest.TestCase):
 
     def run_login_cli(self, *arguments, path=None):
         environment = dict(os.environ)
+        # Native session setup needs a home even when PATH is isolated.
+        environment["HOME"] = str(self.personal)
         if path is not None:
             environment["PATH"] = str(path)
         return subprocess.run([sys.executable,
