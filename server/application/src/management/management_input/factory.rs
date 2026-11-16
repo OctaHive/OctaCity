@@ -93,6 +93,29 @@ impl ManagementInputFactory {
     })
   }
 
+  /// Parses a confirmed Project-owned Factory definition deletion.
+  pub fn delete_factory_definition(
+    &self,
+    project: &str,
+    kind: crate::FactoryDefinitionKind,
+    id: &str,
+    expected: u64,
+    key: &str,
+    now: i64,
+  ) -> Result<crate::DeleteFactoryDefinitionCommand, ManagementInputError> {
+    let _: octacity_server_factory::FactoryConfigurationVersion = version(expected, "definition version")?;
+    Ok(crate::DeleteFactoryDefinitionCommand {
+      request: octacity_server_store::DeleteFactoryDefinition {
+        project_id: parse(project, "project id")?,
+        kind,
+        id: parse(id, "definition id")?,
+        expected_current_version: expected,
+        idempotency_key: parse(key, "idempotency key")?,
+        deleted_at: timestamp(now)?,
+      },
+    })
+  }
+
   /// Retains an exact pre-dispatch choice using ordinary Run preconditions and replay identity.
   pub fn select_factory_profile(
     &self,

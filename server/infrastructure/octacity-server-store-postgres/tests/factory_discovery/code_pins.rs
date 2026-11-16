@@ -18,7 +18,7 @@ async fn retained_code_pins_reject_oversized_metadata_without_changing_the_run()
     .unwrap();
   let fixture = octacity_server_store::testing::factory_node_journal_contract_fixture();
   let admission = &fixture.admission;
-  let (store, repository) = seed_projection_configuration(&database, admission).await;
+  let (store, repository) = seed_legacy_projection_configuration(&database, admission).await;
   // Current admission/read ports require the latest schema. Construct the
   // historical row with the same frozen writer as the other upgrade contracts.
   support::legacy_factory_admission::seed(

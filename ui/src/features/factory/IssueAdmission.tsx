@@ -3,6 +3,8 @@ import { FACTORY_AUTHORING_SCHEMAS } from '../../../.generated/api/factory-autho
 import { usePresentation } from '../../app/presentation/PresentationProvider';
 import { SelectMenu } from '../../shared/SelectMenu';
 import { issueFieldLabel, type IssueFieldChoice } from './IssueFieldContracts';
+import { useState } from 'react';
+import { IssueAdmissionFilters } from './IssueAdmissionFilters';
 
 type S = components['schemas'];
 export type IssueAdmissionPolicy = S['FactoryFlowIssueAdmissionPolicy'];
@@ -17,6 +19,41 @@ function choices(field: AdmissionField) {
 }
 function eligible(field: AdmissionField) {
   return field.required && choices(field).length > 0;
+}
+
+// Catalog order defines queue order. Risk is inferred only from exact platform
+// level IDs and a unique eligible field, never a property name or display label.
+export function defaultIssueAdmission(fields: readonly AdmissionField[]): IssueAdmissionPolicy {
+  const available = fields.filter(eligible);
+  const priority = available.find(({ field }) => field.source.kind === 'priority');
+  const risks = available.filter(
+    (field) =>
+      field !== priority && choices(field).every((id) => riskValues.some((risk) => risk === id)),
+  );
+  const risk = risks.length === 1 ? risks[0] : undefined;
+  return {
+    priority: {
+      field: priority?.alias ?? '',
+      values: priority ? defaultPriorityValues(priority) : {},
+    },
+    risk: { field: risk?.alias ?? '', values: risk ? defaultRiskValues(risk) : {} },
+    allowed: {},
+  };
+}
+
+function defaultPriorityValues(field: AdmissionField) {
+  return Object.fromEntries(
+    choices(field).map((id, index, all) => [
+      id,
+      Math.round(scheduling.priority.maximum * (1 - index / Math.max(1, all.length - 1))),
+    ]),
+  );
+}
+
+function defaultRiskValues(field: AdmissionField) {
+  return Object.fromEntries(
+    choices(field).map((id) => [id, riskValues.find((risk) => risk === id) ?? 'critical']),
+  );
 }
 
 /** Validate against the selected published fields; never infer admission from display labels. */
@@ -64,6 +101,7 @@ export function IssueAdmission({
   onChange: (value: IssueAdmissionPolicy | undefined) => void;
 }) {
   const { t } = usePresentation();
+  const [advanced, setAdvanced] = useState(false);
   const available = fields.filter(eligible);
   const options = (entries: readonly AdmissionField[]) => [
     { value: '', label: t('factory.chooseInput') },
@@ -81,104 +119,118 @@ export function IssueAdmission({
           type="checkbox"
           checked={!!value}
           onChange={(event) =>
-            onChange(
-              event.target.checked
-                ? {
-                    priority: { field: '', values: {} },
-                    risk: { field: '', values: {} },
-                    allowed: {},
-                  }
-                : undefined,
-            )
+            onChange(event.target.checked ? defaultIssueAdmission(fields) : undefined)
           }
         />
         {t('factory.enableSnapshotAdmission')}
       </label>
       {value ? (
         <>
+          <p>{t('factory.admissionPriorityHelp')}</p>
+          <p>{t('factory.admissionPriorityField')}</p>
           <SelectMenu
             ariaLabel={t('factory.admissionPriorityField')}
             value={value.priority.field}
             options={options(available.filter(({ field }) => field.source.kind === 'priority'))}
-            onValueChange={(field) => onChange({ ...value, priority: { field, values: {} } })}
+            onValueChange={(alias) => {
+              if (alias === value.priority.field) return;
+              const field = available.find((item) => item.alias === alias);
+              onChange({
+                ...value,
+                priority: { field: alias, values: field ? defaultPriorityValues(field) : {} },
+              });
+            }}
           />
-          {available
-            .filter(({ alias }) => alias === value.priority.field)
-            .flatMap((field) =>
-              choices(field).map((choice) => (
-                <label key={choice}>
-                  {t('factory.schedulingPriority', { choice })}
-                  <input
-                    type="number"
-                    min={scheduling.priority.minimum}
-                    max={scheduling.priority.maximum}
-                    value={value.priority.values[choice] ?? ''}
-                    onChange={(event) => {
-                      const values = { ...value.priority.values };
-                      if (event.target.value === '') delete values[choice];
-                      else values[choice] = Number(event.target.value);
-                      onChange({ ...value, priority: { ...value.priority, values } });
-                    }}
-                  />
-                </label>
-              )),
-            )}
+          <p>{t('factory.admissionRiskHelp')}</p>
+          <p>{t('factory.admissionRiskField')}</p>
           <SelectMenu
             ariaLabel={t('factory.admissionRiskField')}
             value={value.risk.field}
             options={options(available)}
-            onValueChange={(field) => onChange({ ...value, risk: { field, values: {} } })}
+            onValueChange={(alias) => {
+              if (alias === value.risk.field) return;
+              const field = available.find((item) => item.alias === alias);
+              onChange({
+                ...value,
+                risk: { field: alias, values: field ? defaultRiskValues(field) : {} },
+              });
+            }}
           />
           {available
             .filter(({ alias }) => alias === value.risk.field)
             .flatMap((field) =>
-              choices(field).map((choice) => (
-                <SelectMenu
-                  key={choice}
-                  ariaLabel={t('factory.admissionRisk', { choice })}
-                  value={value.risk.values[choice] ?? ''}
-                  options={[
-                    { value: '', label: t('factory.chooseInput') },
-                    ...riskValues.map((risk) => ({
-                      value: risk,
-                      label: t(`triageResult.value.${risk}`),
-                    })),
-                  ]}
-                  onValueChange={(risk) => {
-                    const values = { ...value.risk.values };
-                    const supported = riskValues.find((entry) => entry === risk);
-                    if (supported) values[choice] = supported;
-                    else delete values[choice];
-                    onChange({ ...value, risk: { ...value.risk, values } });
-                  }}
-                />
-              )),
+              choices(field).map((choice) => {
+                const risk = value.risk.values[choice];
+                return (
+                  <p key={choice}>
+                    {t('factory.admissionRiskSummary', {
+                      choice: field.field.choice_labels?.[choice] ?? choice,
+                      risk: risk ? t(`triageResult.value.${risk}`) : t('factory.chooseInput'),
+                    })}
+                  </p>
+                );
+              }),
             )}
-          {available.map((field) => (
-            <fieldset key={field.alias}>
-              <legend>
-                {t('factory.admissionAllowed', { field: issueFieldLabel(field.field, t) })}
-              </legend>
-              {choices(field).map((choice) => (
-                <label key={choice}>
-                  <input
-                    type="checkbox"
-                    checked={value.allowed?.[field.alias]?.includes(choice) ?? false}
-                    onChange={(event) => {
-                      const allowed = { ...value.allowed };
-                      const selected = event.target.checked
-                        ? [...(allowed[field.alias] ?? []), choice]
-                        : (allowed[field.alias] ?? []).filter((entry) => entry !== choice);
-                      if (selected.length) allowed[field.alias] = selected;
-                      else delete allowed[field.alias];
-                      onChange({ ...value, allowed });
-                    }}
-                  />
-                  {t('factory.admissionAllowChoice', { field: field.alias, choice })}
-                </label>
-              ))}
-            </fieldset>
-          ))}
+          <details onToggle={(event) => setAdvanced(event.currentTarget.open)}>
+            <summary>{t('factory.admissionAdvanced')}</summary>
+            {advanced ? (
+              <>
+                {available
+                  .filter(({ alias }) => alias === value.priority.field)
+                  .flatMap((field) =>
+                    choices(field).map((choice) => (
+                      <label key={choice}>
+                        {t('factory.schedulingPriority', { choice })}
+                        <input
+                          type="number"
+                          min={scheduling.priority.minimum}
+                          max={scheduling.priority.maximum}
+                          value={value.priority.values[choice] ?? ''}
+                          onChange={(event) => {
+                            const values = { ...value.priority.values };
+                            if (event.target.value === '') delete values[choice];
+                            else values[choice] = Number(event.target.value);
+                            onChange({ ...value, priority: { ...value.priority, values } });
+                          }}
+                        />
+                      </label>
+                    )),
+                  )}
+                {available
+                  .filter(({ alias }) => alias === value.risk.field)
+                  .flatMap((field) =>
+                    choices(field).map((choice) => (
+                      <div key={choice}>
+                        <p>{t('factory.admissionRisk', { choice })}</p>
+                        <SelectMenu
+                          ariaLabel={t('factory.admissionRisk', { choice })}
+                          value={value.risk.values[choice] ?? ''}
+                          options={[
+                            { value: '', label: t('factory.chooseInput') },
+                            ...riskValues.map((risk) => ({
+                              value: risk,
+                              label: t(`triageResult.value.${risk}`),
+                            })),
+                          ]}
+                          onValueChange={(risk) => {
+                            const values = { ...value.risk.values };
+                            const supported = riskValues.find((entry) => entry === risk);
+                            if (supported) values[choice] = supported;
+                            else delete values[choice];
+                            onChange({ ...value, risk: { ...value.risk, values } });
+                          }}
+                        />
+                      </div>
+                    )),
+                  )}
+              </>
+            ) : null}
+          </details>
+          <IssueAdmissionFilters
+            fields={available}
+            value={value.allowed ?? {}}
+            onChange={(allowed) => onChange({ ...value, allowed })}
+          />
           {!validIssueAdmission(value, fields) ? (
             <p role="alert">{t('factory.admissionInvalid')}</p>
           ) : null}

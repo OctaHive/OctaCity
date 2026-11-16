@@ -59,7 +59,7 @@ pub(crate) async fn list_configurations(
   let visibility = sql_read_visibility(request.visibility().view(), |id| id.as_uuid());
   let total: i64 = sqlx::query_scalar(
     "SELECT COUNT(*) FROM factory_configurations \
-     WHERE project_id = $1 AND ($2 OR id = ANY($3::uuid[]))",
+     WHERE project_id = $1 AND NOT deleted AND ($2 OR id = ANY($3::uuid[]))",
   )
   .bind(request.project_id().as_uuid())
   .bind(visibility.all)
@@ -76,7 +76,7 @@ pub(crate) async fn list_configurations(
      JOIN factory_configuration_versions AS version \
        ON version.factory_configuration_id = configuration.id \
       AND version.version = configuration.current_version \
-     WHERE configuration.project_id = $1 \
+     WHERE configuration.project_id = $1 AND NOT configuration.deleted \
        AND ($2 OR configuration.id = ANY($3::uuid[])) \
        AND ($4::bigint IS NULL OR (configuration.created_at, configuration.id) < \
          (to_timestamp($4::double precision / 1000.0), $5::uuid)) \

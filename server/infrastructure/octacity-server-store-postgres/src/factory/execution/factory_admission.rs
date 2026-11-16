@@ -642,6 +642,16 @@ async fn lock_configuration(
   transaction: &mut Transaction<'_, Postgres>,
   request: &AdmitFactoryWork,
 ) -> Result<octacity_server_factory::FactoryConfiguration, StoreError> {
+  // Serialize fresh admission with deletion; retained admission replay returns before this lock.
+  let available: Option<bool> =
+    sqlx::query_scalar("SELECT NOT deleted FROM factory_configurations WHERE id=$1 FOR SHARE")
+      .bind(request.work.configuration().id().as_uuid())
+      .fetch_optional(&mut **transaction)
+      .await
+      .map_err(unavailable)?;
+  if available != Some(true) {
+    return Err(not_found(EntityKind::FactoryConfiguration));
+  }
   let row: Option<(Json<octacity_server_factory::FactoryConfiguration>, bool)> = sqlx::query_as(
     "SELECT definition, enabled FROM factory_configuration_versions \
      WHERE factory_configuration_id = $1 AND version = $2 FOR KEY SHARE",
@@ -660,6 +670,12 @@ async fn lock_configuration(
       source: StoreInputError::InvalidFactoryAdmission,
     });
   }
+  crate::factory::authoring::factory_definition_deletion::require_available(
+    transaction,
+    configuration.reference().project_id(),
+    &configuration.flow().closure,
+  )
+  .await?;
   Ok(configuration)
 }
 

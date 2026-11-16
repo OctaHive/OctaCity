@@ -91,3 +91,24 @@ Adapt the existing ordinary-stand triage/Delivery journey for final protected te
 4. Exercise CI analysis/Decision Signal composition and the existing triage/Delivery journey, then update docs for the actual controls.
 
 Manual result-to-Issue mapping and old-format compatibility are not deferred implementation tasks in this change. Completed tasks/reports remain historical; section 10 tracks the pending correction only.
+
+## Admission usability and definition deletion
+
+Admission authoring uses the existing snapshot policy. Enabling it derives queue weights from the selected Project priority order. A unique field whose stable choice IDs all match platform risk levels can be selected without recognizing business names. Other vocabularies require explicit field selection and conservatively start at Critical; ambiguity is never resolved from labels. Existing saved mappings are never rewritten on reopen. Basic controls explain their effects and show risk source/value labels; numeric weights and manual level conversions live under advanced settings. Restrictions are optional additive field/value filters, with an explicit unrestricted state when their last value is removed.
+
+Factory Flow and Configuration deletion removes their current identities from selection and future use, retaining immutable versions and existing executions. It uses existing Project management authorization, version preconditions, scoped idempotency, audit/outbox and transaction locks. A Flow referenced by a current Configuration cannot be removed before that Configuration is removed or republished. Deletion is confirmed in the Console and is distinct from discarding an unpublished in-memory draft.
+
+Clearing and reselecting the priority source uses the same Project-order defaults
+as enabling admission. Reselecting an unchanged source preserves reviewed weights;
+risk and filters remain independent.
+
+Deletion UI is independent of executor/capability discovery and preserves unrelated
+in-memory authoring/Work drafts. Fresh admission checks the entire pinned closure,
+including old Configuration versions; current-version replacement never exempts
+older targets from a Flow tombstone. Fresh Flow publication checks all dependency
+identities as well as its root. The store locks known identities in stable order
+before publication, while pinning/admission uses shared locks; replay returns
+before fresh-use checks. Historical exact reads do not acquire new-use authority.
+Successful deletion restores keyboard focus to the corresponding retained list
+heading, using the shared confirmation fallback; cancellation retains its original
+trigger as the focus target.

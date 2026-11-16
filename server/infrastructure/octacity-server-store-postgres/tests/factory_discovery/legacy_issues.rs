@@ -7,7 +7,7 @@ async fn legacy_backfill_preserves_original_work_and_converges_after_restart() {
   let database = TestDatabase::before_issue_backfill().await;
   let fixture = octacity_server_store::testing::factory_node_journal_contract_fixture();
   let admission = &fixture.admission;
-  let (_, repository) = seed_projection_configuration(&database, admission).await;
+  let (_, repository) = seed_legacy_projection_configuration(&database, admission).await;
   support::legacy_factory_admission::seed(
     &database.pool,
     AdmitFactoryWork {

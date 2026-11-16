@@ -34,3 +34,7 @@ None. Extend existing owners and editors.
 Update current Issue field/provenance and PostgreSQL contracts, agent result acceptance and trusted save integration, template/stand configuration, REST/generated clients and existing Console forms. Reuse one value store and authoritative validation path. Manual result-to-Issue mapping APIs/editors, a new write-capable agent tool, arbitrary nested Issue JSON, automatic merge/deployment and new provider integrations are outside scope.
 
 The predecessor delivery change is archived. Completed tasks 1–9/reports retain their historical scope; section 10 is pending. There is no backward-compatibility requirement for development formats. Use focused behavioral Red/Green at each changed boundary and broader affected regressions at integration completion, not repeated full-workspace checks for every slice.
+
+## Follow-up: admission usability and pipeline deletion
+
+Provide reviewed admission defaults, visible control labels/explanations, advanced manual overrides and compact additive filters in the existing editor. Add confirmed deletion of Factory Flow/Configuration authoring identities while preserving immutable execution history and preventing future use. Reuse existing policy, authorization and mutation mechanisms; add no business-role inference or new workflow engine.

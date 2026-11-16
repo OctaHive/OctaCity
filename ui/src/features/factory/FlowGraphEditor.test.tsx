@@ -12,8 +12,100 @@ import { ConfigurationEditor } from './ConfigurationEditor';
 import { FlowGraphEditor } from './FlowGraphEditor';
 import { factoryApi } from './api';
 import { emptyFlowDraft } from './emptyFlowDraft';
+import { factoryIssueFieldsFixture } from '../../../tests/fixtures/factoryIssueFields';
 
 afterEach(cleanup);
+
+it('updates the connected completion when reconciling Issue fields without replacing unrelated contracts', async () => {
+  const flow = configurationFixture().configuration.flow;
+  const capabilities = factoryIssueFieldsFixture();
+  const prior = flow.data_schemas[0]!;
+  const replacement: components['schemas']['FactoryFlowDataSchema'] = {
+    reference: { identity: 'updated.fields', version: '1', digest: 'd'.repeat(64) },
+    shape: {
+      type: 'object',
+      fields: { component: { required: true, value: { type: 'enum', values: ['payments'] } } },
+    },
+  };
+  const { reference: _reference, ...root } = structuredClone(flow.closure.definitions[0]!);
+  void _reference;
+  root.entry = 'analysis';
+  root.nodes = [
+    {
+      ...root.nodes[0]!,
+      key: 'analysis',
+      kind: 'reasoning',
+      outcomes: [
+        {
+          key: 'observed',
+          kind: 'success',
+          schema: prior.reference,
+          issue_fields: {
+            writer: capabilities.issue_classification.plugin,
+            policy: capabilities.issue_classification.policy,
+            form: {
+              project_id: capabilities.issue_fields.classification.project_id,
+              definition_version: 6,
+              fields: [{ field: { kind: 'component' }, required: true }],
+            },
+          },
+        },
+      ],
+    },
+  ];
+  root.terminals = ['done', 'unrelated'].map((key) => ({ key, schema: prior.reference }));
+  root.transitions = [
+    {
+      predecessor: 'analysis',
+      outcome: 'observed',
+      target: { kind: 'terminal', key: 'done' },
+      max_repeats: 0,
+      exhausted_terminal: null,
+    },
+  ];
+  let observed = { root, limits: flow.limits, data_schemas: flow.data_schemas };
+  const api = {
+    ...factoryApi,
+    getAuthoringCapabilities: vi.fn<typeof factoryApi.getAuthoringCapabilities>(
+      async () => capabilities,
+    ),
+    normalizeSchema: vi.fn<typeof factoryApi.normalizeSchema>(async () => replacement),
+  };
+  function Harness() {
+    const [value, setValue] = useState(observed);
+    return (
+      <FlowGraphEditor
+        value={value}
+        choices={[]}
+        subflows={[]}
+        authoring={{ projectId: capabilities.issue_fields.classification.project_id, api }}
+        onChange={(next) => {
+          observed = next;
+          setValue(next);
+        }}
+      />
+    );
+  }
+  render(
+    <QueryClientProvider client={createConsoleQueryClient()}>
+      <Harness />
+    </QueryClientProvider>,
+  );
+  const user = userEvent.setup();
+  await user.click(screen.getByRole('button', { name: 'Edit result' }));
+  await user.click(await screen.findByRole('button', { name: 'Use current field definitions' }));
+  await user.click(screen.getByRole('button', { name: 'Save result' }));
+  await waitFor(() =>
+    expect(observed.root.nodes[0]!.outcomes[0]!.schema).toEqual(replacement.reference),
+  );
+  expect(observed.root.terminals).toEqual([
+    { key: 'done', schema: replacement.reference },
+    { key: 'unrelated', schema: prior.reference },
+  ]);
+  expect(observed.root.nodes[0]!.outcomes[0]!.issue_fields!.form.definition_version).toBe(7);
+  expect(observed.data_schemas).toContainEqual(replacement);
+  expect(observed.data_schemas).toContainEqual(prior);
+});
 
 it('edits and clears the pipeline name without renaming its steps or changing their settings', async () => {
   const flow = configurationFixture().configuration.flow;

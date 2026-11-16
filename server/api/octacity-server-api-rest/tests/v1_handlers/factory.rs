@@ -2,6 +2,93 @@ use super::*;
 use octacity_server_application::{FactoryConfigurationPageProjection, ListProjectFactoryConfigurationsQuery};
 
 #[async_trait]
+impl ManagementCommandUseCase<octacity_server_application::DeleteFactoryDefinitionCommand> for RecordingApplication {
+  type Error = ApplicationError;
+  async fn execute_management_command(
+    &self,
+    _context: &ManagementRequestContext,
+    _grant: &ManagementAuthorizationGrant,
+    command: octacity_server_application::DeleteFactoryDefinitionCommand,
+  ) -> Result<octacity_server_application::DeleteFactoryDefinitionOutcome, ApplicationError> {
+    self.record("delete_factory_definition");
+    if !self.successful_workflow {
+      return Err(ApplicationError::unavailable());
+    }
+    assert_eq!(command.request.expected_current_version, 1);
+    Ok(octacity_server_application::DeleteFactoryDefinitionOutcome {
+      disposition: octacity_server_application::StoreMutationDisposition::Applied,
+      project_id: command.request.project_id,
+      kind: command.request.kind,
+      id: command.request.id.to_string(),
+      deleted_at: command.request.deleted_at,
+    })
+  }
+}
+
+#[tokio::test]
+async fn factory_deletion_dispatches_closed_receipts_and_authorizes_before_mutation() {
+  for (resource, kind) in [
+    ("flow-definitions", "flow"),
+    ("factory-configurations", "configuration"),
+  ] {
+    let peer = Arc::new(RecordingApplication::successful_workflow());
+    let routes =
+      management_router_with_application(|| true, recording_management_application(peer.clone(), peer.clone()));
+    let path =
+      format!("/api/v1/projects/11111111-1111-4111-8111-111111111111/{resource}/22222222-2222-4222-8222-222222222222");
+    let response = routes
+      .oneshot(empty_request("DELETE", &path, Some(("remove", "\"1\""))))
+      .await
+      .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let body: serde_json::Value =
+      serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(body["kind"], kind);
+    assert_eq!(body["id"], "22222222-2222-4222-8222-222222222222");
+    assert_json_matches_component(&openapi_document(), "DeleteFactoryDefinitionResponse", &body);
+    assert_eq!(*peer.calls.lock().unwrap(), ["delete_factory_definition"]);
+    let denied = Arc::new(RecordingApplication::successful_workflow());
+    let routes = management_router_with_application(
+      || true,
+      recording_management_application_with_policy(
+        denied.clone(),
+        denied.clone(),
+        Arc::new(DenyAllManagementPolicy::default()),
+      ),
+    );
+    assert_eq!(
+      routes
+        .oneshot(empty_request("DELETE", &path, Some(("remove", "\"1\""))))
+        .await
+        .unwrap()
+        .status(),
+      StatusCode::FORBIDDEN
+    );
+    assert!(denied.calls.lock().unwrap().is_empty());
+  }
+}
+
+#[tokio::test]
+async fn factory_definition_deletion_requires_version_and_replay_headers_before_dispatch() {
+  let peer = Arc::new(RecordingApplication::default());
+  let routes = management_router_with_application(|| true, recording_management_application(peer.clone(), peer));
+  let path =
+    "/api/v1/projects/11111111-1111-4111-8111-111111111111/flow-definitions/22222222-2222-4222-8222-222222222222";
+  let response = routes
+    .clone()
+    .oneshot(empty_request("DELETE", path, None))
+    .await
+    .unwrap();
+  assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+  let response = routes
+    .oneshot(empty_request("DELETE", path, Some(("delete-flow", "\"1\""))))
+    .await
+    .unwrap();
+  assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[async_trait]
 impl ManagementQueryUseCase<octacity_server_application::ValidateFactoryFlowDataSchemaQuery> for RecordingApplication {
   type Error = ApplicationError;
   async fn execute_management_query(

@@ -1,8 +1,86 @@
 import { expect, test } from '@playwright/test';
 import { configurationFixture } from '../fixtures/factory';
 import { FIXTURE_IDS, installOperatorFixture } from './operatorFixture';
+import { translate, type MessageKey } from '../../src/app/presentation/messages';
 
 test.use({ trace: 'off', screenshot: 'off', video: 'off' });
+
+for (const language of ['en', 'ru'] as const) {
+  test(`${language}: deletes a pipeline only after confirmation and keeps Run history accessible`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await installOperatorFixture(page);
+    const configuration = configurationFixture().configuration;
+    const project = configuration.reference.project_id;
+    const root = configuration.flow.closure.root;
+    let deleted = false;
+    const deletions: Record<string, string>[] = [];
+    await page.route(`**/api/v1/projects/${project}/flow-definitions**`, async (route) => {
+      if (route.request().method() === 'DELETE') {
+        deletions.push(route.request().headers());
+        deleted = true;
+        await route.fulfill({
+          json: {
+            disposition: 'applied',
+            project_id: project,
+            kind: 'flow',
+            id: root.id,
+            deleted_at: 10,
+          },
+        });
+      } else
+        await route.fulfill({
+          json: {
+            items: deleted
+              ? []
+              : [{ flow: configuration.flow, project_id: project, published_at_unix_ms: 1 }],
+            total: deleted ? 0 : 1,
+            next_cursor: null,
+          },
+        });
+    });
+    await page.goto(`/factory?project_id=${project}`);
+    if (language === 'ru') {
+      await page.getByLabel('Operator menu').click();
+      await page.getByRole('combobox', { name: 'Language', exact: true }).click();
+      await page.getByRole('option', { name: 'Russian', exact: true }).click();
+      await page.keyboard.press('Escape');
+    }
+    const t = (key: MessageKey) => translate(language, key);
+    await page.getByRole('button', { name: 'implement · v1', exact: true }).click();
+    await page.getByRole('button', { name: t('factory.addPipeline'), exact: true }).click();
+    const draftName = page.getByRole('textbox', { name: t('factory.pipelineName'), exact: true });
+    await draftName.fill('Independent delivery draft');
+    const remove = page.getByRole('button', { name: t('factory.deletePipeline'), exact: true });
+    await remove.focus();
+    await page.keyboard.press('Enter');
+    const dialog = page.getByRole('dialog');
+    await expect(
+      dialog.getByText(t('factory.deleteFlowConsequence'), { exact: true }),
+    ).toBeVisible();
+    expect(deletions).toHaveLength(0);
+    await dialog
+      .getByRole('button', { name: t('factory.confirmDeleteDefinition'), exact: true })
+      .click();
+    await expect(page.getByRole('button', { name: 'implement · v1', exact: true })).toHaveCount(0);
+    expect(deletions).toHaveLength(1);
+    expect(deletions[0]!['if-match']).toBe('"1"');
+    expect(deletions[0]!['idempotency-key']).toBeTruthy();
+    expect(page.url()).not.toContain('flow_definition_id');
+    await expect(draftName).toHaveValue('Independent delivery draft');
+    await expect(
+      page.getByRole('heading', { name: t('factory.flows'), exact: true, level: 2 }),
+    ).toBeFocused();
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+    ).toBe(true);
+    await page.goto(`/factory/${FIXTURE_IDS.factoryRun}`);
+    await expect(
+      page.getByRole('heading', { name: t('factory.run'), exact: true, level: 1 }),
+    ).toBeVisible();
+  });
+}
 
 test('copied Factory Run filters survive search, collapse and resize, and the visible Project opens the guided workbench', async ({
   page,

@@ -559,10 +559,14 @@ pub use factory::authoring::factory_flow_definition::{
   ValidateFactoryFlowDataSchemaQuery, ValidateFactoryFlowDefinitionQuery, factory_native_gate_policies,
 };
 
+pub use factory::authoring::factory_definition_deletion::{
+  DeleteFactoryDefinitionCommand, FactoryDefinitionDeletionHandlers,
+};
 pub use factory::authoring::factory_flow_definition::{
   CreateFactoryFlowDefinitionCommand, FactoryFlowDefinitionCommandOutcome, GetFactoryFlowDefinitionQuery,
   ListProjectFactoryFlowDefinitionsQuery, ReplaceFactoryFlowDefinitionCommand,
 };
+pub use octacity_server_store::{DeleteFactoryDefinitionOutcome, FactoryDefinitionKind};
 pub use octacity_server_store::{FactoryFlowDefinitionPage, PublishedFactoryFlowDefinition};
 
 /// Persistence mutation disposition used by exact Flow publication outcomes.

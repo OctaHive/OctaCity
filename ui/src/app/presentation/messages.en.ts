@@ -417,8 +417,31 @@ export const enMessages = {
   'factory.removeEvidence': 'Remove evidence policy',
   'factory.evidenceProjection': 'Evidence: {alias}',
   'factory.snapshotAdmission': 'Snapshot admission',
+  'factory.admissionAdvanced': 'Advanced admission settings',
+  'factory.deletePipeline': 'Delete pipeline',
+  'factory.deleteConfiguration': 'Delete configuration',
+  'factory.confirmDeleteDefinition': 'Delete',
+  'factory.deleteFlowConsequence':
+    'This pipeline will disappear from the catalog and cannot be edited or selected for new configurations. Execution history and exact published versions will be retained. Remove or update configurations that reference it first.',
+  'factory.deleteConfigurationConsequence':
+    'This configuration will disappear from the catalog and cannot accept new launches. Existing executions and their history will be retained. Its shared Flow will remain available.',
+  'factory.definitionDeleted': 'Definition deleted. Execution history is retained.',
+  'factory.deleteDefinitionConflict':
+    'This pipeline is still used by a current configuration. Remove that configuration or publish it with another Flow, then retry deletion.',
+  'factory.admissionFilters': 'Issue filters',
+  'factory.admissionFilterField': 'Filter field',
+  'factory.admissionAddValue': 'Add allowed value',
+  'factory.admissionFilterHelp': 'Only the selected values are allowed for this field.',
+  'factory.admissionRemoveValue': 'Remove {choice} from {field} filter',
+  'factory.admissionPriorityHelp':
+    'Queue priority follows the Project choice order: the first choice has the highest weight. Change numeric weights in advanced settings. This does not change Issue fields.',
+  'factory.admissionRiskHelp':
+    'Select the Issue field used by the launch policy to assess risk. Matching platform levels are filled automatically; other values default to Critical until reviewed.',
+  'factory.admissionRiskSummary': '{choice} → {risk}',
+  'factory.admissionUnrestricted':
+    'All field values are allowed. Add a filter to restrict which Issues can start.',
   'factory.snapshotAdmissionHelp':
-    'Map required classification fields explicitly. Unmapped values block admission; these rules do not grant launch or evidence authority.',
+    'Use the Issue priority to order work and its risk to check the launch policy. Defaults can be reviewed below. This does not edit the Issue or grant permission to launch.',
   'factory.enableSnapshotAdmission': 'Map Issue fields to admission',
   'factory.admissionPriorityField': 'Admission priority field',
   'factory.admissionRiskField': 'Admission risk field',
@@ -2369,6 +2392,8 @@ export const enMessages = {
   'factory.unboundedCycle': 'Cycle requires a finite repeat bound and exhaustion terminal',
   'factory.unreachableNode': 'Node is unreachable from the entry',
   'factory.incompatibleSchema': 'Incompatible data schemas',
+  'factory.incompatibleCompletionSchema':
+    'The step result and completion use different formats. Open Flow settings and select the current completion result.',
   'factory.budgetExceeded': 'Budget exceeds its enclosing limit',
   'factory.concurrencyExceeded': 'Concurrency exceeds its enclosing limit',
   'factory.validation': 'Draft validation',

@@ -351,6 +351,7 @@ pub(crate) enum MutationKind {
   ProvisionFactoryProjectPolicies,
   SelectFactoryProjectPolicyDefaults,
   DeleteFactoryRole,
+  DeleteFactoryDefinition,
   ReserveProjectSkillImport,
   PublishProjectSkillImport,
   PublishProjectDocument,
@@ -696,6 +697,12 @@ impl MutationKind {
         "delete-factory-role",
         "project",
         "factory.role-deleted"
+      ),
+      Self::DeleteFactoryDefinition => metadata!(
+        b"octacity.delete-factory-definition.v1\0",
+        "delete-factory-definition",
+        "project",
+        "factory.definition-deleted"
       ),
       Self::PublishFactoryRuntimeSettings => metadata!(
         b"octacity.publish-factory-runtime-settings.v1\0",

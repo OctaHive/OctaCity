@@ -52,11 +52,12 @@ external fonts, icon fonts, analytics integrations, and copied template assets. 
 `architecture-policy.json` is the single source of truth for the raw-byte and asset-count limits;
 the build reports any measured value that exceeds them. Task Source ownership authoring reuses
 shared Source references, row identities and Reporter effects, adding no runtime dependencies.
-The current Console, including manual Factory authoring and both translations,
-measures 1,551,704 JavaScript bytes and 1,634,879 total static bytes. Its reviewed
-aggregate ceilings are **1,536 KiB JavaScript** and **1,632 KiB static output**.
-The entry ceiling (450 KiB), CSS ceiling (89 KiB) and asset count (57) are unchanged;
-no runtime or development dependency was added for this budget revision.
+The current Console, including compact admission authoring, confirmed Factory deletion
+and both translations, measures 1,632,591 JavaScript bytes and 1,721,208 total static
+bytes. The reviewed aggregate ceilings are **1,596 KiB JavaScript** and **1,684 KiB
+static output**: this feature adds a bounded 4 KiB allowance to each aggregate after
+measuring the production output. The entry ceiling (450 KiB), CSS ceiling (89 KiB)
+and asset-count ceiling (59) are unchanged. No dependency was added.
 The production-build test checks the actual bundle against this policy. Synthetic
 near-ceiling cases verify that another KiB is rejected, independently of the
 measured build's remaining headroom. Networking and persistence boundaries stay enforced.

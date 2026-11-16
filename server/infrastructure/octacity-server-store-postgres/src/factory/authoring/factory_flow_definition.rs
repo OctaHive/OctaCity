@@ -81,9 +81,15 @@ pub(crate) async fn publish(
       .into(),
     );
   }
+  super::factory_definition_deletion::require_publication_available(
+    &mut tx,
+    publication.project_id,
+    &publication.flow.closure,
+  )
+  .await?;
   let version = i64::try_from(reference.version().get()).map_err(|_| StoreError::Unavailable)?;
   if let Some(expected) = request.expected_current_version {
-    let current: Option<(uuid::Uuid, i64, i64)> = sqlx::query_as("SELECT project_id, current_version, FLOOR(EXTRACT(EPOCH FROM updated_at)*1000)::BIGINT FROM factory_flow_definitions WHERE id=$1 FOR UPDATE")
+    let current: Option<(uuid::Uuid, i64, i64)> = sqlx::query_as("SELECT project_id, current_version, FLOOR(EXTRACT(EPOCH FROM updated_at)*1000)::BIGINT FROM factory_flow_definitions WHERE id=$1 AND NOT deleted FOR UPDATE")
       .bind(reference.id().as_uuid()).fetch_optional(&mut *tx).await.map_err(unavailable)?;
     let (project, baseline, updated) = current.ok_or(StoreError::NotFound {
       entity: EntityKind::FlowDefinition,
@@ -155,7 +161,7 @@ pub(crate) async fn read(
   id: FlowDefinitionId,
   version: Option<FlowDefinitionVersion>,
 ) -> Result<PublishedFactoryFlowDefinition, StoreError> {
-  let row: Option<Json<PublishedFactoryFlowDefinition>> = sqlx::query_scalar("SELECT published.publication FROM factory_flow_definitions identity JOIN factory_flow_publications published ON published.id=identity.id AND published.version=COALESCE($2,identity.current_version) WHERE identity.id=$1")
+  let row: Option<Json<PublishedFactoryFlowDefinition>> = sqlx::query_scalar("SELECT published.publication FROM factory_flow_definitions identity JOIN factory_flow_publications published ON published.id=identity.id AND published.version=COALESCE($2,identity.current_version) WHERE identity.id=$1 AND ($2::bigint IS NOT NULL OR NOT identity.deleted)")
     .bind(id.as_uuid()).bind(version.map(|v|i64::try_from(v.get()).map_err(|_|StoreError::Unavailable)).transpose()?).fetch_optional(pool).await.map_err(unavailable)?;
   row.map(|Json(value)| value).ok_or(StoreError::NotFound {
     entity: EntityKind::FlowDefinition,
@@ -188,7 +194,7 @@ pub(crate) async fn list(
     .map_err(unavailable)?;
   let visibility = sql_read_visibility(visibility.view(), |id| id.as_uuid());
   let total: i64 = sqlx::query_scalar(
-    "SELECT COUNT(*) FROM factory_flow_definitions WHERE project_id=$1 AND ($2 OR id=ANY($3::uuid[]))",
+    "SELECT COUNT(*) FROM factory_flow_definitions WHERE project_id=$1 AND NOT deleted AND ($2 OR id=ANY($3::uuid[]))",
   )
   .bind(project.as_uuid())
   .bind(visibility.all)
@@ -196,7 +202,7 @@ pub(crate) async fn list(
   .fetch_one(&mut *tx)
   .await
   .map_err(unavailable)?;
-  let mut rows:Vec<(Json<PublishedFactoryFlowDefinition>,i64)>=sqlx::query_as("SELECT published.publication,FLOOR(EXTRACT(EPOCH FROM identity.created_at)*1000)::BIGINT FROM factory_flow_definitions identity JOIN factory_flow_publications published ON published.id=identity.id AND published.version=identity.current_version WHERE identity.project_id=$1 AND ($2 OR identity.id=ANY($3::uuid[])) AND ($4::bigint IS NULL OR (identity.created_at,identity.id)<(to_timestamp($4::double precision/1000.0),$5::uuid)) ORDER BY identity.created_at DESC,identity.id DESC LIMIT $6")
+  let mut rows:Vec<(Json<PublishedFactoryFlowDefinition>,i64)>=sqlx::query_as("SELECT published.publication,FLOOR(EXTRACT(EPOCH FROM identity.created_at)*1000)::BIGINT FROM factory_flow_definitions identity JOIN factory_flow_publications published ON published.id=identity.id AND published.version=identity.current_version WHERE identity.project_id=$1 AND NOT identity.deleted AND ($2 OR identity.id=ANY($3::uuid[])) AND ($4::bigint IS NULL OR (identity.created_at,identity.id)<(to_timestamp($4::double precision/1000.0),$5::uuid)) ORDER BY identity.created_at DESC,identity.id DESC LIMIT $6")
     .bind(project.as_uuid()).bind(visibility.all).bind(&visibility.identities).bind(after.map(|p|p.created_at.unix_millis())).bind(after.map(|p|p.id.as_uuid())).bind(requested_row_limit(limit)).fetch_all(&mut *tx).await.map_err(unavailable)?;
   tx.commit().await.map_err(unavailable)?;
   let more = rows.len() > usize::from(limit);

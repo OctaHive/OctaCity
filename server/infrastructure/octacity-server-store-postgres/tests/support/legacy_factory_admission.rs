@@ -7,6 +7,35 @@ use octacity_server_store::{
 };
 use sqlx::{PgPool, types::Json};
 
+/// Writes the frozen configuration row shape used before lifecycle columns existed.
+pub async fn seed_configuration(pool: &PgPool, configuration: &octacity_server_factory::FactoryConfiguration) {
+  let reference = configuration.reference();
+  let version = i64::try_from(reference.version().get()).unwrap();
+  let mut tx = pool.begin().await.unwrap();
+  sqlx::query("INSERT INTO factory_configurations (id,project_id,current_version,created_at,updated_at) VALUES ($1,$2,$3,to_timestamp(0),to_timestamp(0))")
+    .bind(reference.id().as_uuid()).bind(reference.project_id().as_uuid()).bind(version).execute(&mut *tx).await.unwrap();
+  sqlx::query("INSERT INTO factory_configuration_versions (factory_configuration_id,version,definition_digest,definition,enabled,published_at) VALUES ($1,$2,$3,$4,$5,to_timestamp(0))")
+    .bind(reference.id().as_uuid()).bind(version).bind(reference.definition_digest().as_bytes().as_slice()).bind(Json(configuration)).bind(configuration.is_enabled()).execute(&mut *tx).await.unwrap();
+  let closure = &configuration.flow().closure;
+  for (ordinal, definition) in closure.definitions().iter().enumerate() {
+    let flow = definition.reference();
+    let flow_version = i64::try_from(flow.version().get()).unwrap();
+    sqlx::query(
+      "INSERT INTO factory_flow_definition_versions (id,version,definition_digest,definition) VALUES ($1,$2,$3,$4)",
+    )
+    .bind(flow.id().as_uuid())
+    .bind(flow_version)
+    .bind(flow.digest().as_bytes().as_slice())
+    .bind(Json(definition))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO factory_configuration_flow_definitions (factory_configuration_id,factory_configuration_version,flow_definition_id,flow_definition_version,ordinal,is_root) VALUES ($1,$2,$3,$4,$5,$6)")
+      .bind(reference.id().as_uuid()).bind(version).bind(flow.id().as_uuid()).bind(flow_version).bind(i16::try_from(ordinal).unwrap()).bind(flow == closure.root()).execute(&mut *tx).await.unwrap();
+  }
+  tx.commit().await.unwrap();
+}
+
 pub async fn seed(pool: &PgPool, request: AdmitFactoryWork) -> PublishedFactoryAdmission {
   let work = &request.work;
   let subject = work.subject().repository().expect("historical repository subject");

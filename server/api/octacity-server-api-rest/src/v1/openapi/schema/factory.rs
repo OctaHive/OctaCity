@@ -51,6 +51,19 @@ pub(super) fn tagged<const N: usize>(
 
 pub(super) fn insert_factory_schemas(schemas: &mut Map<String, Value>) {
   let bounds = octacity_server_application::factory_configuration_document_bounds();
+  schemas.insert(
+    "DeleteFactoryDefinitionResponse".to_owned(),
+    object(
+      [
+        ("disposition", schema_ref("MutationDisposition")),
+        ("project_id", non_empty_string()),
+        ("kind", json!({"type":"string","enum":["flow","configuration"]})),
+        ("id", non_empty_string()),
+        ("deleted_at", integer()),
+      ],
+      &["disposition", "project_id", "kind", "id", "deleted_at"],
+    ),
+  );
   diagnostics::insert(schemas);
   issue_fields::insert(schemas);
   roles::insert(schemas);

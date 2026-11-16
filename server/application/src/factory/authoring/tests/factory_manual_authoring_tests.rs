@@ -15,6 +15,125 @@ fn authoring_queries()
 }
 
 #[test]
+fn flow_preview_rejects_removed_subflows_without_disabling_exact_history() {
+  run_ready(async {
+    let project = ProjectId::generate();
+    let child = authoring_queries()
+      .handle_query(
+        &context(),
+        crate::ValidateFactoryFlowDefinitionQuery {
+          id: FlowDefinitionId::generate(),
+          project_id: project,
+          draft: layout_draft(),
+        },
+      )
+      .await
+      .unwrap();
+    let child_root = child.closure.definition(child.closure.root()).unwrap();
+    let terminal = child_root.terminals()[0].clone();
+    let mut parent = layout_draft();
+    parent.root.entry = key("nested");
+    parent.root.nodes = vec![
+      FlowNodeDefinition::new(FlowNodeDefinitionInput {
+        key: key("nested"),
+        kind: FlowNodeKind::SubflowCall,
+        input_schema: child_root.input_schema().cloned(),
+        outcomes: vec![FlowOutcomeDefinition::new(
+          terminal.key().clone(),
+          FlowOutcomeKind::Success,
+          terminal.schema().clone(),
+        )],
+        budget: child_root.execution().budget(),
+        permissions: child_root.execution().permissions().clone(),
+        required: true,
+        subflow: Some(child.closure.root()),
+      })
+      .unwrap(),
+    ];
+    parent.root.transitions = vec![FlowTransition::new(
+      key("nested"),
+      terminal.key().clone(),
+      FlowTransitionTarget::Terminal(terminal.key().clone()),
+    )];
+    parent.root.terminals = vec![terminal];
+    let publication = octacity_server_store::PublishedFactoryFlowDefinition {
+      project_id: project,
+      flow: child,
+      published_at: time(1),
+    };
+    for removed in [false, true] {
+      let store = super::profile_selection::PublicationChoices::for_validation(
+        FactoryConfigurationChoices::try_new(Default::default()).unwrap(),
+      )
+      .with_predecessor(publication.clone());
+      let store = Arc::new(if removed { store.with_removed_current() } else { store });
+      // Historical reads remain valid, including when a new parent can no longer use this child.
+      use octacity_server_store::FactoryFlowDefinitionStore as _;
+      let reference = publication.flow.closure.root();
+      assert_eq!(
+        store
+          .factory_flow_definition(reference.id(), Some(reference.version()))
+          .await
+          .unwrap(),
+        publication
+      );
+      let policy = Arc::new(TrustedNetworkManagementPolicy);
+      let queries = AuthorizedQueryHandler::new(
+        policy.clone(),
+        Arc::new(crate::FactoryFlowDefinitionHandlers::new(store, policy)),
+      );
+      let result = queries
+        .handle_query(
+          &context(),
+          crate::ValidateFactoryFlowDefinitionQuery {
+            id: FlowDefinitionId::generate(),
+            project_id: project,
+            draft: parent.clone(),
+          },
+        )
+        .await;
+      if removed {
+        let Err(ManagementHandlerError::Application(crate::ApplicationError::FactoryValidation(report))) = result
+        else {
+          panic!("removed subflow must produce a field diagnostic: {result:?}");
+        };
+        assert_eq!(report.errors[0].code, "unavailable_reference");
+        assert_eq!(report.errors[0].field, "/root/nodes");
+      } else {
+        assert!(result.is_ok(), "an available child must remain publishable: {result:?}");
+      }
+    }
+  });
+}
+
+#[test]
+fn incompatible_completion_contract_retains_actionable_validation_diagnostics() {
+  run_ready(async {
+    let mut draft = layout_draft();
+    let mut terminal = serde_json::to_value(&draft.root.terminals[0]).unwrap();
+    terminal["schema"] = serde_json::to_value(draft.data_schemas[0].reference()).unwrap();
+    draft.root.terminals[0] = serde_json::from_value(terminal).unwrap();
+    let error = authoring_queries()
+      .handle_query(
+        &context(),
+        crate::ValidateFactoryFlowDefinitionQuery {
+          id: FlowDefinitionId::generate(),
+          project_id: ProjectId::generate(),
+          draft,
+        },
+      )
+      .await
+      .unwrap_err();
+    let ManagementHandlerError::Application(crate::ApplicationError::FactoryValidation(report)) = error else {
+      panic!("completion contract rejection must explain its location: {error:?}")
+    };
+    let report = serde_json::to_value(report).unwrap();
+    assert_eq!(report["errors"][0]["code"], "invalid_contract");
+    assert_eq!(report["errors"][0]["field"], "/root/terminals");
+  });
+}
+
+#[test]
 fn pipeline_names_round_trip_in_the_immutable_definition_without_changing_legacy_digests() {
   run_ready(async {
     let id = FlowDefinitionId::generate();

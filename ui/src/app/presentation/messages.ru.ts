@@ -425,8 +425,31 @@ export const ruMessages = {
   'factory.removeEvidence': 'Удалить политику доказательств',
   'factory.evidenceProjection': 'Доказательства: {alias}',
   'factory.snapshotAdmission': 'Допуск по снимку',
+  'factory.admissionAdvanced': 'Дополнительные настройки допуска',
+  'factory.deletePipeline': 'Удалить pipeline',
+  'factory.deleteConfiguration': 'Удалить конфигурацию',
+  'factory.confirmDeleteDefinition': 'Удалить',
+  'factory.deleteFlowConsequence':
+    'Pipeline исчезнет из каталога, его нельзя будет редактировать или выбирать для новых конфигураций. История выполнений и точные опубликованные версии сохранятся. Сначала удалите или измените конфигурации, которые на него ссылаются.',
+  'factory.deleteConfigurationConsequence':
+    'Конфигурация исчезнет из каталога и перестанет принимать новые запуски. История выполнений и текущие выполнения сохранятся. Общий Flow останется доступен.',
+  'factory.definitionDeleted': 'Удалено. История выполнений сохранена.',
+  'factory.deleteDefinitionConflict':
+    'Этот pipeline используется текущей конфигурацией. Удалите её или опубликуйте с другим Flow, затем повторите удаление.',
+  'factory.admissionFilters': 'Фильтры Issue',
+  'factory.admissionFilterField': 'Поле фильтра',
+  'factory.admissionAddValue': 'Добавить разрешённое значение',
+  'factory.admissionFilterHelp': 'Для этого поля разрешены только выбранные значения.',
+  'factory.admissionRemoveValue': 'Удалить {choice} из фильтра {field}',
+  'factory.admissionPriorityHelp':
+    'Приоритет очереди следует порядку вариантов Project: первый вариант имеет наибольший вес. Числовые веса можно изменить в дополнительных настройках. Поля Issue не изменяются.',
+  'factory.admissionRiskHelp':
+    'Выберите поле Issue, по которому политика запуска оценивает риск. Совпадающие уровни заполняются автоматически; остальные значения получают уровень «Критический» до проверки.',
+  'factory.admissionRiskSummary': '{choice} → {risk}',
+  'factory.admissionUnrestricted':
+    'Разрешены все значения полей. Добавьте фильтр, чтобы ограничить, какие Issue могут запускаться.',
   'factory.snapshotAdmissionHelp':
-    'Явно сопоставьте обязательные поля классификации. Значения без сопоставления блокируют допуск; правила не дают прав запуска и не заменяют проверку свидетельств.',
+    'Приоритет Issue задаёт порядок обработки, а риск проверяется политикой запуска. Ниже можно проверить значения по умолчанию. Поля Issue и права на запуск не изменяются.',
   'factory.enableSnapshotAdmission': 'Настроить допуск по полям Issue',
   'factory.admissionPriorityField': 'Поле приоритета для допуска',
   'factory.admissionRiskField': 'Поле риска для допуска',
@@ -2388,6 +2411,8 @@ export const ruMessages = {
     'Цикл требует конечного ограничения повторов и завершения при исчерпании',
   'factory.unreachableNode': 'Узел недостижим от входа',
   'factory.incompatibleSchema': 'Несовместимые схемы данных',
+  'factory.incompatibleCompletionSchema':
+    'Результат шага и завершение используют разные форматы. Откройте настройки Flow и выберите актуальный результат завершения.',
   'factory.budgetExceeded': 'Бюджет превышает внешний предел',
   'factory.concurrencyExceeded': 'Параллелизм превышает внешний предел',
   'factory.validation': 'Проверка черновика',

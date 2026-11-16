@@ -39,6 +39,215 @@ use support::TestDatabase;
 
 #[tokio::test]
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn deleted_flow_blocks_fresh_admission_through_an_old_configuration_but_preserves_replay() {
+  use octacity_server_store::{
+    DeleteFactoryDefinition, FactoryDefinitionKind, FactoryDefinitionStore as _, FactoryFlowDefinitionStore as _,
+    PublishFactoryFlowDefinition, PublishedFactoryFlowDefinition,
+  };
+  let database = TestDatabase::migrated().await;
+  let project = ProjectId::generate();
+  seed_projects(&database.pool, project, ProjectId::generate()).await;
+  let repository = repository(project, RepositoryId::generate());
+  seed_repository(&database.pool, &repository).await;
+  let store = PostgresStore::new(database.pool.clone());
+  let original = fixture(project);
+  let id = FactoryConfigurationId::generate();
+  let configuration = FactoryConfiguration::publish(
+    id,
+    FactoryConfigurationVersion::INITIAL,
+    project,
+    digest(31),
+    original.draft.clone(),
+    &original.choices,
+  )
+  .unwrap();
+  let flow = configuration.flow().clone();
+  store
+    .publish_factory_flow_definition(management_mutation_with_request(
+      PublishFactoryFlowDefinition {
+        intent_digest: digest(32),
+        publication: PublishedFactoryFlowDefinition {
+          project_id: project,
+          flow: flow.clone(),
+          published_at: time(1),
+        },
+        expected_current_version: None,
+        idempotency_key: idempotency("old-flow"),
+      },
+      "old-flow",
+    ))
+    .await
+    .unwrap();
+  store
+    .create_factory_configuration(management_mutation_with_request(
+      CreateFactoryConfiguration {
+        intent: FactoryConfigurationMutationIntent::Create {
+          id,
+          project_id: project,
+          definition_digest: digest(31),
+          draft: original.draft,
+        },
+        configuration: configuration.clone(),
+        idempotency_key: idempotency("old-config"),
+        published_at: time(2),
+      },
+      "old-config",
+    ))
+    .await
+    .unwrap();
+  let retained = admission_from_configuration(501, 601, "before-flow-removal", 3, &configuration, &repository);
+  let admitted = store
+    .admit_factory_work(management_mutation_with_request(retained.clone(), "original-admission"))
+    .await
+    .unwrap();
+  let replacement = fixture(project);
+  let next = configuration
+    .replace(
+      FactoryConfigurationVersion::new(2).unwrap(),
+      digest(33),
+      replacement.draft.clone(),
+      &replacement.choices,
+    )
+    .unwrap();
+  assert_ne!(next.flow().closure.root().id(), flow.closure.root().id());
+  store
+    .replace_factory_configuration(management_mutation_with_request(
+      ReplaceFactoryConfiguration {
+        intent: FactoryConfigurationMutationIntent::Replace {
+          id,
+          expected_current_version: FactoryConfigurationVersion::INITIAL,
+          definition_digest: digest(33),
+          draft: replacement.draft,
+        },
+        expected_current_version: FactoryConfigurationVersion::INITIAL,
+        configuration: next.clone(),
+        idempotency_key: idempotency("move-config-to-other-flow"),
+        published_at: time(4),
+      },
+      "move-config",
+    ))
+    .await
+    .unwrap();
+  store
+    .delete_factory_definition(management_mutation_with_request(
+      DeleteFactoryDefinition {
+        project_id: project,
+        kind: FactoryDefinitionKind::Flow,
+        id: flow.closure.root().id().as_uuid(),
+        expected_current_version: 1,
+        idempotency_key: idempotency("remove-old-flow"),
+        deleted_at: time(5),
+      },
+      "remove-old-flow",
+    ))
+    .await
+    .unwrap();
+  assert_eq!(
+    store
+      .factory_configuration_version(id, FactoryConfigurationVersion::INITIAL)
+      .await
+      .unwrap()
+      .configuration,
+    configuration
+  );
+  let replay = store
+    .admit_factory_work(management_mutation_with_request(retained, "replay-original"))
+    .await
+    .unwrap();
+  assert_eq!(replay.admission, admitted.admission);
+  assert_eq!(replay.disposition, octacity_server_store::MutationDisposition::Replayed);
+  let fresh = admission_from_configuration(502, 602, "after-flow-removal", 6, &configuration, &repository);
+  assert!(
+    matches!(
+      store
+        .admit_factory_work(management_mutation_with_request(fresh, "fresh-old-config"))
+        .await,
+      Err(octacity_server_store::StoreError::Conflict {
+        entity: octacity_server_domain::EntityKind::FlowDefinition
+      })
+    ),
+    "a fresh admission cannot reuse the deleted Flow through config v1"
+  );
+  assert!(
+    store
+      .admit_factory_work(management_mutation_with_request(
+        admission_from_configuration(503, 603, "new-flow", 7, &next, &repository),
+        "fresh-new-config"
+      ))
+      .await
+      .is_ok()
+  );
+  database.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn deleted_configuration_hides_current_selection_and_rejects_new_admission_but_retains_runs() {
+  use octacity_server_store::{DeleteFactoryDefinition, FactoryDefinitionKind, FactoryDefinitionStore as _};
+  let database = TestDatabase::migrated().await;
+  let fixture = octacity_server_store::testing::factory_node_journal_contract_fixture();
+  let (store, repository) = seed_projection_admission(&database, &fixture.admission).await;
+  let published = store
+    .current_factory_configuration(fixture.admission.work.configuration().id())
+    .await
+    .unwrap();
+  let configuration = &published.configuration;
+  let reference = configuration.reference();
+  let deletion = DeleteFactoryDefinition {
+    project_id: reference.project_id(),
+    kind: FactoryDefinitionKind::Configuration,
+    id: reference.id().as_uuid(),
+    expected_current_version: reference.version().get(),
+    idempotency_key: idempotency("delete-config"),
+    deleted_at: time(100),
+  };
+  store
+    .delete_factory_definition(management_mutation_with_request(deletion, "delete"))
+    .await
+    .unwrap();
+  assert!(store.current_factory_configuration(reference.id()).await.is_err());
+  assert_eq!(
+    store
+      .factory_configuration_version(reference.id(), reference.version())
+      .await
+      .unwrap()
+      .configuration,
+    *configuration
+  );
+  let page = store
+    .list_project_factory_configurations(
+      ListProjectFactoryConfigurations::new(
+        reference.project_id(),
+        None,
+        25,
+        FactoryConfigurationListVisibility::all(),
+      )
+      .unwrap(),
+    )
+    .await
+    .unwrap();
+  assert_eq!(page.total, 0);
+  assert!(page.items.is_empty());
+  assert!(
+    store
+      .factory_run_summary(fixture.admission.run.id(), FactoryRunListVisibility::all())
+      .await
+      .is_ok()
+  );
+  let next = admission_from_configuration(501, 601, "after-delete", 101, configuration, &repository);
+  assert!(matches!(
+    store
+      .admit_factory_work(management_mutation_with_request(next, "new-admission"))
+      .await,
+    Err(octacity_server_store::StoreError::NotFound {
+      entity: octacity_server_domain::EntityKind::FactoryConfiguration
+    })
+  ));
+  database.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn selected_resource_input_and_accepted_result_survive_an_independent_postgres_pool() {
   let database = TestDatabase::migrated().await;
   let fixture = octacity_server_store::testing::factory_selected_source_journal_fixture();
@@ -2306,6 +2515,27 @@ async fn seed_projection_configuration(
   database: &TestDatabase,
   admission: &octacity_server_store::PublishedFactoryAdmission,
 ) -> (PostgresStore, PublishedRepository) {
+  let (store, repository, request) = projection_configuration(database, admission).await;
+  store
+    .create_factory_configuration(management_mutation_with_request(request, "generic-node-configuration"))
+    .await
+    .unwrap();
+  (store, repository)
+}
+
+async fn seed_legacy_projection_configuration(
+  database: &TestDatabase,
+  admission: &octacity_server_store::PublishedFactoryAdmission,
+) -> (PostgresStore, PublishedRepository) {
+  let (store, repository, request) = projection_configuration(database, admission).await;
+  support::legacy_factory_admission::seed_configuration(&database.pool, &request.configuration).await;
+  (store, repository)
+}
+
+async fn projection_configuration(
+  database: &TestDatabase,
+  admission: &octacity_server_store::PublishedFactoryAdmission,
+) -> (PostgresStore, PublishedRepository, CreateFactoryConfiguration) {
   use octacity_server_factory::FactoryFlowConfiguration;
   let postgres = PostgresStore::new(database.pool.clone());
   let work = &admission.work;
@@ -2346,24 +2576,18 @@ async fn seed_projection_configuration(
     &choices,
   )
   .unwrap();
-  postgres
-    .create_factory_configuration(management_mutation_with_request(
-      CreateFactoryConfiguration {
-        idempotency_key: idempotency(&format!("generic-node-configuration-{}", work.id())),
-        published_at: time(0),
-        intent: FactoryConfigurationMutationIntent::Create {
-          id: configuration.reference().id(),
-          project_id: project,
-          definition_digest: configuration.reference().definition_digest(),
-          draft: configured.draft,
-        },
-        configuration,
-      },
-      "generic-node-configuration",
-    ))
-    .await
-    .unwrap();
-  (postgres, repository)
+  let request = CreateFactoryConfiguration {
+    idempotency_key: idempotency(&format!("generic-node-configuration-{}", work.id())),
+    published_at: time(0),
+    intent: FactoryConfigurationMutationIntent::Create {
+      id: configuration.reference().id(),
+      project_id: project,
+      definition_digest: configuration.reference().definition_digest(),
+      draft: configured.draft,
+    },
+    configuration,
+  };
+  (postgres, repository, request)
 }
 
 #[tokio::test]

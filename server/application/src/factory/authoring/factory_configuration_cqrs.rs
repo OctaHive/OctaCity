@@ -514,6 +514,13 @@ impl FactoryValidationDiagnostics {
     Self::constraint_ceiling_error(error)
       .or_else(|| Self::issue_presentation_error(error))
       .or_else(|| match error {
+        octacity_server_factory::FactoryError::InvalidConfiguration {
+          field: "Flow terminal schema compatibility",
+        } => Some(ApplicationError::FactoryValidation(Box::new(Self::single_issue(
+          "/root/terminals",
+          "invalid_contract",
+          None,
+        )))),
         octacity_server_factory::FactoryError::InvalidConfiguration { field }
           if field.starts_with("issue_snapshot") =>
         {

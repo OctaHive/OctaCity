@@ -512,6 +512,12 @@ pub(super) fn management_application(
   ))
   .with_factory_roles(role_management)
   .with_factory_policies(policy_management)
+  .with_factory_definition_deletion(authorized_commands(
+    &management_policy,
+    Arc::new(octacity_server_application::FactoryDefinitionDeletionHandlers::new(
+      store.clone(),
+    )),
+  ))
   .with_factory_profile_selection(factory_control)
   .with_factory_actions(
     octacity_server_api_rest::v1::FactoryActionManagementApplication::new(factory_actions.clone())

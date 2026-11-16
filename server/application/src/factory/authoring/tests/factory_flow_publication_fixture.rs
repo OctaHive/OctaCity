@@ -4,12 +4,13 @@ use octacity_server_domain::ProjectId;
 use octacity_server_factory::*;
 use octacity_server_store::*;
 
-// Standalone roots may read installed choices but must never read a subflow.
-// Only command tests opt in to the publication boundary.
+// Tests explicitly opt into a retained publication for predecessor/subflow reads.
+// Current availability is independent of history; only command tests may publish.
 pub(crate) struct PublicationChoices {
   choices: std::sync::Mutex<FactoryConfigurationChoices>,
   publishes: bool,
   predecessor: Option<PublishedFactoryFlowDefinition>,
+  current_available: bool,
 }
 impl PublicationChoices {
   pub(crate) fn for_validation(choices: FactoryConfigurationChoices) -> Self {
@@ -17,6 +18,7 @@ impl PublicationChoices {
       choices: std::sync::Mutex::new(choices),
       publishes: false,
       predecessor: None,
+      current_available: true,
     }
   }
 
@@ -29,6 +31,11 @@ impl PublicationChoices {
 
   pub(crate) fn with_predecessor(mut self, predecessor: PublishedFactoryFlowDefinition) -> Self {
     self.predecessor = Some(predecessor);
+    self
+  }
+
+  pub(crate) fn with_removed_current(mut self) -> Self {
+    self.current_available = false;
     self
   }
 
@@ -108,7 +115,9 @@ impl FactoryFlowDefinitionStore for PublicationChoices {
       .clone()
       .filter(|publication| {
         let reference = publication.flow.closure.root();
-        reference.id() == id && Some(reference.version()) == version
+        reference.id() == id
+          && version.is_none_or(|version| reference.version() == version)
+          && (version.is_some() || self.current_available)
       })
       .ok_or(StoreError::NotFound {
         entity: octacity_server_domain::EntityKind::FlowDefinition,

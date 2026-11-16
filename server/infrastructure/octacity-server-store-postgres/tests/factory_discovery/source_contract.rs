@@ -2052,23 +2052,7 @@ async fn source_migration_preserves_existing_manual_admission_and_its_replay() {
   let repository = repository(project, RepositoryId::generate());
   seed_repository(&database.pool, &repository).await;
   let store = PostgresStore::new(database.pool.clone());
-  store
-    .create_factory_configuration(management_mutation_with_request(
-      CreateFactoryConfiguration {
-        configuration: configuration.clone(),
-        idempotency_key: idempotency("pre-source-target"),
-        published_at: time(1),
-        intent: FactoryConfigurationMutationIntent::Create {
-          id: configuration.reference().id(),
-          project_id: project,
-          definition_digest: digest(3),
-          draft: fixture.draft,
-        },
-      },
-      "pre-source-target",
-    ))
-    .await
-    .unwrap();
+  support::legacy_factory_admission::seed_configuration(&database.pool, &configuration).await;
   let admission = admission_from_configuration(990, 991, "pre-source-manual-work", 10, &configuration, &repository);
   let original = support::legacy_factory_admission::seed(&database.pool, admission.clone()).await;
   let before: (i64,i64,i64) = sqlx::query_as("SELECT (SELECT count(*) FROM factory_runs),(SELECT count(*) FROM audit_facts),(SELECT count(*) FROM idempotency_records)").fetch_one(&database.pool).await.unwrap();

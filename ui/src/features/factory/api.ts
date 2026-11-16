@@ -19,6 +19,12 @@ export type FactoryFilters = Omit<
   'after' | 'limit'
 >;
 export interface FactoryApi extends FactoryNodeControlApi {
+  deleteDefinition(
+    projectId: string,
+    kind: 'flow' | 'configuration',
+    id: string,
+    headers: VersionedMutationHeaders,
+  ): Promise<components['schemas']['DeleteFactoryDefinitionResponse']>;
   listPresets(
     projectId: string,
     cursor: string | null,
@@ -134,6 +140,26 @@ export interface FactoryApi extends FactoryNodeControlApi {
 
 /** Authorization-filtered, bounded same-origin Factory reads. */
 export const factoryApi: FactoryApi = {
+  async deleteDefinition(projectId, kind, id, headers) {
+    const result =
+      kind === 'flow'
+        ? await managementApi.DELETE(
+            '/api/v1/projects/{project_id}/flow-definitions/{flow_definition_id}',
+            {
+              params: { path: { project_id: projectId, flow_definition_id: id }, header: headers },
+            },
+          )
+        : await managementApi.DELETE(
+            '/api/v1/projects/{project_id}/factory-configurations/{factory_configuration_id}',
+            {
+              params: {
+                path: { project_id: projectId, factory_configuration_id: id },
+                header: headers,
+              },
+            },
+          );
+    return requireManagementResponse(result.data);
+  },
   async listPresets(projectId, cursor, signal) {
     const { data } = await managementApi.GET('/api/v1/projects/{project_id}/factory-presets', {
       params: { path: { project_id: projectId }, ...(cursor ? { query: { after: cursor } } : {}) },

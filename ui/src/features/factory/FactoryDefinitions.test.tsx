@@ -22,6 +22,112 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it.each(
+  (['flow', 'configuration'] as const).flatMap((kind) =>
+    [false, true].map((withDraft) => ({ kind, withDraft })),
+  ),
+)(
+  'confirms $kind deletion and restores focus without discarding an unrelated draft ($withDraft)',
+  async ({ kind, withDraft }) => {
+    const configuration = configurationFixture().configuration;
+    const flow = structuredClone(configuration.flow);
+    flow.closure.definitions[0]!.name = 'Delivery';
+    const publication = {
+      flow,
+      project_id: configuration.reference.project_id,
+      published_at_unix_ms: 1,
+    };
+    const id = kind === 'flow' ? flow.closure.root.id : configuration.reference.id;
+    const inspectLabel = kind === 'flow' ? 'Delivery · v1' : 'Inspect Factory Configuration · v1';
+    let removed = false;
+    const api: FactoryApi = {
+      ...factoryApi,
+      listConfigurations: vi.fn(async () => ({
+        items:
+          kind === 'configuration' && !removed
+            ? [
+                {
+                  ...configuration.reference,
+                  enabled: true,
+                  created_at_unix_ms: 1,
+                  published_at_unix_ms: 1,
+                },
+              ]
+            : [],
+        total: kind === 'configuration' && !removed ? 1 : 0,
+        next_cursor: null,
+      })),
+      listFlows: vi.fn(async () => ({
+        items: kind === 'flow' && removed ? [] : [publication],
+        total: kind === 'flow' && removed ? 0 : 1,
+        next_cursor: null,
+      })),
+      listChoices: vi.fn(async () => ({ items: [], total: 0, next_cursor: null })),
+      getFlow: vi.fn(async () => publication),
+      getConfiguration: vi.fn(async () => ({ configuration, published_at_unix_ms: 1 })),
+      deleteDefinition: vi.fn<FactoryApi['deleteDefinition']>(async () => {
+        removed = true;
+        return {
+          disposition: 'applied',
+          project_id: publication.project_id,
+          kind,
+          id,
+          deleted_at: 10,
+        };
+      }),
+    };
+    const router = createMemoryRouter([
+      { path: '*', element: <FactoryDefinitions api={api} projectId={publication.project_id} /> },
+    ]);
+    render(
+      <QueryClientProvider client={createConsoleQueryClient()}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+    await userEvent.click(await screen.findByRole('button', { name: inspectLabel }));
+    if (withDraft) {
+      await userEvent.click(screen.getByRole('button', { name: 'Add pipeline' }));
+      const name = await screen.findByRole('textbox', { name: 'Pipeline name' });
+      await userEvent.clear(name);
+      await userEvent.type(name, 'Independent delivery draft');
+    }
+    await userEvent.click(
+      await screen.findByRole('button', {
+        name: kind === 'flow' ? 'Delete pipeline' : 'Delete configuration',
+      }),
+    );
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain(kind === 'flow' ? 'Delivery' : 'Factory Configurations');
+    expect(dialog.textContent).toMatch(/history/i);
+    expect(api.deleteDefinition).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+    await waitFor(() =>
+      expect(api.deleteDefinition).toHaveBeenCalledWith(
+        publication.project_id,
+        kind,
+        id,
+        expect.objectContaining({ 'If-Match': '"1"' }),
+      ),
+    );
+    await waitFor(() => expect(screen.queryByRole('button', { name: inspectLabel })).toBeNull());
+    expect(router.state.location.search).not.toContain(
+      kind === 'flow' ? 'flow_definition_id' : 'configuration_id',
+    );
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(document.activeElement).toBe(
+      screen.getByRole('heading', {
+        name: kind === 'flow' ? 'Flow Definitions' : 'Factory Configurations',
+        level: 2,
+      }),
+    );
+    if (withDraft)
+      expect(screen.getByRole('textbox', { name: 'Pipeline name' })).toHaveProperty(
+        'value',
+        'Independent delivery draft',
+      );
+  },
+);
+
 it('presents a readable configuration summary and retains exact policies and budget values under technical details', async () => {
   const configuration = configurationFixture();
   configuration.configuration.hard_budget = {
@@ -155,7 +261,19 @@ it('blocks draft creation when the server has no Factory capabilities while keep
   const flow = { flow: configuration.flow, project_id: projectId, published_at_unix_ms: 1 };
   const api: FactoryApi = {
     ...factoryApi,
-    listConfigurations: vi.fn(async () => ({ items: [], total: 0, next_cursor: null })),
+    listConfigurations: vi.fn(async () => ({
+      items: [
+        {
+          ...configuration.reference,
+          enabled: true,
+          created_at_unix_ms: 1,
+          published_at_unix_ms: 1,
+        },
+      ],
+      total: 1,
+      next_cursor: null,
+    })),
+    getConfiguration: vi.fn(async () => configurationFixture()),
     listFlows: vi.fn(async () => ({ items: [flow], total: 1, next_cursor: null })),
     getFlow: vi.fn(async () => flow),
     listChoices: vi.fn(async () => {
@@ -196,6 +314,16 @@ it('blocks draft creation when the server has no Factory capabilities while keep
   await userEvent.click(screen.getByRole('button', { name: 'implement · v1' }));
   expect(await screen.findByRole('heading', { name: 'Immutable Flow Definition' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Edit Flow draft' })).toHaveProperty('disabled', true);
+  expect(screen.getByRole('button', { name: 'Delete pipeline' })).toHaveProperty('disabled', false);
+  await userEvent.click(screen.getByRole('button', { name: 'Inspect Factory Configuration · v1' }));
+  expect(await screen.findByRole('button', { name: 'Delete configuration' })).toHaveProperty(
+    'disabled',
+    false,
+  );
+  expect(screen.getByRole('button', { name: 'Edit configuration draft' })).toHaveProperty(
+    'disabled',
+    true,
+  );
 });
 
 it('discovers visible configurations and Flows, then reads exact immutable versions without typing identifiers', async () => {

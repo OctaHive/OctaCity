@@ -160,11 +160,11 @@ fn validate_definition(
         }
       }
       FlowTransitionTarget::Terminal(terminal) => {
-        if terminals
-          .get(terminal)
-          .is_none_or(|terminal| terminal.schema() != outcome.schema())
-          || transition.max_repeats() != 0
-        {
+        let declared = terminals.get(terminal).ok_or_else(|| invalid("Flow terminal route"))?;
+        if declared.schema() != outcome.schema() {
+          return Err(invalid("Flow terminal schema compatibility"));
+        }
+        if transition.max_repeats() != 0 {
           return Err(invalid("Flow terminal route"));
         }
         used_terminals.insert(terminal);
@@ -177,11 +177,11 @@ fn validate_definition(
     ) {
       (0, None, None) => {}
       (1.., Some(terminal), None) => {
-        if terminals
+        let declared = terminals
           .get(terminal)
-          .is_none_or(|terminal| terminal.schema() != outcome.schema())
-        {
-          return Err(invalid("Flow repeat exhaustion route"));
+          .ok_or_else(|| invalid("Flow repeat exhaustion route"))?;
+        if declared.schema() != outcome.schema() {
+          return Err(invalid("Flow terminal schema compatibility"));
         }
         used_terminals.insert(terminal);
       }

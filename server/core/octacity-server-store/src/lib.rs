@@ -220,6 +220,9 @@ pub use factory::authoring::factory_configuration_model::{
   ReplaceFactoryConfigurationError, ReplayFactoryConfigurationMutation,
 };
 pub use factory::authoring::factory_configuration_port::{FactoryCapabilitySource, FactoryConfigurationStore};
+pub use factory::authoring::factory_definition_deletion::{
+  DeleteFactoryDefinition, DeleteFactoryDefinitionOutcome, FactoryDefinitionKind, FactoryDefinitionStore,
+};
 pub use factory::authoring::factory_discovery_model::{
   CurrentFactoryConfigurationPage, CurrentFactoryConfigurationSummary, FactoryConfigurationPagePosition,
   FactoryRunBudgetSummary, FactoryRunDecisionSummary, FactoryRunDeliverySummary, FactoryRunFailureSummary,

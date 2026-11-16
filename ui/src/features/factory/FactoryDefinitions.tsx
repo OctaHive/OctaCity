@@ -1,6 +1,6 @@
 import type { IssueWorkflowsApi } from '../../api/issueWorkflows';
 import { factoryResourceId } from './filters';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { ConfigurationPolicyOverview } from './ConfigurationPolicyBinding';
 import { FactoryAuthoring } from './FactoryAuthoring';
 import { FactoryWorkForm, type FactoryWorkSources } from './FactoryWorkForm';
@@ -21,6 +21,10 @@ import { flowLabel } from './flowLabels';
 import { VersionPicker } from './VersionPicker';
 import { BUDGET_LABELS } from './ResourceEditors';
 import { formatBytes } from '../../shared/display';
+import {
+  FactoryDefinitionDeletion,
+  type FactoryDeletionSelection,
+} from './FactoryDefinitionDeletion';
 
 /** Published identities are selected from visible bounded pages; edits use separate drafts. */
 export function FactoryDefinitions({
@@ -35,6 +39,9 @@ export function FactoryDefinitions({
   workSources?: FactoryWorkSources | undefined;
 }) {
   const { t } = usePresentation();
+  const configurationsHeadingRef = useRef<HTMLHeadingElement>(null);
+  const flowsHeadingRef = useRef<HTMLHeadingElement>(null);
+  const [deleting, setDeleting] = useState<FactoryDeletionSelection | null>(null);
   const [authoring, setAuthoring] = useState<{
     kind: 'flow' | 'configuration' | 'work';
     id: string | null;
@@ -162,7 +169,9 @@ export function FactoryDefinitions({
           onDiscard={() => setAuthoring(null)}
         />
       ) : null}
-      <h2>{t('factory.configurations')}</h2>
+      <h2 ref={configurationsHeadingRef} tabIndex={-1}>
+        {t('factory.configurations')}
+      </h2>
       {currentConfiguration.isError ? (
         <QueryFailureNotice
           title={t('factory.configurations')}
@@ -188,6 +197,16 @@ export function FactoryDefinitions({
                 </button>
                 {selectedConfiguration === item.id ? (
                   <ConfigurationDetails
+                    onDelete={(trigger) =>
+                      setDeleting({
+                        kind: 'configuration',
+                        id: item.id,
+                        projectId,
+                        version: item.version,
+                        name: t('factory.configurations'),
+                        trigger,
+                      })
+                    }
                     workflows={workflows}
                     key={`${item.id}:${params.get('configuration_version')}`}
                     api={api}
@@ -222,7 +241,9 @@ export function FactoryDefinitions({
           </ul>
         )}
       </PagedExplorerBranch>
-      <h2>{t('factory.flows')}</h2>
+      <h2 ref={flowsHeadingRef} tabIndex={-1}>
+        {t('factory.flows')}
+      </h2>
       {currentFlow.isError ? (
         <QueryFailureNotice
           title={t('factory.flows')}
@@ -248,6 +269,16 @@ export function FactoryDefinitions({
                 </button>
                 {selectedFlow === item.id ? (
                   <FlowDetails
+                    onDelete={(trigger) =>
+                      setDeleting({
+                        kind: 'flow',
+                        id: item.id,
+                        projectId,
+                        version: item.flow.closure.root.version,
+                        name: flowLabel(item.flow, t('factory.immutableFlow')),
+                        trigger,
+                      })
+                    }
                     repositories={workSources}
                     workflows={workflows}
                     key={`${item.id}:${params.get('flow_version')}`}
@@ -285,6 +316,24 @@ export function FactoryDefinitions({
           </ul>
         )}
       </PagedExplorerBranch>
+      {deleting ? (
+        <FactoryDefinitionDeletion
+          selection={deleting}
+          api={api}
+          fallbackFocusRef={deleting.kind === 'flow' ? flowsHeadingRef : configurationsHeadingRef}
+          onClose={() => setDeleting(null)}
+          onDeleted={() => {
+            const next = new URLSearchParams(params);
+            next.delete(deleting.kind === 'flow' ? 'flow_definition_id' : 'configuration_id');
+            next.delete(deleting.kind === 'flow' ? 'flow_version' : 'configuration_version');
+            setParams(next, { replace: true });
+            setAuthoring((current) =>
+              current?.kind === deleting.kind && current.id === deleting.id ? null : current,
+            );
+            setDeleting(null);
+          }}
+        />
+      ) : null}
     </section>
   );
 }
@@ -300,6 +349,7 @@ function ConfigurationDetails({
   editing,
   onEdit,
   onDiscard,
+  onDelete,
   canAuthor,
 }: {
   onManual?: (() => void) | undefined;
@@ -312,6 +362,7 @@ function ConfigurationDetails({
   editing: boolean;
   onEdit: () => void;
   onDiscard: () => void;
+  onDelete: (trigger: HTMLElement) => void;
   canAuthor: boolean;
 }) {
   const { t, locale } = usePresentation();
@@ -440,6 +491,9 @@ function ConfigurationDetails({
           <button type="button" disabled={!canAuthor} onClick={onEdit}>
             {t('factory.editConfiguration')}
           </button>
+          <button type="button" onClick={(event) => onDelete(event.currentTarget)}>
+            {t('factory.deleteConfiguration')}
+          </button>
         </div>
       )}
       <FactoryPipelineInputs
@@ -462,6 +516,7 @@ function FlowDetails({
   editing,
   onEdit,
   onDiscard,
+  onDelete,
   canAuthor,
 }: {
   repositories?: FactoryWorkSources | undefined;
@@ -473,6 +528,7 @@ function FlowDetails({
   editing: boolean;
   onEdit: () => void;
   onDiscard: () => void;
+  onDelete: (trigger: HTMLElement) => void;
   canAuthor: boolean;
 }) {
   const { t } = usePresentation();
@@ -516,6 +572,11 @@ function FlowDetails({
           {t('factory.editFlow')}
         </button>
       )}
+      {!editing ? (
+        <button type="button" onClick={(event) => onDelete(event.currentTarget)}>
+          {t('factory.deletePipeline')}
+        </button>
+      ) : null}
       {query.data.flow.closure.definitions.map((definition) => (
         <section key={`${definition.reference.id}:${definition.reference.version}`}>
           <h4>{definition.entry}</h4>

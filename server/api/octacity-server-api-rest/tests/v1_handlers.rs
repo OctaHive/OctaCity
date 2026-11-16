@@ -1640,6 +1640,8 @@ fn management_contract_requests() -> Vec<Request<Body>> {
       &format!("/api/v1/projects/{project_id}/factory-configurations?limit=1"),
       None,
     ),
+    empty_request("DELETE", &format!("/api/v1/projects/{project_id}/flow-definitions/33333333-3333-4333-8333-333333333333"), Some(("delete-flow", "\"1\""))),
+    empty_request("DELETE", &format!("/api/v1/projects/{project_id}/factory-configurations/22222222-2222-4222-8222-222222222222"), Some(("delete-configuration", "\"1\""))),
     empty_request(
       "GET",
       "/api/v1/factory-configurations/22222222-2222-4222-8222-222222222222",
@@ -1891,6 +1893,8 @@ async fn every_management_operation_is_allowed_before_application_dispatch() {
       "drain_agent",
       "set_agent_enabled",
       "list_project_factory_configurations",
+      "delete_factory_definition",
+      "delete_factory_definition",
       "get_current_factory_configuration",
       "get_factory_configuration",
       "list_factory_configuration_choices",

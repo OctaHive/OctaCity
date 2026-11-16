@@ -409,6 +409,16 @@ impl<S: FactoryFlowDefinitionStore + octacity_server_store::FactoryConfiguration
         reference.id(),
       )
       .await?;
+      // Exact reads also serve history. A new parent additionally needs a live
+      // identity; the store rechecks/locks the whole closure at publication.
+      self
+        .store
+        .factory_flow_definition(reference.id(), None)
+        .await
+        .map_err(|error| match error {
+          StoreError::NotFound { .. } => crate::FactoryValidationDiagnostics::unavailable("/root/nodes"),
+          other => other.into(),
+        })?;
       let published = self
         .store
         .factory_flow_definition(reference.id(), Some(reference.version()))

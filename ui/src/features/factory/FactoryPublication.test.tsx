@@ -16,6 +16,58 @@ import { factoryProfileConfigurationFixture } from '../../../tests/fixtures/fact
 import { factoryIssueFieldsFixture } from '../../../tests/fixtures/factoryIssueFields';
 import type { components } from '../../../.generated/api/schema';
 afterEach(cleanup);
+it.each(['local', 'server'])(
+  'explains a %s completion format mismatch with a repair action',
+  async (boundary) => {
+    const { request } = setup();
+    const api = {
+      ...factoryApi,
+      validateFlow: vi.fn<FactoryApi['validateFlow']>(async () => {
+        throw new ManagementApiError({
+          code: 'invalid_request',
+          message: 'application command is invalid',
+          status: 400,
+          requestId: 'completion-validation',
+          retryAfterMilliseconds: null,
+          validationIssues: [{ field: '/root/terminals', code: 'invalid_contract' }],
+        });
+      }),
+    };
+    if (boundary === 'local') {
+      const reference = { identity: 'different.completion', version: '1', digest: 'd'.repeat(64) };
+      const route = request.definition.root.transitions.find(
+        (edge) => edge.target.kind === 'terminal',
+      )!;
+      request.definition.root.terminals.find(
+        (terminal) => terminal.key === route.target.key,
+      )!.schema = reference;
+      request.definition.data_schemas.push({ reference, shape: { type: 'boolean' } });
+    }
+    render(
+      <QueryClientProvider client={createConsoleQueryClient()}>
+        <MemoryRouter>
+          <FactoryPublication api={api} subject={{ kind: 'flow', request }} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    if (boundary === 'server')
+      await userEvent.click(screen.getByRole('button', { name: 'Validate draft' }));
+    expect(
+      await screen.findByText(/The step result and completion use different formats/),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(/Open Flow settings and select the current completion result/),
+    ).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Review publication' })).toHaveProperty(
+      'disabled',
+      true,
+    );
+    expect(screen.queryByText('application command is invalid')).toBeNull();
+    if (boundary === 'server') expect(screen.getByText(/completion-validation/)).toBeTruthy();
+    if (boundary === 'local') expect(api.validateFlow).not.toHaveBeenCalled();
+  },
+);
+
 it('reviews automatic selected-field save scope and snapshot step inputs without manual apply actions', async () => {
   const { config, request } = setup();
   const capabilities = factoryIssueFieldsFixture();
@@ -1011,8 +1063,7 @@ it.each([
       </QueryClientProvider>,
     );
     await userEvent.click(screen.getByRole('button', { name: 'Validate draft' }));
-    await screen.findByText('Rejected');
-    await userEvent.click(screen.getByRole('button', { name: 'Maximum tokens' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Maximum tokens' }));
     const input = screen.getByRole('spinbutton', { name: label });
     if (field.startsWith('/limits')) expect(input.closest('details')).toHaveProperty('open', true);
     expect(document.activeElement).toBe(input);

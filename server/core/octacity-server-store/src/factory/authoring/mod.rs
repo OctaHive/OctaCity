@@ -1,6 +1,7 @@
 pub(crate) mod factory_configuration_model;
 pub(crate) mod factory_configuration_policy;
 pub(crate) mod factory_configuration_port;
+pub(crate) mod factory_definition_deletion;
 pub(crate) mod factory_discovery_model;
 pub(crate) mod factory_discovery_port;
 pub(crate) mod factory_flow_definition;

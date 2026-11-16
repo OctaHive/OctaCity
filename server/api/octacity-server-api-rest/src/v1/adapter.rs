@@ -79,6 +79,7 @@ mod definition_discovery;
 mod error;
 mod execution;
 mod factory;
+mod factory_deletion;
 mod factory_policies;
 pub use factory_policies::FactoryPolicyManagementApplication;
 mod factory_readiness;

@@ -246,15 +246,19 @@ export function FactoryPublication({
               </button>{' '}
               ·{' '}
               {t(
-                issue.field === '/data_schemas'
-                  ? 'factory.commandReportSchemaNeeded'
-                  : issue.field.endsWith('/protected_verification') &&
-                      issue.code === 'invalid_contract'
-                    ? 'factory.verificationIncompatible'
-                    : issue.field.endsWith('/action/parameters/size_labels') &&
-                        issue.code === 'unavailable_reference'
-                      ? 'factory.classificationSetupNeeded'
-                      : ISSUE_LABELS[issue.code],
+                (issue.code === 'incompatible_schema' &&
+                  /^\/root\/terminals(?:\/|$)/u.test(issue.field)) ||
+                  (issue.code === 'invalid_contract' && issue.field === '/root/terminals')
+                  ? 'factory.incompatibleCompletionSchema'
+                  : issue.field === '/data_schemas'
+                    ? 'factory.commandReportSchemaNeeded'
+                    : issue.field.endsWith('/protected_verification') &&
+                        issue.code === 'invalid_contract'
+                      ? 'factory.verificationIncompatible'
+                      : issue.field.endsWith('/action/parameters/size_labels') &&
+                          issue.code === 'unavailable_reference'
+                        ? 'factory.classificationSetupNeeded'
+                        : ISSUE_LABELS[issue.code],
                 {
                   name:
                     ('issue_slot' in issue ? issue.issue_slot : undefined) ??
@@ -271,8 +275,10 @@ export function FactoryPublication({
           ))}
         </ul>
       ) : null}
-      {error ? (
+      {error && server.length === 0 ? (
         <QueryFailureNotice title={t('factory.validation')} error={error} onRetry={validate} />
+      ) : error instanceof ManagementApiError && error.requestId ? (
+        <p>{t('query.requestId', { id: error.requestId })}</p>
       ) : null}
       <button
         type="button"

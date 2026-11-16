@@ -7,7 +7,7 @@ import { mergePermissions, profileBudget, requiredPermissions } from './flowRequ
 
 type PublicIssue = components['schemas']['FactoryValidationDiagnostics']['errors'][number];
 export type DraftIssue = Partial<
-  Pick<PublicIssue, 'resource' | 'requested' | 'maximum' | 'ceiling'>
+  Pick<PublicIssue, 'resource' | 'requested' | 'maximum' | 'ceiling' | 'node' | 'outcome'>
 > & {
   field: string;
   code:
@@ -201,6 +201,21 @@ export function validateFlowDraft(
       add(`${field}/outcome`, 'unavailable_reference');
     if (edge.target.kind === 'node' ? !nodes.has(edge.target.key) : !terminals.has(edge.target.key))
       add(`${field}/target`, 'unavailable_reference');
+    const outcome = nodes.get(edge.predecessor)?.outcomes.find((item) => item.key === edge.outcome);
+    for (const terminal of value.root.terminals) {
+      if (
+        (edge.target.kind === 'terminal' && edge.target.key === terminal.key) ||
+        edge.exhausted_terminal === terminal.key
+      ) {
+        if (outcome && referenceKey(outcome.schema) !== referenceKey(terminal.schema))
+          issues.push({
+            field: `/root/terminals/${value.root.terminals.indexOf(terminal)}/schema`,
+            code: 'incompatible_schema',
+            node: edge.predecessor,
+            outcome: edge.outcome,
+          });
+      }
+    }
     const exhaustionGate = edge.exhausted_node ? nodes.get(edge.exhausted_node) : undefined;
     const exhaustion = edge.exhausted_node
       ? !edge.exhausted_terminal &&

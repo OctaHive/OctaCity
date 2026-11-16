@@ -143,7 +143,7 @@ pub(crate) async fn replace(
   };
   let current: Option<(uuid::Uuid, i64, i64)> = sqlx::query_as(
     "SELECT project_id, current_version, FLOOR(EXTRACT(EPOCH FROM updated_at) * 1000)::BIGINT \
-     FROM factory_configurations WHERE id = $1 FOR UPDATE",
+     FROM factory_configurations WHERE id = $1 AND NOT deleted FOR UPDATE",
   )
   .bind(reference.id().as_uuid())
   .fetch_optional(&mut *transaction)
@@ -243,7 +243,7 @@ pub(crate) async fn read_current(
      JOIN factory_configuration_versions AS version \
        ON version.factory_configuration_id = configuration.id \
       AND version.version = configuration.current_version \
-     WHERE configuration.id = $1",
+     WHERE configuration.id = $1 AND NOT configuration.deleted",
   )
   .bind(id.as_uuid())
   .fetch_optional(pool)
@@ -261,6 +261,12 @@ async fn insert_version(
   published_at: Timestamp,
 ) -> Result<(), StoreError> {
   let reference = configuration.reference();
+  super::factory_definition_deletion::require_available(
+    transaction,
+    reference.project_id(),
+    &configuration.flow().closure,
+  )
+  .await?;
   sqlx::query(
     "INSERT INTO factory_configuration_versions \
        (factory_configuration_id, version, definition_digest, definition, enabled, published_at) \

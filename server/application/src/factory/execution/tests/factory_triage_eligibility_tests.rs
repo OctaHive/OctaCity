@@ -775,20 +775,17 @@ fn triage_eligibility_committed_results_prepare_the_gate_and_only_the_declared_s
       .unwrap();
       if index == 0 {
         let subject = FactoryTaskSubject::Exact(work.subject().repository().unwrap().clone());
-        let artifact = FactoryArtifactReference::new(
-          ArtifactId::generate(),
-          FactoryDigest::content_sha256(b"private Project goals"),
-          21,
-        )
-        .unwrap();
+        // The supplied template explicitly requires the admitted Work task.
+        // A hand-made Project document cannot replace that frozen Context binding.
+        let artifact = work.artifacts().task().clone();
         let entry = ContextManifestEntry::new(
-          ContextSourceKind::Specification,
-          key("private-project-goals"),
+          ContextSourceKind::Task,
+          key("task"),
           subject.clone(),
           FactoryContextReference::Artifact(artifact.clone()),
           artifact.content_digest(),
           artifact.encoded_size(),
-          FactorySafeText::new("Reviewed private goals").unwrap(),
+          FactorySafeText::new("Admitted task").unwrap(),
           FactoryDigest::from_bytes([73; 32]),
         )
         .unwrap();

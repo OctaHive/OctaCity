@@ -12,6 +12,36 @@ use super::{ManagementOperation, ParameterProfile};
 
 pub(super) const OPERATIONS: &[ManagementOperation] = &[
   operation!(
+    octacity_server_application::DeleteFactoryDefinitionCommand,
+    "DELETE",
+    "/api/v1/projects/{project_id}/flow-definitions/{flow_definition_id}",
+    "deleteFactoryFlowDefinition",
+    "Factory",
+    "Remove a Flow from new use while retaining immutable history",
+    None,
+    "DeleteFactoryDefinitionResponse",
+    "200",
+    true,
+    true
+  )
+  .with_precondition_failed_response()
+  .with_no_store_response(),
+  operation!(
+    octacity_server_application::DeleteFactoryDefinitionCommand,
+    "DELETE",
+    "/api/v1/projects/{project_id}/factory-configurations/{factory_configuration_id}",
+    "deleteFactoryConfiguration",
+    "Factory",
+    "Prevent new Configuration launches while retaining existing Runs",
+    None,
+    "DeleteFactoryDefinitionResponse",
+    "200",
+    true,
+    true
+  )
+  .with_precondition_failed_response()
+  .with_no_store_response(),
+  operation!(
     octacity_server_application::ProvisionFactoryProjectPoliciesCommand,
     "POST",
     "/api/v1/projects/{project_id}/factory-policies/provision",

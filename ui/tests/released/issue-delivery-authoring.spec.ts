@@ -138,6 +138,7 @@ test('authors triage and Delivery through the ordinary stand Console without API
     page.getByRole('checkbox', { name: 'Map Issue fields to admission', exact: true }),
   );
   await choose(page, page, 'Admission priority field', 'Priority · priority');
+  await page.getByText('Advanced admission settings', { exact: true }).click();
   for (const [value, score] of [
     ['blocker', '100'],
     ['high', '80'],
@@ -149,9 +150,8 @@ test('authors triage and Delivery through the ordinary stand Console without API
       .fill(score!);
   await choose(page, page, 'Admission risk field', 'Project field: Delivery risk · risk');
   await choose(page, page, 'Admission risk: low', 'Low');
-  await setChecked(
-    page.getByRole('checkbox', { name: 'Allow work_kind: feature_request', exact: true }),
-  );
+  await choose(page, page, 'Filter field', 'Issue type');
+  await choose(page, page, 'Add allowed value', 'feature_request');
   await page.getByRole('button', { name: 'Use Issue snapshot', exact: true }).click();
   for (const step of draft.root.nodes) {
     if (step.kind !== 'reasoning') continue;

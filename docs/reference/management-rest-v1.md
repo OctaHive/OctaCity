@@ -1150,3 +1150,23 @@ the installed-approved key of their existing scalar reasoning setting. Generic
 diagnostics expose only that setting's display text as `thinking_level`, never the
 remaining model parameters. Profiles without the optional annotation remain
 unchanged and report null thinking metadata.
+
+### Factory definition deletion
+
+`DELETE /api/v1/projects/{project_id}/flow-definitions/{flow_definition_id}` and
+`DELETE /api/v1/projects/{project_id}/factory-configurations/{factory_configuration_id}`
+require the ordinary Project delete authority, `If-Match` with the reviewed current
+publication version and `Idempotency-Key`. A 200 `DeleteFactoryDefinitionResponse`
+contains disposition, Project, kind, ID and original deletion time; responses use
+`Cache-Control: no-store`. Wrong ownership returns not-found, stale versions return
+412 and a Flow referenced by a current Configuration returns conflict. Deletion
+removes new-use discovery and publication/admission, retaining exact versions,
+existing Runs and their frozen inputs. Configuration deletion does not delete its
+shared Flow. An exact security-scoped replay returns the original receipt.
+
+Fresh admission additionally checks all identities in the selected Flow closure,
+including older Configuration versions; fresh Flow publication rejects removed
+subflows. Historical exact reads and original accepted-request replay retain their
+existing behavior. Draft validation reports unavailable nested Flow references
+before publication; the store repeats the availability check under transaction
+locks to fence concurrent deletion.

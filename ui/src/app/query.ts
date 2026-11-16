@@ -213,6 +213,7 @@ export const queryKeys = {
   factoryWorkSources: (projectId: string, kind: 'repositories' | 'builds') =>
     ['factory', 'work-sources', projectId, kind] as const,
   factoryCurrent: (kind: string, id: string) => ['factory', 'current', kind, id] as const,
+  factory: () => ['factory'] as const,
   factoryFlowVersions: (id: string) => ['factory', 'flow', id] as const,
   factoryConfigurationVersions: (id: string) => ['factory', 'configuration', id] as const,
   factoryChoices: (projectId: string) => ['factory', 'choices', projectId] as const,

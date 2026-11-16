@@ -166,7 +166,7 @@ export function FlowGraphEditor({
   latestValueRef.current = value;
   const patchNode = (patch: NodePatch, schemas: Draft['data_schemas'] = []): Draft => {
     const current = latestValueRef.current;
-    const root = {
+    let root = {
       ...current.root,
       nodes: current.root.nodes.map((item, index) =>
         index === selected ? { ...item, ...patch } : item,
@@ -186,16 +186,13 @@ export function FlowGraphEditor({
           : [];
       });
       if (renamed.length === 1)
-        return registerFlowSchemas(
-          {
-            ...current,
-            root: renameAgentOutcome(root, next.key, renamed[0]!.old, renamed[0]!.next),
-          },
-          schemas,
-          [],
-        );
+        root = renameAgentOutcome(root, next.key, renamed[0]!.old, renamed[0]!.next);
     }
-    return registerFlowSchemas({ ...current, root }, schemas, []);
+    return registerFlowSchemas(
+      { ...current, root: followCompletionSchemas(current.root, root) },
+      schemas,
+      [],
+    );
   };
 
   const updateNode = (patch: NodePatch, schemas?: Draft['data_schemas']) =>
@@ -643,6 +640,36 @@ function sameInputSchema(
       left.version === right.version &&
       left.digest === right.digest)
   );
+}
+
+/** A completion follows its producers; shared or manually divergent contracts stay explicit. */
+function followCompletionSchemas(previous: Draft['root'], next: Draft['root']): Draft['root'] {
+  const incoming = (root: Draft['root'], terminal: string) =>
+    root.transitions
+      .filter(
+        (edge) =>
+          (edge.target.kind === 'terminal' && edge.target.key === terminal) ||
+          edge.exhausted_terminal === terminal,
+      )
+      .map(
+        (edge) =>
+          root.nodes
+            .find((node) => node.key === edge.predecessor)
+            ?.outcomes.find((outcome) => outcome.key === edge.outcome)?.schema ?? null,
+      );
+  return {
+    ...next,
+    terminals: next.terminals.map((terminal) => {
+      const before = incoming(previous, terminal.key);
+      if (!before.length || !before.every((schema) => sameInputSchema(schema, terminal.schema)))
+        return terminal;
+      const after = incoming(next, terminal.key);
+      const schema = after[0];
+      return schema && after.every((candidate) => sameInputSchema(candidate, schema))
+        ? { ...terminal, schema }
+        : terminal;
+    }),
+  };
 }
 
 /** An agent result rename retains routes, accepted inputs/code candidates and compiler result. */

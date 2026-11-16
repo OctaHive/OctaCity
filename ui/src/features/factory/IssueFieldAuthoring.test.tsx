@@ -561,13 +561,19 @@ it('authors and reopens admission using a direct property without losing snapsho
   }
   await user.click(screen.getByRole('checkbox', { name: 'Map Issue fields to admission' }));
   await choose('Admission priority field', 'Priority · priority');
+  await user.click(screen.getByText('Advanced admission settings'));
+  await screen.findByRole('spinbutton', { name: 'Scheduling priority: urgent' });
+  await user.clear(screen.getByRole('spinbutton', { name: 'Scheduling priority: urgent' }));
   await user.type(screen.getByRole('spinbutton', { name: 'Scheduling priority: urgent' }), '90');
+  await user.clear(screen.getByRole('spinbutton', { name: 'Scheduling priority: routine' }));
   await user.type(screen.getByRole('spinbutton', { name: 'Scheduling priority: routine' }), '20');
   await choose('Admission risk field', `${impactLabel} · ${impactAlias}`);
   await choose('Admission risk: major', 'High');
   await choose('Admission risk: minor', 'Low');
-  await user.click(screen.getByRole('checkbox', { name: 'Allow type: defect' }));
-  await user.click(screen.getByRole('checkbox', { name: `Allow ${impactAlias}: major` }));
+  await choose('Filter field', 'Issue type');
+  await choose('Add allowed value', 'defect');
+  await choose('Filter field', impactLabel);
+  await choose('Add allowed value', 'major');
   expect(screen.queryByRole('alert')).toBeNull();
   await user.click(screen.getByRole('button', { name: 'Use Issue snapshot' }));
   await waitFor(() =>
@@ -579,6 +585,7 @@ it('authors and reopens admission using a direct property without losing snapsho
   );
   const previous = structuredClone(selected);
   await user.click(screen.getByRole('button', { name: 'Configure Issue snapshot' }));
+  await user.click(await screen.findByText('Advanced admission settings'));
   expect(
     await screen.findByRole('spinbutton', { name: 'Scheduling priority: urgent' }),
   ).toHaveProperty('value', '90');
@@ -599,10 +606,10 @@ it('authors and reopens admission using a direct property without losing snapsho
     'disabled',
     false,
   );
-  expect(screen.getByRole('spinbutton', { name: 'Scheduling priority: urgent' })).toHaveProperty(
-    'value',
-    '90',
-  );
+  await user.click(screen.getByText('Advanced admission settings'));
+  expect(
+    await screen.findByRole('spinbutton', { name: 'Scheduling priority: urgent' }),
+  ).toHaveProperty('value', '90');
   await user.click(screen.getByRole('button', { name: 'Use Issue snapshot' }));
   await waitFor(() => expect(selected.issue_snapshot?.admission?.priority.field).toBe('urgency'));
   expect(selected.issue_snapshot?.fields.urgency).toEqual(previous.issue_snapshot?.fields.priority);

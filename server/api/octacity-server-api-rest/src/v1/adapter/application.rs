@@ -568,6 +568,14 @@ impl CacheManagementApplication {
 
 /// Authorization-decorated Factory management queries supplied by the composition root.
 pub struct FactoryManagementApplication {
+  pub(super) delete_definition: Option<
+    Arc<
+      dyn AuthorizedManagementCommandHandler<
+          octacity_server_application::DeleteFactoryDefinitionCommand,
+          Error = ApplicationError,
+        >,
+    >,
+  >,
   pub(super) select_profile: Option<
     Arc<
       dyn AuthorizedManagementCommandHandler<
@@ -778,6 +786,7 @@ impl FactoryManagementApplication {
   {
     Self {
       select_profile: None,
+      delete_definition: None,
       respond_node: control.clone(),
       confirm_node: control.clone(),
       retry_node: control.clone(),

@@ -98,7 +98,12 @@ Tasks 1–9 remain historical completed development work. The correction uses on
 - [x] 10.9 Extend one existing end-to-end UI case with an unrelated CI-analysis pipeline: feed retained passed/failed CI reports through configured routes, let the agent fill selected custom scalar fields and start an independent snapshot consumer. Verify no mapping/schema/apply-node authoring, saved values/provenance, rename/reopen and missing-report handling. Use one existing finite Decision Signal fixture for routing and retain current producer-result/replay/Source identity regressions; test-side APIs do not prepare business definitions.
 - [x] 10.10 Adapt the existing ordinary-stand triage/Delivery UI journey once for final integration, retaining field-save receipts, frozen policies, isolated tests, independent review, mandatory validation and one authorized test draft PR. Update Russian/general/headless/reference docs for selected-field filling, CI/Decision Signal composition and accepted-versus-applied status. Run broader affected suites once, record Red/Green/unavailable checks, and verify no fixed role, manual field mapper, duplicate schema or compatibility layer remains in the new path.
 
-## 11. Verification commands
+## 11. Admission usability and pipeline lifecycle
+
+- [x] 11.1 Observe Console Red/Green for Project-ordered default queue weights, unambiguous risk-level defaults, visible labels/help and manual mappings under advanced settings. Replace choice checkbox walls with additive field/value filters; preserve reviewed mappings, restrictions and snapshot contracts across reopen/source changes. Update operator documentation and affected journeys.
+- [x] 11.2 Observe store/REST/Console Red/Green for confirmed, Project-authorized deletion of Factory Flows and Configurations with current-version preconditions and security-scoped replay. Remove deleted identities from discovery/new admission/publication while retaining exact versions and existing Run history. Keep shared/referenced definitions explicit, preserve unrelated drafts and deletion without execution inventory, reject fresh use of removed closure identities through old Configurations/subflow publications, document deletion effects and run affected checks.
+
+## 12. Verification commands
 
 For section 10, use focused public-boundary Red/Green and directly affected checks during each slice. The commands below describe the broader final integration set, not a checklist to repeat after every task. Do not duplicate an invariant in several suites without a distinct boundary risk; compilation alone is not behavioral verification. A setup failure is not Red. Use existing PostgreSQL/native environments when the changed behavior requires them.
 

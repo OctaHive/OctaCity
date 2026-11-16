@@ -755,6 +755,14 @@ fn registered_routes() -> ManagementRoutes {
     .get::<ListFactoryRunsQuery, _, _>("listProjectFactoryRuns", list_project_factory_runs)
     .post::<AdmitManualFactoryWorkCommand, _, _>("admitManualFactoryWork", admit_manual_factory_work)
     .post::<CreateFactoryFlowDefinitionCommand, _, _>("createFactoryFlowDefinition", create_factory_flow_definition)
+    .delete::<octacity_server_application::DeleteFactoryDefinitionCommand, _, _>(
+      "deleteFactoryFlowDefinition",
+      super::factory_deletion::flow,
+    )
+    .delete::<octacity_server_application::DeleteFactoryDefinitionCommand, _, _>(
+      "deleteFactoryConfiguration",
+      super::factory_deletion::configuration,
+    )
     .post::<ReplaceFactoryFlowDefinitionCommand, _, _>("replaceFactoryFlowDefinition", replace_factory_flow_definition)
     .get::<GetFactoryFlowDefinitionQuery, _, _>("getFactoryFlowDefinition", get_factory_flow_definition)
     .get::<GetFactoryFlowDefinitionQuery, _, _>("getCurrentFactoryFlowDefinition", get_current_factory_flow_definition)

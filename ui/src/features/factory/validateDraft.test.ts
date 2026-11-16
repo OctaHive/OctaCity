@@ -186,7 +186,10 @@ it('compares exact decimal schema bounds numerically when reviewing a projection
     shape: { type: 'integer', minimum: '2', maximum: '100' },
   };
   value.data_schemas.push(source, target);
-  predecessor.outcomes[0]!.schema = source.reference;
+  for (const node of value.root.nodes)
+    node.outcomes.find((outcome) => outcome.key === predecessor.outcomes[0]!.key)!.schema =
+      source.reference;
+  value.root.terminals[0]!.schema = source.reference;
   successor.input_schema = target.reference;
   if (value.root.entry === successor.key) value.root.input_schema = target.reference;
   successor.input_binding = null;
@@ -317,7 +320,10 @@ it('checks every declared tag and payload range when projecting externally tagge
     },
   };
   value.data_schemas.push(source, target);
-  predecessor.outcomes[0]!.schema = source.reference;
+  for (const node of value.root.nodes)
+    node.outcomes.find((outcome) => outcome.key === predecessor.outcomes[0]!.key)!.schema =
+      source.reference;
+  value.root.terminals[0]!.schema = source.reference;
   successor.input_schema = target.reference;
   if (value.root.entry === successor.key) value.root.input_schema = target.reference;
   successor.input_binding = null;

@@ -91,6 +91,40 @@ REST library Clippy with all features and warnings denied, architecture checks,
 Rust formatting and whitespace validation also passed. Documentation changes
 have no executable behavior and use the formatting and whitespace checks.
 
+The completion-contract regressions cover result edits through the ordinary graph
+editor and both local and Server validation. Red: reconciling an Issue form changed
+the result but retained the completion's old schema; the public application query
+returned bare `InvalidInput`, and Console displayed no repair guidance. Green:
+the connected completion follows the saved result without changing an unrelated
+completion or removing its still-used schema. Local and Server failures identify
+the completion format; Console explains how to select the current result and
+retains request correlation without repeating the generic application error.
+The HTTP validation reproduction against a copy of the stand's published Flow
+failed with the result change alone and passed after updating the completion
+reference. No publication or AI execution was performed by that reproduction.
+
+```sh
+pnpm --dir ui exec vitest run src/features/factory/FlowGraphEditor.test.tsx -t 'updates the connected completion'
+pnpm --dir ui exec vitest run src/features/factory/FactoryPublication.test.tsx -t 'completion format mismatch'
+cargo test --locked -p octacity-server-application --lib incompatible_completion_contract_retains_actionable_validation_diagnostics
+```
+
+The complete Factory Console suite passed 516 tests and the HTTP suite passed 298;
+the current manual-authoring application suite passed 27. The broad application
+run found an outdated triage owner fixture (1,179 passed, one failed): its manual
+Project-document Context no longer matched the supplied template's required Work
+task. The fixture now uses that exact admitted task and passed the focused
+regression below, with the normal Context verifier unchanged. The full application
+suite was not repeated after this fixture-only correction.
+The Factory core library suite passed 356 tests. All-feature library Clippy for
+Factory core, application and REST, Console ESLint, TypeScript/production bundle
+budgets, architecture, Rust/Console formatting and whitespace checks passed.
+Documentation-only changes use whitespace checks; they add no executable behavior.
+
+```sh
+cargo test --locked -p octacity-server-application --lib triage_eligibility_committed_results_prepare_the_gate_and_only_the_declared_successor
+```
+
 The Triage example explicitly attaches the admitted Work task to both reasoning
 steps before any Project documents are selected. Its resolver regression uses
 published profiles requiring Context `task`, in both profile-bound and step-bound
@@ -1155,3 +1189,183 @@ before analysis, independent protected evidence and rejection of AI attempts to
 override failed checks. Core all-target/all-feature Clippy, Console lint and
 production bundle budgets, architecture, formatting and strict change validation
 passed. No native stand rerun was performed for this publication-boundary fix.
+
+## Admission defaults and Factory definition deletion (2026-11-17)
+
+The public boundaries are the ordinary snapshot editor, Factory definition
+confirmation, the versioned management DELETE routes and the PostgreSQL store
+operations. This follow-up uses the existing ConfirmedCommand, management policy,
+version preconditions, security-scoped replay and audit/outbox transaction; no
+new browser persistence or external publication is introduced.
+
+Observed Red → Green:
+
+- `pnpm exec vitest run src/features/factory/IssueAdmission.test.tsx`: enabling
+  admission originally returned empty priority/risk maps; defaults now use Project
+  order and unambiguous exact platform risk IDs. A filter scenario originally
+  rendered a checkbox for every choice; it now adds/removes allowed values through
+  compact selectors. Re-selecting the same source originally cleared reviewed
+  mappings; the regression now retains them. EN/RU advanced controls have visible
+  risk labels, and unknown risk choices are conservative until reviewed.
+- `pnpm exec vitest run src/features/factory/FactoryDefinitions.test.tsx -t
+  'confirms pipeline deletion'`: the delete action was missing; confirmation now
+  sends the reviewed version/key, refreshes discovery and clears the removed
+  selection. Cancellation/transport behavior reuses ConfirmedCommand.
+- `cargo test --locked -p octacity-server-api-rest --test v1_handlers
+  factory_definition_deletion_requires`: the DELETE route originally returned
+  404; it now validates headers before dispatch. Both Flow and Configuration
+  deletion have closed no-store receipts and authorization-before-mutation tests.
+- `cargo test --locked -p octacity-server-store-postgres --test
+  factory_flow_management -- --ignored --nocapture`: the new store API was absent;
+  deletion now preserves exact history and restart replay. A later publication
+  initially resurrected a removed Flow, and a referenced Flow could initially be
+  deleted; both negative regressions now pass.
+- `cargo test --locked -p octacity-server-store-postgres --test factory_discovery
+  deleted_configuration -- --ignored --nocapture`: a deleted Configuration was
+  initially still current/selectable. It is now hidden and fresh admission is
+  rejected while the original Run remains readable.
+- `node --test --test-name-pattern 'admits compact admission'
+  ui/scripts/verify-architecture.test.mjs`: the reviewed aggregate allowance was
+  absent. A bounded 4 KiB addition to each aggregate now admits the measured
+  feature while the independent near-ceiling case still rejects another KiB.
+
+PostgreSQL commands use `OCTACITY_POSTGRES_URL` pointing to a separate disposable
+service, with random per-test databases. The running local stand database is not
+used. Rust checks use `CARGO_BUILD_JOBS=4 CARGO_INCREMENTAL=0
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0`.
+
+Final integration results:
+
+- `pnpm test:unit`: **47 script tests + 1,281 component/unit tests passed**.
+- `pnpm exec playwright test tests/browser/factory.spec.ts
+  tests/browser/factory-canvas.spec.ts`: **30 passed**, including EN/RU keyboard
+  operation, visible risk labels, compact filters, deletion confirmation and
+  narrow-screen overflow checks.
+- `cargo test --locked -p octacity-server-api-rest --test v1_handlers`:
+  **300 passed**, including the extended authorization inventory.
+- `cargo test --locked -p octacity-server-store-postgres --test
+  factory_flow_management -- --ignored --nocapture`: **4 passed**.
+- `cargo test --locked -p octacity-server-store-postgres --test factory_discovery
+  -- --ignored --nocapture`: **49 passed** after repairing three historical
+  migration fixtures. Those fixtures now seed pre-upgrade configurations through
+  the existing frozen legacy writer; current-schema setup still uses the ordinary
+  store. No old-schema compatibility path was added to production code.
+- All-feature library Clippy with `-D warnings` passed for store-postgres,
+  application, REST and the server composition; targeted Clippy also passed for
+  the two changed PostgreSQL test binaries.
+- `pnpm build` (TypeScript, Vite and bundle/source architecture), `pnpm lint`,
+  `pnpm format`, Rust formatting, repository architecture and strict OpenSpec
+  validation passed. Generated REST client contracts were refreshed.
+
+The measured bundle uses 1,632,355 JavaScript bytes / 1,720,972 total static bytes.
+The explicit aggregate allowance increased by 4 KiB each; entry/CSS/asset-count
+limits remain unchanged, and the independent synthetic test still rejects another
+KiB near either aggregate ceiling. No dependency was added.
+
+The packaged native Delivery/PR qualification is not rerun for these authoring and
+lifecycle changes; no live pipeline is deleted and no stand rebuild is performed.
+
+## Deletion review regressions (2026-11-17)
+
+Four reviewed paths are covered through their existing public boundaries:
+
+1. `pnpm exec vitest run src/features/factory/FactoryDefinitions.test.tsx -t
+   'without discarding'`: Red lost the new pipeline-name control after deleting
+   the previously expanded Flow. Green preserves the independent draft and still
+   clears the deleted selection. The EN/RU narrow-screen browser deletion case
+   also keeps an unrelated named draft open through confirmation.
+2. The same component suite with `-t 'blocks draft creation'`: Red disabled
+   deletion when capability discovery failed. Green keeps both Flow and
+   Configuration deletion available while authoring remains disabled; normal
+   server-side authorization is unchanged.
+3. `cargo test --locked -p octacity-server-store-postgres --test factory_discovery
+   deleted_flow_blocks_fresh_admission -- --ignored --nocapture`: Red admitted new
+   Work through Configuration v1 after v2 moved to another Flow and the original
+   Flow was deleted. Green rejects fresh use of the removed closure, preserves
+   original admission replay/exact reads, and still admits the new Flow via v2.
+4. `cargo test --locked -p octacity-server-store-postgres --test
+   factory_flow_management deleted_subflow -- --ignored --nocapture`: Red
+   published a new parent retaining a removed subflow. Green checks the entire
+   closure under stable-order transaction locks while retaining exact history and
+   original publication replay. Publication locks are acquired before updating
+   the root, avoiding shared-to-exclusive lock upgrades across dependencies.
+5. `cargo test --locked -p octacity-server-application --lib
+   flow_preview_rejects_removed_subflows`: Red accepted the removed child in
+   preview; Green returns an unavailable-reference diagnostic at `/root/nodes`.
+   Available children remain valid and retained exact reads stay available.
+
+Integration results for this correction:
+
+- `pnpm exec vitest run src/features/factory/FactoryDefinitions.test.tsx`:
+  **14 passed**.
+- `pnpm exec playwright test tests/browser/factory.spec.ts`: **8 passed**,
+  including the EN/RU narrow-screen independent-draft deletion regressions.
+- `cargo test --locked -p octacity-server-application --all-features --lib
+  factory::authoring`: **112 passed**.
+- `cargo test --locked -p octacity-server-store-postgres --test factory_discovery
+  --test factory_flow_management -- --ignored --nocapture`: **50 + 5 passed**.
+- `cargo test --locked -p octacity-server-api-rest --test v1_handlers`:
+  **300 passed**.
+- All-feature library Clippy with `-D warnings` passed for store-postgres,
+  application, REST and the server composition. `pnpm build`, `pnpm lint`,
+  `pnpm format`, Rust formatting, repository architecture, strict OpenSpec
+  validation and `git diff --check` passed. Bundle ceilings are unchanged.
+
+The same separate disposable PostgreSQL configuration and bounded Rust build
+settings from the preceding section apply. No live stand changes or PR publication
+are needed for these regressions.
+
+## CI triage Context fixture recheck (2026-11-17)
+
+The reported `Flow context binding` panic at line 833 matches the previous
+fixture that supplied an arbitrary Project specification as Context. The supplied
+triage template instead explicitly selects `work_task: task`. The corrected
+fixture supplies the admitted Work task with source kind
+`Task` and logical identity `task`; production Context checks remain unchanged.
+
+Rechecked the exact CI test on the current working tree:
+
+```sh
+cargo test --locked -p octacity-server-application --all-features --lib   factory::profiles::tests::factory_role_materialization_tests::mcp_evidence::triage_eligibility::triage_eligibility_committed_results_prepare_the_gate_and_only_the_declared_successor   -- --exact --nocapture
+cargo test --locked -p octacity-server-application --all-features --lib   factory::profiles::tests::factory_role_materialization_tests::mcp_evidence
+```
+
+The exact case passed, then all **22 related MCP/triage tests passed**. The
+workspace-wide application suite was not repeated. No new executable correction
+was necessary in this recheck: the CI/earlier Red and fixture Green are already
+documented above. This documentation-only evidence update has no TDD behavior.
+CI must run a revision containing the fixture correction to exercise it.
+
+## Admission reselection and deletion focus regressions (2026-11-17)
+
+Run from `ui/`:
+
+```sh
+pnpm exec vitest run src/features/factory/IssueAdmission.test.tsx -t 'restores Project priority defaults'
+pnpm exec vitest run src/features/factory/FactoryDefinitions.test.tsx -t 'restores focus'
+pnpm exec playwright test tests/browser/factory.spec.ts --grep 'deletes a pipeline'
+```
+
+The priority regression first failed (Red) because clearing and reselecting
+Priority produced an empty conversion. Green restores the Project-ordered
+`urgent: 100, routine: 0` fixture weights, retaining the independent risk mapping
+and filter. Existing reopen/unchanged-selection tests retain reviewed weights.
+The initial and reselected defaults use the same calculation.
+
+The deletion regression first failed (Red) because focus fell to `body` after
+discovery removed the trigger. Green restores focus to the corresponding retained
+list heading through the existing confirmation fallback. Component tests cover
+both Flow and Configuration with and without an unrelated named pipeline draft;
+the browser regression verifies EN/RU at narrow width. Headings remain available
+when creation is disabled, so focus restoration needs no execution inventory or
+discarding another draft. Cancellation keeps the original connected trigger.
+
+After these corrections, the two component suites passed **6 + 16 tests** and
+the full `factory.spec.ts` browser suite passed **8 tests**. No server changes or
+live-stand mutation are needed to qualify these UI behaviors.
+
+The related field authoring/publication and shared confirmation/intent suites
+passed **55 tests**. Production build (including TypeScript and existing bundle
+ceilings), lint, repository architecture and strict OpenSpec validation passed.
+The production output measures **1,632,591 JavaScript bytes / 1,721,208 total static
+bytes**; no bundle limit or dependency was changed for these corrections.

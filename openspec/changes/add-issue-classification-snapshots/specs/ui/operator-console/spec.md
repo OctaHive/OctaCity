@@ -160,3 +160,36 @@ The ordinary agent editor SHALL offer **Fill Issue fields**, default off, and on
 #### Scenario: Analysis succeeded but saving failed
 - **WHEN** the server rejects or has not completed the automatic save of an accepted field-form result
 - **THEN** the Issue/Run view distinguishes accepted values from applied values and shows the pending/conflict/denied state rather than claiming fields were saved
+
+### Requirement: Clear admission defaults and compact filters
+
+Enabling Issue admission SHALL derive queue weights from Project priority order and offer unambiguous exact-ID risk defaults without recognizing property names or display labels. Unknown risk choices SHALL default conservatively to Critical after explicit field selection. Manual weights and risk mappings SHALL be available under advanced settings with visible labels and explanations. Existing mappings SHALL survive reopen unchanged. Optional field/value filters SHALL show selected values compactly and explain unrestricted admission when no filters are present.
+
+#### Scenario: Configure admission without a wall of choices
+
+- **WHEN** an operator enables admission with a priority catalog and one compatible risk field
+- **THEN** the editor SHALL fill the priority/risk mappings, show their meaning, and allow adding/removing a filter through field/value selectors without rendering a checkbox per catalog choice
+
+#### Scenario: Reselect the priority source
+
+- **WHEN** an operator clears the priority source and selects a Project priority field again
+- **THEN** its weights SHALL be initialized from Project priority order without changing risk mappings or filters; selecting an unchanged source SHALL preserve reviewed weights
+
+### Requirement: Confirmed pipeline deletion
+
+The Console SHALL offer deletion of Factory Flows and Configurations with an explicit confirmation naming the current resource/version and describing retained execution history. It SHALL send a strong precondition and a stable replay key, refresh discovery after success and preserve the selection on failure. Referenced Flow deletion SHALL explain that its current Configuration must first be removed or changed.
+
+#### Scenario: Remove an unused pipeline without erasing past executions
+
+- **WHEN** an authorized operator confirms deletion of a current Factory definition
+- **THEN** it SHALL disappear from new-use selection while its exact historical publications and existing Runs remain readable
+
+#### Scenario: Delete an older definition while another draft is open
+
+- **WHEN** an operator deletes an existing definition while an unrelated pipeline, Configuration or Work draft is open
+- **THEN** the unrelated draft SHALL remain intact and deletion SHALL not depend on successful execution-capability discovery; server authorization SHALL remain required
+
+#### Scenario: Keep keyboard focus after deletion
+
+- **WHEN** a confirmed Flow or Configuration deletion removes its original trigger from discovery
+- **THEN** keyboard focus SHALL return to the corresponding retained list heading; abandoning confirmation SHALL restore focus to its connected original trigger

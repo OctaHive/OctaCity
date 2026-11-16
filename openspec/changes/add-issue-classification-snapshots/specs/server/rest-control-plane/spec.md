@@ -127,3 +127,17 @@ The API SHALL expose a bounded selection of writable Issue field identities and 
 #### Scenario: A client or model widens the write set
 - **WHEN** a selection/result spoofs the Issue, form, producer, privileged/foreign target or an unselected field
 - **THEN** validation/application rejects the write without a partial mutation or disclosure
+
+### Requirement: Versioned Factory definition deletion
+
+The REST API SHALL expose Project-owned deletion of Factory Flows and Configurations through the existing management authorization, strong current-version preconditions, scoped idempotency and audit/outbox contracts. Deletion SHALL hide current discovery and prevent new publication/admission without deleting immutable versions or existing Runs. A Flow referenced by a current Configuration SHALL reject deletion with a conflict. Wrong-Project identities SHALL not be deletable.
+
+#### Scenario: Replay a confirmed deletion
+
+- **WHEN** the same authorized deletion intent is retried after its acknowledgement was lost
+- **THEN** the API SHALL return the original deletion receipt without a second audit/outbox mutation
+
+#### Scenario: Deleted Flow cannot be reused through a retained reference
+
+- **WHEN** a fresh admission selects an older Configuration containing a removed Flow, or a fresh Flow publication includes an exact removed subflow
+- **THEN** the request SHALL fail without granting new-use authority, while exact historical reads and replays of previously accepted requests SHALL retain their original results

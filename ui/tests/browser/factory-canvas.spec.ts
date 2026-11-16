@@ -216,6 +216,89 @@ async function openGraph(
 }
 
 for (const language of ['en', 'ru'] as const) {
+  test(`${language}: explains admission defaults and edits compact filters on a narrow screen`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openGraph(page, { language });
+    const capabilities = factoryIssueFieldsFixture();
+    const risk = capabilities.issue_fields.fields.find(
+      ({ source }) => source.kind === 'property' && source.id === 'impact',
+    )!;
+    risk.name = 'Release exposure';
+    risk.shape = { type: 'enum', values: ['low', 'high'] };
+    await page.route('**/api/v1/projects/*/factory-authoring-capabilities', (route) =>
+      route.fulfill({ json: capabilities }),
+    );
+    const t = (key: MessageKey) => translate(language, key);
+    await page
+      .getByRole('button', { name: t('factory.configureIssueSnapshot'), exact: true })
+      .click();
+    for (const name of [
+      t('issues.priority'),
+      translate(language, 'factory.issuePropertyField', { name: 'Release exposure' }),
+    ]) {
+      await page.getByRole('checkbox', { name, exact: true }).check();
+      await page
+        .getByRole('checkbox', {
+          name: translate(language, 'factory.requiredIssueField', { name }),
+          exact: true,
+        })
+        .check();
+    }
+    const admission = page.getByRole('group', {
+      name: t('factory.snapshotAdmission'),
+      exact: true,
+    });
+    await admission
+      .getByRole('checkbox', { name: t('factory.enableSnapshotAdmission'), exact: true })
+      .check();
+    await expect(admission.getByRole('spinbutton')).toHaveCount(0);
+    await expect(admission.getByRole('checkbox')).toHaveCount(1);
+    await expect(
+      admission.getByText(
+        translate(language, 'factory.admissionRiskSummary', {
+          choice: 'low',
+          risk: t('triageResult.value.low'),
+        }),
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await admission
+      .getByRole('combobox', { name: t('factory.admissionFilterField'), exact: true })
+      .click();
+    await page
+      .getByRole('option', {
+        name: translate(language, 'factory.issuePropertyField', { name: 'Release exposure' }),
+        exact: true,
+      })
+      .click();
+    await admission
+      .getByRole('combobox', { name: t('factory.admissionAddValue'), exact: true })
+      .click();
+    await page.getByRole('option', { name: 'low', exact: true }).click();
+    await expect(
+      admission.getByText(t('factory.admissionFilterHelp'), { exact: true }),
+    ).toBeVisible();
+    const advanced = admission.locator('summary');
+    await advanced.focus();
+    await page.keyboard.press('Enter');
+    await expect(
+      admission.getByText(translate(language, 'factory.admissionRisk', { choice: 'high' }), {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(
+      admission.getByRole('spinbutton', {
+        name: translate(language, 'factory.schedulingPriority', { choice: 'urgent' }),
+        exact: true,
+      }),
+    ).toHaveValue('100');
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+    ).toBe(true);
+  });
+
   test(`${language}: preserves a renamed snapshot consumer after reopening stale settings`, async ({
     page,
   }) => {

@@ -98,10 +98,20 @@ This selects no producer and does not give sibling steps access to undeclared
 text. The shared ceiling is 32 references / 1 MiB; narrower consumer and source
 limits still apply. Publishing newer documents or comments does not replace
 admitted inputs. To derive scheduling from classification, enable **Map Issue
-fields to admission**. Select the required priority field and enter scheduling
-scores for the intended Project choices; select the risk field and map supported
-choices to admission risk. Select allowed type values explicitly. Unmapped
-choices block admission. These mappings grant no launch authority or evidence.
+fields to admission**. Queue weights are filled from the Project priority order
+(first highest, last lowest); a unique required field whose choice IDs match platform
+risk levels is selected and mapped automatically. Ambiguous risk fields require
+explicit selection. Unknown risk choices start at Critical until reviewed rather
+than being guessed from property names. **Advanced admission settings** exposes
+manual weights and visibly labeled risk mappings. Existing reviewed settings are
+never rewritten on reopen. Clearing and reselecting a priority source derives its
+weights from Project order again; reselecting the unchanged source preserves
+reviewed weights. Risk mappings and filters are unaffected.
+**Issue filters** adds restrictions through field/value
+selectors, showing only selected values; no filters means unrestricted admission.
+Values within a field use OR; filters across fields use AND. Removing the last
+value restores unrestricted admission for that field. Unmapped priority/risk
+choices still block admission. These policies grant no launch authority or evidence.
 The editor retains these settings and per-step projections when reopened or an
 input alias is renamed. Under **Evidence policy**, add an alias, select the
 classified input field, set required/optional and the maximum reference count,
@@ -418,6 +428,16 @@ Publication freezes exact numeric limits, and server validation still rejects
 an incompatible manual ceiling. Queue and access settings stay independently
 configured.
 
+Saving a changed step result updates its connected completion format when that
+completion previously matched all its producers and the updated producers still
+agree. Unrelated completions and deliberately different formats are retained.
+An incompatible shared completion is a validation blocker: open **Flow settings →
+Typed terminals → Completion result** and select the intended current result.
+Console checks direct and repeat-exhaustion completion routes before the HTTP
+request. The authoritative Server also returns a field diagnostic for incompatible
+completion formats. Structured validation errors show the repair guidance and
+request ID instead of repeating the generic `application command is invalid`.
+
 Local validation identifies missing executor inputs, Profile access/budget/Context
 requirements, unrouted outcomes and absent completions before the server request.
 Budget failures identify the resource, requested value and enclosing ceiling;
@@ -701,3 +721,33 @@ before upgrading. The [manual qualification guide](../testing/manual-factory-aut
 records actual clean-state execution, isolation and recovery commands and their
 scope. The optional [development stand example](local-stand.md#default-two-stage-triage)
 uses the same contracts; it is not a prerequisite for this procedure.
+
+## Delete Factory authoring definitions
+
+Open a published Flow and choose **Delete pipeline**, or a Configuration and
+choose **Delete configuration**. Confirm the named resource, current version and
+identity. The command uses the reviewed current-version precondition and one
+security-scoped replay key. Deleted identities disappear from current discovery;
+new publications/Configuration admission are rejected. Exact versions and existing
+Runs remain readable, and active executions retain their original inputs.
+
+A Flow used by a current Configuration cannot be deleted. Remove that Configuration
+or publish it with another Flow first. Deleting a Configuration never cascades into
+its shared Flow. A concurrent version change requires refresh and a new confirmation;
+a lost acknowledgement can replay the original intent. **Discard draft** only
+closes the unpublished in-memory editor.
+
+Deletion remains available when execution capability discovery is unavailable;
+the ordinary server-side delete authorization still applies. Removing an older
+definition preserves unrelated in-memory pipeline, Configuration and Work drafts.
+After successful deletion, keyboard focus returns to the corresponding Flow or
+Configuration list heading. Abandoning confirmation returns focus to its original
+delete button.
+
+A fresh admission checks every Flow identity in the pinned closure, including
+when an older enabled Configuration version is selected by a manual request or
+Source. Moving the current Configuration to another Flow does not keep the removed
+Flow launchable through old versions. Sources retain their exact target until
+explicitly republished. Fresh Flow publication also rejects removed subflows,
+including references retained in an open draft. Exact historical reads and
+replays of already accepted admissions/publications remain available.
