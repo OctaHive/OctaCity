@@ -133,17 +133,26 @@ impl FactoryReadinessPlacement {
           return result(Blocked, "pipeline_incompatible", end);
         }
         let definition = &execution.configuration.definition;
-        let Some(execution_repository) = execution.repository.as_ref() else {
-          return result(Blocked, "repository_binding_unavailable", end);
+        // Source-free workers have no checkout binding. Repository-backed workers
+        // still require the exact selected Repository and immutable configuration pins.
+        let source_compatible = match (definition.source, execution.repository.as_ref()) {
+          (Some(octacity_server_domain::BuildSourceMode::SourceFreeV1), None) => {
+            definition.repository_id.is_none() && definition.repository_version.is_none()
+          }
+          (None, Some(execution_repository)) => {
+            execution_repository.id == repository.id
+              && execution_repository.project_id == repository.project_id
+              && execution_repository.version == repository.version
+              && Some(execution_repository.id) == definition.repository_id
+              && Some(execution_repository.version) == definition.repository_version
+          }
+          (None, None) => return result(Blocked, "repository_binding_unavailable", end),
+          _ => false,
         };
-        if execution.configuration.id != pin.id()
+        if !source_compatible
+          || execution.configuration.id != pin.id()
           || execution.configuration.version != pin.version()
           || execution.configuration.project_id != pin.project_id()
-          || execution_repository.id != repository.id
-          || execution_repository.project_id != repository.project_id
-          || execution_repository.version != repository.version
-          || Some(execution_repository.id) != definition.repository_id
-          || Some(execution_repository.version) != definition.repository_version
           || execution.pipeline.id != definition.pipeline_id
           || execution.pipeline.version != definition.pipeline_version
           || execution.pipeline.project_id != pin.project_id()

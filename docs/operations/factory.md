@@ -22,6 +22,16 @@ Health is an observation, not a permission grant or capacity reservation. A
 healthy model endpoint does not qualify an Agent/backend, validate a Flow, or
 prove that a candidate passed required verification.
 
+Configuration readiness qualifies each selected worker against its ordinary
+Build source mode. An explicit `source_free_v1` Build has no checkout Repository
+or Repository pins; this alone must not produce `repository_binding_unavailable`.
+Repository-backed Builds still require the exact selected Repository and matching
+configuration pins. The readiness request continues to identify its selected
+Repository, even when a worker needs no checkout. Both modes still require a
+compatible Pipeline, execution policy, qualified online Agent and accepting pool.
+A compatible Agent observation does not prove model authentication or native
+write authority; unobserved capabilities remain `unknown`.
+
 ## Prepare an explicit installation
 
 The server requires an operator-owned `factory_profiles_file` or an explicit

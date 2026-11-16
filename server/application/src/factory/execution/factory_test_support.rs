@@ -678,6 +678,16 @@ pub struct ReadinessExecutionFixture {
   context: crate::BuildExecutionContext,
 }
 impl ReadinessExecutionFixture {
+  /// Models a worker without a Repository; only an explicit source-free mode makes it valid.
+  pub fn without_repository(mut self, source: Option<octacity_server_domain::BuildSourceMode>) -> Self {
+    self.context.repository = None;
+    let definition = &mut self.context.configuration.definition;
+    definition.source = source;
+    definition.repository_id = None;
+    definition.repository_version = None;
+    self.context.effective_policy.policy.repositories.clear();
+    self
+  }
   /// Selects an ordinary published Pipeline shape for metadata conformance cases.
   pub fn with_pipeline_nodes(mut self, names: &[&str]) -> Self {
     use octacity_server_pipeline::*;

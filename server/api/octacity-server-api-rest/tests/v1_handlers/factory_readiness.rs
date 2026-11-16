@@ -449,6 +449,97 @@ async fn readiness_distinguishes_observed_absent_capacity_from_unobserved_agents
 }
 
 #[tokio::test]
+async fn readiness_qualifies_source_free_workers_without_relaxing_repository_or_agent_checks() {
+  use testing::MutationEvidenceProbe;
+  let (_, project, store, parameters) = published_target(true).await;
+  let selected = parameters["repository"].clone();
+  let before = store.mutation_evidence_counts().await;
+  for case in ["source_free", "missing_repository", "different_repository"] {
+    let policy = Arc::new(TrustedNetworkManagementPolicy);
+    let mut execution_repository = selected.clone();
+    if case == "different_repository" {
+      execution_repository["id"] = serde_json::json!(uuid::Uuid::new_v4().to_string());
+    }
+    let fixture = testing::ReadinessExecutionFixture::new(
+      project,
+      parameters["profiles"]["eligibility"]["build"].clone(),
+      serde_json::from_value(execution_repository).unwrap(),
+    );
+    let fixture = Arc::new(match case {
+      "source_free" => fixture.without_repository(Some(BuildSourceMode::SourceFreeV1)),
+      "missing_repository" => fixture.without_repository(None),
+      _ => fixture,
+    });
+    let agents = Arc::new(AuthorizedQueryHandler::new(policy.clone(), fixture.clone()));
+    let metadata = Arc::new(AuthorizedQueryHandler::new(
+      policy.clone(),
+      Arc::new(PresetRepository(repository(project), None)),
+    ));
+    let handler = FactoryReadinessHandlers::new(
+      store.clone(),
+      policy.clone(),
+      Arc::new(ReadinessClock(std::sync::atomic::AtomicI64::new(1000))),
+      std::time::Duration::from_secs(30),
+    )
+    .unwrap()
+    .with_repositories(metadata)
+    .with_placement(FactoryReadinessPlacement::new(fixture.clone(), agents.clone(), agents));
+    let routes = readiness_handler_router(handler, policy);
+    let path = format!(
+      "/api/v1/factory-configurations/{}/versions/1/readiness",
+      parameters["configuration_id"].as_str().unwrap()
+    );
+    let body = serde_json::json!({"repository":selected}).to_string();
+    let response = routes
+      .clone()
+      .oneshot(json_request("POST", &path, "read", None, &body))
+      .await
+      .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let report = json(response).await;
+    let agent = report["checks"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .find(|check| check["aspect"] == "agent")
+      .unwrap();
+    let (state, reason) = match case {
+      "source_free" => ("ready", "compatible"),
+      "missing_repository" => ("blocked", "repository_binding_unavailable"),
+      _ => ("blocked", "execution_policy_incompatible"),
+    };
+    assert_eq!(
+      (agent["state"].as_str(), agent["reason"].as_str()),
+      (Some(state), Some(reason)),
+      "{case}: {report}"
+    );
+    assert_eq!(report["native_write"], "unknown");
+    if case == "source_free" {
+      fixture.pool.lock().unwrap().drain_state = AgentPoolDrainStateProjection::GracefulDrain;
+      let drained = json(
+        routes
+          .oneshot(json_request("POST", &path, "read", None, &body))
+          .await
+          .unwrap(),
+      )
+      .await;
+      assert!(
+        drained["checks"]
+          .as_array()
+          .unwrap()
+          .iter()
+          .any(|check| check["aspect"] == "agent"
+            && check["state"] == "blocked"
+            && check["reason"] == "capacity_incompatible"),
+        "{drained}"
+      );
+    }
+  }
+  assert_eq!(store.mutation_evidence_counts().await, before);
+}
+
+#[tokio::test]
 async fn readiness_uses_current_qualified_agent_inventory_and_original_observation_expiry() {
   let (_, project, store, parameters) = published_target(true).await;
   let policy = Arc::new(TrustedNetworkManagementPolicy);

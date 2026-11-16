@@ -72,6 +72,25 @@ pnpm --dir ui exec vitest run src/features/factory/ConfigurationEditor.test.tsx 
 The separate [ticket delivery qualification](#ticket-delivery-qualification)
 covers the post-triage path.
 
+The source-free readiness regression uses the public Configuration readiness
+HTTP endpoint. Red: an explicit `source_free_v1` worker with a qualified Agent
+reported `blocked / repository_binding_unavailable`. Green: its Agent check is
+`ready / compatible` without a checkout binding. The same test keeps a missing
+Repository without source-free opt-in and a mismatched Repository blocked, and
+blocks the source-free worker when its pool enters drain. The response remains
+`no-store`, native write authority remains `unknown`, and no mutation evidence
+is added. This checks placement metadata, without running an AI Job or changing
+the operator's running stand.
+
+```sh
+cargo test --locked -p octacity-server-api-rest --test v1_handlers readiness_qualifies_source_free_workers_without_relaxing_repository_or_agent_checks
+```
+
+After Green, the full `v1_handlers` suite passed all 298 tests. Application and
+REST library Clippy with all features and warnings denied, architecture checks,
+Rust formatting and whitespace validation also passed. Documentation changes
+have no executable behavior and use the formatting and whitespace checks.
+
 The Triage example explicitly attaches the admitted Work task to both reasoning
 steps before any Project documents are selected. Its resolver regression uses
 published profiles requiring Context `task`, in both profile-bound and step-bound
