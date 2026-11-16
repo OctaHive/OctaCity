@@ -40,6 +40,10 @@ class FactoryStandRecoveryTests(unittest.TestCase):
         self.stage_delivery = mock.Mock(return_value={})
         self.publish_delivery_roles = mock.Mock()
         self.source_records, self.source_diagnostics, self.source_publications = [], {}, []
+        self.documents, self.document_publications = [], []
+        self.document_now = 1000
+        self.document_replays, self.document_requests = {}, []
+        self.fail_document_response = False
         self.policy_requests = []
         self.policy_service = None
         self.fail_policy_request = False
@@ -73,6 +77,13 @@ class FactoryStandRecoveryTests(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(contents)
             def do_GET(self):
+                if "/input-documents" in self.path:
+                    from urllib.parse import parse_qs, urlsplit
+                    after = int(parse_qs(urlsplit(self.path).query).get("after", ["0"])[0])
+                    following = after + 25
+                    available = [row for row in fixture.documents if row["expires_at"] > fixture.document_now]
+                    return self.reply({"items": available[after:following],
+                        "next_cursor": str(following) if following < len(available) else None})
                 if "/factory-policies" in self.path and fixture.policy_service is not None:
                     return self.reply(fixture.policy_service.get(self.path))
                 if self.path.endswith("/factory-policies/defaults"):
@@ -87,6 +98,25 @@ class FactoryStandRecoveryTests(unittest.TestCase):
                     self.reply({"items": fixture.source_records, "next_cursor": None})
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if self.path.endswith("/input-documents"):
+                    key = self.headers.get("Idempotency-Key")
+                    fixture.document_requests.append((key, body))
+                    if key in fixture.document_replays:
+                        previous, document = fixture.document_replays[key]
+                        if body != previous:
+                            return self.reply({"error": "publication intent changed"}, 409)
+                        return self.reply(document)
+                    fixture.document_publications.append(body)
+                    artifact = {"artifact_id": str(uuid.uuid4()), "content_digest": hashlib.sha256(body["content"].encode()).hexdigest(),
+                        "encoded_size": len(body["content"].encode())}
+                    document = {"project_id": fixture.project, "name": body["name"], "artifact": artifact,
+                        "published_at": fixture.document_now, "expires_at": fixture.document_now + 2592000000}
+                    fixture.documents.append(document)
+                    fixture.document_replays[key] = (body, document)
+                    if fixture.fail_document_response:
+                        fixture.fail_document_response = False
+                        return self.reply({"error": "response unavailable after publication"}, 503)
+                    return self.reply(document, 201)
                 if "/factory-policies" in self.path and fixture.policy_service is not None:
                     return self.reply(fixture.policy_service.post(self.path, self.headers.get("Idempotency-Key"), body))
                 if self.path.endswith("/factory-policies/legacy/resolve"):
@@ -373,6 +403,52 @@ class FactoryStandRecoveryTests(unittest.TestCase):
         configured = tomllib.loads((self.root / "config/server/server.toml").read_text())
         self.assertEqual(configured["vcs_integrations"][0]["integration_id"],
             str(uuid.uuid5(uuid.UUID(self.installation["namespace"]), "source")))
+
+    def test_resume_adds_missing_classification_guidance_once_and_preserves_operator_revisions(self):
+        # Place the matching document beyond the first catalog page on later resumes.
+        self.documents.extend({"project_id": self.project, "name": f"Other document {i}",
+            "artifact": {"artifact_id": str(uuid.uuid4()), "content_digest": "a" * 64, "encoded_size": 1},
+            "published_at": 0, "expires_at": 9999999999999} for i in range(25))
+        self._resume()
+        rules, = self.document_publications
+        self.assertEqual(rules["name"], "Правила классификации Issue")
+        self.assertIn("## risk", rules["content"])
+        self._resume()
+        self.assertEqual(self.document_publications, [rules], "restart must not duplicate seeded guidance")
+        path = f"/api/v1/projects/{self.project}/input-documents"
+        edited = self.management_client.post(path, "operator-rules", {
+            "name": rules["name"], "content": "# Operator classification rules\nPreserve this independent revision."})
+        before = copy.deepcopy(self.documents)
+        self._resume()
+        self.assertEqual(self.documents, before)
+        self.assertEqual(len(self.document_publications), 2, "restart must not republish over operator guidance")
+        self.assertEqual(self.documents[-1]["artifact"], edited["artifact"])
+        self.assertEqual(self.source_publications, [], "installing guidance must not activate intake")
+
+    def test_resume_restores_expired_classification_guidance_and_retries_one_publication(self):
+        self._resume()
+        expired = copy.deepcopy(self.documents[0])
+        retained = (self.root / "evidence/factory-triage.json").read_bytes()
+        self.document_now = expired["expires_at"]
+        self.fail_document_response = True
+        self.management_client = stand.bootstrap.BootstrapClient(stand.BootstrapTransport(self.management.server_port),
+            stand.bootstrap.RetryPolicy(attempts=2, timeout_seconds=2, initial_delay_seconds=0))
+        self._resume()
+        path = f"/api/v1/projects/{self.project}/input-documents?limit=25"
+        available = self.management_client.get(path)["items"]
+        self.assertEqual(len(available), 1, "restart must restore expired guidance as an available document")
+        restored, = available
+        self.assertEqual(restored["name"], "Правила классификации Issue")
+        self.assertNotEqual(restored["artifact"]["artifact_id"], expired["artifact"]["artifact_id"])
+        self.assertGreater(restored["expires_at"], self.document_now)
+        self.assertEqual(len(self.document_publications), 2, "a lost reply must not duplicate the restored document")
+        self.assertEqual(self.document_requests[-2], self.document_requests[-1], "HTTP retry must preserve the intent and key")
+        self._resume()
+        self.assertEqual(self.management_client.get(path)["items"], [restored])
+        self.assertEqual(len(self.document_publications), 2)
+        self.assertEqual(self.documents[0], expired, "restoration must not renew the old publication or its Flow pins")
+        self.assertEqual((self.root / "evidence/factory-triage.json").read_bytes(), retained)
+        self.assertEqual(self.source_publications, [], "restoration must not activate intake")
 
     def test_default_resume_adds_pinned_vcs_without_replacing_existing_resources_or_credentials(self):
         import tomllib

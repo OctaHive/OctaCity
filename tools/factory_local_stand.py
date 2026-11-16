@@ -196,6 +196,7 @@ def run_triage_stand(root: Path, source: str | None, revision: str | None, *,
             if configuration is not None and configuration["reference"] != reference:
                 raise ValueError("stand Configuration differs from its retained identity")
             triage.provision_project_policies(client, retained["project"], namespace, catalog, configuration)
+            publish_classification_rules(client, retained["project"], namespace)
             if upgraded_vcs and reference is not None:
                 _resume_vcs_intake(client, retained["project"], reference["id"], namespace, vcs_digest)
 
@@ -403,6 +404,35 @@ class BootstrapTransport:
             connection.close()
 
 
+def publish_classification_rules(client, project: str, namespace: uuid.UUID) -> dict:
+    """Seed editable classification guidance through the ordinary Project document owner."""
+    from urllib.parse import urlencode
+    selected = json.loads(factory_stand_flow.POLICY.read_text(encoding="utf-8"))["classification_rules_document"]
+    base = f"/api/v1/projects/{project}/input-documents"
+    matches, cursor = [], None
+    for _ in range(100):
+        query = urlencode({"limit": 25, **({"after": cursor} if cursor else {})})
+        page = client.get(base + "?" + query)
+        matches.extend(row for row in page["items"] if row["name"] == selected["name"])
+        following = page.get("next_cursor")
+        if following is None:
+            break
+        if following == cursor:
+            raise ValueError("Project document catalog repeated its cursor")
+        cursor = following
+    else:
+        raise ValueError("Project document catalog exceeded its page limit")
+    if matches:
+        return max(matches, key=lambda row: row["published_at"])["artifact"]
+    path = (launcher.REPOSITORY / selected["path"]).resolve()
+    if not path.is_relative_to(launcher.REPOSITORY.resolve()):
+        raise ValueError("classification guidance must belong to the repository")
+    # A new publication needs its own key: replay never renews expired input.
+    # BootstrapClient keeps this key and request bytes across HTTP retries.
+    return client.post(base, f"{namespace}-triage-classification-rules-{uuid.uuid4()}",
+        {"name": selected["name"], "content": path.read_text(encoding="utf-8")})["artifact"]
+
+
 def publish_triage_context(client, project: str, namespace: uuid.UUID) -> dict:
     """Publish initial editable Project documents through their existing owner.
 
@@ -412,7 +442,8 @@ def publish_triage_context(client, project: str, namespace: uuid.UUID) -> dict:
     goals = launcher.REPOSITORY / "deployment/local-stand/project-goals.md"
     published = client.post(f"/api/v1/projects/{project}/input-documents",
         f"{namespace}-triage-goals", {"name": "OctaCity project goals", "content": goals.read_text()})
-    return {"project_id": project, "goals": published["artifact"], "documents": {}}
+    rules = publish_classification_rules(client, project, namespace)
+    return {"project_id": project, "goals": published["artifact"], "documents": {"classification-rules": rules}}
 
 
 def publish_triage_roles(client, project: str, namespace: uuid.UUID, *,

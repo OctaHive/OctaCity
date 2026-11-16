@@ -692,6 +692,9 @@ class FactoryStandTriageTests(unittest.TestCase):
                 reads.append(self.path)
                 if self.path == base + "/issue-property-definitions":
                     return self.reply({"version": 1, "definition": {}})
+                if self.path.startswith(base + "/input-documents"):
+                    return self.reply({"items": [{"project_id": project, "name": name, "artifact": artifact,
+                        "published_at": 1} for name, artifact in published["documents"].items()], "next_cursor": None})
                 if self.path == base + "/factory-presets":
                     return self.reply({"items": [{"reference": {"identity": "triage", "version": "v4", "digest": "a" * 64}}]})
                 self.reply({"error": "no unreviewed dependency"}, 404)
@@ -756,12 +759,21 @@ class FactoryStandTriageTests(unittest.TestCase):
                 bootstrap.RetryPolicy(attempts=1, timeout_seconds=2, initial_delay_seconds=0))
             try:
                 context = stand.publish_triage_context(client, project, namespace)
+                rules = [body for path, _, body in calls if path == base + "/input-documents"
+                    and body["name"] == "Правила классификации Issue"]
+                self.assertEqual(len(rules), 1, "the stand must install classification guidance with the other documents")
+                for field in ("Priority", "Size", "Component", "Type", "impact", "risk", "route", "repro"):
+                    self.assertIn("## " + field, rules[0]["content"])
+                self.assertEqual(context["documents"]["classification-rules"],
+                    published["documents"]["Правила классификации Issue"])
                 selected["context"] = {stage: context for stage in profiles}
                 original = copy.deepcopy(selected)
+                before_publication = len(calls)
                 receipt = stand.publish_triage(client, project, selected, namespace)
-                first = copy.deepcopy(calls)
+                first = copy.deepcopy(calls[before_publication:])
                 self.assertEqual(stand.publish_triage(client, project, selected, namespace), receipt)
-                self.assertEqual(calls[len(first):], first[1:], "repeat setup retains exact publication bodies and keys")
+                self.assertEqual(calls[before_publication + len(first):], first,
+                    "repeat setup retains exact publication bodies and keys")
                 worker_source[0] = {"kind": "repository"}
                 # An older launch can lose its final receipt after publishing v1.
                 # Preserve the committed Configuration even if the current

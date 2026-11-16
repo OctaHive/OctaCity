@@ -21,6 +21,41 @@ separately checks that the server accepts an empty typed input plus required Wor
 Context, and rejects either missing contract. The disposable end-to-end fixture
 below remains the execution and isolation qualification.
 
+The stand document regressions cover the configured classification guidance.
+Initial installation was Red because it published no rules document; it now
+publishes guidance for all eight default fields through the ordinary document
+owner and includes its reference in the seed context. Existing-stand recovery was
+Red because it never installed missing guidance. It now adds it once, finds
+existing operator revisions beyond the first catalog page, and leaves their
+content, published pipelines, retained receipts and disabled intake unchanged.
+
+The expiry regression advances the HTTP fixture's document clock to the original
+retention deadline. Its catalog hides expired documents, while replay of the same
+publication key returns the original resource without renewing retention, matching
+the Project document API contract. Red: restart succeeded but the catalog still
+contained zero available rules documents. Green: restart publishes a new document
+with a new deadline, retries identical bytes and key after a simulated committed
+publication's lost response, and finds exactly one available document on the next
+restart. The old publication, retained Flow receipt and disabled intake remain
+unchanged.
+
+```sh
+python3 -m unittest discover -s tools/tests -p test_factory_stand_triage.py
+python3 -m unittest discover -s tools/tests -p test_factory_stand_recovery.py
+```
+
+The focused expiry Red/Green command was:
+
+```sh
+PYTHONPATH=tools:tools/tests python3 -m unittest test_factory_stand_recovery.FactoryStandRecoveryTests.test_resume_restores_expired_classification_guidance_and_retries_one_publication
+```
+
+After Green, the recovery, triage, Flow, Source installation, cleanup, stand CLI,
+bootstrap client and documentation suites ran 95 tests: 92 passed and three
+existing environment-dependent cases were skipped. Architecture and whitespace
+checks passed. Documentation-only edits have no executable behavior; the stand
+documentation contract tests and whitespace checks validate them.
+
 The Configuration budget regression uses the ordinary editor callback: selecting
 another published Flow must update its exact reference and all five automatic
 budget limits together, preserve queue settings, and keep manual limits until the

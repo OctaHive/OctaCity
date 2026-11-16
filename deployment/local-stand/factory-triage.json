@@ -175,5 +175,9 @@
       }
     ]
   },
+  "classification_rules_document": {
+    "name": "Правила классификации Issue",
+    "path": "deployment/local-stand/issue-classification-rules.ru.md"
+  },
   "completion_document": "config/factory/presets/triage/completion-v3.json"
 }

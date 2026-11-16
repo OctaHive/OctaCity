@@ -612,6 +612,19 @@ The ordinary stand installs the local classification capability, **Triage** and
 with the original root/installation arguments preserves published pipelines and
 operator data. Classification application remains an explicit Flow setting.
 
+The stand also seeds **Правила классификации Issue** from
+`deployment/local-stand/issue-classification-rules.ru.md`; its title and asset path
+are configured in `factory-triage.json`. It explains the eight default selected
+fields without defining a second schema. Initial setup includes it in the seeded
+Flow's Project context. Restart adds it only if absent, scans all document pages,
+and preserves an existing available document with that title, including operator
+revisions. After its input retention expires (30 days), restart creates a new
+publication from the bundled guidance with its own retention deadline. A new
+publication uses a new idempotency key; HTTP retries of that publication retain
+the same key and bytes, including recovery from a lost response after commit.
+Existing published Flows and their document pins are unchanged; select guidance
+explicitly when authoring a new Flow through the Console.
+
 For a fresh installation whose Factory catalog must start empty, add
 `--no-example-pipeline` to `tools/factory-stand` and the usual source/Delivery
 arguments. This installs technical workers, Runtime, reusable agents/Profiles,
