@@ -338,6 +338,15 @@ impl Drop for ScopeLease {
   }
 }
 
+impl Drop for ScopeStore {
+  fn drop(&mut self) {
+    // Closing our handle alone can leave flock held by a descriptor inherited
+    // during a concurrent fork/exec. The last store/lease owner ends ownership
+    // explicitly; File::drop still closes the handle if unlocking fails.
+    let _ = FileExt::unlock(&self._process_lock);
+  }
+}
+
 fn scope_entries(layout: &Path, access: &Path) -> Result<Vec<(SystemTime, PathBuf)>, CacheSessionError> {
   let entries = match std::fs::read_dir(layout) {
     Ok(entries) => entries,
@@ -593,6 +602,31 @@ fn join_error(error: tokio::task::JoinError) -> CacheSessionError {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn releases_root_ownership_after_the_last_lease_with_an_inherited_handle() {
+    let root = octacity_private_fs::test_support::PrivateDirectoryFixture::new().unwrap();
+    let store = ScopeStore::new(root.path().to_owned(), 2).unwrap();
+    // dup and fork share the same open-file description. Keep that description
+    // alive deterministically instead of racing a parallel test's fork/exec.
+    let _inherited = store._process_lock.try_clone().unwrap();
+    let lease = store
+      .acquire(
+        root.path().join(SCOPE_LAYOUT_DIRECTORY).join("a".repeat(64)),
+        CancellationToken::new(),
+      )
+      .await
+      .unwrap();
+    drop(store);
+    assert!(matches!(
+      ScopeStore::new(root.path().to_owned(), 2),
+      Err(CacheSessionError::Invalid(message)) if message.contains("already owned")
+    ));
+
+    drop(lease);
+    let _next_owner = ScopeStore::new(root.path().to_owned(), 2).unwrap();
+  }
 
   #[test]
   fn removes_a_deep_job_written_tree_without_call_stack_recursion() {

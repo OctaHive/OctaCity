@@ -52,10 +52,22 @@ configured cache root to be a dedicated filesystem no larger than
 `max_bytes × max_scopes`, which keeps arbitrary cache-mount writes away from
 the agent state disk and gives process isolation a physical aggregate bound.
 One agent process exclusively locks the configured cache root; simultaneously
-running agents must use distinct roots. On reaching `max_scopes`, the agent
+running agents must use distinct roots. Prepared sessions retain ownership even
+if their manager is dropped. Dropping the last manager/session explicitly
+unlocks the root before closing its handle, so a descriptor temporarily
+inherited during a concurrent fork/exec cannot delay the next owner.
+On reaching `max_scopes`, the agent
 removes the least-recently-used inactive scope before creating a new one.
 Active and already-reclaiming scopes are never eligible. If every retained
 scope is active, admission fails closed rather than deleting live cache state.
+
+The ownership regression is covered by
+`cargo test --locked -p octacity-cache-session --all-features --lib`.
+On Unix, a duplicated descriptor deterministically models fork inheritance:
+another owner is rejected while a session lease is active and accepted after
+the last lease is dropped, even while the duplicated descriptor stays open.
+The cross-process test separately verifies exclusion of another agent process;
+the network-policy test verifies disabled, denied, and allowed remote access.
 
 ## Credential handling
 
