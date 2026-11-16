@@ -407,6 +407,17 @@ Review the policy sections before publication:
 - **Pipeline access**: requested capability ceiling, with independently narrowed
   step access. It attaches no documents, code or credentials by itself.
 
+In a Configuration draft, **Execution limits → Configuration run budget →
+Calculation** uses the same automatic/manual control. A new Configuration starts
+with its selected Flow's admission budget. Selecting another Flow in automatic
+mode updates all budget dimensions in the same draft change; switching back also
+recalculates them. **Set manually** keeps the entered limits across Flow changes.
+On reopening, a saved ceiling different from the referenced Flow budget starts
+manual; matching values start automatic. Calculation affects only the draft.
+Publication freezes exact numeric limits, and server validation still rejects
+an incompatible manual ceiling. Queue and access settings stay independently
+configured.
+
 Local validation identifies missing executor inputs, Profile access/budget/Context
 requirements, unrouted outcomes and absent completions before the server request.
 Budget failures identify the resource, requested value and enclosing ceiling;

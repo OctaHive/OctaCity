@@ -4,7 +4,8 @@ import type { components } from '../../../.generated/api/schema';
 import { flowLabel } from './flowLabels';
 import { usePresentation } from '../../app/presentation/PresentationProvider';
 import { SelectMenu } from '../../shared/SelectMenu';
-import { BudgetEditor } from './ResourceEditors';
+import { BudgetSettings } from './BudgetSettings';
+import { BUDGET_LABELS } from './ResourceEditors';
 import styles from './Factory.module.css';
 
 export type ConfigurationSettings = Omit<
@@ -26,6 +27,12 @@ export function ConfigurationEditor({
 }) {
   const { t } = usePresentation();
   const [originalFlow] = useState(value.flow);
+  // A distinct saved ceiling is an operator override. Matching defaults can follow the Flow.
+  const [automaticBudget, setAutomaticBudget] = useState(() =>
+    (Object.keys(BUDGET_LABELS) as (keyof ConfigurationSettings['hard_budget'])[]).every(
+      (key) => value.hard_budget[key] === value.flow.limits.budget[key],
+    ),
+  );
   const options = new Map(
     [originalFlow, ...flows.map(({ flow }) => flow), value.flow].map((flow) => [
       flowVersionKey(flow),
@@ -58,7 +65,14 @@ export function ConfigurationEditor({
             }))}
             onValueChange={(key) => {
               const flow = options.get(key);
-              if (flow) onChange({ ...value, flow: structuredClone(flow) });
+              if (flow)
+                onChange({
+                  ...value,
+                  flow: structuredClone(flow),
+                  hard_budget: automaticBudget
+                    ? structuredClone(flow.limits.budget)
+                    : value.hard_budget,
+                });
             }}
           />
           <p className={styles.supportingText}>{t('factory.rootFlowHelp')}</p>
@@ -84,10 +98,18 @@ export function ConfigurationEditor({
       <fieldset>
         <legend>{t('factory.executionLimits')}</legend>
         <p>{t('factory.configurationBudgetHelp')}</p>
-        <BudgetEditor
+        <BudgetSettings
           fieldPath="/hard_budget"
           label={t('factory.hardBudget')}
           value={value.hard_budget}
+          suggested={value.flow.limits.budget}
+          source={t('factory.configurationBudgetSource')}
+          automatic={automaticBudget}
+          onAutomaticChange={(automatic) => {
+            setAutomaticBudget(automatic);
+            if (automatic)
+              onChange({ ...value, hard_budget: structuredClone(value.flow.limits.budget) });
+          }}
           onChange={(hard_budget) => onChange({ ...value, hard_budget })}
         />
       </fieldset>

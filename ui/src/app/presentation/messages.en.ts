@@ -484,6 +484,8 @@ export const enMessages = {
     'The selected connection version is unavailable. Select an authorized connection again; the configured action is retained.',
   'factory.configurationQueueHelp':
     'Enable admission explicitly and choose a published Flow. These limits apply across this Configuration; per-Run concurrency remains in Flow settings.',
+  'factory.configurationBudgetSource':
+    'Budget of the selected Flow. Automatic calculation follows Flow changes; manual limits stay fixed.',
   'factory.configurationBudgetHelp':
     'This ceiling applies to each admitted Run, including all steps, attempts and retries.',
   'factory.configurationAccessHelp':

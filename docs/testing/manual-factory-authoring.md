@@ -21,6 +21,19 @@ separately checks that the server accepts an empty typed input plus required Wor
 Context, and rejects either missing contract. The disposable end-to-end fixture
 below remains the execution and isolation qualification.
 
+The Configuration budget regression uses the ordinary editor callback: selecting
+another published Flow must update its exact reference and all five automatic
+budget limits together, preserve queue settings, and keep manual limits until the
+operator explicitly resumes automatic calculation. It also preserves existing
+custom ceilings on open. Red: Flow changed but the prior budget remained;
+Green: the Flow and limits update atomically, including the 600000 → 660000 ms case.
+Affected regression suites passed: 57 unit tests and both Factory browser cases.
+TypeScript, ESLint, Prettier and the production Console build also passed.
+
+```sh
+pnpm --dir ui exec vitest run src/features/factory/ConfigurationEditor.test.tsx src/features/factory/BudgetSettings.test.tsx src/features/factory/ConfigurationPolicies.test.tsx
+```
+
 The separate [ticket delivery qualification](#ticket-delivery-qualification)
 covers the post-triage path.
 
