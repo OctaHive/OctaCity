@@ -130,7 +130,7 @@ COPY ui/scripts/ ./ui/scripts/
 WORKDIR /workspace/ui
 RUN set -eu; \
     corepack pnpm exec playwright install --with-deps --only-shell chromium; \
-    apt-get update; apt-get install --no-install-recommends -y git; \
+    apt-get update; apt-get install --no-install-recommends -y git ca-certificates; \
     rm -rf /var/lib/apt/lists/*; \
     mv node_modules /opt/octacity/ui-verification/node_modules; \
     mv .generated /opt/octacity/ui-verification/generated; \

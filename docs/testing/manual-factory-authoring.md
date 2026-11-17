@@ -1584,6 +1584,20 @@ with no new runtime dependency or per-asset allowance change.
 
 ## Catalog schema transition and candidate preparation causes (2026-11-17)
 
+The Delivery guest CA regression builds the actual derivative Dockerfile through
+`prepare_guest_image` with `--network none`, then verifies that the public stand
+CA is trusted by the resulting system bundle. Red reproduced
+`update-ca-certificates: not found` on the slim Debian UI toolchain; Green uses
+the explicit `ca-certificates` package in the verification target. The test
+substitutes the native Microsandbox import and sandbox-download boundaries only;
+it executes the real OCI build and OpenSSL trust check, without starting the stand.
+
+```sh
+OCTACITY_TEST_DELIVERY_UI_IMAGE=<built-ui-verification-image> \
+  PYTHONPATH=tools:tools/tests python3 -m unittest \
+  test_factory_delivery_ui.FactoryDeliveryUIBuildTests.test_delivery_guest_builds_offline_and_trusts_the_public_stand_ca
+```
+
 The default-resume regression was Red because the old observation compiler still
 reached the new server preflight. Green stages a compatible active catalog first,
 archives the complete original catalog, and retains the original Run/Configuration

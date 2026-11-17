@@ -60,6 +60,53 @@ class FactoryDeliveryUIBuildTests(unittest.TestCase):
                 "--tag", "octacity/ui-base-contract:review", str(root)], capture_output=True, text=True, timeout=45)
             self.assertEqual(result.returncode, 0, result.stderr)
 
+    @unittest.skipUnless(os.environ.get("OCTACITY_TEST_DELIVERY_UI_IMAGE") and os.name == "posix",
+                         "requires the built Linux UI verification image and POSIX private state")
+    def test_delivery_guest_builds_offline_and_trusts_the_public_stand_ca(self):
+        import factory_triage_setup as triage
+        import init_local_stand
+        built = []
+        sandbox = json.loads((triage.POLICY.parent / "factory-runtime-sandbox.json").read_text())
+
+        def extract(_archive, destination, **_options):
+            binary = destination / sandbox["executable"]
+            binary.parent.mkdir(parents=True)
+            binary.write_bytes(b"#!/bin/sh\necho sandbox-fixture\n")
+
+        def execute(arguments, **options):
+            if arguments[:2] == ["docker", "build"]:
+                self.assertEqual(arguments[arguments.index("--network") + 1], "none")
+                built.append(arguments[arguments.index("--tag") + 1])
+                result = subprocess.run(arguments, **{**options, "check": False})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result
+            if arguments[:3] == ["docker", "image", "save"]:
+                # This test ends at the OCI boundary, before the native importer.
+                return subprocess.CompletedProcess(arguments, 0, "")
+            return subprocess.CompletedProcess(arguments, 0, json.dumps({
+                "os": "linux", "architecture": "arm64", "digest": "sha256:" + "b" * 64}))
+
+        try:
+            with tempfile.TemporaryDirectory() as directory, \
+                    patch("factory_delivery_ui.prepare", return_value=os.environ["OCTACITY_TEST_DELIVERY_UI_IMAGE"]), \
+                    patch.object(triage.runtime, "download"), \
+                    patch.object(triage.runtime, "extract_tar_archive", side_effect=extract):
+                root = Path(directory)
+                init_local_stand.initialize(root)
+                triage.prepare_guest_image(root, root / "native", delivery=True,
+                                           microsandbox_home=root / "msb", execute=execute)
+                self.assertEqual(len(built), 1)
+                trusted = subprocess.run(["docker", "run", "--rm", "--network", "none", "--read-only",
+                    "--entrypoint", "/usr/bin/openssl", built[0], "verify", "-CAfile",
+                    "/etc/ssl/certs/ca-certificates.crt",
+                    "/usr/local/share/ca-certificates/octacity-local-ca.crt"],
+                    capture_output=True, text=True, timeout=30)
+                self.assertEqual(trusted.returncode, 0, trusted.stderr)
+                self.assertIn(": OK", trusted.stdout)
+        finally:
+            for image in built:
+                subprocess.run(["docker", "image", "rm", image], capture_output=True, timeout=30)
+
     def test_documentation_commits_reuse_the_image_but_changed_build_inputs_do_not(self):
         import factory_delivery_ui as ui
         repository = Path(ui.__file__).resolve().parents[1]

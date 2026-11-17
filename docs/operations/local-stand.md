@@ -568,6 +568,11 @@ The separate `ui-verification` image target installs the frozen pnpm dependencie
 generated API contracts and the Chromium headless shell matching the locked
 Playwright version. Browser system packages are installed at image-build time
 using [Playwright's browser installer](https://playwright.dev/docs/browsers).
+The verification target explicitly installs Debian's `ca-certificates` package;
+the slim Node base does not guarantee its trust-update utility. The derivative
+Delivery guest can therefore add the public stand CA with
+`update-ca-certificates` while its build network remains disabled. No package
+installation or certificate download is needed in that offline derivative build.
 The gateway still contains only static Console assets. The Delivery guest extends
 this verified Debian image and adds the public stand CA and pinned sandbox helper;
 model credentials and workstation files never enter its build context.
