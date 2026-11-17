@@ -44,15 +44,7 @@ pub struct FactoryProtectedValidationMaterialization {
   inputs: Vec<ProtectedInputV3>,
   deliverable_contract: Option<FactoryDigest>,
 }
-/// One bounded class outcome; diagnostic bodies and expected values stay private.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct FactoryProtectedValidationClassResult {
-  /// Arbitrary class declared by the pinned authoring plan.
-  pub class: FactoryKey,
-  /// Independently verified deterministic outcome.
-  pub outcome: DeterministicGateOutcome,
-}
+pub use octacity_server_factory::CommandClassResult as FactoryProtectedValidationClassResult;
 /// Closed aggregate report emitted by the selected trusted validation command.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -263,7 +255,11 @@ impl FactoryProtectedValidationMaterialization {
     &self,
     report: &FactoryProtectedValidationReport,
   ) -> Result<DeterministicGateOutcome, ApplicationError> {
-    if report.changeset_id != self.candidate.id()
+    if report
+      .classes
+      .iter()
+      .any(|item| item.preparation_failure.is_some() && item.outcome != DeterministicGateOutcome::Indeterminate)
+      || report.changeset_id != self.candidate.id()
       || report.candidate != *self.candidate.subject()
       || report.tests != *self.tests.artifact()
       || report.input_digest != self.input_digest()?

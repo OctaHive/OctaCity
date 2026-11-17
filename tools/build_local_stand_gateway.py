@@ -37,8 +37,10 @@ def docker_arguments(
     octa_source: Path,
     octacity_source: Path,
     revision: str,
+    *,
+    target: str = "gateway",
 ) -> list[str]:
-    """Create the deterministic BuildKit command for the gateway target."""
+    """Build the static gateway or offline verification tools from the same pinned sources."""
 
     node_version, pnpm_version = ui_toolchain(octacity_source)
     node_image = document["images"]["node"]["reference"]
@@ -51,7 +53,7 @@ def docker_arguments(
         "--file",
         str(octacity_source / "deployment/local-stand/server.Dockerfile"),
         "--target",
-        "gateway",
+        target,
         "--tag",
         image,
         "--build-context",

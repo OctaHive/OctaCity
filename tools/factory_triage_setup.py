@@ -36,8 +36,9 @@ def prepare_guest_image(root: Path, native: Path, *, delivery: bool = False,
                         microsandbox_home: Path | None = None, execute=subprocess.run) -> str:
     """Qualify an immutable guest with the public stand CA in its normal trust store.
 
-    Only a public certificate and reviewed runtime executables enter the build
-    context. Model credentials, gateway keys and workstation configuration never
+    Delivery extends a separately built, committed-source UI toolchain. Only a
+    public certificate and reviewed sandbox executable enter this derivative
+    build context. Model credentials, gateway keys and workstation configuration never
     enter image layers.
     """
     inputs = build_inputs.load_build_inputs(POLICY.parent / "inputs.json", POLICY.parents[2])
@@ -53,17 +54,12 @@ def prepare_guest_image(root: Path, native: Path, *, delivery: bool = False,
         sandbox = json.loads((POLICY.parent / "factory-runtime-sandbox.json").read_text())
         if sandbox["version"] != json.loads(runtime.POLICY.read_text())["archive"]["version"]:
             raise ValueError("guest sandbox differs from the installed Codex runtime")
-        node = inputs["images"]["node"]["reference"]
-        build_tools = inputs["images"]["rust"]["reference"]
-        recipe = (f"FROM {node} AS node\nFROM {build_tools} AS build-tools\n" + recipe
-            + "COPY --from=node /usr/local/bin/node /usr/local/bin/node\n"
-            + "COPY --from=node /usr/lib/aarch64-linux-gnu/libstdc++.so.6 /usr/local/lib/libstdc++.so.6\n"
-            + "COPY --from=node /lib/aarch64-linux-gnu/libgcc_s.so.1 /usr/local/lib/libgcc_s.so.1\n"
-            + "COPY --from=node /usr/bin/cmp /usr/bin/cmp\n"
-            + "COPY --from=build-tools /usr/bin/git /usr/bin/git\n"
-            + "COPY --from=build-tools /usr/lib/aarch64-linux-gnu/libpcre2-8.so.0 /usr/local/lib/libpcre2-8.so.0\n"
+        import factory_delivery_ui
+        base = factory_delivery_ui.prepare(root, execute=execute)
+        recipe = (f"FROM {base}\nCOPY local-ca.pem /usr/local/share/ca-certificates/octacity-local-ca.crt\n"
+            + "RUN update-ca-certificates\n"
             + "COPY --chmod=0555 bwrap /usr/bin/bwrap\n"
-            + "RUN ldconfig && /usr/local/bin/node --version && /usr/bin/bwrap --version && /usr/bin/cmp --version"
+            + "RUN /usr/local/bin/node --version && /usr/bin/bwrap --version && /usr/bin/cmp --version"
             + " && /usr/bin/git --version && /usr/bin/git diff --no-index /dev/null /dev/null\n")
     repository = f"local.octacity/factory-{name}"
     identity = {"base": base, "ca_sha256": hashlib.sha256(certificate).hexdigest(),

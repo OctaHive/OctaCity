@@ -486,7 +486,31 @@ an earlier run**, select the earlier Run of this Issue, then review and confirm.
 Factory checks the selected Run against the published predecessor, terminal,
 outcome, repository and current Issue requirements.
 
+A completed Run has finished traversing its Flow; its configured outcome may
+still be `blocked`. The Run lists and overview show the exact resolved outcome,
+its source step and a link to that attempt's diagnostics. A closed
+`preparation_failure` explains dependency drift, API generator drift, unavailable
+tools or a preparation timeout, with the corresponding recovery action.
+Candidate verification carries the same finite reason on its indeterminate class,
+which the configured verification gate preserves in its typed failure result.
+The summary consumes this shared class-result contract without interpreting step
+names. These diagnostic facts never authorize acceptance or publication. For an installed command
+observation, the overview explains `environment_unavailable` or `needs_input`
+without exposing private test output. A blocked preparation does not prove that
+acceptance failed and does not imply that a candidate or PR was created.
+The API keeps the lifecycle state `completed` separately from
+`diagnostics.completion`; outcome names and success/failure categories come from
+the published Flow, not browser guesses. Downstream acceptance still requires
+its explicitly selected successful terminal and outcome.
+
 ### Author ticket delivery
+
+For UI acceptance, select the installed `…-ui-tester-assertions-…` baseline and
+candidate command pair. The ordinary `…-tester-assertions-…` pair does not prepare
+UI tools and remains usable for shell/backend checks in repositories without a
+UI tree. This is an explicit installed command selection, independent of step
+names, Issue type and pipeline purpose. Both pairs bind to the same protected
+Tester inventory; select matching environments before publishing the Flow.
 
 Prepare the [canonical Issue inputs](#prepare-canonical-issue-inputs), then
 publish a consumer with an explicit Issue snapshot contract selecting its
@@ -610,12 +634,18 @@ and candidate publication, select read-only **Accepted candidate from another
 step → implementation → observed**. Keep deterministic gates and PR metadata
 preparation without code. Review the requirements branch's source/capture scope
 as well, especially when admitting large work that needs specification changes.
-Under **Candidate capture → Require deliverables**, align permitted paths and
-required kinds/paths with the task on both implementation and protected
-validation. The example's documentation/test/script layout is a starting point;
-for a change confined to `tools`, select the corresponding required deliverable
-there and remove unrelated example requirements. Keep producer and validator
-policies identical.
+When opening an example in the ordinary editor, deliverable defaults use the
+Project's visible installed capture scopes. Implementation and protected
+validation receive the same permitted paths and one `repository_changes`
+requirement: at least one added or updated file in any of those paths. A task
+does not have to change documentation, tests and scripts simultaneously. Existing
+forbidden paths remain in effect. These preferences grant no write access;
+the selected executor's installed capture policy still bounds actual changes.
+Without a qualified installed capture scope, the bundled sample remains for
+explicit review. Headless qualification templates retain their stricter policy.
+Under **Candidate capture → Require deliverables**, review or narrow these
+defaults for the task; keep producer and validator policies identical. Already
+published Flows keep their exact policies until a new version is published.
 Review the requirements policy, instructions and publication settings, validate
 and set the publisher's **published → Edit result → Show on Issue → Pull request**
 to expose the confirmed PR in the Issue's Overview. Save the result, then validate
@@ -715,6 +745,21 @@ ordinary Builds and any separate delivery receipts. A blocked/unknown prerequisi
 or waiting state is not successful execution. Restart uses original inputs and
 accepted results, not the latest documents or Profile defaults. To stop new work,
 disable the Configuration/Source; cancelling an admitted Run is a separate command.
+
+In draft validation, a **Step N · Executor** blocker selects that graph step and
+focuses its AI executor or installed-command section. Navigation uses focus rather
+than a route-building click, so an unfinished connection retains its original
+target and no pipeline definition is changed. The graph's step picker remains an
+independent way to open the step settings.
+
+A permission marked **Saved request value** is retained outside the current
+suggestions, not proven unavailable: catalogs are paginated, and path/command/output
+suggestions depend on the selected permission ceiling. Do not remove such values
+solely because of this hint. Authoritative unavailable-permission errors identify
+the admission, execution or step-access section and offer recovery guidance.
+Selecting an installed publication target precedes access review; an unselected
+example action never supplies a plugin grant. Previously added example grants
+remain explicit operator requests and are not silently removed.
 
 See [migration and rollback](../reference/factory-pipeline-authoring-migration.md)
 before upgrading. The [manual qualification guide](../testing/manual-factory-authoring.md)

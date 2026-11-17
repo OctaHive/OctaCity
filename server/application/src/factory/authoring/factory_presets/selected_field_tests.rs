@@ -380,6 +380,60 @@ fn issue_example_opens_with_project_snapshot_fields_before_admission_or_executor
 }
 
 #[test]
+fn ordinary_delivery_draft_uses_installed_capture_paths_for_producer_and_validator_deliverables() {
+  run_ready(async {
+    let fixture = delivery_fixture().await;
+    let mut choices = FactoryConfigurationChoices::try_new(fixture.installed.entries()).unwrap();
+    for contract in fixture.installed.build_pipeline_contracts() {
+      let mut contract = contract.clone();
+      if let Some(compilation) = &mut contract.compilation {
+        compilation.capture_write_paths = Some(
+          ["automation", "frontend"]
+            .into_iter()
+            .map(|path| FactoryRepositoryPath::new(path).unwrap())
+            .collect(),
+        );
+      }
+      choices = choices.with_build_pipeline_contract(contract).unwrap();
+    }
+    fixture.store.enable_project(fixture.project, choices).unwrap();
+    let handler = AuthorizedQueryHandler::new(
+      fixture.policy.clone(),
+      Arc::new(FactoryPresetHandlers::new(
+        fixture.store.clone(),
+        fixture.policy.clone(),
+      )),
+    );
+    let before = fixture.store.mutation_evidence_counts().await;
+    let (_, preset) = release::TICKET_DELIVERY.load().unwrap();
+    let draft = handler
+      .handle_query(
+        &fixture.context,
+        OpenFactoryPresetDraftQuery {
+          project_id: fixture.project,
+          flow_id: FlowDefinitionId::generate(),
+          preset,
+        },
+      )
+      .await
+      .unwrap();
+    let wire = serde_json::to_value(draft).unwrap();
+    for node in ["implementation", "protected_validation"] {
+      assert_eq!(
+        wire["execution_defaults"][node]["capture_deliverables"]["policy"],
+        serde_json::json!({
+          "permitted_paths": ["automation", "frontend"],
+          "forbidden_paths": ["tests/protected"],
+          "required": [{"kind":"repository_changes", "paths":["automation", "frontend"], "min_files":1}]
+        }),
+        "ordinary example defaults must fit this Project without requiring unrelated file categories"
+      );
+    }
+    assert_eq!(fixture.store.mutation_evidence_counts().await, before);
+  });
+}
+
+#[test]
 fn examples_open_in_the_ordinary_editor_without_execution_selections_or_publications() {
   run_ready(async {
     let project = ProjectId::generate();

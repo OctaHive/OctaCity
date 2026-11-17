@@ -77,6 +77,23 @@ fn unavailable_command_conditions_preserve_an_indeterminate_finding_without_fabr
       verify_factory_command_observation(&contract, &intent, &value).unwrap(),
       FactoryCommandFinding::Indeterminate
     );
+    if status == "environment_unavailable" {
+      for reason in [
+        "dependency_mismatch",
+        "generated_contract_mismatch",
+        "toolchain_unavailable",
+        "preparation_timed_out",
+      ] {
+        value["preparation_failure"] = reason.into();
+        assert_eq!(
+          verify_factory_command_observation(&contract, &intent, &value).unwrap(),
+          FactoryCommandFinding::Indeterminate
+        );
+      }
+      value["preparation_failure"] = "private-error-text".into();
+      assert!(verify_factory_command_observation(&contract, &intent, &value).is_err());
+      value.as_object_mut().unwrap().remove("preparation_failure");
+    }
     for forged in ["matched", "not_matched"] {
       value["finding"] = forged.into();
       assert!(verify_factory_command_observation(&contract, &intent, &value).is_err());

@@ -28,6 +28,24 @@ impl<S: FactoryConfigurationStore> ManagementQueryUseCase<OpenFactoryPresetDraft
       return Err(FactoryValidationDiagnostics::invalid("/preset"));
     }
     let parameters = release.parameters()?;
+    let choices = if matches!(
+      availability,
+      octacity_server_store::FactoryConfigurationAvailability::Available(_)
+    ) && (!parameters.field_forms.is_empty()
+      || template.nodes.iter().any(|node| node.capture_deliverables.is_some()))
+    {
+      Some(
+        crate::factory::authoring::factory_configuration_choices::visible_factory_choices(
+          self.store.as_ref(),
+          self.policy.as_ref(),
+          context,
+          query.project_id,
+        )
+        .await?,
+      )
+    } else {
+      None
+    };
     if let Some(optional) = &parameters.optional_command {
       delivery::without_command(&mut template, optional);
     }
@@ -50,22 +68,12 @@ impl<S: FactoryConfigurationStore> ManagementQueryUseCase<OpenFactoryPresetDraft
       }
       let forms = parameters.field_forms;
       if !forms.is_empty()
-        && matches!(
-          availability,
-          octacity_server_store::FactoryConfigurationAvailability::Available(_)
-        )
+        && let Some((writer, policy)) = choices
+          .as_ref()
+          .and_then(FactoryConfigurationChoices::issue_classification)
       {
-        let choices = crate::factory::authoring::factory_configuration_choices::visible_factory_choices(
-          self.store.as_ref(),
-          self.policy.as_ref(),
-          context,
-          query.project_id,
-        )
-        .await?;
-        if let Some((writer, policy)) = choices.issue_classification() {
-          fields::draft(&mut template, forms, catalog, writer, &policy.policy)
-            .map_err(FactoryValidationDiagnostics::invalid)?;
-        }
+        fields::draft(&mut template, forms, catalog, writer, &policy.policy)
+          .map_err(FactoryValidationDiagnostics::invalid)?;
       }
     }
     let published = template
@@ -116,7 +124,7 @@ impl<S: FactoryConfigurationStore> ManagementQueryUseCase<OpenFactoryPresetDraft
           };
           Ok::<_, ApplicationError>(CandidateDeliverableBinding {
             accepted_contract: binding.accepted_contract.clone(),
-            policy,
+            policy: deliverable_defaults(policy, choices.as_ref())?,
           })
         })
         .transpose()?;
@@ -130,4 +138,36 @@ impl<S: FactoryConfigurationStore> ManagementQueryUseCase<OpenFactoryPresetDraft
     }
     Ok(draft)
   }
+}
+
+/// Example preferences use visible installed capture scopes; they grant no source access.
+/// One changed file is enough by default. Explicitly resolved qualification templates
+/// and already-published Flows retain their authored deliverable requirements.
+fn deliverable_defaults(
+  policy: CandidateDeliverablePolicy,
+  choices: Option<&FactoryConfigurationChoices>,
+) -> Result<CandidateDeliverablePolicy, ApplicationError> {
+  let mut wire = serde_json::to_value(&policy).map_err(|_| ApplicationError::invalid())?;
+  let forbidden: Vec<FactoryRepositoryPath> =
+    serde_json::from_value(wire["forbidden_paths"].clone()).map_err(|_| ApplicationError::invalid())?;
+  let installed: std::collections::BTreeSet<_> = choices
+    .into_iter()
+    .flat_map(FactoryConfigurationChoices::unambiguous_build_pipeline_contracts)
+    .filter_map(|contract| contract.compilation.as_ref()?.capture_write_paths.as_ref())
+    .flatten()
+    .filter(|path| !forbidden.iter().any(|root| path.is_within(root)))
+    .cloned()
+    .collect();
+  let mut paths: Vec<FactoryRepositoryPath> = Vec::new();
+  for path in installed {
+    if !paths.iter().any(|root| path.is_within(root)) {
+      paths.push(path);
+    }
+  }
+  if paths.is_empty() {
+    return Ok(policy);
+  }
+  wire["permitted_paths"] = serde_json::json!(paths);
+  wire["required"] = serde_json::json!([{"kind":"repository_changes", "paths":paths, "min_files":1}]);
+  serde_json::from_value(wire).map_err(|_| ApplicationError::invalid())
 }

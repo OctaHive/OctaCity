@@ -1,6 +1,44 @@
 use crate::{FactoryDigest, FactoryKey, FlowDefinition, FlowDefinitionRef, ImmutableReference};
 use serde::{Deserialize, Serialize};
 
+/// Safe, bounded reasons why an installed verification environment could not be prepared.
+/// Carries no process output or repository-controlled error text.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandPreparationFailure {
+  /// Source dependency declarations differ from the installed toolchain.
+  DependencyMismatch,
+  /// Source API generators differ from the installed generated contracts.
+  GeneratedContractMismatch,
+  /// Required installed tools are unavailable or damaged.
+  ToolchainUnavailable,
+  /// Environment preparation exhausted its execution deadline.
+  PreparationTimedOut,
+}
+
+impl CommandPreparationFailure {
+  /// The finite report vocabulary, reused by schema publishers.
+  pub const ALL: [Self; 4] = [
+    Self::DependencyMismatch,
+    Self::GeneratedContractMismatch,
+    Self::ToolchainUnavailable,
+    Self::PreparationTimedOut,
+  ];
+}
+
+/// One declared verification class and its bounded result, reusable in reports and gate diagnostics.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandClassResult {
+  /// Class declared by the pinned test plan.
+  pub class: FactoryKey,
+  /// Deterministic result; a preparation failure never means a passed assertion.
+  pub outcome: crate::DeterministicGateOutcome,
+  /// Closed preparation cause, valid only for an indeterminate result.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub preparation_failure: Option<CommandPreparationFailure>,
+}
+
 /// Immutable execution selection embedded in a node before its definition is hashed.
 ///
 /// Definition and node identities are supplied by the containing declaration,

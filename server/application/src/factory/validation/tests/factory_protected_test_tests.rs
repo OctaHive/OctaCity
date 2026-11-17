@@ -778,6 +778,33 @@ fn validation_freezes_both_inputs_and_rejects_replayed_or_incomplete_reports() {
 }
 
 #[test]
+fn candidate_preparation_reasons_are_closed_and_cannot_turn_into_passed_assertions() {
+  let fixture = verify_validation_materialization(false);
+  let mut value: serde_json::Value = serde_json::from_slice(&fixture.document.bytes).unwrap();
+  value["classes"][0]["outcome"] = serde_json::json!("indeterminate");
+  for reason in [
+    "dependency_mismatch",
+    "generated_contract_mismatch",
+    "toolchain_unavailable",
+    "preparation_timed_out",
+  ] {
+    value["classes"][0]["preparation_failure"] = serde_json::json!(reason);
+    let report: FactoryProtectedValidationReport = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(
+      fixture.materialized.verify_report(&report).unwrap(),
+      DeterministicGateOutcome::Indeterminate
+    );
+    for outcome in [DeterministicGateOutcome::Passed, DeterministicGateOutcome::Failed] {
+      let mut forged = report.clone();
+      forged.classes[0].outcome = outcome;
+      assert!(fixture.materialized.verify_report(&forged).is_err());
+    }
+  }
+  value["classes"][0]["preparation_failure"] = serde_json::json!("private-process-error");
+  assert!(serde_json::from_value::<FactoryProtectedValidationReport>(value).is_err());
+}
+
+#[test]
 fn validation_requires_captured_public_deliverables_and_rejects_protected_file_copying() {
   verify_validation_materialization(true);
 }
@@ -1096,6 +1123,7 @@ pub(crate) fn validation_fixture_with_flow(
     tests: bundle.artifact().clone(),
     input_digest: materialized.input_digest().unwrap(),
     classes: vec![FactoryProtectedValidationClassResult {
+      preparation_failure: None,
       class: key("project.custom"),
       outcome: DeterministicGateOutcome::Passed,
     }],

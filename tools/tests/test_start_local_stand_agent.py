@@ -302,7 +302,8 @@ class NativeAgentStartupTests(unittest.TestCase):
         image = self.root / "delivery-guest/image.json"
         image.write_text(json.dumps({"reference": "local.octacity/factory-delivery@sha256:" + "c" * 64}))
         image.chmod(0o600)
-        _, _, runner = self.start(owner, AgentTransport([self.online_page, page]))
+        with mock.patch("factory_delivery_ui.prepare", return_value="verified-ui-image"):
+            _, _, runner = self.start(owner, AgentTransport([self.online_page, page]))
         self.assertTrue(any("inspect" in call.args[0] and call.kwargs["env"]["MSB_HOME"] != str(self.state_root / "microsandbox")
                             for call in runner.call_args_list), "the independent worker must possess its pinned guest image")
         self.assertIn("agent-validation/config-", owner.launched[0][-1])

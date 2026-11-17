@@ -1,4 +1,4 @@
-import { publishCandidateAction } from './PublicationStep';
+import { publicationChoice, publishCandidateAction } from './PublicationStep';
 import type { components } from '../../../.generated/api/schema';
 import { FACTORY_AUTHORING_SCHEMAS } from '../../../.generated/api/factory-authoring';
 import { validFactoryValue } from '../../shared/FactoryValueInput';
@@ -22,6 +22,7 @@ export type DraftIssue = Partial<
     | 'execution_mode_permissions'
     | 'action_permissions'
     | 'publication_permissions'
+    | 'publication_target'
     | 'profile_budget'
     | 'profile_context'
     | 'missing_terminal'
@@ -183,6 +184,12 @@ export function validateFlowDraft(
       add(`${field}/build`, 'unavailable_reference');
     if (node.kind === 'trusted_action' && !node.action && !node.build)
       add(`${field}/action`, 'unavailable_reference');
+    if (
+      publications !== undefined &&
+      node.action?.action === publishCandidateAction &&
+      !publicationChoice(node.action, publications)
+    )
+      add(`${field}/action`, 'publication_target');
     if (node.kind === 'deterministic_gate' && !node.gate && !node.build)
       add(`${field}/gate`, 'unavailable_reference');
     if (node.kind === 'decision_signal' && !node.action && !node.gate && !node.build)

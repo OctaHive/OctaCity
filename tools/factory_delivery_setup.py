@@ -57,10 +57,28 @@ TEST_VERIFIER_INSTRUCTIONS = (
     "a missing, failed or indeterminate check is not a pass. Your response cannot replace that verdict. "
     "The server selects the retained checks and reviewed candidate; do not replace either."
 )
+TEST_AUTHOR_INSTRUCTIONS = (
+    "Author a POSIX shell check for the accepted behavior. The candidate source directory is the first "
+    "argument. Exit 0 for a verified pass. After a completed failing assertion, print the exact line "
+    "octacity:assertion:failed to stdout as the final line and exit 1. Exit 2 if the harness or "
+    "environment is unavailable. The isolated verifier runs the check. "
+    "When the operator selects the UI verification commands, the verifier supplies an offline UI workspace "
+    "with locked node_modules, generated API files and "
+    "Chromium. Do not assume these exist in the original read-only source checkout. For an authoring "
+    "preflight, prepare a fresh disposable copy with node /opt/octacity/ui-verification/prepare.mjs "
+    "prepare /opt/octacity/ui-verification /workspace/source /workspace/scratch/ui-preflight, and use "
+    "PLAYWRIGHT_BROWSERS_PATH=/opt/octacity/ui-verification/browsers. Never install packages or fetch "
+    "browsers during verification. Source and installed dependencies stay read-only: write test files, "
+    "reports and tool caches under /workspace/scratch. For Vite use createServer with configLoader: runner "
+    "and an explicit cacheDir under /workspace/scratch (or configFile: false with a self-contained config); "
+    "the default config bundler and node_modules/.vite cache require writes. Keep infrastructure failures "
+    "distinct from failing assertions."
+)
 RUNTIME_INSTRUCTIONS = {
     "delivery-coder": CODER_INSTRUCTIONS,
     "delivery-reviewer": REVIEWER_INSTRUCTIONS,
     TEST_VERIFIER_RUNTIME: TEST_VERIFIER_INSTRUCTIONS,
+    TEST_AUTHOR_RUNTIME: TEST_AUTHOR_INSTRUCTIONS,
 }
 # Microsandbox allocates whole vCPUs to each isolated VM.
 READER_CPU_MILLIS = 1000
@@ -188,6 +206,47 @@ def with_bootstrap_compiler(catalog: dict, project: dict, root: Path) -> dict:
     return catalog
 
 
+def resolve_observation_schemas(contracts: list[dict], *, command: list[str] | None = None) -> list[dict]:
+    """Ask the packaged Rust schema owner once; no running server or credentials are needed."""
+    if not contracts:
+        return []
+    import subprocess
+    from local_stand_launcher import SERVER_IMAGE
+    if command is None:
+        command = ["docker", "run", "--rm", "--interactive", "--network", "none", "--read-only",
+                   SERVER_IMAGE, "factory-observation-schemas"]
+    result = subprocess.run(command, input=_json(contracts), check=True, capture_output=True, timeout=30)
+    references = json.loads(result.stdout)
+    if not isinstance(references, list) or len(references) != len(contracts):
+        raise ValueError("packaged server returned an invalid observation schema response")
+    return references
+
+
+def current_observation_catalog(catalog: dict, *, resolve=None) -> dict:
+    """Retire incompatible observation compilers; never rewrite their pinned schemas."""
+    profiles = [*catalog.get("commands", []),
+                *(profile for kind in ("protected_validation", "promotions")
+                  for row in catalog.get(kind, []) for profile in row["profiles"])]
+    observed = [profile for profile in profiles if profile.get("observation_contract") is not None]
+    references = (resolve or resolve_observation_schemas)([profile["observation_contract"] for profile in observed])
+    expected = {id(profile): reference for profile, reference in zip(observed, references, strict=True)}
+    def compatible(profile):
+        contract = profile.get("observation_contract")
+        if contract is None:
+            return True
+        outputs = [item for item in profile["outputs"] if item["output_kind"] == "report"
+                   and item["schema"]["identity"] == "factory.command-observation"]
+        # Unrecognized/malformed declarations still reach the strict server validator.
+        return not outputs or any(item["schema"] == expected[id(profile)] for item in outputs)
+    active = dict(catalog)
+    if "commands" in active:
+        active["commands"] = [row for row in catalog["commands"] if compatible(row)]
+    for kind in ("protected_validation", "promotions"):
+        if kind in active:
+            active[kind] = [row for row in catalog[kind] if all(compatible(profile) for profile in row["profiles"])]
+    return copy.deepcopy(active)
+
+
 def current_runtime_catalog(catalog: dict, plugins: list[dict]) -> dict:
     """Activate only compilers qualified for this native plugin inventory.
 
@@ -196,7 +255,7 @@ def current_runtime_catalog(catalog: dict, plugins: list[dict]) -> dict:
     cannot acquire a current native binding by changing its pinned dependency.
     The caller retains the full installation input before this projection.
     """
-    active = copy.deepcopy(catalog)
+    active = current_observation_catalog(catalog)
     matches = lambda grants: all(plugin in plugins for plugin in grants["plugins"])
     active["codex"] = [row for row in active.get("codex", []) if row["toolchain"]["plugin"] in plugins]
     for kind in ("protected_validation", "promotions"):
@@ -290,12 +349,7 @@ def delivery_models(catalog: dict, project_id: str, capture_tool: dict, write_di
             entry.update(build_configuration=code_build, candidate_capture_tool=capture_tool)
             _choice(project, "delivery-capture-" + capture_tool["digest"][:12], capture_tool)
         if alias == TEST_AUTHOR_RUNTIME:
-            entry["instructions"] = (
-                "Author a POSIX shell check for the accepted behavior. The candidate source directory is the first "
-                "argument. Exit 0 for a verified pass. After a completed failing assertion, print the exact line "
-                "octacity:assertion:failed to stdout as the final line and exit 1. Exit 2 if the harness or "
-                "environment is unavailable. The isolated verifier runs the check."
-            )
+            entry["instructions"] = TEST_AUTHOR_INSTRUCTIONS
             entry["protected_tests"] = {
                 "policy": {"classes": ["acceptance"], "max_files": 1, "reserved_inputs": 8,
                            "max_bytes": TEST_SCRIPT_MAX_BYTES + TEST_INVENTORY_BYTE_RESERVE,
@@ -417,21 +471,8 @@ def read_test_pack(path: Path, *, client=None, project: str | None = None) -> Te
         raise ValueError("Delivery test pack is invalid") from None
 
 
-def _object(fields: dict, *, optional: tuple[str, ...] = ()) -> dict:
-    return {"type": "object", "fields": {key: {"required": key not in optional, "value": value}
-        for key, value in sorted(fields.items())}}
-
-
-def _text(minimum: int, maximum: int) -> dict:
-    return {"type": "string", "min_bytes": minimum, "max_bytes": maximum}
-
-
-def _enum(*values) -> dict:
-    return {"type": "enum", "values": list(values)}
-
-
-def _observation(criterion: dict, worker: dict, *, protected: bool) -> tuple[dict, dict]:
-    shape = _object({"failed": {"type": "boolean"}})
+def _observation(criterion: dict, worker: dict, *, protected: bool) -> dict:
+    shape = {"type": "object", "fields": {"failed": {"required": True, "value": {"type": "boolean"}}}}
     identity, version = "delivery-test-observation", "v1"
     contract = {"environment": triage._reference("delivery-guest", digest=worker["build_configuration"].get("definition_digest")),
         "criterion": criterion,
@@ -440,18 +481,7 @@ def _observation(criterion: dict, worker: dict, *, protected: bool) -> tuple[dic
         "symptom": {"operation": "compare", "left": {"source": "path", "path": "/failed"},
                     "comparison": "equal", "right": {"source": "literal", "value": True}},
         "requires_protected_tests": protected}
-    reference = _object({"identity": _text(1, 128), "version": _text(1, 128), "digest": _text(64, 64)})
-    fields = {
-        "command": reference, "criterion": reference, "environment": reference, "input_digest": _text(64, 64),
-        "finding": _enum("matched", "not_matched", "indeterminate"), "observations": shape,
-        "status": _enum("completed", "environment_unavailable", "needs_input"),
-        "subject": _object({"project_id": _text(36, 36), "repository_id": _text(36, 36), "base_revision": _text(1, 512)}),
-    }
-    if protected:
-        fields["test_classes"] = {"type": "array", "item": _object({"class": _text(1, 128),
-            "outcome": _enum("passed", "failed", "indeterminate")}), "min_items": 1, "max_items": 64}
-    report = _object(fields, optional=("observations", "test_classes"))
-    return contract, _schema_pin("factory.command-observation", "v1", report)
+    return contract
 
 
 def _choice(project: dict, alias: str, reference: dict, *, node_kind: str | None = None,
@@ -484,12 +514,15 @@ def _standard_verifiers_current(catalog: dict, project_id: str, author_profile: 
             except json.JSONDecodeError:
                 continue
             if any(task.get("shell", "").endswith(script) for task in program.get("tasks", {}).values()):
-                modes.add("candidate" if "facts" in validator else "baseline")
-    return modes == {"baseline", "candidate"}
+                mode = "candidate" if "facts" in validator else "baseline"
+                ui = any('"ui_environment":' in task.get("shell", "").partition(" <<")[0]
+                         for task in program.get("tasks", {}).values())
+                modes.add((mode, ui))
+    return modes == {(mode, ui) for mode in ("baseline", "candidate") for ui in (False, True)}
 
 
 def install_test_commands(catalog: dict, project: dict, worker: dict, plugins: list[dict], capture: dict,
-                          pack: TestPack | None, *, author: dict) -> None:
+                          pack: TestPack | None, *, author: dict, ui_environment: bool = False) -> None:
     """Bind the baseline and candidate verifier to one exact author."""
     shell, = (plugin for plugin in plugins if plugin["identity"] == "shell")
     runner = _verification_runner_source()
@@ -497,22 +530,27 @@ def install_test_commands(catalog: dict, project: dict, worker: dict, plugins: l
     if pack is None:
         author_profile = author["toolchain"]["model"]
         policy = author["protected_tests"]
-        name, identity = "tester-assertions", policy
+        name, identity = ("ui-tester-assertions" if ui_environment else "tester-assertions"), policy
         entrypoints = [file["path"] for file in policy["files"]]
         criterion = triage._reference("delivery-tester-acceptance", digest=hashlib.sha256(_json(policy)).hexdigest())
     else:
         name, identity = pack.name, pack.digest
         entrypoints = [private["test-script"]]
         criterion = triage._reference("delivery-tests-" + name, digest=identity)
-    baseline, baseline_schema = _observation(criterion, worker, protected=True)
+    baseline = _observation(criterion, worker, protected=True)
     observations = {"baseline": baseline}
+    if pack is not None:
+        observations["reproduction"] = _observation(criterion, worker, protected=False)
+    schemas = dict(zip(observations, resolve_observation_schemas(list(observations.values())), strict=True))
     timeout = min(60000, worker["project_permissions"]["resources"]["elapsed_millis"] // 2)
     definition = {"entrypoints": entrypoints, "timeout": timeout, "isolate_checks": True}
     if pack is None:
         definition["explicit_assertion_failure"] = True
+        if ui_environment:
+            definition["ui_environment"] = "/opt/octacity/ui-verification"
     config = {
         "baseline": ({**definition, **{key: baseline[key] for key in ("environment", "criterion")}},
-                    {"baseline.report": ("baseline.json", baseline_schema)}),
+                    {"baseline.report": ("baseline.json", schemas["baseline"])}),
         "candidate": (definition, {"validation_report": ("validation.json", _schema("protected_validation_report")),
                         "validation_facts": ("validation-facts.json", _schema("protected_validation_facts"))}),
     }
@@ -522,13 +560,12 @@ def install_test_commands(catalog: dict, project: dict, worker: dict, plugins: l
         checked = {"class": name, "digest": hashlib.sha256(pack.program).hexdigest(), "timeout": timeout,
                    "task": pack.task_sha256, "acceptance": pack.acceptance_sha256,
                    "program": base64.b64encode(pack.program).decode()}
-        reproduction, reproduction_schema = _observation(criterion, worker, protected=False)
-        observations["reproduction"] = reproduction
+        reproduction = observations["reproduction"]
         config["author"] = (checked, {})
         config["reproduction"] = ({**checked, "isolate_checks": True,
                                   **{key: reproduction[key] for key in ("environment", "criterion")}},
-                                  {"reproduction.report": ("baseline.json", reproduction_schema)})
-    generation = hashlib.sha256(_json([identity, runner, worker["build_configuration"], bundle_bytes])).hexdigest()[:12]
+                                  {"reproduction.report": ("baseline.json", schemas["reproduction"])})
+    generation = hashlib.sha256(_json([identity, definition, runner, worker["build_configuration"], bundle_bytes])).hexdigest()[:12]
     task = "test"
     commands = {}
     for mode, (parameters, reports) in config.items():
@@ -858,7 +895,9 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
     tester, = (row for row in catalog["codex"] if row.get("protected_tests")
                and row["build_configuration"] == worker["build_configuration"]
                and row["toolchain"] == project["role_profiles"][TESTER_PREPARE_MODE]["ceiling"]["toolchain"])
-    install_test_commands(catalog, project, verification_worker, plugins, capture, None, author=tester)
+    for ui_environment in (False, True):
+        install_test_commands(catalog, project, verification_worker, plugins, capture, None,
+                              author=tester, ui_environment=ui_environment)
     for pack in packs:
         install_test_commands(catalog, project, verification_worker, plugins, capture, pack, author=author)
     _extend_agent(agent_policy, catalog, project, plugins)

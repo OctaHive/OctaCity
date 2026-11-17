@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from functools import lru_cache
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -100,6 +101,7 @@ REQUIRED_CONTEXT_PATHS = (
     "deployment/local-stand/management-upstream.conf",
     "deployment/local-stand/server.Dockerfile",
     "deployment/local-stand/server-entrypoint.sh",
+    "deployment/local-stand/delivery-ui-environment.mjs",
     "deployment/local-stand/staging-allowlist.json",
 )
 
@@ -186,6 +188,7 @@ def validate_dockerignore(path: Path) -> tuple[str, ...]:
     return rules
 
 
+@lru_cache(maxsize=4096)
 def _glob_regex(pattern: str) -> re.Pattern[str]:
     pieces: list[str] = ["^"]
     index = 0
@@ -219,6 +222,7 @@ def _rule_matches(rule: str, path: str, is_directory: bool) -> bool:
     return bool(_glob_regex(normalized).fullmatch(path))
 
 
+@lru_cache(maxsize=65536)
 def _path_state(path: str, is_directory: bool, rules: tuple[str, ...]) -> bool:
     included = True
     for rule in rules:

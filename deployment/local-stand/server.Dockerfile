@@ -118,3 +118,24 @@ USER 101:101
 EXPOSE 8443
 ENTRYPOINT ["nginx"]
 CMD ["-g", "daemon off;"]
+
+# An installed verification toolchain, separate from the static gateway. Candidate
+# checks use these locked dependencies and browsers offline in a disposable copy.
+FROM ui-builder AS ui-verification
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/octacity/ui-verification/browsers
+COPY deployment/local-stand/delivery-ui-environment.mjs /opt/octacity/ui-verification/prepare.mjs
+WORKDIR /verification-inputs
+COPY ui/package.json ui/pnpm-lock.yaml ./ui/
+COPY ui/scripts/ ./ui/scripts/
+WORKDIR /workspace/ui
+RUN set -eu; \
+    corepack pnpm exec playwright install --with-deps --only-shell chromium; \
+    apt-get update; apt-get install --no-install-recommends -y git; \
+    rm -rf /var/lib/apt/lists/*; \
+    mv node_modules /opt/octacity/ui-verification/node_modules; \
+    mv .generated /opt/octacity/ui-verification/generated; \
+    node /opt/octacity/ui-verification/prepare.mjs freeze /opt/octacity/ui-verification /verification-inputs; \
+    /usr/bin/unshare --version; /usr/bin/mount --version; git --version; \
+    chmod -R a-w /opt/octacity/ui-verification; \
+    rm -rf /workspace /verification-inputs
+WORKDIR /

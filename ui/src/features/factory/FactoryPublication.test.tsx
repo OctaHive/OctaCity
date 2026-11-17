@@ -15,7 +15,147 @@ import { configurationFixture } from '../../../tests/fixtures/factory';
 import { factoryProfileConfigurationFixture } from '../../../tests/fixtures/factoryRoles';
 import { factoryIssueFieldsFixture } from '../../../tests/fixtures/factoryIssueFields';
 import type { components } from '../../../.generated/api/schema';
+import { PresentationProvider } from '../../app/presentation/PresentationProvider';
+import { DEFAULT_PREFERENCES } from '../../app/presentation/preferences';
+import { translate } from '../../app/presentation/messages';
 afterEach(cleanup);
+it.each(
+  (['en', 'ru'] as const).flatMap((language) => [
+    {
+      language,
+      field: '/limits/permissions',
+      label: language === 'en' ? 'Admission permissions' : 'Разрешения допуска',
+    },
+    {
+      language,
+      field: '/root/execution/permissions',
+      label: language === 'en' ? 'Flow execution permissions' : 'Разрешения исполнения Flow',
+    },
+  ]),
+)(
+  'explains unavailable permissions and opens their actual controls ($language, $field)',
+  async ({ language, field, label }) => {
+    const { request } = setup();
+    request.definition.limits.permissions.secret_profiles = ['saved-model'];
+    if (field.startsWith('/root/execution'))
+      request.definition.root.execution.permissions.secret_profiles = ['saved-model'];
+    const api = {
+      ...factoryApi,
+      validateFlow: vi.fn(async () => {
+        throw new ManagementApiError({
+          code: 'invalid_request',
+          message: 'application command is invalid',
+          requestId: 'permission-review',
+          status: 400,
+          retryAfterMilliseconds: null,
+          validationIssues: [{ field, code: 'unavailable_reference' }],
+        });
+      }),
+    };
+    function Harness() {
+      const [value, setValue] = useState(request.definition);
+      return (
+        <>
+          <FlowGraphEditor value={value} choices={[]} subflows={[]} onChange={setValue} />
+          <FactoryPublication
+            api={api}
+            subject={{ kind: 'flow', request: { ...request, definition: value } }}
+          />
+        </>
+      );
+    }
+    render(
+      <PresentationProvider
+        storage={{
+          getItem: () => JSON.stringify({ ...DEFAULT_PREFERENCES, language }),
+          setItem: () => {},
+        }}
+      >
+        <QueryClientProvider client={createConsoleQueryClient()}>
+          <MemoryRouter>
+            <Harness />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </PresentationProvider>,
+    );
+    await userEvent.click(
+      screen.getByRole('button', { name: translate(language, 'factory.validateDraft') }),
+    );
+    const action = await screen.findByRole('button', { name: label });
+    expect(
+      screen.getByText(
+        language === 'en'
+          ? 'A requested plugin, tool or credential profile is unavailable. Open this section and review its saved permissions. Re-select a current profile, command or publication target, then review required access again.'
+          : 'В запросе есть недоступный плагин, инструмент или профиль учётных данных. Откройте раздел и проверьте сохранённые разрешения. Заново выберите актуальный профиль, команду или цель публикации, затем нажмите «Проверить необходимые доступы».',
+        { exact: false },
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText('application command is invalid')).toBeNull();
+    await userEvent.click(action);
+    expect(document.activeElement).toBe(screen.getByRole('group', { name: label }));
+    expect(api.validateFlow).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each([false, true])(
+  'selects and focuses an unconfigured step from its validation blocker (connecting: %s)',
+  async (connecting) => {
+    const { request } = setup();
+    const changed = vi.fn();
+    const sample = request.definition.root.nodes[0]!;
+    request.definition.root.entry = 'first';
+    request.definition.root.nodes = ['first', 'second', 'third'].map((key) => ({
+      ...sample,
+      key,
+      kind: 'reasoning',
+      build: null,
+      profile_selection: null,
+    }));
+    function Harness() {
+      const [value, setValue] = useState(request.definition);
+      return (
+        <>
+          <FlowGraphEditor
+            value={value}
+            choices={[]}
+            subflows={[]}
+            onChange={(next) => {
+              changed(next);
+              setValue(next);
+            }}
+          />
+          <FactoryPublication
+            api={factoryApi}
+            subject={{ kind: 'flow', request: { ...request, definition: value } }}
+          />
+        </>
+      );
+    }
+    render(
+      <QueryClientProvider client={createConsoleQueryClient()}>
+        <MemoryRouter>
+          <Harness />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    if (connecting)
+      await userEvent.click(screen.getByRole('button', { name: 'Connect from first' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Step 3 · Executor' }));
+    expect(screen.getByRole('textbox', { name: 'Step name' })).toHaveProperty('value', 'third');
+    expect(
+      screen.getByRole('button', { name: 'Edit step: third' }).getAttribute('aria-pressed'),
+    ).toBe('true');
+    expect(document.activeElement).toBe(screen.getByRole('group', { name: 'Executor' }));
+    expect(changed).not.toHaveBeenCalled();
+    if (connecting)
+      expect(
+        within(screen.getByRole('group', { name: 'New route' })).getByRole('combobox', {
+          name: 'Target',
+        }).textContent,
+      ).toBe('Choose an option');
+  },
+);
+
 it.each(['local', 'server'])(
   'explains a %s completion format mismatch with a repair action',
   async (boundary) => {

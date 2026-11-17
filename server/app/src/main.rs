@@ -8,6 +8,8 @@ use octacity_server_domain::ProjectId;
 use tracing::{error, info};
 use tracing_subscriber::{EnvFilter, layer::SubscriberExt as _, util::SubscriberInitExt as _};
 
+mod factory_observation_schemas;
+
 #[derive(Debug, Parser)]
 #[command(version, about = "OctaCity build coordination server")]
 struct Cli {
@@ -23,6 +25,8 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+  /// Resolve canonical command-observation report references from a JSON array on stdin, without runtime services.
+  FactoryObservationSchemas,
   /// Validate configuration without binding a socket.
   Validate {
     /// Path to the server TOML configuration.
@@ -65,11 +69,15 @@ enum LogFormat {
 
 fn main() -> ExitCode {
   let cli = Cli::parse();
-  if let Err(error) = init_tracing(cli.log_filter.as_deref(), cli.log_format) {
+  let offline_schemas = matches!(cli.command, Command::FactoryObservationSchemas);
+  if !offline_schemas && let Err(error) = init_tracing(cli.log_filter.as_deref(), cli.log_format) {
     eprintln!("octacity-server: failed to initialize tracing: {error}");
     return ExitCode::FAILURE;
   }
   let result = match cli.command {
+    Command::FactoryObservationSchemas => {
+      factory_observation_schemas::resolve(std::io::stdin().lock(), std::io::stdout().lock())
+    }
     Command::Validate {
       config,
       syntax_only,
@@ -85,7 +93,11 @@ fn main() -> ExitCode {
   match result {
     Ok(()) => ExitCode::SUCCESS,
     Err(error) => {
-      error!(%error, "server command failed");
+      if offline_schemas {
+        eprintln!("octacity-server: {error}");
+      } else {
+        error!(%error, "server command failed");
+      }
       ExitCode::FAILURE
     }
   }

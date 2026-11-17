@@ -294,6 +294,7 @@ export function FlowCanvas({
                   data-factory-node-index={index}
                   aria-pressed={selected === index}
                   disabled={stepSelectionDisabled}
+                  onFocus={() => onSelect(index)}
                   onClick={() => {
                     if (connection && keys[index] !== connection.source)
                       setConnection({ ...connection, target: { kind: 'node', key: node.key } });

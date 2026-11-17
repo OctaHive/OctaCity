@@ -7,6 +7,43 @@ import { emptyFactoryPermissions } from './emptyFlowDraft';
 import { AccessRequirements } from './AccessRequirements';
 afterEach(cleanup);
 
+it('does not propose access from an unselected publication placeholder', () => {
+  const { configuration } = factoryProfileConfigurationFixture();
+  const { reference: _reference, ...root } = configuration.flow.closure.definitions[0]!;
+  void _reference;
+  const node = {
+    ...root.nodes[0]!,
+    profile_selection: null,
+    permissions: emptyFactoryPermissions(),
+    action: {
+      plugin: { identity: 'example-publisher', version: 'v1', digest: 'a'.repeat(64) },
+      action: 'publish_candidate',
+      parameters: {},
+    },
+  };
+  const onChange = vi.fn();
+  render(
+    <AccessRequirements
+      value={{
+        root: {
+          ...root,
+          nodes: [node],
+          execution: { ...root.execution, permissions: emptyFactoryPermissions() },
+        },
+        limits: { ...configuration.flow.limits, permissions: emptyFactoryPermissions() },
+        data_schemas: configuration.flow.data_schemas,
+      }}
+      publications={[]}
+      onChange={onChange}
+    />,
+  );
+  expect(screen.getByRole('button', { name: 'Review required access' })).toHaveProperty(
+    'disabled',
+    true,
+  );
+  expect(onChange).not.toHaveBeenCalled();
+});
+
 it.each(['prepare-tests', 'analyze-ci'])(
   'reviews only the %s mode request of a shared profile',
   async (mode) => {

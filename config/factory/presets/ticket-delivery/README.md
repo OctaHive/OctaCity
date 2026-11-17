@@ -62,9 +62,9 @@ selects no comment or document text. Add any required ordinary fields, explicit
 materials/evidence and per-step projections through the generic Flow contract;
 prose grants no evidence or approval authority. The generic Flow editor supports
 Issue field/material selections and explicit admission mappings. Its **Start from
-an example → Ticket delivery · v2** form collects the exact Project definitions,
-admission mappings, executor/command selections and publication target, then
-opens the same editable Flow. API resolution/publication remains available; see the
+an example → Ticket delivery · v2** action opens the ordinary Flow editor
+immediately. Configure Project fields, admission, executors, commands and the
+publication target in that editor. API resolution/publication remains available; see the
 [operator walkthrough](../../../../docs/operations/factory-pipeline-authoring.md#author-ticket-delivery).
 Choose `v1` only when the intended input is an exact producer result.
 
@@ -79,6 +79,15 @@ version; older identity cursors still skip all versions of that identity.
 Existing published Flows,
 Configurations and Runs are not upgraded in place. Their Incoming pipeline
 completion controls and exact earlier-Run selections remain supported.
+
+Opening an example in the ordinary UI editor derives its deliverable preferences
+from visible installed capture scopes. Producer and validator both require at
+least one added or updated file in any of those paths (`repository_changes`),
+while retaining the example's exclusions. The selected executor's installed
+capture scope remains authoritative. These defaults do not grant source access,
+change published versions or replace the strict headless qualification policy.
+Without qualified installed capture metadata, the sample policy remains for
+explicit operator review.
 
 Both versions compose the branches below and disable the optional test-authoring
 queue. Review stage Profiles, installed command reports, the publication target,

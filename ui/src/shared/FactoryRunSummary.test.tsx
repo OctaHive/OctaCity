@@ -76,3 +76,97 @@ it('treats an unavailable task link as incomplete coverage without claiming the 
   expect(screen.getByText('Task link unavailable or association pending.')).toBeTruthy();
   expect(screen.queryByRole('link', { name: 'Open task' })).toBeNull();
 });
+it('shows a blocked terminal and its environment cause instead of presenting completion as success', () => {
+  const original = runFixture();
+  const run = {
+    ...original,
+    state: 'completed' as const,
+    diagnostics: {
+      ...original.diagnostics,
+      completion: {
+        terminal: 'baseline-blocked',
+        node_attempt_id: 'baseline-attempt',
+        node: 'baseline_result',
+        outcome: 'blocked',
+        kind: 'failure' as const,
+        command_status: 'environment_unavailable' as const,
+      },
+    },
+  };
+  render(
+    <RouterProvider
+      router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+    />,
+  );
+  const alert = screen.getByRole('alert');
+  expect(within(alert).getByText('Run outcome: blocked')).toBeTruthy();
+  expect(within(alert).getByText(/verification environment is unavailable/i)).toBeTruthy();
+  expect(
+    within(alert).getByRole('link', { name: 'Open step diagnostics' }).getAttribute('href'),
+  ).toContain('node_attempt_id=baseline-attempt');
+  expect(screen.queryByText('completed')).toBeNull();
+});
+
+it.each([
+  ['dependency_mismatch', /dependencies differ.*update the verification environment/i],
+  ['generated_contract_mismatch', /API generators differ.*update the verification environment/i],
+  ['toolchain_unavailable', /installed verification tools are missing or damaged/i],
+  ['preparation_timed_out', /preparing the verification environment exceeded its time limit/i],
+] as const)('explains the safe preparation failure %s', (reason, explanation) => {
+  const original = runFixture();
+  const run = {
+    ...original,
+    state: 'completed' as const,
+    diagnostics: {
+      ...original.diagnostics,
+      completion: {
+        terminal: 'baseline-blocked',
+        node_attempt_id: 'baseline-attempt',
+        node: 'baseline_result',
+        outcome: 'blocked',
+        kind: 'failure' as const,
+        command_status: 'environment_unavailable' as const,
+        preparation_failure: reason,
+      },
+    },
+  };
+  render(
+    <RouterProvider
+      router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+    />,
+  );
+  expect(within(screen.getByRole('alert')).getByText(explanation)).toBeTruthy();
+});
+
+it('explains a candidate gate preparation failure without an observation status', () => {
+  const original = runFixture();
+  const run = {
+    ...original,
+    state: 'completed' as const,
+    diagnostics: {
+      ...original.diagnostics,
+      completion: {
+        terminal: 'validation_failed',
+        node_attempt_id: 'candidate-gate-attempt',
+        node: 'protected_validation_gate',
+        outcome: 'failed',
+        kind: 'failure' as const,
+        command_status: null,
+        preparation_failure: 'dependency_mismatch' as const,
+      },
+    },
+  };
+  render(
+    <RouterProvider
+      router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+    />,
+  );
+  const alert = screen.getByRole('alert');
+  expect(within(alert).getByText('Run outcome: failed')).toBeTruthy();
+  expect(
+    within(alert).getByText(/dependencies differ.*update the verification environment/i),
+  ).toBeTruthy();
+  expect(
+    within(alert).getByRole('link', { name: 'Open step diagnostics' }).getAttribute('href'),
+  ).toContain('node_attempt_id=candidate-gate-attempt');
+});

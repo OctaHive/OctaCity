@@ -26,7 +26,7 @@ const RESOURCE_CATEGORY = {
 } as const;
 type PermissionChoices = readonly Choice[] | Pick<Permissions, ReferenceField | LogicalField>;
 
-/** Keep unavailable selected values removable without offering them for new selection. */
+/** Preserve saved values outside suggestions without inferring availability from a partial list. */
 function permissionOptions<T>(
   available: readonly T[],
   selected: readonly T[],

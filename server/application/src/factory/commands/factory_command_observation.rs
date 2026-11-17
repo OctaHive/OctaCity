@@ -84,6 +84,15 @@ impl FactoryCommandObservationContract {
       ),
     ])?;
     fields.insert(
+      FactoryKey::new("preparation_failure").map_err(|_| invalid())?,
+      FlowFieldSchema::optional(FlowValueSchema::Enum {
+        values: CommandPreparationFailure::ALL
+          .into_iter()
+          .map(|reason| serde_json::json!(reason))
+          .collect(),
+      }),
+    );
+    fields.insert(
       FactoryKey::new("observations").map_err(|_| invalid())?,
       FlowFieldSchema::optional(self.observations.shape().clone()),
     );
@@ -208,6 +217,7 @@ struct CommandObservationReport {
   environment: ImmutableReference,
   criterion: ImmutableReference,
   status: CommandObservationStatus,
+  preparation_failure: Option<CommandPreparationFailure>,
   observations: Option<serde_json::Value>,
   finding: FactoryCommandFinding,
   test_classes: Option<Vec<FactoryProtectedValidationClassResult>>,
@@ -246,6 +256,8 @@ pub(super) fn verify_command_observation(
     || report.command != intent.profile().model_or_tool
     || report.environment != contract.environment
     || report.criterion != contract.criterion
+    || (report.preparation_failure.is_some()
+      && !matches!(report.status, CommandObservationStatus::EnvironmentUnavailable))
   {
     return Err(invalid());
   }

@@ -245,8 +245,40 @@ pub struct FactoryRunSummaryDiagnostics {
   /// Latest unresolved execution failure, without rejected result contents.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub execution_failure: Option<FactoryRunFailureSummary>,
+  /// Exact resolved root terminal; technical completion does not imply a successful outcome.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub completion: Option<FactoryRunCompletionSummary>,
   /// Latest escalation identity without private reason text.
   pub escalation: Option<octacity_server_factory::EscalationId>,
+}
+/// Allowlisted result of a completed root Flow, without private result content.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FactoryRunCompletionSummary {
+  /// Configured terminal key.
+  pub terminal: FactoryKey,
+  /// Exact source attempt for navigation.
+  pub node_attempt_id: octacity_server_factory::NodeAttemptId,
+  /// Source step key.
+  pub node: FactoryKey,
+  /// Configured outcome key.
+  pub outcome: FactoryKey,
+  /// Declared outcome category; never inferred from its name.
+  pub kind: octacity_server_factory::FlowOutcomeKind,
+  /// Safe installed command status when its observation explains the terminal result.
+  pub command_status: Option<FactoryRunCommandStatus>,
+  /// Closed actionable cause, available only for a verified unavailable command environment.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub preparation_failure: Option<octacity_server_factory::CommandPreparationFailure>,
+}
+/// Closed command observation statuses that explain an inconclusive terminal.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FactoryRunCommandStatus {
+  /// The installed verifier could not establish its execution prerequisites.
+  EnvironmentUnavailable,
+  /// The selected verification requires additional input.
+  NeedsInput,
 }
 /// Safe journal-derived failure facts for the current workflow cycle.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -434,8 +466,52 @@ impl FactoryRunSummaryDiagnostics {
           .map(|execution| execution.build_id()),
         rejection: stop.rejection().cloned(),
       });
+    let completion = snapshot
+      .resolved_terminal_result()?
+      .map(|(terminal, record)| {
+        let outcome = snapshot
+          .admitted_flow
+          .closure()
+          .definition(record.input().definition())
+          .and_then(|flow| flow.node(record.input().node()))
+          .and_then(|node| node.outcome(record.outcome()))
+          .ok_or(StoreError::Unavailable)?;
+        let command_status = (outcome.schema().identity().as_str() == "factory.command-observation")
+          .then(|| record.payload().value().get("status").cloned())
+          .flatten()
+          .and_then(|status| serde_json::from_value(status).ok());
+        let preparation_failure = (command_status == Some(FactoryRunCommandStatus::EnvironmentUnavailable))
+          .then(|| record.payload().value().get("preparation_failure").cloned())
+          .flatten()
+          .and_then(|reason| serde_json::from_value(reason).ok())
+          .or_else(|| {
+            // Gate mappings preserve this shared, closed class-result contract.
+            // It is presentation evidence only and grants no acceptance authority.
+            if outcome.kind() != octacity_server_factory::FlowOutcomeKind::Failure {
+              return None;
+            }
+            let classes: Vec<octacity_server_factory::CommandClassResult> =
+              serde_json::from_value(record.payload().value().get("classes")?.clone()).ok()?;
+            classes.into_iter().find_map(|item| {
+              (item.outcome == octacity_server_factory::DeterministicGateOutcome::Indeterminate)
+                .then_some(item.preparation_failure)
+                .flatten()
+            })
+          });
+        Ok(FactoryRunCompletionSummary {
+          terminal,
+          node_attempt_id: record.node_attempt_id(),
+          node: record.input().node().clone(),
+          outcome: record.outcome().clone(),
+          kind: outcome.kind(),
+          command_status,
+          preparation_failure,
+        })
+      })
+      .transpose()?;
     Ok(Self {
       execution_failure,
+      completion,
       base_revision: snapshot
         .work
         .subject()

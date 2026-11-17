@@ -42,10 +42,12 @@ export function commandBuild(command: Command, outcome: string): Schema['Factory
 /** Chooses a declared ordinary compiler; command arguments and task identity remain installation-owned. */
 export function CommandStep({
   node,
+  fieldPath,
   commands = [],
   onChange,
 }: {
   node: Node;
+  fieldPath?: string | undefined;
   commands?: Schema['FactoryAuthoringCapabilities']['commands'];
   onChange: (patch: Partial<Node>, schemas?: Schema['FactoryFlowDataSchema'][]) => void;
 }) {
@@ -66,7 +68,7 @@ export function CommandStep({
     outcomes.find((item) => item.key === outcomeKey) ??
     (outcomes.length === 1 ? outcomes[0] : undefined);
   return (
-    <fieldset>
+    <fieldset data-factory-field={fieldPath} tabIndex={-1}>
       <legend>{t('factory.commandStep')}</legend>
       <p>{t('factory.commandStepHelp')}</p>
       {!commands.length ? <p role="alert">{t('factory.noInstalledCommand')}</p> : null}

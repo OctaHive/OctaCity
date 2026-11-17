@@ -1,4 +1,5 @@
 import { CONSOLE_PATHS } from '../../app/routes';
+import { factoryRunOutcome } from '../../shared/factoryRunOutcome';
 import { ChevronDown, ChevronRight, Factory } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { Link, matchPath, useLocation } from 'react-router-dom';
@@ -291,7 +292,8 @@ function Runs({ projectId, ...props }: BranchProps & { projectId: string }) {
                 {run.external_identity}
               </Link>
               <small>
-                {run.state} · {run.diagnostics.current_nodes.map((node) => node.node).join(', ')}
+                {factoryRunOutcome(run)} ·{' '}
+                {run.diagnostics.current_nodes.map((node) => node.node).join(', ')}
               </small>
               {run.diagnostics.latest_decision ? (
                 <small>

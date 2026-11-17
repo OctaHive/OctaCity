@@ -42,6 +42,16 @@ def nginx_server(config: str, name: str) -> str:
 
 
 class LocalStandGatewayBuildTests(unittest.TestCase):
+    def test_verification_image_uses_the_same_pinned_sources_and_an_explicit_build_target(self):
+        document = json.loads(MANIFEST.read_text())
+        with mock.patch.object(BUILDER, "workspace_version", return_value="0.1.0"), \
+                mock.patch.object(BUILDER, "ui_toolchain", return_value=("24.21.0", "12.8.1")):
+            arguments = BUILDER.docker_arguments(document, "verification:test", Path("/octa"),
+                Path("/octacity"), "a" * 40, target="ui-verification")
+        self.assertEqual(arguments[arguments.index("--target") + 1], "ui-verification")
+        self.assertIn("OCTACITY_REVISION=" + "a" * 40, arguments)
+        self.assertIn("NODE_IMAGE=" + document["images"]["node"]["reference"], arguments)
+
     def setUp(self):
         self.document = json.loads(MANIFEST.read_text(encoding="utf-8"))
 
@@ -104,7 +114,7 @@ class LocalStandGatewayBuildTests(unittest.TestCase):
                 dockerfile,
             )
         self.assertNotIn("COPY deployment/console/nginx/nginx.conf", dockerfile)
-        gateway = dockerfile.split("FROM ${NGINX_IMAGE} AS gateway", 1)[1]
+        gateway = dockerfile.split("FROM ${NGINX_IMAGE} AS gateway", 1)[1].split("\nFROM ", 1)[0]
         self.assertIn("USER 101:101", gateway)
         self.assertIn("EXPOSE 8443", gateway)
         self.assertNotIn("node_modules", gateway)

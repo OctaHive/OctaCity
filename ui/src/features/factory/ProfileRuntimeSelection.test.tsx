@@ -424,7 +424,9 @@ it('retains revoked permission selections for individual removal without resetti
   const selections = within(editor.getByRole('group', { name: 'Step access request' }));
   expect(selections.getAllByRole('checkbox', { checked: true })).toHaveLength(9);
   expect(
-    selections.getAllByText(/No longer available; remove this retained permission\./),
+    selections.getAllByText(
+      /Saved request value; availability is checked when validating the draft\./,
+    ),
   ).toHaveLength(9);
   for (const selected of selections.getAllByRole('checkbox', { checked: true }))
     await userEvent.click(selected);

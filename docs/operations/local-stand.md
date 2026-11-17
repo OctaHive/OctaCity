@@ -556,6 +556,58 @@ to the inventory from the same Tester step. The baseline must observe a
 completed assertion failure before implementation. A passing baseline stops
 with no change, and a setup failure stops preparation.
 
+The installer publishes separate pairs of protected commands bound to the same
+Tester inventory. Ordinary `delivery-{baseline,candidate}-isolated-v2-tester-assertions-…`
+commands run checks without UI preparation. For UI acceptance, explicitly select
+`delivery-baseline-isolated-v2-ui-tester-assertions-…` and
+`delivery-candidate-isolated-v2-ui-tester-assertions-…` in the corresponding
+**Build command** controls. Both checks must use the same environment choice.
+The UI commands prepare UI prerequisites automatically; shell/backend checks do
+not depend on an unrelated UI lockfile or the existence of a `ui` directory.
+The separate `ui-verification` image target installs the frozen pnpm dependencies,
+generated API contracts and the Chromium headless shell matching the locked
+Playwright version. Browser system packages are installed at image-build time
+using [Playwright's browser installer](https://playwright.dev/docs/browsers).
+The gateway still contains only static Console assets. The Delivery guest extends
+this verified Debian image and adds the public stand CA and pinned sandbox helper;
+model credentials and workstation files never enter its build context.
+
+Each selected UI check receives a disposable copy of the source with the
+installed `ui/node_modules` and `ui/.generated` attached. The isolated check sees
+that prepared source read-only. Original source is not modified. Package and
+lockfile fingerprints and the four installed API generator modules must match; extra
+source-only scripts and changes to build/architecture checkers do not invalidate
+the installation. Dependency or generator
+changes require a new toolchain installation instead of runtime downloads or
+candidate-controlled package installation. A mismatch remains
+`environment_unavailable / indeterminate`, never an assertion failure. The retained
+baseline report preserves a closed `preparation_failure` code: dependency mismatch,
+generated-contract mismatch, missing/damaged toolchain or preparation timeout.
+Candidate reports preserve it on the affected indeterminate class. The verification
+gate copies the typed class results into its failure diagnostic; the Run overview
+explains the cause and corrective action in either phase, with a link to its exact
+terminal source attempt. A preparation cause cannot be attached to a passed or
+failed assertion. Private subprocess text is never copied into a report or summary. Explicitly
+imported test packs keep their own declared environment requirements.
+
+Tester may preflight a fresh copy with:
+
+```sh
+node /opt/octacity/ui-verification/prepare.mjs prepare \
+  /opt/octacity/ui-verification /workspace/source /workspace/scratch/ui-preflight
+PLAYWRIGHT_BROWSERS_PATH=/opt/octacity/ui-verification/browsers \
+  node /workspace/scratch/ui-preflight/ui/path-to-check.mjs
+```
+
+The second command is illustrative: select the actual check, do not create a
+placeholder script. The runner supplies the browser path automatically during
+protected verification. Keep test files, reports and caches under
+`/workspace/scratch`. When using Vite, select an explicit scratch `cacheDir` and
+`configLoader: "runner"`, or a self-contained configuration with `configFile: false`:
+the default config bundler and dependency cache write under `node_modules`.
+This environment supports the repository's UI checks;
+it is not a package resolver for arbitrary repositories or changed lockfiles.
+
 The post-review verifier's **Verification analysis** selects **Without AI
 analysis** or a separate **Tester · Delivery (verification)** step. Factory
 always starts the ordinary verification Build, including when Tester never
@@ -577,6 +629,12 @@ stand adds profiles with a short installation suffix when their Build binding
 changes; existing profiles and published Flows keep their original bindings.
 Select the new profile and matching verification commands, then publish a new
 Flow version to use the updated guest.
+
+The UI toolchain cache uses the committed files actually admitted by the existing
+Docker context policy and pinned upstream inputs. Documentation-only commits
+reuse it. Guest recipes use a stable local tag derived from the inspected image content
+ID rather than the source-cache tag, so identical toolchains reuse the retained guest archive. This reuse does
+not change an earlier published Build or Flow's immutable dependencies.
 
 The installation adds a content-pinned Delivery access ceiling covering the
 installed runtimes, verification commands and explicitly installed publisher.
@@ -1543,6 +1601,22 @@ native plugin inventory. Before that selection, the updater retains the complete
 installation input under `evidence/factory-runtime-catalog-<sha256>.json`.
 Historical published profiles and Flows keep their original dependencies; the
 update does not silently repin an earlier Run to the new executable.
+The default stand also checks observation report references before starting the
+updated server. It submits the observation contracts as one JSON batch to
+`octacity-server factory-observation-schemas` in the newly built packaged server
+image, with no network, credentials or running services. The Rust contract owner
+returns canonical report references, both for this compatibility check and for
+newly installed verification commands. Python does not reconstruct the report
+shape or imitate Rust JSON serialization; fractional enum values and supported
+decimal-string integer bounds retain their native identities.
+A report schema change retires incompatible command compilers
+from the active catalog and retains the original catalog under
+`evidence/factory-runtime-catalog-<sha256>.json`. The current catalog still passes
+the strict server loader and ordinary atomic installation preflight; no schema
+check is weakened. Recovery is idempotent and its normal rollback preserves the
+previous configuration if preflight/startup fails. Delivery then installs current
+compatible command pairs. Historical publications retain their pins; select the
+current commands in a new Flow/Configuration version to execute after retirement.
 For explicitly listed MCP tools behind Octa's required blocking authorizer,
 the adapter delegates the CLI approval to that hook. This avoids an interactive
 Codex prompt before the existing Agent owner can check the invocation. Servers
@@ -1554,7 +1628,7 @@ are included in that upstream release. Its installed compatibility metadata
 must advertise `codex.execution-workspace.v1`; an older adapter is rejected.
 The Delivery guest also includes `cmp` from the pinned Node image so a Tester
 can write a POSIX shell check for exact file content, and local Git inspection
-from the pinned Rust build image so Reviewer can compare the candidate. The
+from the verified Debian UI toolchain so Reviewer can compare the candidate. The
 image build checks both executables before publishing its immutable identity;
 source mounts and tool authorization still determine what a step may do. The native verifier test
 executes that comparison inside the isolated check namespace. A guest upgrade

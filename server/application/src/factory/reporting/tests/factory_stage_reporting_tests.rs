@@ -6,6 +6,101 @@ pub(super) mod support;
 use support::*;
 
 #[test]
+fn candidate_preparation_cause_survives_the_verification_gate_and_run_summary() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let fixture =
+      crate::factory::validation::tests::factory_protected_test_tests::verify_validation_materialization(false);
+    let mut report: serde_json::Value = serde_json::from_slice(&fixture.document.bytes).unwrap();
+    report["classes"][0]["outcome"] = serde_json::json!("indeterminate");
+    report["classes"][0]["preparation_failure"] = serde_json::json!("dependency_mismatch");
+    let digest = FactoryDigest::content_sha256(&serde_json::to_vec(&report).unwrap());
+    let input_digest = fixture.intent.input().digest().unwrap();
+    let candidate = &report["candidate"];
+    let classes = vec![report["classes"][0]["class"].clone()];
+    let input = serde_json::json!({"summary":{"work_kind":"feature_request","size":"small","risk":"low",
+      "admission_risk":"low","recommended_route":"implementation","research_required":false,
+      "research_accepted":true,"component":"console","severity":"low","dependencies":[]},
+      "report":report,"expected_input":input_digest,"expected_report":digest,
+      "candidate_revision":candidate["candidate_revision"],"candidate_digest":candidate["changeset_digest"],
+      "protected_inventory":report["tests"],"classes":classes,
+      "facts":{"accepted":true,"input_digest":input_digest,"report_digest":digest,
+        "candidate_revision":candidate["candidate_revision"],"candidate_digest":candidate["changeset_digest"],
+        "protected_inventory":report["tests"],"covered_classes":classes,"fresh_until":1000000}});
+    let mut template = crate::factory_node_test_support::fixtures::supplied_base_flow_template();
+    let mut gate = template
+      .nodes
+      .iter()
+      .find(|node| node.key == key("protected_validation_gate"))
+      .unwrap()
+      .clone();
+    FlowPayload::new(&template.data_schemas().unwrap()[&gate.input_schema], input.clone())
+      .expect("the verified class reason belongs to the gate's published input contract");
+    gate.input_binding = FlowInputBinding::new(
+      Default::default(),
+      FlowDataMapping::new(FlowValueMapping::Constant { value: input }).unwrap(),
+    )
+    .unwrap();
+    template.entry = gate.key.clone();
+    template.input_schema = gate.input_schema.clone();
+    template.transitions = gate
+      .outcomes
+      .iter()
+      .map(|outcome| {
+        FlowTransition::new(
+          gate.key.clone(),
+          outcome.key.clone(),
+          FlowTransitionTarget::Terminal(outcome.key.clone()),
+        )
+      })
+      .collect();
+    template.terminals = gate
+      .outcomes
+      .iter()
+      .map(|outcome| (outcome.key.clone(), outcome.schema.clone()))
+      .collect();
+    template.nodes = vec![gate];
+    template.execution =
+      FlowExecutionPolicy::new(template.execution.budget(), template.execution.permissions().clone(), 1).unwrap();
+    template.context_projections.clear();
+    template.data_projections.clear();
+    let published = template
+      .instantiate(
+        FlowDefinitionId::generate(),
+        FlowDefinitionVersion::INITIAL,
+        &BTreeMap::new(),
+      )
+      .unwrap();
+    let (store, run, claim) =
+      support::admitted_closure_with_work(vec![published.definition], published.schemas, fixture.work).await;
+    let runner = FactoryFlowRunner::new(
+      store.clone(),
+      Arc::new(crate::factory_flow_tests::FakePending),
+      Arc::new(crate::factory_flow_tests::Inputs),
+      crate::factory_node_test_support::clock(),
+    );
+    for tick in 11..35 {
+      runner.reconcile_flow(run, claim, at(tick)).await.unwrap();
+      if store.factory_run_snapshot(run).await.unwrap().run.state() == FactoryRunState::Completed {
+        break;
+      }
+    }
+    let snapshot = store.factory_run_snapshot(run).await.unwrap();
+    assert_eq!(snapshot.run.state(), FactoryRunState::Completed);
+    let summary = FactoryRunSummaryDiagnostics::from_snapshot(&snapshot)
+      .unwrap()
+      .completion
+      .unwrap();
+    assert_eq!(summary.outcome, key("failed"));
+    assert_eq!(summary.kind, FlowOutcomeKind::Failure);
+    assert_eq!(
+      summary.preparation_failure,
+      Some(CommandPreparationFailure::DependencyMismatch)
+    );
+    assert_eq!(summary.node, key("protected_validation_gate"));
+  });
+}
+
+#[test]
 fn downstream_reads_the_result_of_the_exact_completed_terminal() {
   crate::factory::admission::tests::factory_admission_tests::run_ready(accepted_stage_record());
 }

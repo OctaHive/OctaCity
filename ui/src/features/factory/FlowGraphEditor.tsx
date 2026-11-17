@@ -428,6 +428,9 @@ export function FlowGraphEditor({
             node.kind === 'reasoning' ||
             node.kind === 'trusted_action') ? (
             <FlowPrimitives
+              fieldPath={
+                node.kind === 'build_command' ? `/root/nodes/${selected}/build` : undefined
+              }
               key={`${selected}:${node.kind}:${bindingRevision}`}
               draft={stepDrafts[nodeKeys[selected] ?? '']}
               onDraftChange={changeStepDraft}
@@ -441,6 +444,7 @@ export function FlowGraphEditor({
           ) : null}
           <StepTask node={node} onChange={updateNode} />
           <StepExecutor
+            fieldPath={`/root/nodes/${selected}/build`}
             authoring={authoring}
             key={`${nodeKeys[selected]}:${bindingRevision}`}
             node={node}

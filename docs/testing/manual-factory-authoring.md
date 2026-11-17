@@ -1369,3 +1369,281 @@ passed **55 tests**. Production build (including TypeScript and existing bundle
 ceilings), lint, repository architecture and strict OpenSpec validation passed.
 The production output measures **1,632,591 JavaScript bytes / 1,721,208 total static
 bytes**; no bundle limit or dependency was changed for these corrections.
+
+## Validation-to-step navigation regression (2026-11-17)
+
+From `ui/`, run:
+
+```sh
+pnpm exec vitest run src/features/factory/FactoryPublication.test.tsx -t 'selects and focuses an unconfigured step'
+pnpm exec playwright test tests/browser/factory-canvas.spec.ts --grep 'validation blockers select'
+```
+
+Red reproduced an unchanged selected step while a connection was being built:
+the validation button clicked the graph card and accidentally set a connection
+target. Even ordinary navigation focused only the enclosing step rather than
+its missing executor controls. Green uses native focus to select a graph step,
+then the existing field-path anchors to focus the AI-executor/installed-command
+section. No timer, global event, new navigation state or server mutation is needed.
+
+The component regression covers ordinary and connecting modes without a draft
+mutation. Browser EN/RU cases navigate to both an unconfigured AI step and a Build
+command and assert selection, the displayed step name, focus and the unchanged
+pending connection target. These tests do not publish a pipeline or affect the
+running stand.
+
+Verification: the seven affected component suites (`FactoryPublication`,
+`FlowCanvas`, `FlowGraphEditor`, `BudgetSettings`, `StepExecutor`, `CommandStep`,
+`FlowPrimitives`) passed **119 tests**. The full `factory-canvas.spec.ts` and
+`factory.spec.ts` browser suites passed **32 tests**. TypeScript, production build
+with the unchanged bundle ceilings and lint passed. Production output is
+**1,632,826 JavaScript bytes / 1,721,443 total static bytes**.
+
+## Permission suggestions and actionable errors (2026-11-17)
+
+The ordinary stand's reported `/limits/permissions` failure contained the
+`candidate.publisher` example plugin with an all-`a` digest. Earlier access review
+had promoted an unselected publication placeholder into step/Flow/admission
+requests. This is distinct from the misleading retained-value badges: missing
+entries in a paginated catalog or an initial ceiling are not proof of revocation.
+
+From `ui/`, the Red/Green regressions are:
+
+```sh
+pnpm exec vitest run src/features/factory/FactoryPublication.test.tsx -t 'explains unavailable permissions'
+pnpm exec vitest run src/features/factory/ResourceEditors.test.tsx -t 'keeps saved permissions outside suggestions'
+pnpm exec vitest run src/features/factory/AccessRequirements.test.tsx -t 'does not propose access from'
+pnpm exec vitest run src/features/factory/validateDraft.test.ts -t 'requires an installed publication target'
+```
+
+Red showed incorrect execution-limit labels, destructive unavailable hints on six
+saved permission groups, and a plugin grant proposed without an installed target.
+Green labels admission/execution permissions accurately, focuses their actual
+controls in EN/RU, explains server rejection, retains selections neutrally and
+requires an installed publication target before suggesting its grants. Review
+never silently removes existing grants or infers authority from catalog names.
+
+The seven affected component suites passed **92 tests**, including the existing
+shared-profile and publication-target regressions. The graph/Factory browser
+suites passed **32 tests**. Production build and TypeScript passed with unchanged
+bundle ceilings: **1,633,889 JavaScript bytes / 1,722,506 total static bytes**.
+
+## Installed deliverable defaults for ordinary examples (2026-11-17)
+
+The public `OpenFactoryPresetDraftQuery` regression installs capture scopes
+`automation` and `frontend`, then opens Ticket delivery without selecting any
+executors or publishing resources. Both implementation and protected validation
+must receive those permitted paths, preserve `tests/protected` as forbidden and
+require one `repository_changes` file in either directory. The query must not
+write mutation evidence. No Project-specific directory or logical stage dispatch
+is added to the implementation.
+
+```sh
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test -p octacity-server-application --lib \
+  ordinary_delivery_draft_uses_installed_capture_paths_for_producer_and_validator_deliverables
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test -p octacity-server-application --all-features --lib factory::authoring::factory_presets
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo clippy -p octacity-server-application --all-features --lib -- -D warnings
+```
+
+Red returned the unrelated `docs`, `scripts`, `src`, `tests/unit` policy and three
+mandatory file categories. Green returned the installed scopes and one required
+file; all **31 preset regressions passed**, including the `--all-features` run.
+Clippy with warnings denied, Rust formatting and the architecture check passed.
+Existing tests also cover opening
+examples without installed capture metadata and resolving the stricter headless
+qualification policy. Published versions remain immutable.
+
+## Offline Delivery UI verification and terminal outcome (2026-11-17)
+
+The environment regression first failed because no installed preparer existed.
+After adding it, a Node check resolves installed dependencies and generated API
+files from a disposable checkout, reaches a deliberately failing assertion and
+leaves the original untouched. Package/lockfile drift is rejected before staging.
+A separate Red exposed incorrectly rejecting an extra source-only generator test;
+the manifest now compares the explicit inputs frozen in the filtered build context.
+The runner regression was Red with `environment_unavailable` and Green with a
+completed assertion failure (`matched`). Installed author instructions and both
+ordinary verifier declarations have their own Red/Green contract checks.
+
+The filtered-context regression first rejected the new preparer; the allowlist now
+includes exactly that reviewed file and still excludes arbitrary neighboring
+scripts. Image-builder tests cover the pinned target, image inspection and reuse;
+legacy gateway checks inspect only the gateway stage, not later Dockerfile stages.
+
+```sh
+python3 -m unittest discover -s tools/tests -p test_delivery_ui_environment.py
+python3 -m unittest discover -s tools/tests -p test_factory_delivery_ui.py
+python3 -m unittest discover -s tools/tests -p test_factory_delivery_setup.py
+python3 -m unittest discover -s tools/tests -p test_verify_local_stand_context.py
+```
+
+The real Linux ARM64 qualification builds the `ui-verification` Docker target from
+a credential-free source snapshot, then runs the actual isolated runner with
+Chromium. The browser visits a live Vite server, resolves React and loads a
+generated TypeScript API contract; its cache is confined to scratch. A source
+without the requested hint yields `completed / matched`; adding
+the hint yields `completed / not_matched`. An attempted write to prepared source
+fails in both cases. Network and container root are read-only. The disposable
+Docker harness alone uses `--privileged` to permit the nested PID/proc mount
+namespaces; this grants no new authority to the installed Microsandbox check.
+It does not execute a model-authored script on the host or publish a candidate.
+
+```sh
+OCTACITY_TEST_DELIVERY_UI_IMAGE=octacity/ui-verification:review \
+  python3 -m unittest discover -s tools/tests -p test_delivery_ui_environment.py
+```
+
+That opt-in command passed all three tests locally. It qualifies the installed
+browser and namespace boundary, not a complete native Delivery/PR journey.
+
+The server summary regression first lacked the completed failure terminal. Green
+projects the exact resolved root terminal, outcome category and source attempt,
+without private payloads. Existing successful-terminal acceptance tests remain
+unchanged. UI regressions were Red because the overview lacked a cause and Run
+lists displayed only `completed`; Green displays the configured `blocked`
+outcome, environment explanation and exact diagnostic link. Arbitrary model prose
+never enters this summary; command statuses use a closed allowlist.
+
+```sh
+cargo test --locked -p octacity-server-store --lib
+cargo test --locked -p octacity-server-api-rest --lib
+pnpm --dir ui exec vitest run src/shared/FactoryRunSummary.test.tsx src/features/factory/FactoryViews.test.tsx src/features/factory/FactoryExplorer.test.tsx
+pnpm --dir ui exec playwright test tests/browser/factory.spec.ts tests/browser/factory-canvas.spec.ts
+```
+
+The complete tools suite passed 708 tests (45 environment-dependent skips).
+The store/API libraries passed 140/13 tests, the focused UI suites passed 16,
+and the Factory browser suites passed 32. Production build and all-features
+library Clippy pass. The Console JS allowance increases by 1536 bytes for the
+visible outcome and reason; the overall static asset ceiling stays unchanged.
+Documentation edits have no executable behavior and are checked with repository
+architecture/documentation checks and `git diff --check`.
+
+A further author-instruction regression was Red because Vite's writable cache and
+config-loader requirements were missing. Green explicitly directs the test author
+to scratch caches and a runner/self-contained config, preserving the read-only
+toolchain. The Linux qualification exercises that recipe with a real Vite server.
+
+## Delivery environment review regressions (2026-11-17)
+
+Four behavioral corrections use the existing installer, runner, verified report
+and Console seams:
+
+- Changing only the architecture checker after freezing the tools was Red with
+  `ui_schema_mismatch`. Green fingerprints only `generate-api.mjs` and its three
+  local generator imports; dependency and generator drift still fail closed.
+- A committed documentation change was Red because the installer chose another
+  image tag. Green hashes committed blobs/modes admitted by the Docker context
+  policy and pinned upstream inputs. A changed Node pin still builds a new image;
+  a stable tag derived from the inspected content, rather than the source-cache
+  tag, pins the derivative guest. A real BuildKit regression rejects a bare
+  `sha256:` config ID in `FROM`; the content-derived local reference builds offline.
+  Pure Docker-rule matching is cached with bounded caches; its 30 existing
+  behavior tests passed before and after that performance-only refactoring.
+- The standard installer test was Red because shell commands contained mandatory
+  UI preparation. Green publishes separate ordinary and explicit UI pairs. The
+  installed ordinary declaration reaches a failing assertion with no UI tree and
+  with an unrelated UI lockfile. The Linux browser test qualifies isolation
+  independently; portable runner assertions disable only that Linux wrapper.
+- A mismatched lockfile was Red because its exact failure disappeared. Green
+  retains a closed preparation code in the baseline report and safe Job stderr.
+  The verified report contract accepts only the four finite reasons and rejects
+  arbitrary text. Four Console cases were Red with the generic explanation;
+  Green shows a specific recovery action for each reason. The domain vocabulary
+  is shared by report validation and public summary/schema projection.
+
+```sh
+python3 -m unittest discover -s tools/tests -p test_factory_delivery_ui.py
+python3 -m unittest discover -s tools/tests -p test_delivery_ui_environment.py
+python3 -m unittest discover -s tools/tests -p test_factory_delivery_setup.py
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test --locked -p octacity-server-application --lib factory_command_observation_tests
+pnpm --dir ui exec vitest run src/shared/FactoryRunSummary.test.tsx
+```
+
+No published Flow, Run or Build is rewritten by these changes. Updating the stand
+adds compatible current commands; operators select a matching ordinary/UI pair
+and publish their new Flow/Configuration version. These regressions do not claim
+a complete model-driven Delivery or draft-PR qualification.
+
+Final verification after these corrections: tools **710 tests** (46 expected
+environment-dependent skips); application command contracts **62** and preset
+contracts **31**; store/REST libraries **140/13**; focused Console suites **20**;
+Factory browser suites **32**. The opt-in Linux Vite/Chromium environment suite
+passed **3/3**, and the image/real-BuildKit suite passed **4/4**. The finite-cause
+regression also covers a prototype-property string from subprocess stderr and
+confirms that it becomes `toolchain_unavailable` without copying the text.
+The required API generator modules are each checked for drift independently.
+All-features library Clippy with warnings denied, Console build/lint/format,
+architecture and whitespace checks pass. Four translated recovery explanations
+add 1204 measured production bytes; each aggregate allowance grows by 1536 bytes,
+with no new runtime dependency or per-asset allowance change.
+
+## Catalog schema transition and candidate preparation causes (2026-11-17)
+
+The default-resume regression was Red because the old observation compiler still
+reached the new server preflight. Green stages a compatible active catalog first,
+archives the complete original catalog, and retains the original Run/Configuration
+receipts and disabled intake. A second resume keeps the installed bytes unchanged.
+The strict server-loader regression reconstructs a pre-diagnostic report schema,
+confirms that loading it is rejected, passes the mixed old/current catalog through
+the same Python retirement owner, and loads the resulting catalog with the real
+`FileProfileInstaller`. Report references now come from the packaged Rust
+`factory-observation-schemas` command, rather than Python's imitation of typed
+JSON serialization. The command reads one bounded JSON array on stdin and writes
+one complete reference array on stdout; invalid input produces a generic error
+on stderr with no partial schema response or private input content.
+The cross-language regression sends a native contract containing `enum: [1e-7]`
+through Python and the actual Rust CLI. Red removed a compatible command because
+Python emitted a different numeric spelling; Green preserves its exact reference
+while retiring a stale report in both commands and protected validation. The
+existing loader regression retains supported decimal-string integer bounds.
+The Python process-adapter test covers a single offline batch for commands,
+protected validation and promotions. Installer tests substitute only the
+packaged-process boundary; the cross-language test executes the real CLI.
+
+```sh
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test --locked -p octacity-server --test factory_observation_schemas
+PYTHONPATH=tools:tools/tests python3 -m unittest \
+  test_factory_delivery_setup.RuntimeCatalogUpgradeTests.test_catalog_resolves_all_observation_references_in_one_offline_packaged_request
+```
+
+Compatible command references remain byte-for-byte unchanged, and preflight is
+not bypassed. The lifecycle still owns atomic replacement and rollback.
+
+The candidate-runner regression was Red with an anonymous indeterminate class.
+Green retains the finite cause on that exact class. The released verification
+gate/Run-summary regression was Red because its input contract rejected the class
+cause. Green verifies an actual completed gate outcome and the exact same cause
+in the public completion summary. Report validation separately accepts all four
+closed reasons only on indeterminate classes, rejects arbitrary text and rejects
+attaching a preparation failure to a passed or failed assertion. The Console
+regression covers a candidate gate without a command-observation status.
+
+```sh
+PYTHONPATH=tools:tools/tests python3 -m unittest test_factory_stand_recovery.FactoryStandRecoveryTests.test_resume_retires_old_observation_schemas_before_server_preflight_and_archives_the_original
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test --locked -p octacity-server --lib command_file_freezes_optional_observation_criteria_with_the_native_task
+PYTHONPATH=tools:tools/tests python3 -m unittest test_delivery_ui_environment.DeliveryUIEnvironmentTests.test_candidate_retains_the_safe_preparation_cause_on_its_indeterminate_class
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test --locked -p octacity-server-application --lib candidate_preparation
+pnpm --dir ui exec vitest run src/shared/FactoryRunSummary.test.tsx
+```
+
+These checks use disposable catalogs, verified fixture inputs and the normal
+loader/runner contracts. They do not rewrite the operator's live installation or
+claim an end-to-end model execution or draft-PR qualification. Documentation-only
+changes have no executable behavior and use the architecture/whitespace checks.
+
+Final checks for this slice: **712 tools tests** (46 environment-dependent skips),
+including the final **20 recovery** and **22 Delivery installer** checks; **39
+validation**, **62 command**, **50 reporting** and **31 preset** application
+contracts; **356 Factory**, **140 store**, **13 REST** and **15 server file-loader**
+checks. Console regressions passed **21** tests and Factory browser suites **32**;
+the opt-in Linux environment suite passed **4**. Production build, ESLint,
+Prettier, Rust formatting, architecture/whitespace and all-features library Clippy
+with warnings denied passed. No new Console budget allowance was needed.

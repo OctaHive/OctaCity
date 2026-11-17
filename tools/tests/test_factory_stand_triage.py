@@ -45,6 +45,8 @@ class FactoryStandTriageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
             stand.initializer.initialize(root)
+            ui_image = "verified-ui-image@sha256:" + "d" * 64
+            self.enterContext(mock.patch("factory_delivery_ui.prepare", return_value=ui_image))
             calls = []
             digest = "sha256:" + "c" * 64
             missing = {"image": False}
@@ -64,8 +66,12 @@ class FactoryStandTriageTests(unittest.TestCase):
                     self.assertEqual((context / "local-ca.pem").read_bytes(), (root / "pki/local-ca.pem").read_bytes())
                     recipe = (context / "Dockerfile").read_text()
                     self.assertIn("@sha256:", recipe)
-                    self.assertIn("update-ca-trust", recipe)
-                    self.assertIn("/etc/pki/ca-trust/source/anchors/", recipe)
+                    if recipe.startswith(f"FROM {ui_image}\n"):
+                        self.assertIn("update-ca-certificates", recipe)
+                        self.assertIn("/usr/local/share/ca-certificates/", recipe)
+                    else:
+                        self.assertIn("update-ca-trust", recipe)
+                        self.assertIn("/etc/pki/ca-trust/source/anchors/", recipe)
                     self.assertEqual(options["env"]["MSB_HOME"], str(stand.integration.agent_config.microsandbox_state_root(root) / "microsandbox"))
                 if "inspect" in arguments:
                     if missing["image"]:

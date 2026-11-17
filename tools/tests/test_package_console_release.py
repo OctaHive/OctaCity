@@ -289,7 +289,7 @@ class ConsoleReleaseTests(unittest.TestCase):
             "COPY --from=ui-builder /workspace/ui/dist/ /srv/octacity-ui/",
             dockerfile,
         )
-        gateway = dockerfile.split("FROM ${NGINX_IMAGE} AS gateway", 1)[1]
+        gateway = dockerfile.split("FROM ${NGINX_IMAGE} AS gateway", 1)[1].split("\nFROM ", 1)[0]
         self.assertNotIn("package_console_release.py", gateway)
         self.assertNotIn("node_modules", gateway)
 

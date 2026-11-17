@@ -179,7 +179,7 @@ class FactoryStandRecoveryTests(unittest.TestCase):
                     factory_issue_mcp_readers=readers, preflight=lambda _: None, stop=lambda: None):
                 pass
 
-    def _resume(self, *arguments, expected_error=None):
+    def _resume(self, *arguments, expected_error=None, preflight=None):
         execute = subprocess.run
 
         def artifact_process(command, *args, **options):
@@ -200,11 +200,13 @@ class FactoryStandRecoveryTests(unittest.TestCase):
                 mock.patch.object(stand, "install_runtime_executable", return_value={}), \
                 mock.patch.object(stand.triage, "prepare_guest_image", return_value="registry.example/worker@sha256:" + "c" * 64), \
                 mock.patch.object(stand.launcher, "_run_compose"), \
-                mock.patch.object(updates, "validate_factory_installation"), \
+                mock.patch.object(updates, "validate_factory_installation", side_effect=preflight), \
                 mock.patch.object(stand.launcher.bootstrapper, "bootstrap", return_value=types.SimpleNamespace(state="registered")), \
                 mock.patch.object(stand.launcher.agent_starter, "start_agent", side_effect=start_agent), \
                 mock.patch.object(stand.integration, "LocalStandClient", return_value=self.management_client), \
                 mock.patch.object(stand.delivery, "stage", self.stage_delivery), \
+                mock.patch.object(stand.delivery, "resolve_observation_schemas", side_effect=lambda contracts:
+                    [stand.triage._reference("factory.command-observation") for _ in contracts]), \
                 mock.patch.object(stand.delivery, "publish_roles", self.publish_delivery_roles), \
                 mock.patch.object(subprocess, "run", side_effect=artifact_process), \
                 redirect_stdout(output), redirect_stderr(errors):
@@ -215,6 +217,34 @@ class FactoryStandRecoveryTests(unittest.TestCase):
             return
         self.assertEqual(code, 0, errors.getvalue())
         self.assertEqual(json.loads(output.getvalue().splitlines()[-1]), self.receipt)
+
+    def test_resume_retires_old_observation_schemas_before_server_preflight_and_archives_the_original(self):
+        catalog = json.loads(self.profiles.read_text())
+        contract = stand.delivery._observation(stand.triage._reference("criterion"),
+            {"build_configuration": {}}, protected=False)
+        legacy = {"identity": stand.triage._reference("old-observer"), "observation_contract": contract,
+            "outputs": [{"output_kind": "report", "schema": {
+                "identity": "factory.command-observation", "version": "v1", "digest": "a" * 64}}]}
+        catalog["commands"] = [legacy]
+        catalog["protected_validation"] = [{"profiles": [copy.deepcopy(legacy)]}]
+        self.profiles.write_text(json.dumps(catalog))
+        self._update(self.readers)
+        receipt = (self.root / "evidence/factory-triage.json").read_bytes()
+        seen = []
+        def preflight(staging, _image):
+            active = json.loads((staging / "config/server/factory-profiles.json").read_text())
+            self.assertEqual(active.get("commands"), [])
+            self.assertEqual(active.get("protected_validation"), [])
+            seen.append(active)
+        self._resume(preflight=preflight)
+        self.assertTrue(seen, "the replacement is checked before starting the new server")
+        archives = [json.loads(path.read_text()) for path in (self.root / "evidence").glob("factory-runtime-catalog-*.json")]
+        self.assertTrue(any(item.get("commands") == [legacy] for item in archives))
+        self.assertEqual((self.root / "evidence/factory-triage.json").read_bytes(), receipt)
+        self.assertEqual(self.source_publications, [])
+        before = (self.root / "config/server/factory-profiles.json").read_bytes()
+        self._resume()
+        self.assertEqual((self.root / "config/server/factory-profiles.json").read_bytes(), before)
 
     def test_rebuild_retries_exact_legacy_provisioning_without_republishing_retained_state(self):
         before = (self.root / "evidence/factory-triage.json").read_bytes()

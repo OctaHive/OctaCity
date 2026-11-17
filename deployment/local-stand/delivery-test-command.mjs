@@ -119,7 +119,13 @@ output=$1
 scratch=$2
 private=$3
 workdir=$4
-shift 4
+prepared=$5
+source=$6
+shift 6
+if [ "$prepared" != - ]; then
+  mount --bind "$prepared" "$source" || exit 2
+  mount -o remount,bind,ro "$source" || exit 2
+fi
 mount --bind "$private" "$scratch" || exit 2
 mount -t tmpfs -o ro,nodev,nosuid,noexec,mode=000,size=4k tmpfs "$output" || exit 2
 for directory in /tmp /var/tmp /dev/shm; do
@@ -138,47 +144,71 @@ exec /usr/bin/unshare --map-root-user -- /bin/sh -c '
 
 function runChecks(checks, source, deadline, testsRoot, output, octaRunner, policy) {
   const outcomes = new Map();
-  const env = { PATH: '/usr/bin:/bin', LANG: 'C', HOME: '/workspace/scratch' };
+  let preparationFailure = null;
+  const env = { PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C', HOME: '/workspace/scratch',
+    ...(policy.ui_environment ? { PLAYWRIGHT_BROWSERS_PATH: join(policy.ui_environment, 'browsers') } : {}) };
   const scratchRoot = policy.isolate_checks ? join(dirname(output), 'scratch') : output;
-  const execute = (program, args, options, scratch) => {
+  const execute = (program, args, options, scratch, prepared) => {
     if (!policy.isolate_checks) return spawnSync(program, args, options);
     const result = spawnSync('/usr/bin/unshare', [
       '--map-root-user', '--pid', '--mount-proc', '--kill-child',
       '--', '/bin/sh', '-c', CHECK_NAMESPACE, 'check-namespace', output,
-      scratchRoot, scratch, options.cwd, program, ...args,
+      scratchRoot, scratch, options.cwd, prepared ?? '-', source, program, ...args,
     ], { ...options, cwd: source, killSignal: 'SIGKILL' });
     // A namespace or mount failure cannot be mistaken for an assertion.
     result.status = result.status === 10 ? 1 : result.status === 0 ? 0 : null;
     return result;
   };
   for (const { testClass, program, script, octafile, task, files } of checks) {
-    const scratch = policy.isolate_checks || files ? mkdtempSync(join(scratchRoot, '.verification-')) : null;
+    const scratch = policy.isolate_checks || files || policy.ui_environment
+      ? mkdtempSync(join(scratchRoot, '.verification-')) : null;
     const fixtureRoot = files ? (policy.isolate_checks ? scratchRoot : scratch) : null;
     let status = null;
+    let classFailure = null;
     try {
       if (files) stageFiles(files, scratch);
+      const prepared = policy.ui_environment ? join(scratch, 'source') : null;
+      let available = true;
+      if (prepared) {
+        const remaining = Math.floor(deadline - performance.now());
+        const result = remaining > 0 ? spawnSync(process.execPath,
+          [join(policy.ui_environment, 'prepare.mjs'), 'prepare', policy.ui_environment, source, prepared],
+          { encoding: 'utf8', timeout: remaining, maxBuffer: 4096, env }) : null;
+        available = result?.status === 0;
+        if (!available) {
+          const reasons = { ui_dependency_mismatch: 'dependency_mismatch',
+            ui_schema_mismatch: 'generated_contract_mismatch' };
+          const reason = !result || result.error?.code === 'ETIMEDOUT' ? 'preparation_timed_out'
+            : Object.hasOwn(reasons, result.stderr?.trim()) ? reasons[result.stderr.trim()] : 'toolchain_unavailable';
+          preparationFailure ??= reason;
+          classFailure = reason;
+          // Only a closed code crosses the private process boundary, never its text.
+          process.stderr.write(`Verification environment preparation failed: ${reason}.\n`);
+        }
+      }
+      const checkedSource = prepared && !policy.isolate_checks ? prepared : source;
       const remaining = Math.floor(deadline - performance.now());
-      if (remaining > 0) {
-        const options = { cwd: fixtureRoot ?? source, stdio: ['pipe', 'ignore', 'ignore'], env, timeout: remaining };
+      if (available && remaining > 0) {
+        const options = { cwd: fixtureRoot ?? checkedSource, stdio: ['pipe', 'ignore', 'ignore'], env, timeout: remaining };
         if (octafile) {
           const release = dirname(octaRunner);
           const request = { workspace: fixtureRoot, octafile, data_dir: join(fixtureRoot, '.octa'),
             plugins_dir: join(release, 'plugins'), plugin_lock: join(release, 'Octa.lock'),
             commands: [task], force: true, failfast: true, quiet: true, silence: true,
-            variables: { OCTACITY_TEST_SOURCE: source, OCTACITY_TESTS_ROOT: fixtureRoot } };
+            variables: { OCTACITY_TEST_SOURCE: checkedSource, OCTACITY_TESTS_ROOT: fixtureRoot } };
           const requestId = 'protected-verification';
           const result = execute(octaRunner, [], {
             ...options, stdio: ['pipe', 'pipe', 'ignore'], encoding: 'utf8', maxBuffer: 512 * 1024,
             input: JSON.stringify({ type: 'start', protocol_version: 3, request_id: requestId, request }) + '\n',
-          }, scratch);
+          }, scratch, prepared);
           status = octaStatus(result, requestId, task);
         } else {
           const root = fixtureRoot ?? testsRoot;
           const requireSignal = policy.explicit_assertion_failure === true && program;
-          const result = execute('/bin/sh', script ? [script, source] : ['-s', '--', source], {
+          const result = execute('/bin/sh', script ? [script, checkedSource] : ['-s', '--', checkedSource], {
             ...options, input: program, env: root ? { ...env, OCTACITY_TESTS_ROOT: root } : env,
             ...(requireSignal ? { stdio: ['pipe', 'pipe', 'ignore'], encoding: 'utf8', maxBuffer: 64 * 1024 } : {}),
-          }, scratch);
+          }, scratch, prepared);
           if (!result.error && !result.signal &&
               (!requireSignal || result.status !== 1 ||
                 result.stdout.trimEnd().split('\n').at(-1) === 'octacity:assertion:failed')) {
@@ -190,11 +220,13 @@ function runChecks(checks, source, deadline, testsRoot, output, octaRunner, poli
       if (scratch) rmSync(scratch, { recursive: true, force: true });
     }
     const previous = outcomes.get(testClass);
-    const outcome = status !== 0 && status !== 1 || previous === 'indeterminate' ? 'indeterminate'
-      : status === 1 || previous === 'failed' ? 'failed' : 'passed';
-    outcomes.set(testClass, outcome);
+    const outcome = status !== 0 && status !== 1 || previous?.outcome === 'indeterminate' ? 'indeterminate'
+      : status === 1 || previous?.outcome === 'failed' ? 'failed' : 'passed';
+    const reason = classFailure ?? previous?.preparation_failure;
+    outcomes.set(testClass, { class: testClass, outcome, ...(reason ? { preparation_failure: reason } : {}) });
   }
-  return [...outcomes.keys()].sort().map((testClass) => ({ class: testClass, outcome: outcomes.get(testClass) }));
+  return { classes: [...outcomes.keys()].sort().map((testClass) => outcomes.get(testClass)),
+    preparationFailure };
 }
 
 try {
@@ -229,8 +261,11 @@ try {
       installed ? null : join(protectedRoot, 'tests'), output, octaRunner, pack);
     if (mode !== 'candidate') {
       // Only the Tester-authored assertion can demonstrate the expected failure.
-      const testClasses = run(checks);
-      const supplementalClasses = run(supplements);
+      const checked = run(checks);
+      const supplemental = run(supplements);
+      const testClasses = checked.classes;
+      const supplementalClasses = supplemental.classes;
+      const preparationFailure = checked.preparationFailure ?? supplemental.preparationFailure;
       const failed = testClasses.some(({ outcome }) => outcome === 'failed');
       const unavailable = [...testClasses, ...supplementalClasses].some(({ outcome }) => outcome === 'indeterminate');
       const status = unavailable ? 'environment_unavailable'
@@ -243,12 +278,13 @@ try {
         environment: pack.environment,
         criterion: pack.criterion,
         status,
+        ...(preparationFailure ? { preparation_failure: preparationFailure } : {}),
         finding: conclusive ? (failed ? 'matched' : 'not_matched') : 'indeterminate',
         ...(conclusive ? { observations: { failed } } : {}),
         ...(conclusive && mode === 'baseline' ? { test_classes: testClasses } : {}),
       }));
     } else {
-      const report = JSON.stringify({ ...validation, classes: run([...checks, ...supplements]) });
+      const report = JSON.stringify({ ...validation, classes: run([...checks, ...supplements]).classes });
       write('validation.json', report);
       write('validation-facts.json', JSON.stringify({
         accepted: true, input_digest: frozen.node.input_digest, report_digest: sha256(report),

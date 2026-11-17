@@ -36,9 +36,9 @@
   "designTokenStylesheet": "src/styles/tokens.css",
   "bundleBudgets": {
     "entryJavaScriptBytes": 460800,
-    "totalJavaScriptBytes": 1634304,
+    "totalJavaScriptBytes": 1637376,
     "totalCssBytes": 91136,
-    "totalStaticBytes": 1724416,
+    "totalStaticBytes": 1725952,
     "assetCount": 59
   }
 }

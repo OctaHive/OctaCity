@@ -8,7 +8,12 @@ import { factoryIssueFieldsFixture } from '../fixtures/factoryIssueFields';
 
 async function openGraph(
   page: Page,
-  options: { language?: 'en' | 'ru'; executor?: boolean; issueSnapshot?: boolean } = {},
+  options: {
+    language?: 'en' | 'ru';
+    executor?: boolean;
+    issueSnapshot?: boolean;
+    missingExecutors?: boolean;
+  } = {},
 ) {
   await installOperatorFixture(page);
   const configuration = configurationFixture().configuration;
@@ -27,6 +32,10 @@ async function openGraph(
     permissions: root.execution.permissions,
     outcomes: [{ key: 'observed', kind: 'success', schema }],
   }));
+  if (options.missingExecutors) {
+    root.nodes[1]!.kind = 'reasoning';
+    root.nodes[2]!.kind = 'build_command';
+  }
   if (options.issueSnapshot) {
     const input = { identity: 'issue-input', version: '1', digest: 'a'.repeat(64) };
     flow.data_schemas.push({
@@ -216,6 +225,50 @@ async function openGraph(
 }
 
 for (const language of ['en', 'ru'] as const) {
+  test(`${language}: validation blockers select and focus an unconfigured step while connecting`, async ({
+    page,
+  }) => {
+    const { mutations } = await openGraph(page, { language, missingExecutors: true });
+    const t = (key: MessageKey) => translate(language, key);
+    const graph = page.getByRole('region', { name: t('factory.stepGraph'), exact: true });
+    await graph
+      .getByRole('button', {
+        name: translate(language, 'factory.connectGraphStep', { name: 'first' }),
+        exact: true,
+      })
+      .click();
+    for (const [number, name, group] of [
+      [2, 'second', 'factory.executor'],
+      [3, 'third', 'factory.commandStep'],
+    ] as const) {
+      await page
+        .getByRole('button', {
+          name: translate(language, 'factory.stepFieldLabel', {
+            number,
+            field: t('factory.executor'),
+          }),
+          exact: true,
+        })
+        .click();
+      await expect(
+        page.getByRole('textbox', { name: t('factory.nodeName'), exact: true }),
+      ).toHaveValue(name);
+      await expect(
+        graph.getByRole('button', {
+          name: translate(language, 'factory.editGraphStep', { name }),
+          exact: true,
+        }),
+      ).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.getByRole('group', { name: t(group), exact: true })).toBeFocused();
+    }
+    await expect(
+      graph
+        .getByRole('group', { name: t('factory.newGraphRoute'), exact: true })
+        .getByRole('combobox', { name: t('factory.target'), exact: true }),
+    ).toHaveText(t('factory.chooseInput'));
+    expect(mutations).toEqual([]);
+  });
+
   test(`${language}: explains admission defaults and edits compact filters on a narrow screen`, async ({
     page,
   }) => {

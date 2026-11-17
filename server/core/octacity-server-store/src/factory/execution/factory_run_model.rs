@@ -712,29 +712,30 @@ impl FactoryRunSnapshot {
       .any(|row| row.awaiting_terminal_usage == Some(attempt))
   }
 
-  /// Returns the record that resolved the exact configured terminal of a completed Run.
-  /// The caller must check visibility and applicability to the downstream Work.
-  pub fn accepted_terminal_result(
+  /// Resolves the committed root terminal and its exact verified result, including failure outcomes.
+  /// This is execution history only; it grants no downstream acceptance authority.
+  pub fn resolved_terminal_result(
     &self,
-    definition: octacity_server_factory::FlowDefinitionRef,
-    terminal: &FactoryKey,
-    accepted_outcomes: &std::collections::BTreeSet<FactoryKey>,
-  ) -> Result<Option<&octacity_server_factory::FlowNodeRecord>, StoreError> {
-    use octacity_server_factory::{FactoryRunState, FlowInterpreter, FlowOutcomeKind, FlowProgress};
-
-    let root = self.admitted_flow.root_run();
-    if self.run.state() != FactoryRunState::Completed || root.definition() != definition {
+  ) -> Result<Option<(FactoryKey, &octacity_server_factory::FlowNodeRecord)>, StoreError> {
+    use octacity_server_factory::{FactoryRunState, FlowInterpreter, FlowProgress};
+    if self.run.state() != FactoryRunState::Completed {
       return Ok(None);
     }
+    let root = self.admitted_flow.root_run();
     let checkpoint = self
       .lifecycle_checkpoints
       .iter()
       .find(|checkpoint| checkpoint.id == self.current.lifecycle_checkpoint_id)
       .ok_or(StoreError::Unavailable)?;
-    if !matches!(&checkpoint.progress, FactoryLifecycleProgress::FlowResolved { root: selected, terminal: key }
-      if *selected == root.id() && key == terminal)
-    {
-      return Ok(None);
+    let FactoryLifecycleProgress::FlowResolved {
+      root: selected,
+      terminal,
+    } = &checkpoint.progress
+    else {
+      return Err(StoreError::Unavailable);
+    };
+    if *selected != root.id() {
+      return Err(StoreError::Unavailable);
     }
     let cycle = self
       .flow
@@ -757,23 +758,8 @@ impl FactoryRunSnapshot {
       .flow
       .completions
       .iter()
-      .find(|completion| completion.node_attempt_id() == source)
+      .find(|item| item.node_attempt_id() == source)
       .ok_or(StoreError::Unavailable)?;
-    if !accepted_outcomes.contains(completion.outcome()) {
-      return Ok(None);
-    }
-    let flow_definition = self
-      .admitted_flow
-      .closure()
-      .definition(definition)
-      .ok_or(StoreError::Unavailable)?;
-    let outcome = flow_definition
-      .node(completion.node_key())
-      .and_then(|node| node.outcome(completion.outcome()))
-      .ok_or(StoreError::Unavailable)?;
-    if outcome.kind() != FlowOutcomeKind::Success {
-      return Ok(None);
-    }
     let record = self
       .flow
       .data
@@ -784,7 +770,34 @@ impl FactoryRunSnapshot {
     if record.digest().ok() != Some(completion.output_digest()) {
       return Err(StoreError::Unavailable);
     }
-    Ok(Some(record))
+    Ok(Some((key, record)))
+  }
+
+  /// Returns a successful exact terminal selected by the caller's finite acceptance policy.
+  /// The caller must check visibility and applicability to the downstream Work.
+  pub fn accepted_terminal_result(
+    &self,
+    definition: octacity_server_factory::FlowDefinitionRef,
+    terminal: &FactoryKey,
+    accepted_outcomes: &std::collections::BTreeSet<FactoryKey>,
+  ) -> Result<Option<&octacity_server_factory::FlowNodeRecord>, StoreError> {
+    if self.admitted_flow.root_run().definition() != definition {
+      return Ok(None);
+    }
+    let Some((key, record)) = self.resolved_terminal_result()? else {
+      return Ok(None);
+    };
+    if &key != terminal || !accepted_outcomes.contains(record.outcome()) {
+      return Ok(None);
+    }
+    let outcome = self
+      .admitted_flow
+      .closure()
+      .definition(definition)
+      .and_then(|flow| flow.node(record.input().node()))
+      .and_then(|node| node.outcome(record.outcome()))
+      .ok_or(StoreError::Unavailable)?;
+    Ok((outcome.kind() == octacity_server_factory::FlowOutcomeKind::Success).then_some(record))
   }
 }
 

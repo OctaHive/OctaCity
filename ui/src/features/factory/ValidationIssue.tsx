@@ -11,6 +11,7 @@ const fields: Record<string, MessageKey> = {
   build: 'factory.executor',
   gate: 'factory.conditionCheck',
   profile_selection: 'factory.executor',
+  action: 'factory.kind.trusted_action',
   task: 'factory.stepTask',
   budget: 'factory.executionLimits',
   hard_budget: 'factory.executionLimits',
@@ -27,9 +28,20 @@ const fields: Record<string, MessageKey> = {
   limits: 'factory.executionLimits',
   wip_limits: 'factory.startAndQueue',
 };
+export function isPermissionField(field: string) {
+  return field.split('/').includes('permissions');
+}
 export function validationFieldLabel(field: string, t: ReturnType<typeof usePresentation>['t']) {
   const node = /^\/root\/nodes\/(\d+)(?:\/|$)/u.exec(field);
   const parts = field.split('/').filter(Boolean);
+  if (!node && isPermissionField(field))
+    return t(
+      parts.includes('limits')
+        ? 'factory.admissionPermissions'
+        : parts.includes('execution')
+          ? 'factory.executionPermissions'
+          : 'factory.pipelineAccess',
+    );
   const key = (node ? parts.slice(3) : parts).find((key) => Object.hasOwn(fields, key));
   if (parts.includes('work_task')) {
     const label = t('factory.workTask');

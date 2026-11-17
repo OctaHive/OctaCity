@@ -2072,6 +2072,86 @@ mod tests {
   }
 
   #[test]
+  fn completed_run_summary_keeps_the_failed_terminal_and_its_exact_source() {
+    run_ready(
+      async {
+        let fixture = fixture();
+        let mut snapshot = fixture.store.factory_run_snapshot(fixture.run.id()).await.unwrap();
+        let ownership = octacity_server_factory::FactoryClaimOwnership::new(
+          key("summary.worker"),
+          FactoryClaim::new(FactoryClaimFence::new(digest(180)), time(10), time(100)).unwrap(),
+        );
+        let (input, attempt) = octacity_server_factory::testing::contract_node_attempt(
+          &snapshot.work,
+          &snapshot.admitted_flow,
+          FlowRuntimeHistory {
+            stops: &[],
+            flow_runs: &snapshot.flow.runs,
+            cycles: &snapshot.flow.cycles,
+            attempts: &[],
+            completions: &[],
+          },
+          &snapshot.flow.data,
+          key("implement"),
+          id(810),
+          ownership.clone(),
+          time(19),
+        )
+        .unwrap();
+        let (record, completion) = octacity_server_factory::testing::contract_node_result(
+          &snapshot.admitted_flow,
+          &input,
+          &attempt,
+          key("failed"),
+          ownership,
+          time(20),
+        )
+        .unwrap();
+        snapshot.flow.data.inputs.push(input);
+        snapshot.flow.data.records.push(record);
+        snapshot.flow.attempts.push(attempt.clone());
+        snapshot.flow.completions.push(completion);
+        snapshot.run = FactoryRun::restore(
+          fixture.run.id(),
+          fixture.run.configuration().clone(),
+          &snapshot.work,
+          fixture.run.subject().clone(),
+          FactoryRunState::Completed,
+          FactoryRunVersion::new(2).unwrap(),
+        )
+        .unwrap();
+        let checkpoint = FactoryLifecycleCheckpoint::new(
+          fixture.run.id(),
+          snapshot.run.version(),
+          FactoryLifecycleProgress::FlowResolved {
+            root: snapshot.admitted_flow.root_run().id(),
+            terminal: key("failed"),
+          },
+          false,
+          time(21),
+        );
+        snapshot.current.lifecycle_checkpoint_id = checkpoint.id;
+        snapshot.lifecycle_checkpoints.push(checkpoint);
+        let summary =
+          serde_json::to_value(crate::FactoryRunSummaryDiagnostics::from_snapshot(&snapshot).unwrap()).unwrap();
+        assert_eq!(summary["completion"]["terminal"], "failed");
+        assert_eq!(summary["completion"]["outcome"], "failed");
+        assert_eq!(summary["completion"]["kind"], "failure");
+        assert_eq!(
+          summary["completion"]["node_attempt_id"],
+          serde_json::json!(attempt.id())
+        );
+        assert_eq!(summary["completion"]["node"], "implement");
+        assert!(
+          summary["completion"].get("payload").is_none(),
+          "private result contents stay out of the summary"
+        );
+      },
+      "terminal summary is ready",
+    );
+  }
+
+  #[test]
   fn phase_pool_dependencies_require_the_exact_completed_root_resolution() {
     let fixture = fixture_with_pool(Some(configured_pool_settings(pool_policy(), FindingSeverity::Low)));
     run_ready(

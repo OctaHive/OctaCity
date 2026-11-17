@@ -5,6 +5,7 @@ import copy
 import argparse
 from contextlib import contextmanager
 import http.client
+import hashlib
 import json
 import os
 import subprocess
@@ -205,14 +206,17 @@ def run_triage_stand(root: Path, source: str | None, revision: str | None, *,
             catalog = inputs["factory_profiles"]
             if catalog is None or inputs["factory_agent_profile"] is None:
                 raise ValueError("the retained triage installation is incomplete")
-            installed_catalog = _read_json(catalog, description="Factory profile catalog",
+            original_catalog = _read_json(catalog, description="Factory profile catalog",
                 max_bytes=server_config.MAX_FACTORY_PROFILE_BYTES)
+            installed_catalog = delivery.current_observation_catalog(original_catalog)
             triage.install_issue_classification(installed_catalog, retained["project"])
             updated_catalog = Path(temporary) / "classification-profiles.json"
             triage._publish(updated_catalog, installed_catalog)
-            upgraded_classification = _read_json(catalog, description="Factory profile catalog",
-                max_bytes=server_config.MAX_FACTORY_PROFILE_BYTES) != installed_catalog
-            if upgraded_classification:
+            upgraded_catalog = original_catalog != installed_catalog
+            if upgraded_catalog:
+                original = delivery._json(original_catalog)
+                triage._publish(root / "evidence" / ("factory-runtime-catalog-" + hashlib.sha256(original).hexdigest() + ".json"),
+                                original_catalog)
                 catalog = inputs["factory_profiles"] = updated_catalog
             arguments = ["up", "--root", str(root)]
             for name, path in inputs.items():
@@ -221,7 +225,7 @@ def run_triage_stand(root: Path, source: str | None, revision: str | None, *,
             arguments.extend(("--vcs-integrations", str(vcs)))
             installed_vcs = inputs["vcs_integrations"]
             upgraded_vcs = installed_vcs is None or installed_vcs.read_bytes() != vcs.read_bytes()
-            if upgraded_vcs or upgraded_classification:
+            if upgraded_vcs or upgraded_catalog:
                 arguments.append("--update-factory-installation")
             launcher.up(launcher.parse_arguments(arguments), before_agent=prepare_project)
         install_delivery(retained["project"])

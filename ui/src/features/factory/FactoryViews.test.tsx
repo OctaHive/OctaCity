@@ -12,6 +12,32 @@ import { ManagementApiError } from '../../api/client';
 import { configurationFixture, runFixture } from '../../../tests/fixtures/factory';
 afterEach(cleanup);
 
+it('shows the completed Run outcome in the Run list', async () => {
+  const run = runFixture();
+  run.state = 'completed';
+  run.diagnostics.completion = {
+    terminal: 'blocked-end',
+    node_attempt_id: 'attempt',
+    node: 'check',
+    outcome: 'blocked',
+    kind: 'failure',
+    command_status: 'environment_unavailable',
+  };
+  const api = {
+    ...factoryApi,
+    listRuns: vi.fn(async () => ({ items: [run], total: 1, next_cursor: null })),
+  };
+  render(
+    <QueryClientProvider client={createConsoleQueryClient()}>
+      <RouterProvider
+        router={createMemoryRouter([{ path: '*', element: <FactoryLandingView api={api} /> }])}
+      />
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByText('· blocked')).toBeTruthy();
+  expect(screen.queryByText('· completed')).toBeNull();
+});
+
 it('keeps Run cancellation usable when provider-scoped diagnostics are unavailable', async () => {
   const run = runFixture();
   const failure = new ManagementApiError({

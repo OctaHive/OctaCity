@@ -1,4 +1,5 @@
 import { CONSOLE_PATHS } from '../../app/routes';
+import { factoryRunOutcome } from '../../shared/factoryRunOutcome';
 import type { IssueWorkflowsApi } from '../../api/issueWorkflows';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
@@ -65,7 +66,7 @@ export function FactoryLandingView({
                 <Link to={`/factory/${encodeURIComponent(run.id)}${factorySearch(filters)}`}>
                   {run.external_identity}
                 </Link>
-                <span> · {run.state}</span>
+                <span> · {factoryRunOutcome(run)}</span>
               </li>
             ))}
           </ul>

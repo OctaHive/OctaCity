@@ -346,6 +346,35 @@ pub(super) fn insert_factory_schemas(schemas: &mut Map<String, Value>) {
         ),
         ("active_node_count", non_negative_integer()),
         (
+          "completion",
+          nullable(object(
+            [
+              ("terminal", key()),
+              ("node_attempt_id", non_empty_string()),
+              ("node", key()),
+              ("outcome", key()),
+              ("kind", json!({"type":"string","enum":["success","failure"]})),
+              (
+                "command_status",
+                nullable(json!({"type":"string","enum":["environment_unavailable","needs_input"]})),
+              ),
+              (
+                "preparation_failure",
+                nullable(json!({"type":"string",
+                "enum": octacity_server_application::CommandPreparationFailure::ALL})),
+              ),
+            ],
+            &[
+              "terminal",
+              "node_attempt_id",
+              "node",
+              "outcome",
+              "kind",
+              "command_status",
+            ],
+          )),
+        ),
+        (
           "execution_failure",
           nullable(object(
             [

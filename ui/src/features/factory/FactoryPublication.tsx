@@ -2,7 +2,7 @@ import { fieldWriteMatches } from './issueFields';
 import { ISSUE_SNAPSHOT_PROBLEM_LABELS } from '../../shared/IssueSnapshotProblems';
 import { useFactoryAuthoringCapabilities } from './useFactoryAuthoringCapabilities';
 import { publishCandidateAction } from './PublicationStep';
-import { validationFieldLabel, LimitFailure } from './ValidationIssue';
+import { validationFieldLabel, isPermissionField, LimitFailure } from './ValidationIssue';
 import { ConstraintReview } from './ConstraintReview';
 import { focusFactoryField } from './fieldFocus';
 import { useRef, useState } from 'react';
@@ -48,6 +48,7 @@ const ISSUE_LABELS = {
   execution_mode_permissions: 'factory.executionModePermissionsHelp',
   action_permissions: 'factory.classificationAccessHelp',
   publication_permissions: 'factory.publicationAccessHelp',
+  publication_target: 'factory.publicationTargetNeeded',
   profile_budget: 'factory.profileBudgetHelp',
   profile_context: 'factory.profileContextHelp',
   missing_terminal: 'factory.missingTerminalHelp',
@@ -246,19 +247,21 @@ export function FactoryPublication({
               </button>{' '}
               ·{' '}
               {t(
-                (issue.code === 'incompatible_schema' &&
-                  /^\/root\/terminals(?:\/|$)/u.test(issue.field)) ||
-                  (issue.code === 'invalid_contract' && issue.field === '/root/terminals')
-                  ? 'factory.incompatibleCompletionSchema'
-                  : issue.field === '/data_schemas'
-                    ? 'factory.commandReportSchemaNeeded'
-                    : issue.field.endsWith('/protected_verification') &&
-                        issue.code === 'invalid_contract'
-                      ? 'factory.verificationIncompatible'
-                      : issue.field.endsWith('/action/parameters/size_labels') &&
-                          issue.code === 'unavailable_reference'
-                        ? 'factory.classificationSetupNeeded'
-                        : ISSUE_LABELS[issue.code],
+                issue.code === 'unavailable_reference' && isPermissionField(issue.field)
+                  ? 'factory.unavailablePermissionHelp'
+                  : (issue.code === 'incompatible_schema' &&
+                        /^\/root\/terminals(?:\/|$)/u.test(issue.field)) ||
+                      (issue.code === 'invalid_contract' && issue.field === '/root/terminals')
+                    ? 'factory.incompatibleCompletionSchema'
+                    : issue.field === '/data_schemas'
+                      ? 'factory.commandReportSchemaNeeded'
+                      : issue.field.endsWith('/protected_verification') &&
+                          issue.code === 'invalid_contract'
+                        ? 'factory.verificationIncompatible'
+                        : issue.field.endsWith('/action/parameters/size_labels') &&
+                            issue.code === 'unavailable_reference'
+                          ? 'factory.classificationSetupNeeded'
+                          : ISSUE_LABELS[issue.code],
                 {
                   name:
                     ('issue_slot' in issue ? issue.issue_slot : undefined) ??

@@ -8,6 +8,13 @@ type FactoryRun = Pick<
 import styles from './FactoryRead.module.css';
 import notice from './QueryStateNotice.module.css';
 
+const preparationMessages = {
+  dependency_mismatch: 'factory.preparationDependencyMismatch',
+  generated_contract_mismatch: 'factory.preparationContractMismatch',
+  toolchain_unavailable: 'factory.preparationToolchainUnavailable',
+  preparation_timed_out: 'factory.preparationTimedOut',
+} as const;
+
 const metrics = [
   ['attempts', 'max_attempts', 'factory.budgetAttempts'],
   ['tokens', 'max_tokens', 'factory.budgetTokens'],
@@ -23,6 +30,7 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
   const association = run.issue_association;
   const failure = diagnostics.execution_failure;
   const rejection = failure?.rejection;
+  const completion = run.state === 'completed' ? diagnostics.completion : null;
   const selection = association
     ? new URLSearchParams({
         section: 'runs',
@@ -35,6 +43,28 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
     <section className={styles.panel} aria-label={t('factory.runOverview')}>
       <h2>{t('factory.runOverview')}</h2>
       <p className={styles.supportingText}>{t('factory.authoritativeRun')}</p>
+      {completion ? (
+        <div role={completion.kind === 'failure' ? 'alert' : 'status'} className={notice.notice}>
+          <div className={notice.content}>
+            <strong>{t('factory.runOutcome', { outcome: completion.outcome })}</strong>
+            <p>{t('factory.failureStep', { node: completion.node })}</p>
+            <p>
+              {completion.preparation_failure
+                ? t(preparationMessages[completion.preparation_failure])
+                : completion.command_status === 'environment_unavailable'
+                  ? t('factory.environmentUnavailable')
+                  : completion.command_status === 'needs_input'
+                    ? t('factory.verificationNeedsInput')
+                    : t('factory.terminalReached', { terminal: completion.terminal })}
+            </p>
+            <Link
+              to={`/factory/${encodeURIComponent(run.id)}?diagnostic=node-attempts&diagnostic_id=${encodeURIComponent(completion.node_attempt_id)}&node_attempt_id=${encodeURIComponent(completion.node_attempt_id)}`}
+            >
+              {t('factory.openStepDiagnostics')}
+            </Link>
+          </div>
+        </div>
+      ) : null}
       {run.state === 'stopped' ? (
         <div
           role="alert"
@@ -80,7 +110,12 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
         <div>
           <dt>{t('factory.state')}</dt>
           <dd>
-            {run.state === 'stopped' ? t('factory.executionFailed') : run.state} · v{run.version}
+            {completion
+              ? completion.outcome
+              : run.state === 'stopped'
+                ? t('factory.executionFailed')
+                : run.state}{' '}
+            · v{run.version}
           </dd>
         </div>
         <div>

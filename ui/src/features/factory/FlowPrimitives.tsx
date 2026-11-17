@@ -41,8 +41,10 @@ export function FlowPrimitives({
   onDraftChange,
   resultEditing = false,
   inputPending = false,
+  fieldPath,
 }: {
   node: Node;
+  fieldPath?: string | undefined;
   resultEditing?: boolean;
   inputPending?: boolean;
   services: FlowAuthoringServices;
@@ -111,6 +113,7 @@ export function FlowPrimitives({
     />
   ) : (
     <CommandStep
+      fieldPath={fieldPath}
       node={node}
       commands={capabilities.data.commands?.filter((command) =>
         node.kind === 'reasoning' ? command.node_kind : !command.node_kind,

@@ -16,6 +16,20 @@ function draft(): components['schemas']['FactoryFlowDefinitionDraft'] {
   void reference;
   return { root, data_schemas: flow.data_schemas, limits: flow.limits };
 }
+it('requires an installed publication target instead of accepting an example action reference', () => {
+  const value = draft();
+  value.root.nodes[0]!.action = {
+    plugin: { identity: 'example-publisher', version: 'v1', digest: 'a'.repeat(64) },
+    action: 'publish_candidate',
+    parameters: { target: { identity: 'example-target', version: 'v1', digest: 'b'.repeat(64) } },
+  };
+  expect(validateFlowDraft(value, [])).toContainEqual({
+    field: '/root/nodes/0/action',
+    code: 'publication_target',
+  });
+  expect(validateFlowDraft(value).filter(({ code }) => code === 'publication_target')).toEqual([]);
+});
+
 it('identifies mismatched entry input and each insufficient enclosing access ceiling', () => {
   const value = draft();
   value.root.input_schema = null;

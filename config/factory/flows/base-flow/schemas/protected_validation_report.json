@@ -61,6 +61,18 @@
                         "indeterminate"
                       ]
                     }
+                  },
+                  "preparation_failure": {
+                    "required": false,
+                    "value": {
+                      "type": "enum",
+                      "values": [
+                        "dependency_mismatch",
+                        "generated_contract_mismatch",
+                        "toolchain_unavailable",
+                        "preparation_timed_out"
+                      ]
+                    }
                   }
                 }
               },

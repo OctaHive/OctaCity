@@ -11,6 +11,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
 class FactoryDeliverySetupTests(unittest.TestCase):
+    def setUp(self):
+        from unittest import mock
+        from factory_triage_setup import _reference
+        # The packaged process is covered end-to-end by factory_observation_schemas.rs.
+        resolver = mock.patch("factory_delivery_setup.resolve_observation_schemas",
+            side_effect=lambda contracts: [_reference("factory.command-observation", digest=("b" if
+                contract.get("requires_protected_tests") else "c") * 64) for contract in contracts])
+        resolver.start()
+        self.addCleanup(resolver.stop)
+
     @unittest.skipUnless(os.name == "posix", "private profile catalogs require POSIX")
     def test_standard_startup_upgrades_stale_coder_and_reviewer_instructions_with_current_budgets(self):
         import tempfile
@@ -471,6 +481,10 @@ class FactoryDeliverySetupTests(unittest.TestCase):
             {"output": "tester-checks", "class": "acceptance", "path": "checks.sh"},
         ])
         self.assertEqual(tester["protected_tests"]["transcript"], "codex-run-trace")
+        self.assertIn("offline UI workspace", tester["instructions"])
+        self.assertIn("/opt/octacity/ui-verification/prepare.mjs", tester["instructions"])
+        self.assertIn("cacheDir", tester["instructions"])
+        self.assertIn("configLoader", tester["instructions"])
         self.assertIn(TEST_AUTHOR_RUNTIME, defaults["projects"][0]["role_profiles"])
         for profile in (coder, reviewer, devops):
             self.assertEqual(profile["toolchain"]["model"]["identity"], "selected-model")
@@ -969,9 +983,38 @@ test ! -e /tmp/shared.env
         choices = {choice["alias"]: choice["reference"] for choice in project["references"]}
         self.assertEqual(choices[legacy_alias], legacy["reference"])
         for mode, command in (("baseline", baseline), ("candidate", candidate)):
+            program = json.loads(command["profiles"][0]["program"]["octafile"])["tasks"]["test"]["shell"]
+            self.assertNotIn('"ui_environment"', program.partition(" <<")[0])
             executor = command["profiles"][0]["executor"]
             self.assertTrue(executor["identity"].startswith(f"delivery-{mode}-isolated-v2-tester-assertions-"))
             self.assertEqual(choices[executor["identity"]], executor)
+            if mode == "baseline" and os.name == "posix" and shutil.which("node"):
+                import hashlib, shlex, subprocess, tempfile
+                # Exercise the installed declaration at the runner boundary. The
+                # Linux opt-in suite separately qualifies the namespace wrapper.
+                parameters = json.loads(shlex.split(program.partition(" <<")[0])[4])
+                parameters["isolate_checks"] = False
+                with tempfile.TemporaryDirectory() as directory:
+                    source, protected, output = (Path(directory) / name for name in ("source", "protected", "output"))
+                    source.mkdir(); output.mkdir(); (protected / "tests").mkdir(parents=True)
+                    check = b"echo octacity:assertion:failed\nexit 1\n"
+                    (protected / "tests/checks.sh").write_bytes(check)
+                    (protected / "test-inventory.json").write_text(json.dumps({"files": [{"path": "checks.sh",
+                        "class": "acceptance", "artifact": {"content_digest": hashlib.sha256(check).hexdigest(),
+                        "encoded_size": len(check)}}]}))
+                    (protected / "command-input.json").write_text(json.dumps({"node": {"input_digest": "a" * 64},
+                        "input": {"subject": {}}, "profile": {"model_or_tool": model}}))
+                    runner = Path(__file__).resolve().parents[2] / "deployment/local-stand/delivery-test-command.mjs"
+                    for unrelated_ui in (False, True):
+                        with self.subTest(unrelated_ui=unrelated_ui):
+                            if unrelated_ui:
+                                (source / "ui").mkdir()
+                                (source / "ui/pnpm-lock.yaml").write_text("unrelated dependencies")
+                                (output / "baseline.json").unlink()
+                            subprocess.run(["node", str(runner), "baseline", json.dumps(parameters), str(protected),
+                                            str(source), str(output)], check=True, capture_output=True)
+                            report = json.loads((output / "baseline.json").read_text())
+                            self.assertEqual((report["status"], report["finding"]), ("completed", "matched"))
         for command in (baseline, candidate):
             self.assertEqual(command["inputs"]["author_profile"], model)
             self.assertEqual(command["inputs"]["inventory"], inventory)
@@ -982,6 +1025,15 @@ test ! -e /tmp/shared.env
         self.assertTrue(baseline["profiles"][0]["observation_contract"]["requires_protected_tests"])
         self.assertEqual(candidate["inputs"]["capture_tool"], git)
 
+        self.assertFalse(_standard_verifiers_current(catalog, project["project_id"], model))
+        install_test_commands(catalog, project, worker, [shell], git, None, author=tester, ui_environment=True)
+        self.assertEqual(len(catalog["protected_validation"]), 4)
+        for mode, command in zip(("baseline", "candidate"), catalog["protected_validation"][2:]):
+            program = json.loads(command["profiles"][0]["program"]["octafile"])["tasks"]["test"]["shell"]
+            self.assertIn('"ui_environment":"/opt/octacity/ui-verification"', program.partition(" <<")[0])
+            self.assertTrue(command["profiles"][0]["executor"]["identity"].startswith(
+                f"delivery-{mode}-isolated-v2-ui-tester-assertions-"))
+            self.assertEqual(command["inputs"]["author_profile"], model)
         self.assertTrue(_standard_verifiers_current(catalog, project["project_id"], model))
         candidate["profiles"][0]["program"]["octafile"] = "{}"
         self.assertFalse(_standard_verifiers_current(catalog, project["project_id"], model))
@@ -1059,6 +1111,31 @@ test ! -e /tmp/shared.env
             client.get.assert_called_once_with(f"/api/v1/projects/{project}/issues/{issue}")
 
 class RuntimeCatalogUpgradeTests(unittest.TestCase):
+    def test_catalog_resolves_all_observation_references_in_one_offline_packaged_request(self):
+        from unittest import mock
+        import subprocess
+        import factory_delivery_setup as setup
+        from local_stand_launcher import SERVER_IMAGE
+
+        contract = {"observations": {"shape": {"type": "enum", "values": [1e-7]}}}
+        reference = {"identity": "factory.command-observation", "version": "v1", "digest": "b" * 64}
+        current = {"observation_contract": contract, "outputs": [{"output_kind": "report", "schema": reference}]}
+        stale = copy.deepcopy(current)
+        stale["outputs"][0]["schema"]["digest"] = "a" * 64
+        catalog = {"commands": [current, stale], "protected_validation": [{"profiles": [current]}],
+                   "promotions": [{"profiles": [current]}]}
+        original = copy.deepcopy(catalog)
+        with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess(
+                [], 0, stdout=json.dumps([reference] * 4).encode())) as run:
+            active = setup.current_observation_catalog(catalog)
+        self.assertEqual(active["commands"], [current])
+        self.assertEqual(active["protected_validation"], catalog["protected_validation"])
+        self.assertEqual(active["promotions"], catalog["promotions"])
+        self.assertEqual(catalog, original)
+        run.assert_called_once_with(["docker", "run", "--rm", "--interactive", "--network", "none", "--read-only",
+            SERVER_IMAGE, "factory-observation-schemas"], input=setup._json([contract] * 4),
+            check=True, capture_output=True, timeout=30)
+
     @unittest.skipUnless(os.name == "posix", "private runtime evidence requires POSIX modes")
     def test_republishing_a_large_runtime_catalog_reuses_its_original_bytes(self):
         import tempfile

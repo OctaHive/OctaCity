@@ -1,7 +1,7 @@
 import type { components } from '../../../.generated/api/schema';
 import { emptyFactoryPermissions } from './emptyFlowDraft';
 import { FACTORY_AUTHORING_SCHEMAS } from '../../../.generated/api/factory-authoring';
-import { publicationChoice, publishCandidateAction } from './PublicationStep';
+import { publicationChoice } from './PublicationStep';
 type S = components['schemas'];
 type Node = S['FactoryFlowNodeDefinition'];
 type Budget = S['FactoryBudget'];
@@ -185,15 +185,8 @@ export function requiredPermissions(
   node: Node,
   publications: readonly S['FactoryCandidatePublicationChoice'][] = [],
 ): Permissions {
-  const action = node.action;
-  const target = publicationChoice(action, publications);
-  const base =
-    action?.action === publishCandidateAction
-      ? mergePermissions(
-          node.permissions,
-          target?.permissions ?? { ...node.permissions, plugins: [action.plugin] },
-        )
-      : node.permissions;
+  const target = publicationChoice(node.action, publications);
+  const base = target ? mergePermissions(node.permissions, target.permissions) : node.permissions;
   return Object.values(node.profile_selection?.candidates ?? {}).reduce(
     (permissions, { profile, build }) =>
       mergePermissions(

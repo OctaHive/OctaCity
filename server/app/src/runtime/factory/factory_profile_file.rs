@@ -556,6 +556,52 @@ mod observation_contract_tests {
       "file conversion must retain the criteria"
     );
     assert_ne!(installed.task_digest(), legacy);
+
+    // Management files may use decimal strings for integer bounds. They decode
+    // to the same typed schema and must not retire an otherwise current compiler.
+    entry["observation_contract"]["observations"]["shape"]["minimum"] = serde_json::json!("0");
+    entry["observation_contract"]["observations"]["shape"]["maximum"] = serde_json::json!("1");
+
+    // A retained pre-diagnostic schema must be retired before the strict loader
+    // sees the updated installation; current commands keep their exact pins.
+    let mut old_shape = serde_json::to_value(schema.shape()).unwrap();
+    old_shape["fields"]
+      .as_object_mut()
+      .unwrap()
+      .remove("preparation_failure");
+    let old_schema = FlowDataSchema::new(
+      schema.reference().identity().clone(),
+      schema.reference().version().clone(),
+      serde_json::from_value(old_shape).unwrap(),
+    )
+    .unwrap();
+    let mut stale = entry.clone();
+    stale["identity"] = serde_json::json!(ImmutableReference::new(
+      FactoryKey::new("retired-observer").unwrap(),
+      FactoryKey::new("v1").unwrap(),
+      FactoryDigest::from_bytes([41; 32])
+    ));
+    stale["outputs"][0]["schema"] = serde_json::json!(old_schema.reference());
+    let document = serde_json::json!({"version":1,"codex":[],"projects":[{"project_id":project,
+      "references":[],"build_configurations":[{"alias":"command-build","reference":profile.build_configuration}]}],
+      "commands":[stale,entry.clone()]});
+    assert!(FileProfileInstaller::parse_json(&serde_json::to_vec(&document).unwrap(), &[]).is_err());
+    let mut child = std::process::Command::new(if cfg!(windows) { "python" } else { "python3" })
+      .arg("-c").arg("import sys,json;sys.path.insert(0,sys.argv[1]);from factory_delivery_setup import current_observation_catalog;document,schemas=json.load(sys.stdin);json.dump(current_observation_catalog(document,resolve=lambda contracts:schemas),sys.stdout)")
+      .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools"))
+      .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    std::io::Write::write_all(
+      child.stdin.take().as_mut().unwrap(),
+      &serde_json::to_vec(&serde_json::json!([document, [schema.reference(), schema.reference()]])).unwrap(),
+    )
+    .unwrap();
+    let migrated = child.wait_with_output().unwrap();
+    assert!(migrated.status.success());
+    let current: serde_json::Value = serde_json::from_slice(&migrated.stdout).unwrap();
+    assert_eq!(current["commands"], serde_json::json!([entry.clone()]));
+    FileProfileInstaller::parse_json(&migrated.stdout, &[])
+      .expect("retired catalogue loads without weakening schema checks");
+
     let mut wrong_schema = entry.clone();
     wrong_schema["outputs"][0]["schema"] = serde_json::json!(profile.identity);
     let invalid: CommandProfile = serde_json::from_value(wrong_schema).unwrap();

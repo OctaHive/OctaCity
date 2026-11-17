@@ -13,7 +13,9 @@ export function focusFactoryField(requestedField: string) {
   }
   const node = /^\/root\/nodes\/(\d+)(?:\/|$)/u.exec(field);
   if (node) {
-    document.querySelector<HTMLButtonElement>(`[data-factory-node-index="${node[1]}"]`)?.click();
+    // Focus selects the step without treating validation navigation as a new
+    // connection target in the graph's route-building mode.
+    document.querySelector<HTMLButtonElement>(`[data-factory-node-index="${node[1]}"]`)?.focus();
   } else if (
     /^\/(?:limits|root\/(?:entry|input_schema|execution|terminals))(?:\/|$)/u.test(field)
   ) {

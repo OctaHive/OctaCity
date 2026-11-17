@@ -991,7 +991,8 @@ export const enMessages = {
   'factory.configureRuntime': 'Configure Runtime',
   'factory.runtimeSelectionHelp':
     'Select from the capabilities installed for this Runtime. Profile choices can restrict permissions, but cannot grant additional access.',
-  'factory.retainedPermission': 'No longer available; remove this retained permission.',
+  'factory.retainedPermission':
+    'Saved request value; availability is checked when validating the draft.',
   'factory.retainedBinding':
     'Retained selection is no longer available. Remove it or explicitly select its replacement.',
   'factory.removeBinding': 'Remove retained {name}',
@@ -2110,6 +2111,21 @@ export const enMessages = {
     'The step execution failed. Detailed rejection metadata was not retained; open the step to inspect its execution.',
   'factory.failureOpenStep': 'Open failed step',
   'factory.executionFailed': 'Execution stopped',
+  'factory.runOutcome': 'Run outcome: {outcome}',
+  'factory.preparationDependencyMismatch':
+    'The source dependencies differ from the installed toolchain. Update the verification environment for the selected lockfile.',
+  'factory.preparationContractMismatch':
+    'The source API generators differ from the installed contracts. Update the verification environment for this source version.',
+  'factory.preparationToolchainUnavailable':
+    'The installed verification tools are missing or damaged. Reinstall the verification environment and select the updated commands.',
+  'factory.preparationTimedOut':
+    'Preparing the verification environment exceeded its time limit. Check the source size and verification budget before retrying.',
+  'factory.environmentUnavailable':
+    'The verification environment is unavailable. Its dependencies or tools could not be prepared, so verification is inconclusive. Open the step execution for details.',
+  'factory.verificationNeedsInput':
+    'Verification requires additional input. Open the step diagnostics before starting a new Run.',
+  'factory.terminalReached': 'Reached the configured Flow terminal: {terminal}.',
+  'factory.openStepDiagnostics': 'Open step diagnostics',
   'factory.runStopped':
     'Run stopped because a step failed. Review the failed step; retry it if permitted, or cancel this Run.',
   'factory.executionCancelled': 'Execution cancelled',
@@ -2389,6 +2405,10 @@ export const enMessages = {
   'factory.invalidContract': 'Invalid contract',
   'factory.ambiguousIssueSlot': 'More than one outcome can publish to Issue slot {name}',
   'factory.unavailableReference': 'Unavailable reference',
+  'factory.publicationTargetNeeded':
+    'Select an installed publication target and click “Use publication target”. The example target is not configured for this Project.',
+  'factory.unavailablePermissionHelp':
+    'A requested plugin, tool or credential profile is unavailable. Open this section and review its saved permissions. Re-select a current profile, command or publication target, then review required access again.',
   'factory.unboundedCycle': 'Cycle requires a finite repeat bound and exhaustion terminal',
   'factory.unreachableNode': 'Node is unreachable from the entry',
   'factory.incompatibleSchema': 'Incompatible data schemas',

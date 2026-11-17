@@ -5,7 +5,35 @@ import { useState } from 'react';
 import { afterEach, expect, it } from 'vitest';
 import { configurationFixture } from '../../../tests/fixtures/factory';
 import { PermissionEditor } from './ResourceEditors';
+import { emptyFactoryPermissions } from './emptyFlowDraft';
 afterEach(cleanup);
+
+it('keeps saved permissions outside suggestions without declaring them revoked', () => {
+  const tool = { identity: 'saved-tool', version: 'v1', digest: 'a'.repeat(64) };
+  const value = {
+    ...emptyFactoryPermissions(),
+    tools: [tool],
+    secret_profiles: ['saved-model'],
+    network_hosts: ['api.example'],
+    mounts: [{ root: '/workspace/source', mode: 'read_write' as const }],
+    commands: [{ executable: tool, arguments: [{ kind: 'exact' as const, value: '--version' }] }],
+    outputs: { ...emptyFactoryPermissions().outputs, kinds: ['candidate_facts'] },
+  };
+  render(
+    <PermissionEditor
+      value={value}
+      ceiling={emptyFactoryPermissions()}
+      choices={[]}
+      label="Requested permissions"
+      onChange={() => {}}
+    />,
+  );
+  expect(screen.getAllByRole('checkbox', { checked: true })).toHaveLength(6);
+  expect(screen.queryAllByText(/No longer available/)).toHaveLength(0);
+  expect(
+    screen.getAllByText(/Saved request value; availability is checked when validating the draft\./),
+  ).toHaveLength(6);
+});
 
 it('distinguishes command argument grants for the same executable before selection', async () => {
   const ceiling = structuredClone(configurationFixture().configuration.flow.limits.permissions);

@@ -9,6 +9,7 @@ import type { FlowAuthoringServices } from './FlowPrimitives';
 type Schema = components['schemas'];
 type Node = Schema['FactoryFlowNodeDefinition'];
 type Props = {
+  fieldPath?: string;
   node: Node;
   choices: readonly Schema['FactoryConfigurationChoiceResource'][];
   services?: RoleServices | undefined;
@@ -30,7 +31,7 @@ export function StepExecutor(props: Props) {
   const candidates = Object.values(selection?.candidates ?? {});
   return (
     <>
-      <fieldset>
+      <fieldset data-factory-field={props.fieldPath} tabIndex={-1}>
         <legend>{t('factory.executor')}</legend>
         <p>
           {selected
