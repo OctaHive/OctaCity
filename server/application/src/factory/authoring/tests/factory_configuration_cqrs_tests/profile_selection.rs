@@ -19,6 +19,7 @@ fn selected_fixture_with_profiles(
   let root = prior.closure.definition(prior.closure.root()).unwrap();
   let original = root.node(root.entry()).unwrap();
   let base_build = FlowBuildBinding {
+    execution_contract: None,
     execution_permissions: None,
     tool: original.action().unwrap().plugin().clone(),
     result_tool: None,
@@ -427,6 +428,7 @@ fn standalone_flow_requires_compatible_verification_and_current_retention() {
       let build = &candidate.build;
       choices = choices
         .with_build_pipeline_contract(FactoryBuildPipelineContract {
+          execution_contract: None,
           build_configuration: build.build_configuration.clone(),
           tool: build.tool.clone(),
           plugin: build.plugin.clone(),
@@ -448,6 +450,7 @@ fn standalone_flow_requires_compatible_verification_and_current_retention() {
     verifier.evidence.clear();
     verifier.result_tool = None;
     let verifier_contract = FactoryBuildPipelineContract {
+      execution_contract: None,
       build_configuration: verifier.build_configuration.clone(),
       tool: verifier.tool.clone(),
       plugin: verifier.plugin.clone(),
@@ -582,6 +585,7 @@ fn standalone_flow_requires_compatible_verification_and_current_retention() {
       let installed = choices
         .clone()
         .with_build_pipeline_contract(FactoryBuildPipelineContract {
+          execution_contract: None,
           protected_tests: Some(FactoryProtectedTestBuildContract::Verifier {
             author_profile: author_profile.clone(),
             inventory: inventory.clone(),
@@ -1073,6 +1077,7 @@ fn native_compiler_rejects_missing_task_context_before_publication_and_accepts_e
     for binding in node.build_bindings() {
       choices = choices
         .with_build_pipeline_contract(FactoryBuildPipelineContract {
+          execution_contract: None,
           protected_tests: None,
           command: None,
           build_configuration: binding.build_configuration.clone(),

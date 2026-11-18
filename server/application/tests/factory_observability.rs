@@ -124,7 +124,7 @@ impl FactoryNodeExecutor for Pending {
           }],
         )
         .unwrap(),
-        definition,
+        request.admitted,
       )
       .unwrap();
     Ok(FactoryNodeExecutionStep::Completed {

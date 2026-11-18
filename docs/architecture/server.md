@@ -184,6 +184,169 @@ Choices are Project-scoped: foreign Build Configuration references and profiles
 missing their exact installed choice are rejected. Unknown Projects report Factory
 disabled. Profile construction performs no provider or storage I/O; dependency
 availability remains a separately supervised readiness check.
+The installed Build catalog also accepts an explicit `FactoryExecutionContract`:
+a stable identity, positive compatibility major and content-addressed definition
+of input, logical result/evidence capabilities and reviewed access/resource
+bounds. These use the existing schema, evidence and permission types. Physical
+Build references and native task digests remain on `FactoryBuildPipelineContract`
+and are excluded from the logical reference. Registration checks a declaration
+against the command/profile compiler's available output and authority facts;
+changing those facts cannot be hidden behind an unchanged major label.
+`execution_implementations` enumerates qualified implementations of one exact
+logical reference in the existing catalog; it does not pick a latest version,
+change selected Role/Profile settings or grant authority. Ordinary user-authored
+Builds without a logical declaration retain exact selection.
+
+`FlowBuildBinding.execution_contract` selects that logical requirement. Fresh
+admission reads one owned view of the existing Project capability catalog and
+resolves every logical execution in the pinned closure, including conditional
+and nested nodes and every eligible profile candidate. It retains complete
+`FlowExecutionBinding` pins in `AdmittedFlow.execution_bindings`. Selected
+Role/Profile contents, models, instructions, input/output schemas, capture paths,
+logical permission bounds and business policies remain exact; the implementation's
+executable version/digest, Build reference and compiled task identity are resolved
+separately. The immutable Build
+reference/content digest pins its environment image through the existing Build
+owner rather than another image catalog.
+
+Fresh admission also checks current Role availability and installed profile
+capabilities, reusing `FlowProfileCandidate.validate_execution_capabilities` and
+the ordinary profile-settings validator with the resolved physical binding. This
+includes verifier/evidence availability and the native request for step-bound
+profiles, rather than a second partial qualification loop. Withdrawing those capabilities or deleting the Role blocks new
+admissions; it does not rewrite an earlier Run's candidates or profile contents.
+
+PostgreSQL stores these pins in `factory_runs.flow_execution_bindings` in the same
+transaction as Work, Run, audit/outbox and the admission receipt. Both snapshot
+loading and source-identity recovery restore the column; lost-ack replay returns
+the original receipt before consulting mutable installation choices. Missing,
+incompatible or ambiguous implementations block fresh admission with a
+step-associated `execution_contract_unavailable` diagnostic and no Work/Run.
+Receipt validation reuses `AdmittedFlow.validated` to reject a missing, duplicate
+or widened resolution.
+
+Only a qualified implementation of the same logical contract and executable
+capability identity can replace the executable's physical version/digest.
+Models, plugin protocols and explicitly selected independent verifiers remain
+exact. An implicit primary result follows its admitted executor; it does not
+become an undeclared independent verifier. Both static command metadata shapes
+and profile compilers use this admission owner.
+
+The permission owner projects only an already granted executable and its existing
+command argument patterns onto that physical reference. The intent retains the
+exact original executable selection, so other versions in a shared ceiling are
+left untouched and their argument grants are never merged. Missing grants stay
+missing. Network, secrets, mounts, tools, outputs and resource bounds are unchanged. Projection happens after
+the original Profile/step/Project intersection and is reused for ordinary signing
+and retained-output checks. Current installation, Agent and backend authority
+still applies independently.
+
+`FlowBuildIntent` retains the logical qualification beside its physical profile.
+`FactoryRoleExecutionPackage.for_intent` preserves the published Profile bytes
+and retains that same qualification with the actual Task Envelope. Package
+restoration and the existing store verify it against the exact intent; a copied,
+removed or changed declaration cannot authorize another operation. No synthetic
+Profile publication or additional package store is created.
+
+Late Build intents, selected/reserve profiles, technical retries, nested execution
+and verified provenance read admitted bindings. They do not replace them with
+current catalog entries. Exact ordinary Builds keep their existing capability
+checks. A missing retained command implementation returns
+`retained_execution_unavailable` without selecting a newer implementation or
+publishing private execution inputs. Independent current credential, Project,
+Agent and backend enforcement still applies; a retained package grants no access.
+Fresh resolution also reuses the native node prerequisites: a required Task
+Context must be guaranteed by the caller, and a scoped-validation caller must
+retain a compiler that supports that protocol. A matching logical declaration
+cannot bypass those prerequisites.
+
+Missing exact native implementations preserve the typed
+`RetainedExecutionUnavailable` failure for both static Codex and selected Roles,
+before publishing private inputs. Command dispatch and retained-output reading
+share the catalog's exact-implementation lookup. Codex and command materializers
+also share the execution-context error classification: a confirmed missing
+immutable version for a logically qualified intent is an implementation blocker;
+storage/policy outages retain their transient class. Ordinary exact intents keep
+their existing classification.
+
+The node owner consumes the typed failure during either observation or
+cancellation, rechecks its current fence after the external call and records the
+affected attempt in the existing lifecycle checkpoint. It retains the original
+intent, physical pins and budget reservation; it does not fabricate terminal usage,
+stop the attempt or select a replacement.
+Repeated observations do not append duplicate waits. Unrelated parallel progress
+preserves other attempts' waits, and a successful observation of the same attempt
+clears only its current wait. Historical checkpoints remain immutable.
+
+Manual-profile discovery and runtime reuse `qualify_candidate` over the same
+admitted candidate. Logical candidates remain offered from their retained Run
+bindings when the current catalog changes or is unavailable; a Run containing
+only qualified profiles does not read that catalog for selection discovery.
+Ordinary exact profiles keep their existing current-capability checks. Common
+choice-open checks still enforce the original deadline, cancellation, cycle,
+pending control and execution commitment before offering any candidate. An offer
+is neither a new profile nor an execution grant; independent current authorization
+and native Build checks remain mandatory when execution starts.
+
+Production dispatch preserves this classification before reaching a compiler:
+`FactoryNodeExecutionRequest.missing_execution_error` classifies an absent exact
+executor registration or command task policy from the retained admitted binding.
+Both observation and cancellation reuse it. An unqualified exact selection keeps
+its existing invalid-request behavior; dispatch never falls back to the currently
+installed implementation.
+
+Phase-pool publication and authoritative entry reconstruction share one
+Run-scoped capability projection. If the pool explicitly requires the chosen
+slot's declared executable, a logically qualified slot projects that exact
+requirement onto its admitted executable. Static slots use their retained pin;
+profile-selected slots use the retained choice, and retries keep the preceding
+intent's selected profile. Other capabilities, including another exact version
+of the same identity, remain required. Queued Run A therefore retains A while a
+newly admitted Run B can be selected by B without changing the published pool.
+This neither rewrites pool settings nor consults current installation choices.
+
+`FactoryLifecycleCheckpoint.advance` carries current technical state to a new
+journal version. Both node progress and the shared control owner use it. Accepting
+Cancel, SelectProfile, ResolveNode or RetryNode intent does not itself clear an
+unresolved availability wait; the observing execution owner removes only waits
+whose attempts recovered or terminated. If the first availability failure occurs
+while reconciling cancellation, it becomes the same persisted wait and reaches
+Run details. It neither declares cancellation complete nor releases the budget
+reservation. Restoring the implementation clears that current reason even when
+the stop remains pending. Only a verified stop receipt charges measured usage;
+the Run becomes cancelled after all pending operations are stopped.
+Control replay returns the same retained state and does not manufacture another
+attempt or release its reservation.
+
+The retained-output reader preserves this same bounded failure after an ordinary
+Build has already been accepted and finished. It reconstructs the saved Role
+package where selected and requires the original native implementation to verify
+the executed Job. A different currently installed implementation cannot replace
+that verifier. Static Codex execution uses the same failure classification when
+its exact native implementation is missing; absence of an explicitly selected
+Role's retained package remains an invalid journal rather than proof of an
+installation outage. Restoring the original implementation permits reading the
+same verified result. Authoritative storage outages retain their transient class.
+
+Run discovery projects the first affected active attempt in stable node order as
+`diagnostics.execution_unavailable`; paged node diagnostics expose the closed
+`retained_execution_unavailable` wait reason for every affected attempt. Run
+details displays a blocked explanation and links to that exact attempt, without
+exposing private input, storage errors or installation internals. PostgreSQL
+retains these facts in the existing lifecycle JSON document, without another
+journal/table. Migration 0123 extends the existing discovery view so paged Run
+lists and Run details read the current checkpoint in the same SQL observation.
+
+Both blocker codes are part of the public OpenAPI diagnostic vocabulary. Console
+retains the bounded definition/node location and shows EN/RU recovery guidance
+through its existing execution-error view, with exact coordinates in details.
+
+The Run owner and its manual/Issue/Source composition are implemented in change
+task 12.2. Installed producers still opt in through logical declarations;
+installer qualification/discovery and the incompatible-update UI remain tasks
+12.3–12.4. There is no `replaces` hint, image-name inference, replacement graph or
+second snapshot store.
+
 Build-backed nodes without selected Artifact context receive an explicit empty
 manifest. This grants no additional data and makes data-only execution compatible
 with the same frozen input contract. Manifest identities are derived from exact

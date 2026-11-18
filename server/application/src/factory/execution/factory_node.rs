@@ -54,6 +54,17 @@ pub struct FactoryNodeExecutionRequest<'a> {
   /// Authoritative observation time.
   pub observed_at: Timestamp,
 }
+impl FactoryNodeExecutionRequest<'_> {
+  /// Classifies absent exact dispatch from this Run's retained qualification, without selecting a replacement.
+  pub fn missing_execution_error(&self) -> ApplicationError {
+    self.build.map_or_else(ApplicationError::invalid, |intent| {
+      super::factory_node_build::build_error(crate::OrdinaryBuildApplicationError::missing_execution(
+        intent,
+        self.admitted,
+      ))
+    })
+  }
+}
 /// Observations from a trusted execution adapter; routing remains in the definition.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FactoryNodeOutboxEffect {
@@ -524,17 +535,29 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
             ownership: ownership.clone(),
             observed_at: at,
           })
-          .await?;
+          .await;
         at = self.current_time(at)?;
         attempt.verify_observer(&ownership, at).map_err(invalid)?;
+        let step = match step {
+          Err(ApplicationError::RetainedExecutionUnavailable) => {
+            self.retain_execution_wait(&snapshot, append, attempt.id(), at).await?;
+            return Ok(FactoryNodeStep::Waiting);
+          }
+          other => other?,
+        };
         match step {
           FactoryNodeExecutionStep::AwaitingTerminalUsage { execution } => {
             let build = execution.build_id();
             let ordinary_attempt = execution.attempt_id();
             retain_execution(&snapshot, &mut append, Some(execution));
             let first_observation = !snapshot.observed_waiting_for_terminal_usage(attempt.id());
-            if first_observation || snapshot.run.state() != FactoryRunState::Waiting || append.record_count() != 0 {
-              let disposition = if first_observation {
+            let implementation_restored = snapshot.execution_unavailable(attempt.id());
+            if first_observation
+              || implementation_restored
+              || snapshot.run.state() != FactoryRunState::Waiting
+              || append.record_count() != 0
+            {
+              let disposition = if first_observation || implementation_restored {
                 GraphDisposition::AwaitingTerminalUsage(attempt.id())
               } else {
                 GraphDisposition::Waiting
@@ -555,7 +578,17 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
           }
           FactoryNodeExecutionStep::Waiting { execution } => {
             retain_execution(&snapshot, &mut append, execution);
-            if append.record_count() != 0 {
+            if snapshot.execution_unavailable(attempt.id()) {
+              self
+                .commit_progress(
+                  &snapshot,
+                  append,
+                  at,
+                  GraphDisposition::ExecutionAvailable(attempt.id()),
+                  vec![],
+                )
+                .await?;
+            } else if append.record_count() != 0 {
               self.commit(&snapshot, append, at).await?;
             }
             return Ok(FactoryNodeStep::Waiting);
@@ -691,12 +724,26 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
       .map_err(|_| ApplicationError::invalid())?
     };
     let build = if let Some(previous) = retry_build {
-      Some(previous.profile().binding(definition).map_err(invalid)?)
+      Some(previous.admitted_binding(&snapshot.admitted_flow).map_err(invalid)?)
     } else {
       selection
         .and_then(|selection| node.profile_selection()?.candidates.get(selection.candidate()?))
-        .map(|candidate| &candidate.build)
-        .or_else(|| node.build())
+        .map(|candidate| {
+          snapshot.admitted_flow.execution_binding(
+            definition.reference(),
+            node.key(),
+            Some(candidate.profile.reference()),
+          )
+        })
+        .or_else(|| {
+          node.build().map(|_| {
+            snapshot
+              .admitted_flow
+              .execution_binding(definition.reference(), node.key(), None)
+          })
+        })
+        .transpose()
+        .map_err(invalid)?
     };
     let execution = if let Some(build) = build {
       NodeExecutionIdentity::External(build.tool.clone())
@@ -866,9 +913,18 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
           },
           requested_at,
         )
-        .await?;
+        .await;
       at = self.current_time(at)?;
       attempt.verify_observer(&ownership, at).map_err(invalid)?;
+      let step = match step {
+        Err(ApplicationError::RetainedExecutionUnavailable) => {
+          self
+            .retain_execution_wait(snapshot, FactoryRunHistoryAppend::default(), attempt.id(), at)
+            .await?;
+          return Ok(false);
+        }
+        other => other?,
+      };
       let mut append = FactoryRunHistoryAppend::default();
       match step {
         FactoryNodeCancellationStep::Waiting { execution } => retain_execution(snapshot, &mut append, execution),
@@ -887,7 +943,17 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
           retain_execution(snapshot, &mut append, execution);
         }
       }
-      if append.record_count() != 0 {
+      if snapshot.execution_unavailable(attempt.id()) {
+        self
+          .commit_progress(
+            snapshot,
+            append,
+            at,
+            GraphDisposition::ExecutionAvailable(attempt.id()),
+            vec![],
+          )
+          .await?;
+      } else if append.record_count() != 0 {
         self.commit(snapshot, append, at).await?;
       }
       return Ok(false);
@@ -902,6 +968,27 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
       )
       .await?;
     Ok(true)
+  }
+  /// Both observation and cancellation retain the same bounded, fenced current wait.
+  async fn retain_execution_wait(
+    &self,
+    snapshot: &FactoryRunSnapshot,
+    append: FactoryRunHistoryAppend,
+    attempt: octacity_server_factory::NodeAttemptId,
+    at: Timestamp,
+  ) -> Result<(), ApplicationError> {
+    if !snapshot.execution_unavailable(attempt) {
+      self
+        .commit_progress(
+          snapshot,
+          append,
+          at,
+          GraphDisposition::ExecutionUnavailable(attempt),
+          vec![],
+        )
+        .await?;
+    }
+    Ok(())
   }
   async fn commit_progress(
     &self,
@@ -984,28 +1071,43 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
       .iter()
       .find(|row| row.id == snapshot.current.lifecycle_checkpoint_id)
       .ok_or_else(ApplicationError::invalid)?;
-    let mut checkpoint = FactoryLifecycleCheckpoint::new(
-      snapshot.run.id(),
-      version,
-      match &disposition {
-        GraphDisposition::Running | GraphDisposition::Waiting | GraphDisposition::AwaitingTerminalUsage(_) => {
-          FactoryLifecycleProgress::FlowRunning {
-            root: snapshot.admitted_flow.root_run().id(),
-          }
-        }
-        GraphDisposition::Resolved(terminal) => FactoryLifecycleProgress::FlowResolved {
-          root: snapshot.admitted_flow.root_run().id(),
-          terminal: terminal.clone(),
-        },
-        GraphDisposition::Cancelled => FactoryLifecycleProgress::FlowCancelled {
-          root: snapshot.admitted_flow.root_run().id(),
-        },
+    let mut checkpoint = previous.advance(version, at);
+    checkpoint.progress = match &disposition {
+      GraphDisposition::Running
+      | GraphDisposition::Waiting
+      | GraphDisposition::AwaitingTerminalUsage(_)
+      | GraphDisposition::ExecutionUnavailable(_)
+      | GraphDisposition::ExecutionAvailable(_) => FactoryLifecycleProgress::FlowRunning {
+        root: snapshot.admitted_flow.root_run().id(),
       },
-      previous.cancellation_requested,
-      at,
-    );
-    if let GraphDisposition::AwaitingTerminalUsage(attempt) = &disposition {
-      checkpoint.awaiting_terminal_usage = Some(*attempt);
+      GraphDisposition::Resolved(terminal) => FactoryLifecycleProgress::FlowResolved {
+        root: snapshot.admitted_flow.root_run().id(),
+        terminal: terminal.clone(),
+      },
+      GraphDisposition::Cancelled => FactoryLifecycleProgress::FlowCancelled {
+        root: snapshot.admitted_flow.root_run().id(),
+      },
+    };
+    checkpoint.awaiting_terminal_usage = match &disposition {
+      GraphDisposition::AwaitingTerminalUsage(attempt) => Some(*attempt),
+      _ => None,
+    };
+    checkpoint.unavailable_executions.retain(|id| {
+      !matches!(disposition, GraphDisposition::Cancelled)
+        && !append.flow.completions.iter().any(|row| row.node_attempt_id() == *id)
+        && !append.flow.data.stops.iter().any(|row| row.node_attempt_id() == *id)
+    });
+    match &disposition {
+      GraphDisposition::ExecutionUnavailable(attempt) => {
+        if !checkpoint.unavailable_executions.contains(attempt) {
+          checkpoint.unavailable_executions.push(*attempt);
+          checkpoint.unavailable_executions.sort();
+        }
+      }
+      GraphDisposition::ExecutionAvailable(attempt) | GraphDisposition::AwaitingTerminalUsage(attempt) => {
+        checkpoint.unavailable_executions.retain(|id| id != attempt);
+      }
+      _ => {}
     }
     let mut current = snapshot.current.clone();
     current.budget_id = budget.id;
@@ -1054,13 +1156,20 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
         snapshot.run.subject().clone(),
         match disposition {
           GraphDisposition::Resolved(_) => FactoryRunState::Completed,
-          GraphDisposition::Running | GraphDisposition::Waiting | GraphDisposition::AwaitingTerminalUsage(_)
+          GraphDisposition::Running
+          | GraphDisposition::Waiting
+          | GraphDisposition::AwaitingTerminalUsage(_)
+          | GraphDisposition::ExecutionUnavailable(_)
+          | GraphDisposition::ExecutionAvailable(_)
             if failed =>
           {
             FactoryRunState::Stopped
           }
           GraphDisposition::Running => FactoryRunState::Running,
-          GraphDisposition::Waiting | GraphDisposition::AwaitingTerminalUsage(_) => FactoryRunState::Waiting,
+          GraphDisposition::Waiting
+          | GraphDisposition::AwaitingTerminalUsage(_)
+          | GraphDisposition::ExecutionUnavailable(_)
+          | GraphDisposition::ExecutionAvailable(_) => FactoryRunState::Waiting,
           GraphDisposition::Cancelled => FactoryRunState::Cancelled,
         },
         version,
@@ -1105,6 +1214,8 @@ enum GraphDisposition {
   Running,
   Waiting,
   AwaitingTerminalUsage(octacity_server_factory::NodeAttemptId),
+  ExecutionUnavailable(octacity_server_factory::NodeAttemptId),
+  ExecutionAvailable(octacity_server_factory::NodeAttemptId),
   Resolved(FactoryKey),
   Cancelled,
 }

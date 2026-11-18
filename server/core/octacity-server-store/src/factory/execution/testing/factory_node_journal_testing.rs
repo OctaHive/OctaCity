@@ -520,7 +520,7 @@ pub async fn verify_factory_node_journal_contract<S: FactoryRunStore, R: Factory
     },
   )
   .unwrap()
-  .with_build_provenance(provenance, definition)
+  .with_build_provenance(provenance, &fixture.admission.flow)
   .unwrap();
   let record = if let Some(facts) = &fixture.discovery {
     record.with_discovery(facts.clone()).unwrap()

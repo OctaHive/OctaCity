@@ -82,9 +82,24 @@ pub(super) fn insert(schemas: &mut Map<String, Value>) {
     ),
   );
   schemas.insert(
+    "FactoryExecutionContractReference".to_owned(),
+    object(
+      [
+        ("identity", key()),
+        ("major", bounded_integer(1, u16::MAX.into())),
+        ("digest", schema_ref("FactoryDigest")),
+      ],
+      &["identity", "major", "digest"],
+    ),
+  );
+  schemas.insert(
     "FactoryFlowBuildBinding".to_owned(),
     object(
       [
+        (
+          "execution_contract",
+          nullable(schema_ref("FactoryExecutionContractReference")),
+        ),
         ("execution_permissions", nullable(schema_ref("FactoryPermissions"))),
         ("tool", schema_ref("FactoryImmutableReferenceResource")),
         ("result_tool", nullable(schema_ref("FactoryImmutableReferenceResource"))),

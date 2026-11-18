@@ -556,7 +556,7 @@ fn complete_node(
     fresh_until: outputs.fresh_until,
     data: document.data.clone(),
   }];
-  for requirement in &intent.profile().binding(definition).map_err(invalid)?.evidence {
+  for requirement in &intent.admitted_binding(admitted).map_err(invalid)?.evidence {
     let evidence = selected_document(
       &outputs.documents,
       requirement.kind(),
@@ -599,7 +599,7 @@ fn complete_node(
     },
   )
   .map_err(invalid)?
-  .with_build_provenance(provenance, definition)
+  .with_build_provenance(provenance, admitted)
   .map_err(invalid)?;
   let usage = intent
     .usage_before()
@@ -887,6 +887,7 @@ fn validate_acceptance(accepted: &FactoryBuildAcceptance, permissions: FactoryDi
 }
 pub(crate) fn build_error(error: OrdinaryBuildApplicationError) -> ApplicationError {
   match error {
+    OrdinaryBuildApplicationError::RetainedExecutionUnavailable => ApplicationError::RetainedExecutionUnavailable,
     OrdinaryBuildApplicationError::Unavailable => ApplicationError::unavailable(),
     OrdinaryBuildApplicationError::Invalid | OrdinaryBuildApplicationError::Conflict => ApplicationError::invalid(),
   }

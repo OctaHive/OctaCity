@@ -201,7 +201,7 @@ pub fn configured_phase_pool_input(
     severity: facts.severity,
     project_priority: settings.project_priority,
     phase_input_digest: input.digest().map_err(|_| pool_invalid())?,
-    capabilities: settings.capabilities.clone(),
+    capabilities: resolved_pool_capabilities(snapshot, input, settings)?,
     dependencies: facts.dependencies,
     reservation: BudgetUsage {
       attempts: budget.max_attempts(),
@@ -211,6 +211,52 @@ pub fn configured_phase_pool_input(
       output_bytes: budget.max_output_bytes(),
     },
   })
+}
+
+// Queue publication and authoritative reconstruction use the same Run-scoped
+// projection. Only the chosen execution slot follows its resolved physical pin.
+fn resolved_pool_capabilities(
+  snapshot: &FactoryRunSnapshot,
+  input: &octacity_server_factory::FlowNodeInput,
+  settings: &octacity_server_factory::FlowPoolSettings,
+) -> Result<BTreeSet<ImmutableReference>, StoreError> {
+  let node = snapshot
+    .admitted_flow
+    .closure()
+    .definition(input.definition())
+    .and_then(|definition| definition.node(input.node()))
+    .ok_or_else(pool_invalid)?;
+  let input_digest = input.digest().map_err(|_| pool_invalid())?;
+  let candidate = node.profile_selection().and_then(|selection| {
+    if let Some(previous) = snapshot.flow.data.retry_source(input) {
+      selection
+        .candidates
+        .values()
+        .find(|candidate| Some(candidate.profile.reference()) == previous.selected_profile())
+    } else {
+      snapshot
+        .flow
+        .data
+        .current_profile_selection(input_digest)
+        .and_then(|selected| selection.candidates.get(selected.candidate()?))
+    }
+  });
+  let declared = node.build().or_else(|| candidate.map(|candidate| &candidate.build));
+  let mut capabilities = settings.capabilities.clone();
+  if let Some(declared) = declared.filter(|binding| binding.execution_contract.is_some())
+    && capabilities.remove(&declared.tool)
+  {
+    let resolved = snapshot
+      .admitted_flow
+      .execution_binding(
+        input.definition(),
+        input.node(),
+        candidate.map(|candidate| candidate.profile.reference()),
+      )
+      .map_err(|_| pool_invalid())?;
+    capabilities.insert(resolved.tool.clone());
+  }
+  Ok(capabilities)
 }
 
 /// Reconstructs one pool entry from immutable policy and current authoritative Flow facts.
@@ -259,7 +305,7 @@ pub fn derive_phase_pool_entry(
   };
   if &settings.policy != policy
     || input.project_priority != settings.project_priority
-    || input.capabilities != settings.capabilities
+    || input.capabilities != resolved_pool_capabilities(snapshot, frozen, settings)?
     || input.severity != facts.severity
     || input.dependencies != facts.dependencies
     || input.reservation != reservation

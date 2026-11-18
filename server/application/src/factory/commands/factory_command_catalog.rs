@@ -47,6 +47,18 @@ impl FactoryCommandCatalog {
       .iter()
       .chain(deployment.iter().map(FactoryDeploymentCommandProfile::command))
   }
+  /// Dispatch and retained observation classify the same absent exact implementation.
+  pub(crate) fn retained_profile(
+    &self,
+    intent: &FlowBuildIntent,
+    admitted: &AdmittedFlow,
+  ) -> Result<&FactoryCommandBuildProfile, OrdinaryBuildApplicationError> {
+    self.profile(intent).map_err(|error| match error {
+      OrdinaryBuildApplicationError::Invalid => OrdinaryBuildApplicationError::missing_execution(intent, admitted),
+      other => other,
+    })
+  }
+
   pub(crate) fn profile(
     &self,
     intent: &FlowBuildIntent,

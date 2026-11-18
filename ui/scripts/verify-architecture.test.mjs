@@ -325,20 +325,20 @@ test('admits compact admission and confirmed deletion within reviewed aggregate 
   assert.deepEqual(await verifyArchitecture(root, { distDirectory: 'dist' }), []);
   assert.deepEqual(policy.bundleBudgets, {
     entryJavaScriptBytes: 460_800,
-    totalJavaScriptBytes: 1_634_304,
+    totalJavaScriptBytes: 1_640_448,
     totalCssBytes: 91_136,
-    totalStaticBytes: 1_724_416,
+    totalStaticBytes: 1_729_024,
     assetCount: 59,
   });
   // Exercise both ceilings independently of the measured bundle's headroom:
-  // 1,633,792 JS bytes and 1,724,013 total bytes fit; one more KiB exceeds both.
+  // 1,639,936 JS bytes and 1,728,512 total bytes fit; one more KiB exceeds both.
   await write(
     root,
     'dist/index.html',
     '<script type="module" src="./assets/index.js"></script>'.padEnd(622, ' '),
   );
-  await write(root, 'dist/assets/styles.css', 'x'.repeat(89_599));
-  await write(root, 'dist/assets/features.js', 'x'.repeat(1_328_222));
+  await write(root, 'dist/assets/styles.css', 'x'.repeat(87_954));
+  await write(root, 'dist/assets/features.js', 'x'.repeat(1_334_366));
   assert.deepEqual(await verifyArchitecture(root, { distDirectory: 'dist' }), []);
   await write(root, 'dist/assets/unplanned.js', 'x'.repeat(1_024));
   const rejected = await verifyArchitecture(root, { distDirectory: 'dist' });

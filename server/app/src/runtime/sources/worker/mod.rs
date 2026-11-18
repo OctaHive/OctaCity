@@ -109,6 +109,7 @@ struct SourceWorkerIntegrations {
   predecessors: Option<Arc<dyn FactorySourcePredecessors>>,
   issue_snapshots: Option<Arc<dyn FactorySourceIssueSnapshots>>,
   repositories: Option<Arc<dyn ConfigurationStore>>,
+  execution_catalog: Option<Arc<dyn octacity_server_store::FactoryConfigurationStore>>,
   verification_inputs: Option<Arc<dyn octacity_server_store::ProjectInputQueryStore>>,
 }
 impl<S: WorkSourceArtifactStore + 'static, B: ArtifactBytePublisher + 'static> FactorySourceWorker<S, B> {
@@ -178,6 +179,13 @@ impl<S: WorkSourceArtifactStore + 'static, B: ArtifactBytePublisher + 'static> F
   }
   pub(in crate::runtime) fn with_repositories(mut self, repositories: Arc<dyn ConfigurationStore>) -> Self {
     self.integrations.repositories = Some(repositories);
+    self
+  }
+  pub(in crate::runtime) fn with_execution_catalog(
+    mut self,
+    catalog: Arc<dyn octacity_server_store::FactoryConfigurationStore>,
+  ) -> Self {
+    self.integrations.execution_catalog = Some(catalog);
     self
   }
   pub(in crate::runtime) fn with_verification_inputs(
@@ -257,6 +265,7 @@ async fn poll_target<S: WorkSourceArtifactStore + 'static, B: ArtifactBytePublis
     predecessors,
     issue_snapshots,
     repositories,
+    execution_catalog,
     verification_inputs,
   } = integrations;
   let mut outcome = FactorySourceWorkerOutcome::default();
@@ -306,6 +315,7 @@ async fn poll_target<S: WorkSourceArtifactStore + 'static, B: ArtifactBytePublis
       predecessors,
       issue_snapshots,
       repositories,
+      execution_catalog,
       verification_inputs,
       managed_connections: managed_connections.clone(),
       store: d.store.clone(),

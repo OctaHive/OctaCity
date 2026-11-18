@@ -172,7 +172,7 @@ impl InstalledCommandExecutor {
       .build
       .and_then(|intent| self.0.get(&intent.profile().task_digest))
       .map(Arc::as_ref)
-      .ok_or_else(ApplicationError::invalid)
+      .ok_or_else(|| request.missing_execution_error())
   }
 }
 

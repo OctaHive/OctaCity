@@ -276,15 +276,11 @@ pub(super) async fn read(
     if input.digest().map_err(invalid)? != super::digest(&input_digest)? {
       return Err(StoreError::Unavailable);
     }
-    let definition = admitted
-      .closure()
-      .definition(input.definition())
-      .ok_or(StoreError::Unavailable)?;
     let record = FlowNodeRecord::restore(
       &document,
       input,
       attempt,
-      definition,
+      admitted,
       admitted.data_schema(&schema).ok_or(StoreError::Unavailable)?,
       completion,
     )

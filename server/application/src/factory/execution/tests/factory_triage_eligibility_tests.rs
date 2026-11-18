@@ -867,7 +867,7 @@ fn triage_eligibility_committed_results_prepare_the_gate_and_only_the_declared_s
             }],
           )
           .unwrap(),
-          &definition,
+          &admitted,
         )
         .unwrap()
       } else {
@@ -933,7 +933,7 @@ fn triage_eligibility_committed_results_prepare_the_gate_and_only_the_declared_s
         &serde_json::to_vec(record).unwrap(),
         inputs.last().unwrap(),
         attempts.last().unwrap(),
-        &definition,
+        &admitted,
         admitted.data_schema(record.payload().schema()).unwrap(),
         completions.last().unwrap(),
       )

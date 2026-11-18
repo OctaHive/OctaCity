@@ -233,6 +233,7 @@ impl Ticket {
     }
     assess["context_binding"] = json!({"work_task":"task","entries":{}});
     assess["build"] = json!(FlowBuildBinding {
+      execution_contract: None,
       execution_permissions: None,
       tool: p.toolchain.executable.clone(),
       plugin: p.toolchain.plugin.clone(),

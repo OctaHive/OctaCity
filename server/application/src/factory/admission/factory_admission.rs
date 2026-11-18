@@ -70,6 +70,7 @@ pub struct FactoryAdmissionHandlers<S> {
   repositories: Option<Arc<dyn octacity_server_store::ConfigurationStore>>,
   verification_inputs: Option<Arc<dyn octacity_server_store::ProjectInputQueryStore>>,
   issue_observations: Option<Arc<crate::IssueSnapshotObservations>>,
+  execution_catalog: Option<Arc<dyn octacity_server_store::FactoryConfigurationStore>>,
   policy: Arc<dyn crate::ManagementAuthorizationPolicy>,
 }
 
@@ -93,8 +94,15 @@ impl<S> FactoryAdmissionHandlers<S> {
       repositories: None,
       verification_inputs: None,
       issue_observations: None,
+      execution_catalog: None,
       policy,
     }
+  }
+
+  /// Supplies the existing installation inventory for admission-time dependency resolution.
+  pub fn with_execution_catalog(mut self, catalog: Arc<dyn octacity_server_store::FactoryConfigurationStore>) -> Self {
+    self.execution_catalog = Some(catalog);
+    self
   }
 
   /// Reuses the current independent observation owner for Source snapshot admission.
@@ -453,6 +461,18 @@ impl<S: FactoryAdmissionStore + 'static> FactoryAdmissionHandlers<S> {
     .await?;
     let project = command.project_id;
     let mut admission = materialize_subject_admission(command, probe, admission_context, subject)?;
+    if !admission.flow.execution_requirements().is_empty() {
+      let catalog = self
+        .execution_catalog
+        .as_ref()
+        .ok_or_else(super::factory_execution_resolution::unavailable)?;
+      let octacity_server_store::FactoryConfigurationAvailability::Available(choices) =
+        catalog.factory_configuration_availability(project).await?
+      else {
+        return Err(super::factory_execution_resolution::unavailable());
+      };
+      admission.flow = super::factory_execution_resolution::resolve(admission.flow, &choices)?;
+    }
     admission.flow = admission
       .flow
       .with_code_pins(pins, project)

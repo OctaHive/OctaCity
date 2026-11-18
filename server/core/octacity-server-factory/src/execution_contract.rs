@@ -1,0 +1,91 @@
+//! Logical installed execution interfaces, independent of images and native compiler identities.
+use crate::{
+  EvidenceRequirement, FactoryDigest, FactoryError, FactoryKey, FactoryPermissionSet, FlowDataSchema,
+  ImmutableReference,
+};
+use serde::{Deserialize, Serialize};
+use std::num::NonZeroU16;
+
+// Bound the aggregate installed declaration as well as its individually validated facts.
+const MAX_EXECUTION_CONTRACT_BYTES: usize = 256 * 1024;
+
+/// Published logical execution requirement. The digest pins meaning within its explicit major.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FactoryExecutionContractRef {
+  /// Installation-owned logical capability, never a display-name or image-tag heuristic.
+  pub identity: FactoryKey,
+  /// Explicit supported compatibility major; incompatible contracts require reviewed adoption.
+  pub major: NonZeroU16,
+  /// Canonical interface content, excluding physical Build, task and image identities.
+  pub digest: FactoryDigest,
+}
+
+/// Reuses the existing typed interface, evidence and authority contracts as the compatibility boundary.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FactoryExecutionContractDefinition {
+  /// Input protocol/parameter schema; per-invocation business inputs remain independently selected.
+  pub input: FlowDataSchema,
+  /// Logical result/evidence schemas and their required verifier capabilities, not physical producer paths.
+  pub outputs: Vec<EvidenceRequirement>,
+  /// Required logical protocols, observation criteria or other qualified capabilities.
+  pub capabilities: Vec<ImmutableReference>,
+  /// Reviewed logical access and resource ceiling. Declaration grants no execution authority.
+  pub permissions: FactoryPermissionSet,
+}
+
+/// One canonical interface may be implemented by several separately retained installed compilers.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FactoryExecutionContract {
+  reference: FactoryExecutionContractRef,
+  definition: FactoryExecutionContractDefinition,
+}
+impl FactoryExecutionContract {
+  /// Validates existing bounded facts and content-addresses only the logical interface.
+  pub fn new(
+    identity: FactoryKey,
+    major: NonZeroU16,
+    mut definition: FactoryExecutionContractDefinition,
+  ) -> Result<Self, FactoryError> {
+    if definition.outputs.is_empty()
+      || definition.outputs.len() > crate::MAX_EVIDENCE_ITEMS
+      || definition.capabilities.len() > crate::MAX_FACTORY_EXECUTOR_BINDINGS
+    {
+      return Err(invalid());
+    }
+    definition.outputs.sort_by(|a, b| a.kind().cmp(b.kind()));
+    if definition
+      .outputs
+      .windows(2)
+      .any(|pair| pair[0].kind() == pair[1].kind())
+    {
+      return Err(invalid());
+    }
+    definition.capabilities.sort();
+    definition.capabilities.dedup();
+    let bytes = serde_json::to_vec(&(&identity, major, &definition)).map_err(|_| invalid())?;
+    if bytes.len() > MAX_EXECUTION_CONTRACT_BYTES {
+      return Err(invalid());
+    }
+    let reference = FactoryExecutionContractRef {
+      identity,
+      major,
+      digest: FactoryDigest::sha256("octacity.factory.execution-contract.v1", &[&bytes]),
+    };
+    Ok(Self { reference, definition })
+  }
+  /// Exact logical requirement, suitable for immutable publication without an implementation pin.
+  pub const fn reference(&self) -> &FactoryExecutionContractRef {
+    &self.reference
+  }
+  /// Typed installation-owned interface facts, never another source of grants.
+  pub const fn definition(&self) -> &FactoryExecutionContractDefinition {
+    &self.definition
+  }
+}
+fn invalid() -> FactoryError {
+  FactoryError::InvalidConfiguration {
+    field: "execution contract",
+  }
+}

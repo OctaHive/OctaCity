@@ -5,6 +5,7 @@ pub(super) struct SourceCandidateBridge<S, B> {
   pub(super) predecessors: Option<Arc<dyn FactorySourcePredecessors>>,
   pub(super) issue_snapshots: Option<Arc<dyn FactorySourceIssueSnapshots>>,
   pub(super) repositories: Option<Arc<dyn ConfigurationStore>>,
+  pub(super) execution_catalog: Option<Arc<dyn octacity_server_store::FactoryConfigurationStore>>,
   pub(super) verification_inputs: Option<Arc<dyn octacity_server_store::ProjectInputQueryStore>>,
   pub(super) managed_connections: Option<ManagedIntegrationConnections>,
   pub(super) store: Arc<S>,
@@ -126,6 +127,9 @@ impl<S: WorkSourceArtifactStore + 'static, B: ArtifactBytePublisher + 'static> S
       authorizer,
     )
     .with_clock(self.clock.clone());
+    if let Some(catalog) = &self.execution_catalog {
+      admission = admission.with_execution_catalog(catalog.clone());
+    }
     if let Some(reader) = &self.issue_snapshots {
       admission = admission.with_issue_snapshots(reader.clone());
     }

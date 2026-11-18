@@ -2350,3 +2350,17 @@ fn flow_code_revision_contract_documents_immutable_and_accepted_result_selection
     assert_json_matches_component(&document, "FactoryFlowCodeRevision", &revision);
   }
 }
+
+#[test]
+fn run_details_contract_carries_the_persisted_execution_blocker_without_private_inputs() {
+  let mut resource = factory_run_summary_fixture();
+  let diagnostic = serde_json::json!({"id":"77777777-7777-4777-8777-777777777777",
+    "flow_run_id":"88888888-8888-4888-8888-888888888888", "cycle_id":"99999999-9999-4999-8999-999999999999",
+    "node":"implementation", "attempt":1});
+  let mut diagnostics = serde_json::to_value(&resource.diagnostics).unwrap();
+  diagnostics["execution_unavailable"] = diagnostic.clone();
+  resource.diagnostics = serde_json::from_value(diagnostics).unwrap();
+  let wire = serde_json::to_value(resource.diagnostics).unwrap();
+  assert_eq!(wire["execution_unavailable"], diagnostic);
+  assert_json_matches_component(&openapi_document(), "FactoryRunSummaryDiagnostics", &wire);
+}

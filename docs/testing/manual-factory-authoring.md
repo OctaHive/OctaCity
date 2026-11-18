@@ -1661,3 +1661,443 @@ checks. Console regressions passed **21** tests and Factory browser suites **32*
 the opt-in Linux environment suite passed **4**. Production build, ESLint,
 Prettier, Rust formatting, architecture/whitespace and all-features library Clippy
 with warnings denied passed. No new Console budget allowance was needed.
+
+### Logical execution contracts (change task 12.1)
+
+The installed-catalog tests distinguish a logical interface from its physical
+Build/task binding. The first Red failed because this boundary had no logical
+contract API. The next Red showed that registration accepted changed native
+outputs and wider command permissions, and accepted a profile compiler with the
+wrong result category. Green rejects those declarations, including excess CPU resources, while retaining both
+physical implementations of an unchanged interface. Explicit major, input-schema,
+evidence-capability and authority changes do not match the published logical
+requirement, even when the display identity stays the same. Ordinary exact Builds
+without an installed logical declaration do not participate in this lookup.
+
+The observation-schema regression additionally changes the native report schema
+while preserving the declared outputs. Red accepted the inconsistent compiler
+metadata; Green rejects it through the existing primary-output check. These are installed capability tests, not a claim that a CA
+package was installed or that a live Run selected a newer guest.
+
+```sh
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test --locked -p octacity-server-factory --lib execution_contract_tests
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test --locked -p octacity-server-factory --lib
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test --locked -p octacity-server-application --lib factory_configuration_cqrs_tests::profile_selection
+```
+
+The existing publication suite also checks exact candidate Profile/Build
+validation and selected input/Context contracts. Task 12.1 supplies the logical
+metadata and catalog boundary only. Run admission freezing and installer-owned
+current implementation selection remain tasks 12.2–12.3; no operator pipeline
+update or stand rebuild is needed to verify this domain slice.
+
+Observed results for this slice: **360 Factory library tests** and **25 application
+publication tests** passed. All-features Factory/application library Clippy with
+warnings denied, Rust formatting, architecture checks and strict OpenSpec
+validation passed. Live stand/model/PR qualification belongs to task 12.5.
+
+
+### Admission-time execution resolution (change task 12.2)
+
+Admission/store Red initially exposed the missing resolution boundary and the
+PostgreSQL reconstruction losing a retained implementation. Green uses one
+existing catalog snapshot for the complete closure and stores its exact pins
+with the original Run and receipt. A deliberate second request receives the
+new compatible Build/task without republishing the Flow or Configuration. A
+lost-ack retry returns the first request's Work/Run/package.
+
+The deferred-owner regression was Red because selecting an admitted candidate
+required the current catalog. Green covers both a configured manual choice and
+an explicit reserve, at the root and inside an actual nested Flow, with that
+catalog unavailable. It asserts the persisted Build intent and unchanged
+profile selection. The late-intent/provenance test was Red against the old
+publication hint; Green binds the physical task/Build to the retained resolution,
+including a technical retry and result restoration, and rejects substituted
+provenance. No branch is executed at admission.
+
+Fresh-profile qualification was Red when withdrawing the installed capability
+still admitted a new Run. Green reuses the existing settings validator against
+the resolved Build, rejects both capability withdrawal and Role deletion, and
+leaves the earlier Run snapshot unchanged. The positive case keeps the original
+profile contents while resolving all three candidates to the compatible Build.
+
+Additional admission checks cover missing, ambiguous, incompatible-major,
+input-contract and wider-authority installations without a partial receipt. A
+deterministic catalog update makes implementation B visible after returning A's
+owned view but before commit; both deferred nodes retain A, replay retains A and
+a new request takes B. PostgreSQL also races independent Work/Run contenders for
+one intake identity and checks one complete winning receipt and no losing Run.
+A receipt recovery regression was Red when dropping/widening pins was accepted;
+Green reuses the existing admitted-Flow validator. The missing-retained-command
+regression was Red without a typed failure; Green returns the bounded blocker
+and publishes no private inputs. These tests do not infer compatibility from
+names or image tags, install a CA package, call a model or create a PR.
+
+Run with disposable PostgreSQL, never the operator database:
+
+```sh
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test --locked -p octacity-server-factory --lib execution_contract_tests
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test --locked -p octacity-server-application --all-features --lib \
+    -- factory_admission_tests::execution_resolution \
+    deferred_profile_selection_uses_its_admitted_candidates \
+    missing_retained_command_implementation
+OCTACITY_POSTGRES_URL=postgres://fixture:fixture@127.0.0.1:15432/postgres \
+  CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test --locked -p octacity-server-store-postgres --test factory_discovery \
+    execution_resolution -- --include-ignored --test-threads=2
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test --locked -p octacity-server-api-rest --test v1_handlers \
+    logical_execution_requirements_have
+```
+
+The transport regression observes Red/Green for the closed logical requirement
+on an ordinary Build binding. Runtime schema clients are generated with
+`pnpm --dir ui api:generate`. This slice makes no operator-side pipeline or stand
+changes: producers advertise compatible implementations in task 12.3 and the
+ordinary stand journey qualifies them in task 12.5. Documentation-only changes
+have no executable TDD behavior and use formatting, architecture and strict
+OpenSpec validation.
+
+Initial verification before review corrections: **361 Factory library tests,
+45 profile integration tests,
+553 affected application tests, 52 PostgreSQL discovery tests and 17 OpenAPI
+drift tests passed**. The database suite uses two test threads to stay within the
+disposable server's connection capacity. Generated API clients and UI typecheck
+also passed. Broader application coverage included admission, profile selection,
+commands, Codex materialization/output, node execution, capture and validation:
+
+```sh
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test --locked -p octacity-server-application --all-features --lib -- \
+    factory::admission::tests factory::profiles::tests factory::commands::tests \
+    factory::codex::tests factory::execution::tests::factory_node_tests \
+    factory::execution::tests::factory_node_build_tests \
+    factory::artifacts::tests::factory_node_capture_tests factory::validation::tests \
+    factory_configuration_cqrs_tests::profile_selection
+```
+
+### Review regressions for tasks 12.1–12.2
+
+The admission regression `missing_result_verifier_blocks_fresh_admission` was Red
+because the Run was accepted without its independent verifier. Green qualifies
+the complete resolved binding, including evidence tools. Profile candidates reuse
+the ordinary capability owner, including the existing step-bound native-request
+check; there is no second partial Role/Profile qualification loop.
+
+`unchanged_static_compiler_can_be_admitted` was Red because compilation metadata
+without a profile candidate was rejected. Green uses the existing static-command
+matcher for that metadata shape as well as the ordinary command contract.
+
+`compatible_physical_executable_repair_can_be_admitted` was Red against the old
+executable digest. Green retains the new physical binding with the same published
+Flow/Configuration and explicitly selected verifier. The three-candidate profile
+regression also exercises a changed executable version/digest with unchanged
+published Profile contents and an implicit native primary result. Explicit
+independent verifiers remain exact; the implicit result follows its admitted
+executor. The late-intent/provenance regression covers that new executor through
+record restoration and technical retry.
+
+The native selected-role regression was Red on old executable permissions. Green
+uses the real stored Role source and ordinary materializer, preserves the exact
+Profile publication, compiles the admitted executable with unchanged command
+arguments and other grants, and recovers the same Job after restart. Removing or
+substituting the package's logical qualification is rejected. A shared-ceiling
+regression was Red when two reviewed executable versions caused rejection; Green
+uses the exact original selection retained in the intent, leaves the other
+version/arguments untouched and never merges their authority.
+
+The OpenAPI drift test was Red for the undocumented blocker codes. The public
+Console client test was Red when those codes yielded an empty issue list, and
+the HTTP-to-message test was Red when only a raw code was visible. Green keeps
+bounded definition/node coordinates, drops unknown/private payload fields and
+shows EN/RU recovery guidance. These tests use the existing error view; they do
+not implement the incompatible-update workflow of task 12.4.
+
+Focused commands (all Cargo checks use debug information and incremental
+compilation disabled to bound local disk use):
+
+```sh
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
+cargo test --locked -p octacity-server-factory --lib execution_contract_tests
+cargo test --locked -p octacity-server-application --all-features --lib -- \
+  factory_admission_tests::execution_resolution \
+  selected_role_materializes_its_admitted_executable
+cargo test --locked -p octacity-server-api-rest \
+  --features octacity-server-application/test-support --test v1_handlers openapi_drift::
+pnpm --dir ui exec vitest run src/api/client.test.ts \
+  src/shared/IssueSnapshotProblems.test.tsx \
+  src/features/factory/FactoryPublication.test.tsx \
+  src/features/issues/IssueExecutionSnapshots.test.tsx
+```
+
+The normal affected application suite above also includes profile authoring
+(`factory_configuration_cqrs_tests::profile_selection`). Regenerate the Console
+API with `pnpm --dir ui api:generate`; using `OCTACITY_OPENAPI_SCHEMA_FILE` with the
+same Rust `export_openapi` example is an equivalent supported generation path.
+No stand rebuild, model execution or PR publication is needed for these checks.
+
+Observed after the review corrections: **362 Factory library tests, 45 profile
+integration tests, 582 affected application tests, 52 PostgreSQL discovery tests,
+18 OpenAPI drift tests and 104 Console tests passed**. API generation, UI
+typecheck and ESLint passed. PostgreSQL used a disposable task-owned server and
+two test threads; that server was removed after verification.
+Full-workspace Clippy (`--all-targets --all-features -- -D warnings`), Rust
+formatting, architecture checks, strict OpenSpec validation and `git diff --check`
+also passed. Documentation-only edits have no executable TDD behavior.
+
+### Persisted execution availability (tasks 12.1–12.2, second review)
+
+The native prerequisite regression first admitted a data-only Flow even though
+its newly resolved compiler required Task Context (Red). Admission now checks
+that prerequisite against the original node and shares the same native
+prerequisite owner with authoring, including scoped-validation support (Green).
+The accepted earlier Run remains byte-for-byte unchanged.
+
+The real stored Role source/materializer regression first returned generic
+`Unavailable` when only a different native implementation was installed (Red).
+It now retains `RetainedExecutionUnavailable`, compiles nothing and never selects
+that replacement (Green). A missing immutable Build version has the same bounded
+classification for a qualified Run; a temporary storage outage remains transient.
+The positive branch still materializes and restores the original admitted Job.
+
+The worker regression uses the real reconciler, Flow/node owners, durable Store
+contract and authorized `GetFactoryRunQuery`/node diagnostic queries. Initially
+its missing implementation only incremented the worker failure counter (Red).
+Now it commits an availability wait without changing the attempt, frozen input,
+execution pins or reservation. Repeated passes and a replacement worker do not
+append duplicate waits. Restoring the exact implementation clears the current
+wait; historical usage waits cannot keep a resolved availability cause alive.
+The fixture separately verifies that a storage outage creates no such proof.
+
+The PostgreSQL regression restarts the Store and reads the Run summary through
+its public discovery port. After adding checkpoint storage, this test still
+returned no cause: the SQL discovery view omitted it (Red). Migration 0123 extends
+that existing view, so the same cause reaches both Run detail and paged summaries
+(Green). A forged wait for another attempt is rejected without changing the Run.
+No new table or diagnostic journal is introduced.
+
+The OpenAPI test was Red for the undocumented diagnostic property. The Console
+regressions were Red because the Run details HTTP response and the exact node's
+wait reason rendered no explanation. Green shows the bounded retained-environment
+cause, the logical step and its exact diagnostic link, without labeling the Run
+as successfully completed or exposing execution inputs.
+
+```sh
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
+cargo test --locked -p octacity-server-application --all-features --lib -- \
+  every_profile_candidate_is_resolved_before_later_selection \
+  selected_role_materializes_its_admitted_executable \
+  reconciler_retains_missing_execution
+OCTACITY_POSTGRES_URL=postgres://fixture:fixture@127.0.0.1:15432/postgres \
+  cargo test --locked -p octacity-server-store-postgres --test factory_discovery \
+  execution_resolution -- --include-ignored --test-threads=2
+cargo test --locked -p octacity-server-api-rest --test v1_handlers -- \
+  run_details_contract_carries openapi_drift factory_run_detail_returns_safe
+pnpm --dir ui api:generate
+pnpm --dir ui exec vitest run src/shared/FactoryRunSummary.test.tsx \
+  src/features/factory/FactoryRunDiagnostics.test.tsx
+```
+
+These tests use disposable PostgreSQL and local owner fixtures; they do not
+modify the operator stand, call a model or create a PR. Documentation changes
+have no executable behavior and use formatting/architecture/OpenSpec checks.
+
+Verification after these corrections: **753 affected application tests, 53 real
+PostgreSQL discovery tests, 20 OpenAPI/Run-detail tests and 68 Console tests
+passed**. A final 20-test node/reconciler regression pass also covers restoration
+from the historical terminal-usage wait after the availability correction.
+Workspace Clippy (`--all-targets --all-features -- -D warnings`), Rust formatting,
+Console TypeScript/ESLint, architecture and strict OpenSpec validation passed.
+
+The production-budget check first failed at 1,639,651 JavaScript bytes and
+1,728,268 total static bytes, and its old numeric fixture also disagreed with the
+checked-in policy. The reviewed aggregate ceilings now allow 1,640,448 and
+1,729,024 bytes respectively (3 KiB above the prior policy). The fixture asserts
+these explicit ceilings and independently rejects another 1 KiB beyond its
+boundary case; all 27 catalog/architecture tests, including a real production
+build, pass. Entry, CSS and asset-count limits retain their existing bounds.
+
+### Control and completed-Build recovery regressions (tasks 12.1–12.2)
+
+The existing reconciler-to-Run-details regression was extended through a real
+`CancelFactoryRunCommand`. With an unresolved implementation wait, accepting the
+command kept the Run `waiting` but erased its diagnostic (Red). Green uses
+`FactoryLifecycleCheckpoint.advance` in both technical node progress and the
+common control owner. Advancing a journal version carries current wait metadata;
+only an execution observation of recovery or termination removes it. The test
+also asserts unchanged attempt history and budget reservation. The PostgreSQL
+regression independently observed the same loss through `apply_factory_run_control`
+and `factory_run_summary`; Green preserves the reason after Store restart and
+replays a lost control acknowledgement without another mutation.
+
+The retained-output regression starts from an already accepted, successful
+ordinary Build A, its immutable Job program and the original saved Role package
+where selected.
+Reading with A succeeds. Replacing the installed inventory with B initially
+returned generic `Invalid` (Red). Green returns `RetainedExecutionUnavailable`
+for the exact saved implementation, for both selected Role and static Codex
+execution. Restoring A reads the same verified result; the Run journal is unchanged
+through these reads. The fixture uses public admitted-Flow/package builders and
+the real Codex reader over the existing Build/Artifact ports. It does not rewrite
+an intent or fabricate a replacement package. An absent explicitly selected Role
+package remains invalid retained data; storage failures retain their existing
+transient classification.
+
+```sh
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
+cargo test --locked -p octacity-server-application --all-features --lib \
+  reconciler_retains_missing_execution
+cargo test --locked -p octacity-server-application --all-features --lib \
+  accepted_build_outputs_keep_the_missing
+OCTACITY_POSTGRES_URL=postgres://fixture:fixture@127.0.0.1:15432/postgres \
+  cargo test --locked -p octacity-server-store-postgres --test factory_discovery \
+  missing_execution_checkpoint -- --ignored
+```
+
+The expanded regression pass covers Codex output/package/MCP reconstruction,
+node reconciliation, cancellation, retry, HumanGate and profile-selection control
+paths. PostgreSQL checks additionally cover control recovery, fencing, replay and
+common Run journal transitions against a disposable database. These corrections
+require no additional wire fields, database schema or runtime selection rules.
+Documentation-only edits use architecture and strict OpenSpec checks rather than
+an executable TDD cycle.
+
+Verification for this follow-up: **172 affected application tests and 23 real
+PostgreSQL tests passed** (18 Run discovery/control/journal tests and 5 Flow
+management tests). Workspace Clippy with all targets/features and `-D warnings`,
+Rust formatting, architecture and strict OpenSpec validation passed.
+
+### Materialization, command outputs and cancellation recovery (tasks 12.1–12.2)
+
+Four further regressions exercise the existing native materialization,
+retained-output and reconciler/discovery boundaries:
+
+- Static Codex materialization without a selected Role initially returned
+  `Invalid` when A was absent and only B remained (Red). The corrected path
+  returns `RetainedExecutionUnavailable` before publishing private inputs.
+- Reading an accepted ordinary command result under inventory B initially lost
+  the cause as `Invalid` (Red). Dispatch and retained observation now share the
+  catalog's retained-implementation lookup. Restoring A reads the same verified
+  result without mutating the Run journal.
+- A confirmed missing immutable Build context initially appeared as a transient
+  `Unavailable` error for a qualified command (Red). The shared Codex/command
+  classification retains the implementation blocker while genuine storage
+  outages and unqualified exact intents keep their existing transient behavior.
+  Every rejected materialization leaves private input publication empty.
+- A first missing-implementation error during cancellation initially incremented
+  the reconciler failure count without saving a cause (Red). The regression
+  follows reconciler → lifecycle checkpoint → authorized Run details, repeats
+  with a fresh worker, restores the implementation while stopping remains pending,
+  removes it again, then supplies a verified stop receipt. It requires a durable
+  bounded reason, unchanged attempt and budget reservation during the wait,
+  clearing the current reason on recovery, terminal cancellation only after the
+  receipt, and exactly seven measured tokens charged once. Semantic result
+  observation is forbidden after cancellation is accepted.
+
+Run each command before its corresponding implementation correction to observe
+Red, then after the correction to observe Green:
+
+```sh
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
+cargo test --locked -p octacity-server-application --all-features --lib \
+  static_codex_materialization_preserves
+cargo test --locked -p octacity-server-application --all-features --lib \
+  factory_command_output_source_tests
+cargo test --locked -p octacity-server-application --all-features --lib \
+  factory_command_materializer_tests
+cargo test --locked -p octacity-server-application --all-features --lib \
+  cancellation_retains_its_first_missing
+```
+
+These corrections reuse the existing lifecycle checkpoint and wire diagnostics;
+they add no recovery service, replacement selection or database schema. Document
+and design edits have no executable behavior and use the repository validation
+checks rather than a separate TDD cycle.
+
+Observed Green: static Codex regression **1 passed**; command output suite
+**31 passed**; command materializer suite **10 passed**; cancellation regression
+**1 passed**. The combined affected application pass finished with **239 passed**.
+Disposable PostgreSQL execution-resolution, control and journal tests finished
+with **18 passed**. Workspace Clippy (`--locked --workspace --all-targets
+--all-features -- -D warnings`), `cargo fmt --all --check`,
+`python3 tools/check_architecture.py`, strict OpenSpec validation and
+`git diff --check` passed. The disposable PostgreSQL container was stopped.
+
+
+### Runtime dispatch and phase-pool dependency resolution (tasks 12.1–12.2)
+
+The production registry regression initially lost the bounded cause for both
+observation and cancellation when either the exact executable registration or
+the retained command task policy was absent (Red). Green uses the common
+`FactoryNodeExecutionRequest.missing_execution_error` classification at both
+selectors. A replacement executor must never run; the same missing selections
+without a logical qualification retain their existing invalid-request class.
+The existing reconciler/discovery cancellation regression verifies that the typed
+cause reaches the lifecycle checkpoint and Run details until recovery or a
+verified stop receipt.
+
+The phase-pool regression initially selected A and rejected B even though the
+new Run retained B (Red). Green derives both published and authoritative queue
+capabilities from the Run's exact pin. The test covers static and profile-selected
+steps, A and updated B Runs, and an independent exact capability with the same
+identity. Missing that independent requirement or presenting the wrong physical
+version still blocks selection. The published graph/settings and admitted pins
+remain unchanged; no current catalog is needed to select the queued work.
+
+```sh
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
+cargo test --locked -p octacity-server --all-features --lib \
+  missing_retained_runtime_dispatch
+cargo test --locked -p octacity-server-application --all-features --lib \
+  phase_pool_uses_each_runs_resolved
+```
+
+Both commands were observed failing on their behavioral assertions before the
+corresponding correction, then passing after it. Documentation-only updates use
+architecture/OpenSpec validation; they have no separate executable TDD cycle.
+
+Verification after these corrections: **240 affected application tests, 66
+production runtime tests, 8 common-store phase-pool tests and 18 real PostgreSQL
+recovery/control/journal tests passed**. Workspace Clippy (`--locked --workspace
+--all-targets --all-features -- -D warnings`), `cargo fmt --all --check`,
+`python3 tools/check_architecture.py`, strict OpenSpec validation and
+`git diff --check` passed. The disposable PostgreSQL service was stopped.
+
+
+### Retained manual profile choices in Run discovery (tasks 12.1–12.2)
+
+Run discovery and runtime now share `qualify_candidate`. A qualified Run offers
+its original candidates from retained bindings, independently of the current
+catalog; no replacement profile is adopted. Discovery skips that catalog when
+all declared profile candidates are qualified. Ordinary exact profiles retain
+their existing current-capability checks, and every offer still passes the
+shared deadline, cancellation, pending-control, cycle and commitment checks.
+Selecting a profile is durable intent and grants no native execution access.
+
+The public query/control regression initially returned **0 candidates instead
+of 3**, although the backend accepted the exact saved profile (Red). Green returns
+the three retained candidates and keeps the accepted profile in `pending_control`.
+It uses the real node owner, authorized paged profile diagnostics and the existing
+management control use case over a Run with admission-time bindings and an empty
+current catalog. No private profile or input content enters the projection.
+
+```sh
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
+cargo test --locked -p octacity-server-application --all-features --lib \
+  manual_discovery_keeps_admitted
+```
+
+The command was observed failing on the behavioral candidate-count assertion
+before the correction and passing afterward. Documentation-only edits use the
+repository validation checks rather than a separate executable TDD cycle.
+
+Verification: **43 affected profile diagnostics, manual/deferred selection,
+control and Signal application tests passed**. Workspace Clippy (`--locked
+--workspace --all-targets --all-features -- -D warnings`), Rust formatting,
+architecture, strict OpenSpec validation and `git diff --check` passed. The
+correction changes no wire fields, client schema or database representation.

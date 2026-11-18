@@ -1,0 +1,111 @@
+//! Resolve once against one owned catalog value; installation updates cannot mix slots.
+use crate::{ApplicationError, FactoryValidationDiagnostics};
+use octacity_server_factory::{AdmittedFlow, FactoryConfigurationChoices};
+pub(super) fn resolve(
+  flow: AdmittedFlow,
+  choices: &FactoryConfigurationChoices,
+) -> Result<AdmittedFlow, ApplicationError> {
+  let mut pins = flow.execution_requirements();
+  for pin in &mut pins {
+    let unavailable = || unavailable_slot(pin);
+    let requirement = pin
+      .binding
+      .execution_contract
+      .as_ref()
+      .ok_or_else(ApplicationError::invalid)?;
+    let implementation = {
+      let mut implementations = choices.execution_implementations(requirement);
+      let selected = implementations.next().ok_or_else(unavailable)?;
+      if implementations.next().is_some() {
+        return Err(unavailable());
+      }
+      selected
+    };
+    if implementation.tool.identity() != pin.binding.tool.identity()
+      || implementation.plugin != pin.binding.plugin
+      || implementation.model_or_tool != pin.binding.model_or_tool
+      || implementation.build_configuration.project_id() != pin.binding.build_configuration.project_id()
+    {
+      return Err(unavailable());
+    }
+    let node = flow
+      .closure()
+      .definition(pin.definition)
+      .and_then(|definition| definition.node(&pin.node))
+      .ok_or_else(unavailable)?;
+    if implementation.missing_node_prerequisite(node).is_some() {
+      return Err(unavailable());
+    }
+    let schema = node
+      .outcome(&pin.binding.result_outcome)
+      .map(|outcome| outcome.schema())
+      .ok_or_else(unavailable)?;
+    let mut selected = pin.binding.clone();
+    selected.build_configuration = implementation.build_configuration.clone();
+    selected.tool = implementation.tool.clone();
+    let mut profile_candidate = None;
+    let task = if let Some(command) = &implementation.command {
+      if pin.candidate.is_some() || !selected.matches_outputs(schema, &command.outputs) {
+        return Err(unavailable());
+      }
+      command.task_digest
+    } else if let Some(compiler) = implementation.legacy_command() {
+      selected.task_digest = compiler.task_digest;
+      if pin.candidate.is_some() || !implementation.matches_command(&selected, schema) {
+        return Err(unavailable());
+      }
+      compiler.task_digest
+    } else {
+      let compiler = implementation.compilation.as_ref().ok_or_else(unavailable)?;
+      let candidate = pin
+        .candidate
+        .as_ref()
+        .and_then(|key| node.profile_selection()?.candidates.get(key))
+        .ok_or_else(unavailable)?;
+      if !compiler.role_profiles
+        || compiler.result_output != pin.binding.result_output
+        || compiler.result_output_kind != pin.binding.result_output_kind
+        || compiler.evidence != pin.binding.evidence
+        || compiler.capture_write_paths != pin.binding.capture_write_paths
+      {
+        return Err(unavailable());
+      }
+      if compiler.mcp_result_tool.as_ref().unwrap_or(&implementation.tool) != selected.result_tool() {
+        return Err(unavailable());
+      }
+      profile_candidate = Some(candidate);
+      crate::factory_role_task_digest(compiler.task_digest, &candidate.profile)
+    };
+    selected.task_digest = task;
+    if let Some(candidate) = profile_candidate {
+      candidate
+        .validate_execution_capabilities(choices, &selected)
+        .map_err(|_| unavailable())?;
+    } else if !choices.supports_build_binding(&selected) {
+      return Err(unavailable());
+    }
+    pin.binding = selected;
+  }
+  flow.with_execution_bindings(pins).map_err(|_| unavailable())
+}
+pub(super) fn unavailable() -> ApplicationError {
+  FactoryValidationDiagnostics::unavailable_with_code("/execution_contracts", "execution_contract_unavailable")
+}
+
+fn unavailable_slot(pin: &octacity_server_factory::FlowExecutionBinding) -> ApplicationError {
+  let field = pin.candidate.as_ref().map_or_else(
+    || "/build/execution_contract".to_owned(),
+    |candidate| format!("/profile_selection/candidates/{candidate}/build/execution_contract"),
+  );
+  ApplicationError::FactoryValidation(Box::new(FactoryValidationDiagnostics {
+    errors: vec![crate::FactoryValidationIssue {
+      field: field.clone(),
+      code: "execution_contract_unavailable",
+      definition: Some(pin.definition),
+      node: Some(pin.node.clone()),
+      ..Default::default()
+    }],
+    unavailable_references: vec![field],
+    ..Default::default()
+  }))
+}

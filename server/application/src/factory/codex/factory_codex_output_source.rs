@@ -201,17 +201,25 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
     } else {
       None
     };
+    let missing_implementation = || OrdinaryBuildApplicationError::missing_execution(intent, &snapshot.admitted_flow);
+    // Static execution has no Role package to recover when its native selection
+    // is absent. A missing package for an explicitly selected Role stays invalid.
+    let missing_static_error = if intent.selected_profile().is_none() {
+      missing_implementation()
+    } else {
+      Invalid
+    };
     let (profile, role) = if let Some(profile) = static_profile {
       (profile, None)
     } else {
       let retained = self
         .role
         .as_ref()
-        .ok_or(Invalid)?
+        .ok_or(missing_static_error)?
         .factory_role_invocation(intent.operation_id().map_err(|_| Invalid)?)
         .await
         .map_err(classify)?
-        .ok_or(Invalid)?;
+        .ok_or(missing_static_error)?;
       let role = FactoryRoleInvocation::restore(retained).map_err(|_| Invalid)?;
       role.verify_intent(intent).map_err(|_| Invalid)?;
       let profile = FactoryCodexBuildProfile::select_for_intent(
@@ -222,7 +230,7 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
       )
       .await
       .map_err(super::factory_codex_candidate_context::classify_selection)?
-      .ok_or(Invalid)?;
+      .ok_or_else(missing_implementation)?;
       (profile, Some(role))
     };
     let capture = profile.capture.as_ref();
@@ -246,7 +254,9 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
     }
     let permissions = resolve_factory_permissions(
       &profile.project_permissions,
-      snapshot.admitted_flow.limits().permissions(),
+      &intent
+        .execution_ceiling(snapshot.admitted_flow.limits().permissions())
+        .map_err(|_| Invalid)?,
       intent.permissions(),
       &profile.local_permissions,
     )
@@ -718,12 +728,7 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
     };
     if let Some(capture) = capture {
       let mut capture_observation = None;
-      let definition = snapshot
-        .admitted_flow
-        .closure()
-        .definition(intent.input().definition())
-        .ok_or(Invalid)?;
-      let binding = intent.profile().binding(definition).map_err(|_| Invalid)?;
+      let binding = intent.admitted_binding(&snapshot.admitted_flow).map_err(|_| Invalid)?;
       for (record, bytes) in capture_documents {
         let evidence = binding
           .evidence

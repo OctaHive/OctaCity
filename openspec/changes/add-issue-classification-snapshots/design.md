@@ -1,12 +1,12 @@
 ## Context
 
-See [proposal.md](proposal.md). Tasks 1–9 provide Project fields, guarded classification writes, Issue materials, snapshot admission and UI triage/Delivery. The remaining hardcode is the fixed classification-role list and its required result names. A manual source-to-target mapping editor would add unnecessary configuration when the agent is simply filling known Issue fields.
+See [proposal.md](proposal.md). Completed tasks 1–11 provide Project fields, guarded selected-field writes, Issue materials, snapshot admission, ordinary UI triage/Delivery and definition lifecycle controls. Decisions 1–6 retain that baseline. The pending correction separates logical execution contracts from physical installed environments so compatible fixes no longer require pipeline republishing; its decisions and qualification are below.
 
 Existing foundations are sufficient: typed Project catalogs, accepted results/projections, trusted Issue action/transaction/replay owners, ordinary Flow gates, CI/CD report inputs and a provider-neutral Decision Signal port. Reuse these. There are no released old publications to support; replace the affected development formats/fixtures directly. New-model history, frozen inputs and idempotent receipts still survive normal edits/restart.
 
 ## Goals / Non-Goals
 
-**Goals:** Any agent step can fill a selected supported set of Issue fields from Project definitions, independently of pipeline/role names. Select fields once, derive one typed contract and save through the existing owner. Keep consumers configurable and safety/provenance intact.
+**Goals:** Any agent step can fill a selected supported set of Issue fields from Project definitions, independently of pipeline/role names. Select fields once, derive one typed contract and save through the existing owner. Keep consumers configurable and safety/provenance intact. Let new Runs use compatible installed environments without pipeline edits, with exact physical dependencies frozen at admission and explicit adoption of incompatible contracts.
 
 **Non-Goals:** Manual result-to-Issue mapping, arbitrary JSON/nested result import, multi-source field merging, casts/converters or clear-operation editing; a new workflow/policy/template engine, global semantic-role registry, write-capable agent tool, value store, provider adapter or qualification framework; unrelated cleanup, automatic merge/deployment or legacy format support. Existing Flow data/admission bindings remain unchanged in purpose.
 
@@ -83,14 +83,14 @@ Adapt the existing ordinary-stand triage/Delivery journey for final protected te
 - **Analysis or Decision Signal is mistaken for a trusted CI verdict** -> Keep accepted assessment, saved data and independently qualified observations distinct and reuse current proof-consuming checks.
 - **Old development definitions use the replaced format** -> Update fixtures/templates and explicitly recreate/re-publish development definitions as necessary; no adapter or automatic destructive stand reset.
 
-## Implementation sequence
+## Historical implementation sequence (tasks 1–11)
 
 1. Introduce the common selected-field/form contract and reuse Issue persistence/validation.
 2. Connect ordinary agent result acceptance to automatic guarded save, then current inputs/conditions/templates.
 3. Publish one REST/client contract and wire the common field selector and stand capability configuration.
 4. Exercise CI analysis/Decision Signal composition and the existing triage/Delivery journey, then update docs for the actual controls.
 
-Manual result-to-Issue mapping and old-format compatibility are not deferred implementation tasks in this change. Completed tasks/reports remain historical; section 10 tracks the pending correction only.
+Manual result-to-Issue mapping and old-format compatibility are not deferred implementation tasks in this change. Completed tasks/reports remain historical; sections 10–11 retain completed corrections; pending section 12 tracks compatible execution-environment resolution.
 
 ## Admission usability and definition deletion
 
@@ -112,3 +112,138 @@ before fresh-use checks. Historical exact reads do not acquire new-use authority
 Successful deletion restores keyboard focus to the corresponding retained list
 heading, using the shared confirmation fallback; cancellation retains its original
 trigger as the focus target.
+
+
+## Compatible execution-environment resolution
+
+### Logical contract and physical implementation are separate
+
+Reuse the existing installed executor/command contract as the pipeline's logical
+requirement: stable identity, supported compatibility major, inputs/results,
+evidence semantics, required capabilities and authorized bounds. Preserve the
+operator's exact Role/Profile settings, instructions, model choices, skills,
+source/capture selections and business policies. An implementation image, native
+compiler task digest or physical worker Build binding must not by itself force
+another Profile/Flow/Configuration publication. This concerns installed Factory
+environments; it does not make arbitrary user-authored CI Build versions,
+repository revisions, selected documents or Issue definitions float.
+
+The trusted installation owner selects its current compatible implementation
+using existing contract/readiness validation. A physical executable digest may
+change within the same already authorized logical capability. Adding a CA package,
+repairing installed tools or rebuilding an image without changing the contract
+requires no pipeline editing. Compatibility requires matching declared contracts
+and the selected source/toolchain prerequisites, not a comparison of image tags,
+profile names or hash suffixes. Reuse existing checks once at their owner; do not
+build a semantic-version inference engine, dependency graph or general resolver.
+A minor/patch label cannot excuse an incompatible schema or wider logical access.
+
+The original Profile publication remains intact when its executable/Build
+coordinates differ from a newly admitted compatible implementation. Retain the
+logical qualification with the existing Build intent and Role package, and
+verify both against the same admitted operation. Project only already authorized
+executable grants and unchanged command arguments onto the resolved physical
+reference; retain models, plugin protocols, explicit independent verifiers and
+all other authority exactly. An implicit native primary result follows the
+admitted executor. Reuse the existing complete candidate qualification for new
+admission, including verifier/evidence availability and step-bound requests;
+static compiler declarations do not require an artificial profile candidate.
+
+A different contract major, an incompatible input/output/protocol/evidence
+contract, or increased logical permissions/resources beyond the reviewed bounds
+requires explicit operator adoption. Do not silently change models, instructions,
+required tests, publication targets, source write paths, secrets or network access.
+
+### Resolve once at Run admission
+
+At the existing durable Work/Run admission boundary, resolve the installed
+implementations for the reachable execution closure, including eligible profile
+candidates and nested/conditional steps. Retain exact contract and implementation
+references, image/content identities and existing executable/task/Build bindings
+in the existing Run admission snapshot before dispatch. Per-attempt Task
+Envelopes and ordinary Builds are still materialized later from that resolution
+and the declared inputs/accepted results; admission does not invent future
+candidate revisions, precompute all invocation payloads or execute every branch.
+Reuse the current admission transaction, receipts, snapshot and execution-package
+owners; introduce no second snapshot store.
+The same published Configuration can admit Run A against installation A and,
+after a compatible update, Run B against installation B without changing either
+published definition.
+
+Dispatch, child execution, node retry, restart and lost-ack replay consume the
+retained resolution rather than rediscovering the current installation. A later
+profile selection chooses among the candidates resolved for this Run. An update
+while a Run is queued or awaiting a human gate cannot change its later steps.
+Resolve against one consistent installation view; concurrent update/admission
+must retain one coherent package, never mixed bindings or duplicate Work/Runs.
+If no compatible implementation exists at admission, return the existing bounded
+readiness blocker. If a retained implementation is later unavailable, explain
+that fact without substituting a newer image. Native compiler prerequisites
+(Task Context and scoped validation) remain mandatory for each resolved binding.
+Retain missing-implementation waits on the existing lifecycle checkpoint, under
+the current attempt/fence, and expose their safe cause and exact attempt in Run
+details. Preserve attempts, pins and budget reservations until authoritative
+progress. Carry current wait metadata through the common checkpoint-advancement
+operation when accepting control intents; controls do not establish recovery.
+Manual-choice discovery must reuse runtime's retained-candidate qualification:
+a current catalog change or outage cannot hide qualified candidates already
+frozen in a Run. Discovery needs the optional current catalog only for ordinary
+exact candidates. Preserve common deadline, cancellation, pending-control, cycle
+and commitment checks; offering a retained candidate grants no execution access
+and cannot introduce a newer profile or implementation.
+Exact production executor and command-policy dispatchers must preserve this
+bounded missing-implementation classification before calling native adapters,
+including observation and cancellation; ordinary unqualified selections keep
+their existing error class. Project phase-pool requirements for the chosen
+execution slot from its admitted physical pin in both entry publication and
+authoritative reconstruction. Preserve unrelated exact capabilities and published
+pool settings; use the retained profile choice or preceding retry intent rather
+than the current installation. Thus new B Runs can enter their configured pool
+while old A Runs retain their original requirement.
+A first missing-implementation failure during cancellation must be checkpointed
+under the current fence after the external call and reach Run details. Restoring
+the implementation clears that current wait without declaring the operation
+stopped; only verified stop receipts account usage and permit terminal cancellation.
+Static Codex and command materialization must preserve the same bounded cause
+before publishing private inputs. Share exact-command lookup across dispatch and
+retained observation, and share immutable-context error classification across
+Codex and commands: confirmed missing versions of qualified intents are blockers,
+while storage/policy outages retain their transient class.
+The same bounded failure must also survive retained-output observation of an
+already accepted Build when its exact implementation is absent. Recover the
+original Role package and implementation instead of trying the current installed
+replacement. A transient storage outage is not evidence that an implementation was
+removed. Existing policy enforcement and
+credential availability checks still apply; freezing a package grants no access.
+
+### Explicit update is a contract transition
+
+Use the ordinary Flow draft and existing capability discovery/publication controls
+for **Update pipeline dependencies**. Preview the old/new logical contracts and
+any resulting schema, permission, resource and binding changes, with physical
+image details available only as secondary inspection. Apply confirmed changes
+atomically to the current draft; preserve routes, selected Issue inputs and
+unrelated settings. Cancellation, stale review and ambiguous/unavailable targets
+must preserve the draft and explain the blocker. Publish through the normal
+versioned Flow/Configuration path; preview/application starts no Run or provider
+effect. Compatible environment rebuilds require neither this action nor a banner
+claiming that the pipeline is stale.
+
+Reuse the existing REST authoring/readiness and Run diagnostics contracts for
+safe logical requirements and resolved implementation identities. No new endpoint
+family, per-node image chooser, universal `replaces` relationship graph, background
+republisher, legacy reader or special triage/Delivery execution mode is needed.
+Update development fixtures directly. Preservation of accepted Run history is
+execution correctness, not a requirement to support abandoned development formats.
+
+### Focused qualification
+
+Use one ordinary published pipeline for the decisive regression: Run A freezes
+installation A; install a compatible CA/tooling fix; Run B from the unchanged
+Flow and Configuration freezes B. Retry/resume A, including a deferred nested
+step, and prove it still uses A. Exercise restart/lost acknowledgement and the
+concurrent admission/update case through the existing store contracts. At the
+same public boundary, an incompatible major/schema/permission update must block
+new admission until an explicit reviewed publication, with no automatic widening
+or latest-image fallback. Use the existing Console journey to cover preview,
+confirmation/cancellation and stale drafts; add no separate qualification system.

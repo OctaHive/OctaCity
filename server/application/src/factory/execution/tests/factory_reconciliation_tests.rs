@@ -728,3 +728,5 @@ fn native_phase_pass_does_not_skip_policies_when_its_batch_fills_early() {
     }
   });
 }
+
+mod execution_unavailable;

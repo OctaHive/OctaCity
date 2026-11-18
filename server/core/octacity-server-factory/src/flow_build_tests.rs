@@ -1503,13 +1503,13 @@ fn build_provenance_cannot_borrow_a_compatible_sibling_node_profile() {
     data: None,
   };
   let good = FlowBuildProvenance::new(intent.profile().clone(), vec![output.clone()]).unwrap();
-  assert!(record.clone().with_build_provenance(good, &definition).is_ok());
+  assert!(record.clone().with_build_provenance(good, &admitted).is_ok());
   let mut sibling_profile = intent.profile().clone();
   sibling_profile.node = key("another_stage");
   sibling_profile.task_digest = FactoryDigest::from_bytes([91; 32]);
   let substituted = FlowBuildProvenance::new(sibling_profile, vec![output]).unwrap();
   assert!(
-    record.with_build_provenance(substituted, &definition).is_err(),
+    record.with_build_provenance(substituted, &admitted).is_err(),
     "matching schemas and verifier tools cannot authorize another stage's task/model"
   );
 }

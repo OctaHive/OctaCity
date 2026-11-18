@@ -1,6 +1,6 @@
 use crate::{
-  EvidenceOutputKind, EvidenceProducer, FactoryArtifactReference, FactoryError, FactoryKey, FlowBuildProfile,
-  FlowDefinition, FlowNodeInput, FlowPayload, ImmutableReference,
+  AdmittedFlow, EvidenceOutputKind, EvidenceProducer, FactoryArtifactReference, FactoryError, FactoryKey,
+  FlowBuildProfile, FlowNodeInput, FlowPayload, ImmutableReference,
 };
 use octacity_server_domain::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -114,17 +114,19 @@ impl FlowBuildProvenance {
     &self,
     input: &FlowNodeInput,
     payload: &FlowPayload,
-    definition: &FlowDefinition,
+    admitted: &AdmittedFlow,
   ) -> Result<(), FactoryError> {
+    let definition = admitted.closure().definition(input.definition()).ok_or_else(invalid)?;
     let node = definition.node(input.node()).ok_or_else(invalid)?;
-    let binding = self.profile.binding(definition)?;
+    let binding = self.profile.admitted_binding(admitted)?;
     let raw = self
       .outputs
       .iter()
       .find(|output| output.name == binding.result_output)
       .ok_or_else(invalid)?;
     binding.validate_node(node)?;
-    if &self.profile.node != input.node()
+    if self.profile.definition != input.definition()
+      || &self.profile.node != input.node()
       || Self::new(self.profile.clone(), self.outputs.clone())? != *self
       || &raw.schema != payload.schema()
       || raw.data.as_ref().is_some_and(|data| data.payload() != payload)

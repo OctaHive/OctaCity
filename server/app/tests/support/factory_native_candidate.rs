@@ -416,7 +416,7 @@ pub(super) async fn precomplete_producer(
     },
   )
   .unwrap()
-  .with_build_provenance(provenance, definition)
+  .with_build_provenance(provenance, &admission.flow)
   .unwrap();
   let manifest_index = plan
     .documents
@@ -533,6 +533,7 @@ pub(super) fn candidate_plan(work: &WorkEnvelope, profile: &FactoryCodexBuildPro
     FactoryDigest::from_bytes([68; 32]),
   );
   let binding = FlowBuildBinding {
+    execution_contract: None,
     execution_permissions: None,
     tool: profile.toolchain.executable.clone(),
     result_tool: None,

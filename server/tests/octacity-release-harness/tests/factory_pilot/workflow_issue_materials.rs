@@ -151,6 +151,7 @@ pub(super) async fn extend(
       .collect();
     node["input_binding"] = json!({"sources":{"issue":{"source":"incoming","schema":schema.reference(),"path":""}},"mapping":{"value":{"mapping":"object","fields":mapping}}});
     node["build"] = json!(FlowBuildBinding {
+      execution_contract: None,
       execution_permissions: None,
       tool: p.toolchain.executable.clone(),
       plugin: p.toolchain.plugin.clone(),

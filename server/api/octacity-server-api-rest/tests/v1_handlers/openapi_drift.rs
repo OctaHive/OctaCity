@@ -2,6 +2,27 @@ use super::*;
 use octacity_server_application::{ManagementAuthorizationMapping, ManagementResourceKind};
 
 #[test]
+fn logical_execution_requirements_have_a_closed_flow_binding_wire_contract() {
+  let reference = serde_json::json!({"identity":"installed.command","version":"v1","digest":"07".repeat(32)});
+  let wire = serde_json::json!({
+    "execution_contract":{"identity":"installed.command","major":1,"digest":"08".repeat(32)},
+    "tool":reference,"plugin":reference,"model_or_tool":reference,"task_digest":"09".repeat(32),
+    "build_configuration":{"id":"467728d6-88ce-4d26-a7ca-4cff47e8e05b","version":1,
+      "project_id":"11111111-1111-4111-8111-111111111111","definition_digest":"0a".repeat(32)},
+    "result_output":"report","result_output_kind":"report","result_outcome":"observed","evidence":[]
+  });
+  let document = openapi_document();
+  assert_json_matches_component(&document, "FactoryFlowBuildBinding", &wire);
+  let mut ordinary = wire;
+  ordinary["execution_contract"] = serde_json::Value::Null;
+  assert_json_matches_component(&document, "FactoryFlowBuildBinding", &ordinary);
+  assert_eq!(
+    document["components"]["schemas"]["FactoryExecutionContractReference"]["properties"]["major"]["minimum"],
+    1
+  );
+}
+
+#[test]
 fn project_size_catalog_and_delivery_threshold_have_closed_public_contracts() {
   let document = openapi_document();
   assert_json_matches_component(
@@ -1224,4 +1245,20 @@ fn ticket_delivery_v2_contract_accepts_project_input_without_a_predecessor() {
   assert!(decoded.issue_snapshot.is_none());
   assert_json_matches_component(&document, "FactoryPresetResolutionRequest", &legacy);
   assert!(document["components"]["schemas"]["FactoryPresetSummary"]["properties"]["parameters"]["items"]["properties"]["kind"]["enum"].as_array().unwrap().contains(&serde_json::json!("issue_snapshot")));
+}
+
+#[test]
+fn execution_blockers_keep_their_bounded_reasons_and_step_location_on_the_wire() {
+  let document = openapi_document();
+  for code in ["execution_contract_unavailable", "retained_execution_unavailable"] {
+    assert_json_matches_component(
+      &document,
+      "FactoryValidationDiagnostics",
+      &serde_json::json!({
+        "unavailable_references":[],"required_node_capabilities":[],"required_agent_capabilities":[],"required_backend_capabilities":[],"effective_permissions":[],"warnings":[],
+        "errors":[{"field":"/build/execution_contract","code":code,"node":"implementation",
+        "definition":{"id":"11111111-1111-4111-8111-111111111111","version":2,"digest":"aa".repeat(32)}}]
+      }),
+    );
+  }
 }

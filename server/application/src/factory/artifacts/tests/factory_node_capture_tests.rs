@@ -335,7 +335,7 @@ fn capture_can_keep_a_public_primary_report_and_restore_its_private_candidate_ar
       .clone()
       .with_build_provenance(
         FlowBuildProvenance::new(provenance.profile().clone(), late).unwrap(),
-        admitted.closure().definition(input.definition()).unwrap(),
+        &admitted,
       )
       .unwrap();
     assert!(
@@ -757,7 +757,7 @@ fn configured_capture_executor_returns_the_verified_manifest_through_the_common_
         &serde_json::to_vec(&record).unwrap(),
         &input,
         &node,
-        definition,
+        &admitted,
         &schema,
         &completion,
       )

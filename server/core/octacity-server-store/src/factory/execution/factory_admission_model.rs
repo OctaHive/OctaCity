@@ -162,6 +162,7 @@ impl AdmitFactoryWork {
         None => Ok(flow),
       })
       .and_then(|flow| flow.with_code_pins(self.flow.code_pins().to_vec(), self.work.subject().project_id()))
+      .and_then(|flow| flow.with_execution_bindings(self.flow.execution_bindings().to_vec()))
       .map_err(|_| {
         StoreError::invalid(
           StoreOperation::AdmitFactoryWork,
@@ -221,7 +222,7 @@ fn initial_admission_matches(work: &WorkEnvelope, run: &FactoryRun, flow: &Admit
 impl PublishedFactoryAdmission {
   /// Revalidates the original immutable admission receipt, never a later Run projection.
   pub fn validate(&self) -> Result<(), StoreError> {
-    initial_admission_matches(&self.work, &self.run, &self.flow)
+    (initial_admission_matches(&self.work, &self.run, &self.flow) && self.flow.validated().is_ok())
       .then_some(())
       .ok_or_else(|| {
         StoreError::invalid(

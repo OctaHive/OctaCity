@@ -23,6 +23,7 @@ fn stage_with(project: ProjectId, change: impl Fn(&str, &mut FactoryRoleProfileD
       let profile = FactoryRoleProfile::publish(FactoryRoleProfileId::generate(), project, &role, definition).unwrap();
       let definition = profile.definition();
       let build = FlowBuildBinding {
+        execution_contract: None,
         execution_permissions: None,
         tool: definition.toolchain.executable.clone(),
         result_tool: Some(exact("result.verifier")),

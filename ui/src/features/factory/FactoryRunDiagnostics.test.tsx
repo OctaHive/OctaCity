@@ -85,6 +85,15 @@ it('shows a stop and a pending usage observation only on their exact attempts', 
                 kind: 'node_attempt',
                 record: { ...active, id: 'independent', node_key: 'independent' },
               },
+              {
+                kind: 'node_attempt',
+                record: {
+                  ...active,
+                  id: 'missing-execution',
+                  node_key: 'missing_execution',
+                  wait_reason: 'retained_execution_unavailable',
+                },
+              },
             ]
           : collection === 'node-stops'
             ? [
@@ -140,6 +149,11 @@ it('shows a stop and a pending usage observation only on their exact attempts', 
   expect(awaiting.queryByText('Completed record')).toBeNull();
   const independent = within(await screen.findByRole('row', { name: /independent/ }));
   expect(independent.getByText('Active attempt')).toBeTruthy();
+  const missing = within(await screen.findByRole('row', { name: /missing_execution/ }));
+  expect(
+    missing.getByText(/The execution environment saved for this Run is unavailable/),
+  ).toBeTruthy();
+  expect(missing.queryByText('Active attempt')).toBeNull();
   await userEvent.click(row.getByRole('link', { name: 'View stop details' }));
   const params = new URLSearchParams(router.state.location.search);
   expect(params.get('diagnostic_id')).toBe(id);

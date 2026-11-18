@@ -3,7 +3,7 @@ use octacity_server_factory::*;
 use octacity_server_store::testing;
 use serde_json::json;
 
-fn fixture() -> (
+pub(super) fn fixture() -> (
   Arc<InMemoryFactoryConfigurationStore>,
   FactoryConfiguration,
   AdmitManualFactoryWorkCommand,

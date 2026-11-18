@@ -304,10 +304,9 @@ pub(crate) fn validate_verification_capabilities(
       .find(|node| Some(node.key()) == caller.scoped_validation_runner());
     let qualified = !callers.is_empty()
       && callers.iter().all(|binding| {
-        choices
-          .build_pipeline_contract(binding)
-          .and_then(|contract| contract.compilation.as_ref())
-          .is_some_and(|compiler| compiler.scoped_validation)
+        choices.build_pipeline_contract(binding).is_some_and(|contract| {
+          contract.missing_node_prerequisite(caller).is_none() && contract.compilation.is_some()
+        })
       })
       && runner
         .and_then(|runner| runner.build())

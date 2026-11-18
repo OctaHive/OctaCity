@@ -896,6 +896,7 @@ async fn prepared_role_source_with_mcp_evidence(
 
 #[derive(Default)]
 struct PreparedRoleOptions {
+  logical_execution: bool,
   source_free: bool,
   code_scope: Option<FlowCodeScope>,
   capture: Option<FactoryCodexCapturePolicy>,
@@ -912,6 +913,7 @@ struct PreparedRoleOptions {
 
 async fn prepared_role_options(options: PreparedRoleOptions) -> SourceFixture {
   let PreparedRoleOptions {
+    logical_execution,
     source_free,
     code_scope,
     capture,
@@ -1079,6 +1081,15 @@ async fn prepared_role_options(options: PreparedRoleOptions) -> SourceFixture {
     }
   }
   binding.task_digest = profile.task_digest();
+  if logical_execution {
+    // An already admitted logical contract. This seam tests retained output
+    // recovery rather than publishing or selecting a new implementation.
+    binding.execution_contract = Some(FactoryExecutionContractRef {
+      identity: fixtures::key("installed.observer"),
+      major: std::num::NonZeroU16::new(1).unwrap(),
+      digest: FactoryDigest::from_bytes([29; 32]),
+    });
+  }
   let (_, admitted, schema, input, _) = if source_free {
     fixtures::execution_fixture_without_code(FlowNodeKind::Reasoning, work.clone(), binding, grants.clone())
   } else if let Some(scope) = code_scope {
@@ -1175,6 +1186,12 @@ async fn prepared_role_options(options: PreparedRoleOptions) -> SourceFixture {
     )
   } else {
     (admitted, input)
+  };
+  let admitted = if logical_execution {
+    let pins = admitted.execution_requirements();
+    admitted.with_execution_bindings(pins).unwrap()
+  } else {
+    admitted
   };
   let admitted = if let Some(capture_schema) = capture_schema {
     admitted
@@ -1787,12 +1804,19 @@ impl SourceFixture {
     &self,
     query: Arc<Queries>,
   ) -> FactoryCodexBuildOutputSource<InMemoryFactoryConfigurationStore, Queries, InMemoryArtifactRecordStore, Bytes> {
+    self.source_with_profiles(query, vec![self.profile.clone()])
+  }
+  fn source_with_profiles(
+    &self,
+    query: Arc<Queries>,
+    profiles: Vec<FactoryCodexBuildProfile>,
+  ) -> FactoryCodexBuildOutputSource<InMemoryFactoryConfigurationStore, Queries, InMemoryArtifactRecordStore, Bytes> {
     let source = FactoryCodexBuildOutputSource::new(
       self.runs.clone(),
       query,
       self.artifacts.clone(),
       self.bytes.clone(),
-      vec![self.profile.clone()],
+      profiles,
       self.context.clone(),
       Arc::new(ObservationClock),
     )
@@ -1979,14 +2003,17 @@ fn retained_role_for_intent(
   )
   .unwrap();
   FactoryRoleInvocation::new(
-    FactoryRoleExecutionPackage::new(FactoryRoleExecutionPackageInput {
-      project_rules: vec![],
-      role,
-      profile: selected,
-      skills: Default::default(),
-      task,
-      context: context.clone(),
-    })
+    FactoryRoleExecutionPackage::for_intent(
+      FactoryRoleExecutionPackageInput {
+        project_rules: vec![],
+        role,
+        profile: selected,
+        skills: Default::default(),
+        task,
+        context: context.clone(),
+      },
+      intent,
+    )
     .unwrap(),
     None,
     Default::default(),
@@ -2034,17 +2061,7 @@ fn installed_coding_profile_signs_scoped_capture_from_the_exact_retained_candida
       .await
       .unwrap()
       .admitted_flow;
-    let mut binding = author
-      .intent
-      .profile()
-      .binding(
-        definition
-          .closure()
-          .definition(author.intent.input().definition())
-          .unwrap(),
-      )
-      .unwrap()
-      .clone();
+    let mut binding = author.intent.admitted_binding(&definition).unwrap().clone();
     binding.task_digest = factory_role_task_digest(profile.task_digest(), &role.package().inputs().profile);
     let candidate = crate::factory_candidate_context_test_support::candidate_context_fixture_with_consumer(
       crate::factory_candidate_context_test_support::ReadonlyCandidateFixtureProfile {
@@ -2961,6 +2978,101 @@ fn selected_role_outputs_recover_the_original_package_and_verify_the_ordinary_jo
   });
 }
 
+#[test]
+fn accepted_build_outputs_keep_the_missing_retained_implementation_reason_after_installation_update() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    for selected_role in [true, false] {
+      let fixture = prepared_role_options(PreparedRoleOptions {
+        selected_role,
+        logical_execution: true,
+        ..Default::default()
+      })
+      .await;
+      let original = fixture
+        .runs
+        .factory_run_snapshot(fixture.intent.input().factory_run_id())
+        .await
+        .unwrap();
+      assert_eq!(fixture.query.build.state, BuildState::Succeeded);
+      assert!(fixture.intent.execution_contract().is_some());
+      if let Some(roles) = &fixture.role {
+        let retained = roles
+          .factory_role_invocation(fixture.intent.operation_id().unwrap())
+          .await
+          .unwrap()
+          .unwrap();
+        FactoryRoleInvocation::restore(retained)
+          .unwrap()
+          .verify_intent(&fixture.intent)
+          .unwrap();
+      }
+      let accepted = fixture
+        .source(fixture.query.clone())
+        .published_outputs(
+          fixture.query.build.build.id,
+          fixture.query.attempt.id,
+          fixture.intent.budget().max_output_bytes(),
+        )
+        .await
+        .unwrap();
+      assert!(matches!(accepted, FactoryNodeBuildOutputObservation::Verified(_)));
+      let mut replacement = fixture.profile.clone();
+      replacement.build_configuration = BuildConfigurationRef::new(
+        BuildConfigurationId::generate(),
+        BuildConfigurationVersion::INITIAL,
+        fixture.profile.build_configuration.project_id(),
+        FactoryDigest::from_bytes([30; 32]),
+      );
+      let updated = fixture.source_with_profiles(fixture.query.clone(), vec![replacement]);
+      let updated = if selected_role {
+        updated
+      } else {
+        updated.with_role_invocation_store(Arc::new(
+          crate::factory::commands::tests::factory_command_materializer_tests::Inputs::default(),
+        ))
+      };
+      let result = updated
+        .published_outputs(
+          fixture.query.build.build.id,
+          fixture.query.attempt.id,
+          fixture.intent.budget().max_output_bytes(),
+        )
+        .await;
+      let Err(error) = result else {
+        panic!("an unavailable retained implementation must block output recovery")
+      };
+      assert_eq!(
+        error,
+        OrdinaryBuildApplicationError::RetainedExecutionUnavailable,
+        "a completed Build must preserve its missing retained implementation reason (selected_role={selected_role})"
+      );
+      assert_eq!(
+        fixture
+          .runs
+          .factory_run_snapshot(fixture.intent.input().factory_run_id())
+          .await
+          .unwrap(),
+        original
+      );
+      assert!(
+        matches!(
+          fixture
+            .source(fixture.query.clone())
+            .published_outputs(
+              fixture.query.build.build.id,
+              fixture.query.attempt.id,
+              fixture.intent.budget().max_output_bytes()
+            )
+            .await
+            .unwrap(),
+          FactoryNodeBuildOutputObservation::Verified(_)
+        ),
+        "restoring the exact original implementation must recover the accepted Build result"
+      );
+    }
+  });
+}
+
 fn mcp_verifier() -> ImmutableReference {
   ImmutableReference::new(
     fixtures::key("native-mcp-evidence"),
@@ -3256,6 +3368,69 @@ fn selected_role_prepares_candidate_context_without_reading_capture_files_as_tex
     assert_eq!(
       invocation.package().inputs().task.task().artifact_id(),
       candidate.text.record.identity().artifact_id
+    );
+  });
+}
+
+#[test]
+fn static_codex_materialization_preserves_a_missing_retained_implementation_without_publishing_inputs() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    use crate::factory::commands::tests::factory_command_materializer_tests::{Context, Inputs, managed_context};
+    let fixture = prepared_role_options(PreparedRoleOptions {
+      logical_execution: true,
+      ..Default::default()
+    })
+    .await;
+    assert!(fixture.intent.selected_profile().is_none());
+    assert!(fixture.intent.execution_contract().is_some());
+    let snapshot = fixture
+      .runs
+      .factory_run_snapshot(fixture.intent.input().factory_run_id())
+      .await
+      .unwrap();
+    let context = managed_context(
+      &fixture.profile.build_configuration,
+      &fixture.profile.pipeline_node,
+      &fixture.profile.toolchain.plugin,
+      &fixture.intent,
+    );
+    let mut replacement = fixture.profile.clone();
+    replacement.build_configuration = BuildConfigurationRef::new(
+      BuildConfigurationId::generate(),
+      BuildConfigurationVersion::INITIAL,
+      fixture.intent.input().subject().project_id(),
+      FactoryDigest::from_bytes([92; 32]),
+    );
+    let inputs = Arc::new(Inputs::default());
+    let compiler = FactoryCodexBuildMaterializer::new(
+      Arc::new(Context(context)),
+      Arc::new(FactoryExecutionInputPublisher::new(
+        inputs.clone(),
+        Arc::new(Bytes::default()),
+        Arc::new(ObservationClock),
+      )),
+      vec![replacement],
+      fixture.context.clone(),
+      Arc::new(ObservationClock),
+    )
+    .unwrap();
+    let error = compiler
+      .materialize(
+        &fixture.intent,
+        &snapshot.admitted_flow,
+        FactoryClaimOwnership::new(fixture.intent.node().owner().clone(), fixture.intent.node().claim()),
+        at(1012),
+      )
+      .await
+      .unwrap_err();
+    assert_eq!(error, OrdinaryBuildApplicationError::RetainedExecutionUnavailable);
+    assert!(
+      inputs.0.lock().unwrap().is_empty(),
+      "missing native execution must publish no private inputs"
+    );
+    assert_eq!(
+      fixture.runs.factory_run_snapshot(snapshot.run.id()).await.unwrap(),
+      snapshot
     );
   });
 }

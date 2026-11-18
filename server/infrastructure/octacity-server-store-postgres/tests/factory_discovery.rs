@@ -3,6 +3,9 @@ mod support;
 #[path = "factory_discovery/code_pins.rs"]
 mod code_pins;
 
+#[path = "factory_discovery/execution_resolution.rs"]
+mod execution_resolution;
+
 #[path = "factory_discovery/action_projection.rs"]
 mod action_projection;
 

@@ -102,6 +102,7 @@ fn publication_requires_an_installed_scoped_tester_and_protected_verifier() {
     for (binding, is_caller) in [(&caller, true), (&verifier, false)] {
       installed = installed
         .with_build_pipeline_contract(FactoryBuildPipelineContract {
+          execution_contract: None,
           build_configuration: binding.build_configuration.clone(),
           tool: binding.tool.clone(),
           plugin: binding.plugin.clone(),
@@ -726,7 +727,7 @@ pub(crate) fn retained_author_fixture_with_contract_and_reserved_inputs(
       &serde_json::to_vec(&record).unwrap(),
       &input,
       &node,
-      definition,
+      &admitted,
       &schema,
       &completion,
     )

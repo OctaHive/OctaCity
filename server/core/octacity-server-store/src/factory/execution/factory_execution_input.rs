@@ -174,18 +174,6 @@ impl RetainedFactoryRoleInvocation {
         StoreInputError::InvalidFactoryBuild,
       )
     };
-    let inputs = self.package.inputs();
-    inputs.task.verify_build_intent(intent).map_err(|_| invalid())?;
-    if intent
-      .selected_profile()
-      .is_some_and(|profile| profile != inputs.profile.reference())
-      || (inputs.profile.definition().execution_binding.is_profile()
-        && inputs.profile.definition().build_configuration != intent.profile().build_configuration)
-      || inputs.task.permissions() != intent.permissions()
-      || inputs.task.budget() != intent.budget()
-    {
-      return Err(invalid());
-    }
-    Ok(())
+    self.package.verify_intent(intent).map_err(|_| invalid())
   }
 }

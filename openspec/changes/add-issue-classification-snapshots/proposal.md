@@ -1,6 +1,8 @@
 ## Why
 
-Independently authored pipelines must cooperate through canonical Issue fields and immutable reviewed inputs. Tasks 1–9 implement that path, but fixed classification roles constrain authoring. The correction lets any agent step fill selected Issue fields using their Project definitions, with no manual result mapping or duplicate schema setup.
+Independently authored pipelines must cooperate through canonical Issue fields and immutable reviewed inputs. Tasks 1–11 deliver that path, including universal selected-field filling, ordinary UI authoring and reviewed admission/lifecycle controls.
+
+The current follow-up removes unnecessary pipeline maintenance after compatible execution-environment updates. A CA/tooling fix should serve new Runs of the same logical pipeline contract without manual profile/command replacement, while admitted executions retain their exact dependencies and incompatible transitions remain explicit.
 
 ## What Changes
 
@@ -23,18 +25,26 @@ None. Extend existing owners and editors.
 ### Modified Capabilities
 
 - `server/factory-work-collaboration`: canonical selected-field completion, guarded application, attribution/applicability and owner-scoped materials.
-- `server/dark-factory`: agent field forms, ordinary accepted inputs, Issue snapshots, configurable conditions and Decision Signal composition.
+- `server/dark-factory`: agent field forms, ordinary accepted inputs, Issue snapshots, configurable conditions, Decision Signal composition and admission-time execution-environment resolution.
 - `server/factory-triage-preset`: optional triage template selecting Issue fields rather than fixed roles/result mappings.
 - `server/factory-ticket-delivery-preset`: configurable Delivery template over snapshots, existing gates and trusted validation/publication.
-- `server/rest-control-plane`: one closed selected-field/form-result contract and authoritative Project capability discovery.
-- `ui/operator-console`: one field selector and automatic typed form, direct consumer settings and ordinary template authoring without JSON or duplicate schemas.
+- `server/rest-control-plane`: one closed selected-field/form-result contract, authoritative Project capability discovery and safe logical-versus-resolved execution dependency review.
+- `ui/operator-console`: one field selector and automatic typed form, direct consumer settings, ordinary template authoring and explicit incompatible dependency updates with a draft preview.
 
 ## Impact
 
 Update current Issue field/provenance and PostgreSQL contracts, agent result acceptance and trusted save integration, template/stand configuration, REST/generated clients and existing Console forms. Reuse one value store and authoritative validation path. Manual result-to-Issue mapping APIs/editors, a new write-capable agent tool, arbitrary nested Issue JSON, automatic merge/deployment and new provider integrations are outside scope.
 
-The predecessor delivery change is archived. Completed tasks 1–9/reports retain their historical scope; section 10 is pending. There is no backward-compatibility requirement for development formats. Use focused behavioral Red/Green at each changed boundary and broader affected regressions at integration completion, not repeated full-workspace checks for every slice.
+The predecessor delivery change is archived. Completed tasks 1–11/reports retain their historical scope; section 12 is pending. There is no backward-compatibility requirement for development formats. Use focused behavioral Red/Green at each changed boundary and broader affected regressions at integration completion, not repeated full-workspace checks for every slice.
 
 ## Follow-up: admission usability and pipeline deletion
 
 Provide reviewed admission defaults, visible control labels/explanations, advanced manual overrides and compact additive filters in the existing editor. Add confirmed deletion of Factory Flow/Configuration authoring identities while preserving immutable execution history and preventing future use. Reuse existing policy, authorization and mutation mechanisms; add no business-role inference or new workflow engine.
+
+## Follow-up: compatible execution environments without pipeline republishing
+
+Published Factory pipelines select logical executor/command contracts and their supported compatibility major, independently of a concrete environment image or implementation build. A trusted compatible environment update SHALL serve new Runs of the same published Flow/Configuration without editing steps, reselecting profiles/commands or republishing either definition. Resolve and retain concrete execution dependencies once when the Run is admitted; existing Runs, their retries, nested execution and replay keep their original resolution.
+
+Compatibility concerns the selected inputs/results, evidence semantics, required capabilities and authorized bounds, not an image digest or a version-label guess. An added CA package or internal rebuild within that contract is compatible. A different contract major, an incompatible schema/protocol or additional logical access requirements needs explicit review and new publication. Keep operator-selected profile settings and business inputs unchanged. The Console's **Update pipeline dependencies** action previews only such explicit contract transitions; routine image maintenance does not require it.
+
+Reuse installed capability/contract discovery, admission and retained execution packages. Add no general package manager, replacement graph, per-step image selector, compatibility adapter or parallel resolution service. Completed tasks 1–11 describe the delivered baseline; pending section 12 implements this correction. The earlier proposal to mass-rebind every physical installation revision is superseded.

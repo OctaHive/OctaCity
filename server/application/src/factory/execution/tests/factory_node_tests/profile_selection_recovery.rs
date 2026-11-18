@@ -330,7 +330,7 @@ fn the_common_journal_rejects_provenance_from_an_unselected_compatible_profile()
         .clone()
         .with_build_provenance(
           FlowBuildProvenance::new(profile, vec![output.clone()]).unwrap(),
-          definition,
+          &before.admitted_flow,
         )
         .unwrap();
       let mut transition = testing::factory_flow_contract_transition(&before, &claim, 13);

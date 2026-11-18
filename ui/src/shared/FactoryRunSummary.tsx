@@ -43,6 +43,20 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
     <section className={styles.panel} aria-label={t('factory.runOverview')}>
       <h2>{t('factory.runOverview')}</h2>
       <p className={styles.supportingText}>{t('factory.authoritativeRun')}</p>
+      {(run.state === 'waiting' || run.state === 'running') && diagnostics.execution_unavailable ? (
+        <div role="alert" className={`${notice.notice} ${notice.failure}`}>
+          <div className={notice.content}>
+            <strong>{t('factory.executionBlocked')}</strong>
+            <p>{t('factory.retainedExecutionUnavailable')}</p>
+            <p>{t('factory.failureStep', { node: diagnostics.execution_unavailable.node })}</p>
+            <Link
+              to={`/factory/${encodeURIComponent(run.id)}?diagnostic=node-attempts&diagnostic_id=${encodeURIComponent(diagnostics.execution_unavailable.id)}&node_attempt_id=${encodeURIComponent(diagnostics.execution_unavailable.id)}`}
+            >
+              {t('factory.openStepDiagnostics')}
+            </Link>
+          </div>
+        </div>
+      ) : null}
       {completion ? (
         <div role={completion.kind === 'failure' ? 'alert' : 'status'} className={notice.notice}>
           <div className={notice.content}>

@@ -44,6 +44,7 @@ fn for_profile_build(
       None
     };
     let build = FlowBuildBinding {
+      execution_contract: None,
       execution_permissions: (!definition.execution_binding.is_profile())
         .then(|| compilation.permissions.clone())
         .flatten()

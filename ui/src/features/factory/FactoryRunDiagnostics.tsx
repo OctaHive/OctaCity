@@ -338,9 +338,11 @@ export function FactoryRunDiagnostics({ api, run }: { api: FactoryApi; run: Fact
                                 t(
                                   item.record.node_kind === 'join'
                                     ? 'factory.pendingJoin'
-                                    : item.record.wait_reason === 'awaiting_terminal_usage'
-                                      ? 'factory.waitForTerminalUsage'
-                                      : 'factory.activeAttempt',
+                                    : item.record.wait_reason === 'retained_execution_unavailable'
+                                      ? 'factory.retainedExecutionUnavailable'
+                                      : item.record.wait_reason === 'awaiting_terminal_usage'
+                                        ? 'factory.waitForTerminalUsage'
+                                        : 'factory.activeAttempt',
                                 )
                               ) : completions.error || stops.error ? (
                                 t('factory.executionDetailsUnavailable')

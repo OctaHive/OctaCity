@@ -658,7 +658,7 @@ fn triage_analyst_gate_retains_results_and_rejects_substituted_dependency_refere
       )
       .unwrap();
     let bytes = serde_json::to_vec(&record).unwrap();
-    let restored = FlowNodeRecord::restore(&bytes, &input, &attempt, &definition, schema, &completion).unwrap();
+    let restored = FlowNodeRecord::restore(&bytes, &input, &attempt, &admitted, schema, &completion).unwrap();
     assert_eq!(restored, record);
     let mut substituted: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     substituted["payload"]["value"]["assessment"]["priority_assessment"] = 100.into();
@@ -667,7 +667,7 @@ fn triage_analyst_gate_retains_results_and_rejects_substituted_dependency_refere
         &serde_json::to_vec(&substituted).unwrap(),
         &input,
         &attempt,
-        &definition,
+        &admitted,
         schema,
         &completion
       )

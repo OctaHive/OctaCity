@@ -359,10 +359,11 @@ impl FactoryConfigurationChoices {
     mut self,
     contract: crate::FactoryBuildPipelineContract,
   ) -> Result<Self, FactoryError> {
-    if !self
-      .build_configurations
-      .values()
-      .any(|reference| reference == &contract.build_configuration)
+    if !contract.matches_execution_contract()
+      || !self
+        .build_configurations
+        .values()
+        .any(|reference| reference == &contract.build_configuration)
       || [&contract.tool, &contract.plugin, &contract.model_or_tool]
         .iter()
         .any(|reference| !self.references.values().any(|installed| installed == *reference))
@@ -384,6 +385,19 @@ impl FactoryConfigurationChoices {
   /// Trusted installed compiler declarations; they contain no credentials or executable paths.
   pub fn build_pipeline_contracts(&self) -> &[crate::FactoryBuildPipelineContract] {
     &self.build_pipelines
+  }
+  /// Enumerates implementations of one exact logical requirement without choosing a latest Build.
+  /// Resolution/fencing belongs to admission; this read grants no execution authority.
+  pub fn execution_implementations<'a>(
+    &'a self,
+    requirement: &'a crate::FactoryExecutionContractRef,
+  ) -> impl Iterator<Item = &'a crate::FactoryBuildPipelineContract> {
+    self.build_pipelines.iter().filter(move |installed| {
+      installed
+        .execution_contract
+        .as_ref()
+        .is_some_and(|contract| contract.reference() == requirement)
+    })
   }
   /// Resolves an unambiguous frozen compiler selection, without latest-version substitution.
   /// Conflicting native declarations leave readiness unqualified.

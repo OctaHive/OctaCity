@@ -141,3 +141,16 @@ The REST API SHALL expose Project-owned deletion of Factory Flows and Configurat
 
 - **WHEN** a fresh admission selects an older Configuration containing a removed Flow, or a fresh Flow publication includes an exact removed subflow
 - **THEN** the request SHALL fail without granting new-use authority, while exact historical reads and replays of previously accepted requests SHALL retain their original results
+
+### Requirement: Factory dependency review distinguishes logical requirements from Run resolution
+Existing Factory authoring/discovery and Run diagnostic contracts SHALL distinguish a published logical executor/command requirement from its admission-time concrete implementation. Authorized diagnostics SHALL expose bounded safe contract and resolved implementation identities for the selected Run without credentials or private process output. A compatible installation update SHALL require no client mutation of an unchanged published Flow/Configuration before admitting a new Run. Replay SHALL return the original resolution rather than current implementation metadata.
+
+Existing validation/publication controls SHALL support preview and explicit adoption of incompatible contract transitions, with their schema, logical permission/resource and binding changes. Preview/read operations SHALL create no publication, Run, effective grant or provider effect. Normal authorization, current-version preconditions and scoped mutation replay SHALL remain required when the operator publishes the adopted draft; no separate dependency-update endpoint family or browser-side compatibility authority is required.
+
+#### Scenario: Headless client starts after a compatible environment update
+- **WHEN** the same authorized published Configuration is used for a new request after a compatible installation update
+- **THEN** admission SHALL retain the new concrete implementation for that Run without a preceding Flow/Configuration replacement command, and historical request detail SHALL retain its own original implementation identities
+
+#### Scenario: A client reviews an incompatible transition
+- **WHEN** an authorized client requests current capability/validation information for a proposed contract-major or authority change
+- **THEN** it SHALL receive safe exact changes and blockers for normal reviewed publication, without changing existing publications or executions

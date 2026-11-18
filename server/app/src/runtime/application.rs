@@ -259,6 +259,7 @@ pub(super) fn management_application(
         revision_resolver.clone(),
         management_policy.clone(),
       )
+      .with_execution_catalog(store.clone())
       .with_repositories(store.clone())
       .with_verification_inputs(store.clone()),
     ),

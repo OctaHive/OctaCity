@@ -481,6 +481,12 @@ impl<S: FactoryAdmissionStore + 'static> FactorySourceAdmissionHandlers<S> {
   }
 
   /// Resolves declared step sources through the ordinary admission catalog.
+  pub fn with_execution_catalog(mut self, catalog: Arc<dyn octacity_server_store::FactoryConfigurationStore>) -> Self {
+    self.admission = self.admission.with_execution_catalog(catalog);
+    self
+  }
+
+  /// Resolves declared step sources through the ordinary admission catalog.
   pub fn with_repositories(mut self, repositories: Arc<dyn octacity_server_store::ConfigurationStore>) -> Self {
     self.admission = self.admission.with_repositories(repositories);
     self

@@ -27,6 +27,8 @@ pub use profile_selection_record::{
 };
 pub use profile_signal::FlowProfileSelectionSignal;
 mod build;
+mod execution_resolution;
+pub use execution_resolution::FlowExecutionBinding;
 mod build_execution;
 mod build_intent;
 pub use build_execution::FlowBuildExecution;

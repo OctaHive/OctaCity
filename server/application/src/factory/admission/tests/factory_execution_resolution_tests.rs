@@ -1,0 +1,294 @@
+//! Admission is the owner of installed dependency resolution, not node dispatch.
+use super::*;
+use octacity_server_factory::*;
+
+fn fixture() -> (FactoryConfiguration, FactoryBuildPipelineContract) {
+  let original = octacity_server_store::testing::factory_node_journal_contract_fixture();
+  let flow = &original.admission.flow;
+  let root = flow.closure().definition(flow.closure().root()).unwrap();
+  let node = &root.nodes()[0];
+  let binding = node.build().unwrap();
+  let output = node.outcome(&binding.result_outcome).unwrap().schema();
+  let contract = FactoryExecutionContract::new(
+    key("installed.audit"),
+    std::num::NonZeroU16::new(1).unwrap(),
+    FactoryExecutionContractDefinition {
+      input: flow.data_schema(node.input_schema().unwrap()).unwrap().clone(),
+      outputs: vec![EvidenceRequirement::new(
+        binding.result_output.clone(),
+        binding.result_output_kind,
+        output.clone(),
+        binding.result_tool().clone(),
+        binding.plugin.clone(),
+      )],
+      capabilities: vec![],
+      permissions: node.permissions().clone(),
+    },
+  )
+  .unwrap();
+  let mut encoded = serde_json::to_value(binding).unwrap();
+  encoded["result_tool"] = serde_json::to_value(binding.result_tool()).unwrap();
+  encoded["execution_contract"] = serde_json::to_value(contract.reference()).unwrap();
+  let selected: FlowBuildBinding = serde_json::from_value(encoded).unwrap();
+  let definition = FlowDefinition::new(FlowDefinitionInput {
+    id: root.reference().id(),
+    version: root.reference().version(),
+    input_schema: root.input_schema().cloned(),
+    entry: root.entry().clone(),
+    nodes: vec![node.clone().with_build(selected).unwrap()],
+    transitions: root.transitions().to_vec(),
+    terminals: root.terminals().to_vec(),
+    context_projections: vec![],
+    data_projections: vec![],
+    execution: root.execution().clone(),
+  })
+  .unwrap();
+  let configuration = configuration_with_flow(
+    original.admission.work.subject().project_id(),
+    FactoryConfigurationId::generate(),
+    Some(
+      FactoryFlowConfiguration::new(
+        PinnedFlowDefinitionClosure::new(definition.reference(), vec![definition]).unwrap(),
+        flow.limits().clone(),
+        flow.data_schemas().to_vec(),
+        Default::default(),
+      )
+      .unwrap(),
+    ),
+  );
+  let installed = FactoryBuildPipelineContract {
+    execution_contract: Some(contract),
+    build_configuration: binding.build_configuration.clone(),
+    tool: binding.tool.clone(),
+    plugin: binding.plugin.clone(),
+    model_or_tool: binding.model_or_tool.clone(),
+    pipeline_node: octacity_server_domain::PipelineNodeId::new("audit").unwrap(),
+    compilation: None,
+    protected_tests: None,
+    command: Some(FactoryBuildCommandContract {
+      task_digest: binding.task_digest,
+      outputs: vec![EvidenceRequirement::new(
+        binding.result_output.clone(),
+        binding.result_output_kind,
+        output.clone(),
+        binding.result_tool().clone(),
+        binding.plugin.clone(),
+      )],
+      observation_schema: None,
+      permissions: node.permissions().clone(),
+    }),
+  };
+  (configuration, installed)
+}
+fn catalog(implementations: &[FactoryBuildPipelineContract]) -> FactoryConfigurationChoices {
+  let choices = FactoryConfigurationChoices::try_new(FactoryConfigurationChoiceEntries {
+    references: implementations
+      .iter()
+      .enumerate()
+      .flat_map(|(index, implementation)| {
+        [
+          &implementation.tool,
+          &implementation.plugin,
+          &implementation.model_or_tool,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(move |(part, reference)| FactoryReferenceChoice {
+          kind: FactoryChoiceKind::NodeCapability,
+          alias: key(&format!("installed-{index}-{part}")),
+          reference: reference.clone(),
+        })
+      })
+      .collect(),
+    build_configurations: implementations
+      .iter()
+      .enumerate()
+      .map(|(index, implementation)| {
+        (
+          key(&format!("installed-{index}")),
+          implementation.build_configuration.clone(),
+        )
+      })
+      .collect(),
+  })
+  .unwrap();
+  implementations.iter().fold(choices, |choices, implementation| {
+    choices.with_build_pipeline_contract(implementation.clone()).unwrap()
+  })
+}
+fn install(
+  store: &InMemoryFactoryConfigurationStore,
+  project: ProjectId,
+  implementation: FactoryBuildPipelineContract,
+) {
+  store.enable_project(project, catalog(&[implementation])).unwrap();
+}
+
+#[test]
+fn unchanged_publication_admits_new_implementation_and_replay_keeps_the_original_package() {
+  run_ready(async {
+    let (configuration, first) = fixture();
+    let project = configuration.reference().project_id();
+    let repository = repository(
+      project,
+      RepositoryId::generate(),
+      Some(SourceReference::new("refs/heads/main").unwrap()),
+    );
+    let store = Arc::new(InMemoryFactoryConfigurationStore::new());
+    store.seed_project(project).unwrap();
+    store.seed_repository_version(repository.clone()).unwrap();
+    seed_permitted_configuration(
+      &store,
+      PublishedFactoryConfiguration {
+        configuration: configuration.clone(),
+        published_at: time(1),
+      },
+    )
+    .unwrap();
+    install(&store, project, first.clone());
+    let handlers = FactoryAdmissionHandlers::new(store.clone(), Arc::new(RecordingResolver::default()))
+      .with_execution_catalog(store.clone());
+    let mut request = command(project, configuration.reference().id(), repository.id);
+    request.configuration_version = configuration.reference().version();
+    let a = admit(&handlers, request.clone()).await.unwrap();
+    let a_snapshot = store.factory_run_snapshot(a.factory_run_id).await.unwrap();
+    assert_eq!(
+      a_snapshot.admitted_flow.execution_bindings()[0]
+        .binding
+        .build_configuration,
+      first.build_configuration
+    );
+    let mut second = first;
+    second.build_configuration = BuildConfigurationRef::new(
+      BuildConfigurationId::generate(),
+      BuildConfigurationVersion::INITIAL,
+      project,
+      digest(88),
+    );
+    second.command.as_mut().unwrap().task_digest = digest(89);
+    install(&store, project, second.clone());
+    assert_eq!(
+      admit(&handlers, request.clone()).await.unwrap().factory_run_id,
+      a.factory_run_id
+    );
+    assert_eq!(store.factory_run_snapshot(a.factory_run_id).await.unwrap(), a_snapshot);
+    request.external_identity = ExternalWorkIdentity::new("manual/work-43").unwrap();
+    request.idempotency_key = IdempotencyKey::new("admit-work-43").unwrap();
+    let b = admit(&handlers, request).await.unwrap();
+    let b_snapshot = store.factory_run_snapshot(b.factory_run_id).await.unwrap();
+    assert_eq!(a_snapshot.admitted_flow.closure(), b_snapshot.admitted_flow.closure());
+    assert_eq!(a_snapshot.run.configuration(), b_snapshot.run.configuration());
+    assert_eq!(
+      b_snapshot.admitted_flow.execution_bindings()[0]
+        .binding
+        .build_configuration,
+      second.build_configuration
+    );
+    assert_eq!(
+      b_snapshot.admitted_flow.execution_bindings()[0].binding.task_digest,
+      second.command.unwrap().task_digest
+    );
+  });
+}
+
+#[test]
+fn incompatible_or_ambiguous_installations_block_one_exact_step_without_partial_admission() {
+  use octacity_server_store::FactoryAdmissionStore as _;
+  run_ready(async {
+    for case in ["missing", "major", "schema", "authority", "ambiguous"] {
+      let (configuration, original) = fixture();
+      let project = configuration.reference().project_id();
+      let repository = repository(
+        project,
+        RepositoryId::generate(),
+        Some(SourceReference::new("refs/heads/main").unwrap()),
+      );
+      let store = Arc::new(InMemoryFactoryConfigurationStore::new());
+      store.seed_project(project).unwrap();
+      store.seed_repository_version(repository.clone()).unwrap();
+      seed_permitted_configuration(
+        &store,
+        PublishedFactoryConfiguration {
+          configuration: configuration.clone(),
+          published_at: time(1),
+        },
+      )
+      .unwrap();
+      let mut changed = original.clone();
+      let logical = original.execution_contract.as_ref().unwrap();
+      let mut definition = logical.definition().clone();
+      if case == "schema" {
+        definition.input = FlowDataSchema::new(key("incompatible.input"), key("v1"), FlowValueSchema::Boolean).unwrap();
+      }
+      if case == "authority" {
+        definition.permissions = FactoryPermissionSet::try_new(FactoryPermissionDraft {
+          network_hosts: vec![NetworkHost::new("new-access.example").unwrap()],
+          ..Default::default()
+        })
+        .unwrap();
+      }
+      changed.execution_contract = Some(
+        FactoryExecutionContract::new(
+          logical.reference().identity.clone(),
+          std::num::NonZeroU16::new(if case == "major" { 2 } else { 1 }).unwrap(),
+          definition,
+        )
+        .unwrap(),
+      );
+      let implementations = match case {
+        "missing" => vec![],
+        "ambiguous" => {
+          changed.build_configuration = BuildConfigurationRef::new(
+            BuildConfigurationId::generate(),
+            BuildConfigurationVersion::INITIAL,
+            project,
+            digest(77),
+          );
+          vec![original, changed]
+        }
+        _ => vec![changed],
+      };
+      store.enable_project(project, catalog(&implementations)).unwrap();
+      let handlers = FactoryAdmissionHandlers::new(store.clone(), Arc::new(RecordingResolver::default()))
+        .with_execution_catalog(store.clone());
+      let request = command(project, configuration.reference().id(), repository.id);
+      let error = admit(&handlers, request.clone()).await.unwrap_err();
+      let crate::ApplicationError::FactoryValidation(diagnostics) = error else {
+        panic!("expected a bounded contract blocker for {case}")
+      };
+      assert_eq!(diagnostics.errors.len(), 1);
+      assert_eq!(diagnostics.errors[0].code, "execution_contract_unavailable");
+      let root = configuration
+        .flow()
+        .closure
+        .definition(configuration.flow().closure.root())
+        .unwrap();
+      assert_eq!(diagnostics.errors[0].definition, Some(root.reference()), "{case}");
+      assert_eq!(diagnostics.errors[0].node.as_ref(), Some(root.entry()), "{case}");
+      assert_eq!(diagnostics.errors[0].field, "/build/execution_contract");
+      assert!(
+        store
+          .recover_factory_admission(&octacity_server_store::FactoryAdmissionIdentity {
+            source_scope: octacity_server_store::FactoryWorkSourceScope {
+              source: key("manual"),
+              security_scope: octacity_server_store::ManagementSecurityScope::trusted_network()
+            },
+            external_identity: request.external_identity,
+          })
+          .await
+          .unwrap()
+          .is_none(),
+        "a prerequisite failure must not create a Work/Run receipt"
+      );
+    }
+  });
+}
+
+#[path = "factory_execution_resolution_tests/profiles.rs"]
+mod profiles;
+
+#[path = "factory_execution_resolution_tests/consistency.rs"]
+mod consistency;
+
+#[path = "factory_execution_resolution_tests/qualification.rs"]
+mod qualification;

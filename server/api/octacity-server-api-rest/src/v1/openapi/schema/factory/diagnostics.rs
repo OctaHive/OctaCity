@@ -214,7 +214,7 @@ pub(super) fn insert(schemas: &mut Map<String, Value>) {
         ),
         (
           "wait_reason",
-          json!({"type":"string","enum":["awaiting_terminal_usage"]}),
+          json!({"type":"string","enum":["awaiting_terminal_usage","retained_execution_unavailable"]}),
         ),
       ]),
       &node_required

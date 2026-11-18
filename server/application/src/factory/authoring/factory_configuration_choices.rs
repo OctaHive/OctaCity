@@ -607,17 +607,14 @@ pub(crate) fn validate_flow_choices(
           "/profile_selection",
         ));
       }
-      if node.build_bindings().any(|build| {
-        choices
-          .build_pipeline_contract(build)
-          .and_then(|contract| contract.compilation.as_ref())
-          .is_some_and(|compiler| compiler.requires_task_context)
-      }) && !node.context_binding().is_some_and(|binding| binding.guarantees_task())
+      if let Some(field) = node
+        .build_bindings()
+        .find_map(|build| choices.build_pipeline_contract(build)?.missing_node_prerequisite(node))
       {
         return Err(crate::FactoryValidationDiagnostics::invalid_binding(
           definition.reference(),
           node.key(),
-          "/context_binding/work_task",
+          field,
         ));
       }
       if node

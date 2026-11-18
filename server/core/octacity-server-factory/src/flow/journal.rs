@@ -450,7 +450,7 @@ impl FlowDataHistory {
         &serde_json::to_vec(record).map_err(|_| invalid())?,
         input,
         attempt,
-        definition,
+        admitted,
         schema,
         completion,
       )?;

@@ -150,3 +150,10 @@ Field aliases, allowed types, claim/value-to-observation checks, thresholds, hum
 #### Scenario: An operator changes field and step names
 - **WHEN** it binds Project fields with different names, renames nodes/outcomes and reviews the configured branches
 - **THEN** the same common mechanisms publish and execute those configured field/input/condition selections while isolated tests, exact candidate review and mandatory trusted validation/publication inputs remain enforced
+
+### Requirement: Delivery reuses compatible environments without template republishing
+Delivery SHALL use the common admission-time execution dependency resolution. A compatible installed environment fix, including CA or UI tooling repair within its selected contract and source prerequisites, SHALL serve a new Run of the same published Delivery Flow/Configuration without profile/command reselection or loss of Issue classification. Every admitted Run SHALL retain its own concrete implementations, protected-test isolation and exact validation/publication evidence. Incompatible contract/authority changes SHALL use the ordinary reviewed dependency-update path, not a Delivery-specific upgrade algorithm or a new execution kind.
+
+#### Scenario: Delivery is retried as a new execution after an environment repair
+- **WHEN** an operator installs a compatible verification-environment fix and deliberately starts another execution for an already classified Issue through the same published Configuration
+- **THEN** the new Run SHALL resolve the repaired implementation without pipeline editing or rerunning triage, while retrying the earlier Run SHALL retain its earlier resolved environment

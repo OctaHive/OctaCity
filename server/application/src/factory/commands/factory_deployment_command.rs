@@ -178,7 +178,9 @@ pub fn compile_factory_deployment_command_task(
   profile.validate_installation(approved)?;
   let effective = octacity_server_factory::resolve_factory_permissions(
     &profile.command.project_permissions,
-    admitted.limits().permissions(),
+    &intent
+      .execution_ceiling(admitted.limits().permissions())
+      .map_err(|_| OrdinaryBuildApplicationError::Invalid)?,
     intent.permissions(),
     &profile.command.local_permissions,
   )

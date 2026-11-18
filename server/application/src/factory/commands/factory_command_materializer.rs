@@ -144,13 +144,15 @@ impl<C: BuildExecutionContextSource, S: FactoryExecutionInputStore, B: ArtifactB
     if at >= intent.node().deadline() || intent.node().verify_observer(&ownership, at).is_err() {
       return Err(Invalid);
     }
-    let profile = self.catalog.profile(intent)?;
+    let profile = self.catalog.retained_profile(intent, admitted)?;
     if profile.requires_protected_tests() != self.test_observation.is_some() {
       return Err(Invalid);
     }
     let effective = resolve_factory_permissions(
       &profile.project_permissions,
-      admitted.limits().permissions(),
+      &intent
+        .execution_ceiling(admitted.limits().permissions())
+        .map_err(|_| Invalid)?,
       intent.permissions(),
       &profile.local_permissions,
     )
@@ -177,7 +179,7 @@ impl<C: BuildExecutionContextSource, S: FactoryExecutionInputStore, B: ArtifactB
         profile.build_configuration.version(),
       )
       .await
-      .map_err(|_| Unavailable)?;
+      .map_err(|error| OrdinaryBuildApplicationError::from_execution_context(error, intent, admitted))?;
     crate::factory::execution::factory_build_materialization::validate_factory_build_context(&context, intent)?;
     self.catalog.validate_dispatch(intent, &context.job_spec_toolchain)?;
     if !profile
@@ -261,7 +263,9 @@ impl<C: BuildExecutionContextSource, S: FactoryExecutionInputStore, B: ArtifactB
         programs: BTreeMap::from([(profile.pipeline_node.clone(), program)]),
         policy_layers: FactoryBuildPolicyLayers {
           project: profile.project_permissions.clone(),
-          configuration: admitted.limits().permissions().clone(),
+          configuration: intent
+            .execution_ceiling(admitted.limits().permissions())
+            .map_err(|_| Invalid)?,
           task: intent.permissions().clone(),
           local: profile.local_permissions.clone(),
         },

@@ -221,7 +221,7 @@ fn codex_structured_result_retains_raw_artifact_identity_without_copying_harness
         .clone()
         .with_build_provenance(
           FlowBuildProvenance::new(provenance.profile().clone(), substituted).unwrap(),
-          admitted.closure().definition(intent.input().definition()).unwrap(),
+          &admitted,
         )
         .is_err(),
       "retained projected facts must equal the node's accepted payload"

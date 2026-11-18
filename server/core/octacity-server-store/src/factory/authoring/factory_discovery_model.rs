@@ -245,6 +245,10 @@ pub struct FactoryRunSummaryDiagnostics {
   /// Latest unresolved execution failure, without rejected result contents.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub execution_failure: Option<FactoryRunFailureSummary>,
+  /// First active retained implementation wait in stable node order.
+  /// All affected attempts also expose their wait reason through node diagnostics.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub execution_unavailable: Option<FactoryRunNodeSummary>,
   /// Exact resolved root terminal; technical completion does not imply a successful outcome.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub completion: Option<FactoryRunCompletionSummary>,
@@ -433,6 +437,10 @@ impl FactoryRunSummaryDiagnostics {
       ))
     });
     let active_node_count = active.len() as u64;
+    let execution_unavailable = active
+      .iter()
+      .find(|node| snapshot.execution_unavailable(node.id))
+      .cloned();
     active.truncate(MAX_FACTORY_RUN_SUMMARY_NODES);
     let usage = snapshot
       .budgets
@@ -511,6 +519,7 @@ impl FactoryRunSummaryDiagnostics {
       .transpose()?;
     Ok(Self {
       execution_failure,
+      execution_unavailable,
       completion,
       base_revision: snapshot
         .work

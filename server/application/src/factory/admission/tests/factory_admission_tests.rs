@@ -36,6 +36,9 @@ mod source_configuration;
 #[path = "factory_admission_profile_override_tests.rs"]
 mod profile_overrides;
 
+#[path = "factory_execution_resolution_tests.rs"]
+mod execution_resolution;
+
 use crate::{
   AdmitManualFactoryWorkCommand, ApplicationFailure, AuthorizedCommandHandler, FactoryAdmissionHandlers,
   ManagementAction, ManagementAuthorizationDenial, ManagementAuthorizationGrant, ManagementAuthorizationPolicy,

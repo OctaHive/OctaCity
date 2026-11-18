@@ -2718,3 +2718,6 @@ fn configured_mcp_materialization_recovers_exact_transport_after_runtime_replace
     );
   });
 }
+
+#[path = "factory_compatible_execution_tests.rs"]
+mod compatible_execution;

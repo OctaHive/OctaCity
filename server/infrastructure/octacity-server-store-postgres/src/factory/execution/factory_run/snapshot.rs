@@ -68,6 +68,7 @@ pub(crate) async fn read_snapshot_in_transaction(
       run_version: FactoryRunVersion::new(positive(version)?).map_err(|_| StoreError::Unavailable)?,
       progress: document.progress,
       awaiting_terminal_usage: document.awaiting_terminal_usage,
+      unavailable_executions: document.unavailable_executions,
       cancellation_requested,
       recorded_at: timestamp(recorded_at)?,
     })
@@ -171,7 +172,7 @@ pub(super) async fn read_admitted_flow(
     return Err(StoreError::Unavailable);
   }
   let row =
-    sqlx::query("SELECT flow_admission_limits, flow_code_pins, flow_access_profile FROM factory_runs WHERE id = $1")
+    sqlx::query("SELECT flow_admission_limits, flow_code_pins, flow_access_profile, flow_execution_bindings FROM factory_runs WHERE id = $1")
       .bind(locked.run.id().as_uuid())
       .fetch_one(&mut **transaction)
       .await
@@ -182,6 +183,8 @@ pub(super) async fn read_admitted_flow(
     row.try_get("flow_code_pins").map_err(unavailable)?;
   let access_profile: Option<Json<octacity_server_factory::FactoryAccessProfile>> =
     row.try_get("flow_access_profile").map_err(unavailable)?;
+  let execution_bindings: Option<Json<Vec<octacity_server_factory::FlowExecutionBinding>>> =
+    row.try_get("flow_execution_bindings").map_err(unavailable)?;
   let admitted_root = FlowRun::root(&locked.run, closure.root()).map_err(|_| StoreError::Unavailable)?;
   let admitted_cycle = WorkflowCycle::initial(&admitted_root).map_err(|_| StoreError::Unavailable)?;
   let admitted = AdmittedFlow::from_configuration(&configuration, &locked.run)
@@ -195,6 +198,7 @@ pub(super) async fn read_admitted_flow(
         locked.run.subject().project_id(),
       )
     })
+    .and_then(|flow| flow.with_execution_bindings(execution_bindings.map_or_else(Vec::new, |pins| pins.0)))
     .map_err(|_| StoreError::Unavailable)?;
   if admitted.closure() != &closure
     || admitted.limits() != &limits

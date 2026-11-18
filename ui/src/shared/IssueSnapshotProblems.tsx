@@ -3,6 +3,8 @@ import { usePresentation } from '../app/presentation/PresentationProvider';
 
 /** Closed server reasons shared by authoring and execution review. */
 export const ISSUE_SNAPSHOT_PROBLEM_LABELS = {
+  execution_contract_unavailable: 'factory.executionContractUnavailable',
+  retained_execution_unavailable: 'factory.retainedExecutionUnavailable',
   issue_snapshot_missing_value: 'issues.snapshotProblem.missing',
   issue_snapshot_incompatible_value: 'issues.snapshotProblem.incompatible',
   issue_snapshot_semantic_binding_changed: 'issues.snapshotProblem.binding',
@@ -22,8 +24,29 @@ export function IssueSnapshotProblems({ error }: { error: unknown }) {
           ([code]) => code === problem.code,
         )?.[1];
         return (
-          <li key={`${problem.field}:${problem.code}`}>
-            <span>{problem.field}</span> · {label ? t(label) : problem.code}
+          <li key={`${problem.definition?.id}:${problem.node}:${problem.field}:${problem.code}`}>
+            {problem.code === 'execution_contract_unavailable' ||
+            problem.code === 'retained_execution_unavailable' ? (
+              <>
+                {problem.node ? (
+                  <span>{t('factory.executionStep', { step: problem.node })} · </span>
+                ) : null}
+                {label ? t(label) : problem.code}
+                <details>
+                  <summary>{t('issues.details')}</summary>
+                  {problem.definition ? (
+                    <p>
+                      Flow {problem.definition.id} · v{problem.definition.version}
+                    </p>
+                  ) : null}
+                  <code>{problem.field}</code>
+                </details>
+              </>
+            ) : (
+              <>
+                <span>{problem.field}</span> · {label ? t(label) : problem.code}
+              </>
+            )}
           </li>
         );
       })}

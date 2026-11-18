@@ -106,7 +106,13 @@ impl<
       self.candidate_context.as_deref(),
     )
     .await?
-    .ok_or_else(invalid)?;
+    .ok_or_else(|| {
+      if intent.execution_contract().is_some() {
+        ApplicationError::RetainedExecutionUnavailable
+      } else {
+        invalid()
+      }
+    })?;
     if !matches!(
       installed.consumer,
       FactoryCredentialConsumer::ReadOnlyReview
@@ -246,7 +252,11 @@ impl<
         },
       },
       context,
-      profile.definition().toolchain.clone(),
+      FactoryTaskToolchain {
+        plugin: intent.profile().plugin.clone(),
+        executable: intent.profile().tool.clone(),
+        model: intent.profile().model_or_tool.clone(),
+      },
       FactoryTaskControlDigests {
         policy: intent.profile().task_digest,
         prompt: crate::codex_prompt_digest(&prompt),
@@ -265,14 +275,17 @@ impl<
         .ok_or_else(invalid)?;
       skills.insert(alias, imported.intent.bundle);
     }
-    let package = FactoryRoleExecutionPackage::new(FactoryRoleExecutionPackageInput {
-      project_rules: rules,
-      role,
-      profile,
-      skills,
-      task: envelope,
-      context: context.clone(),
-    })
+    let package = FactoryRoleExecutionPackage::for_intent(
+      FactoryRoleExecutionPackageInput {
+        project_rules: rules,
+        role,
+        profile,
+        skills,
+        task: envelope,
+        context: context.clone(),
+      },
+      intent,
+    )
     .map_err(|_| invalid())?;
     let invocation = crate::factory::profiles::factory_role_invocation::prepare_factory_role_invocation(
       self.store.as_ref(),

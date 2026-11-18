@@ -10,6 +10,9 @@ pub(crate) use crate::factory::execution::factory_test_support::{
   NoProfileExecution as NoExecution, start_profile_run as start,
 };
 use octacity_server_store::testing::factory_profile_selection_contract_fixture as fixture;
+
+#[path = "profile_selection_admitted_execution.rs"]
+mod admitted_execution;
 #[test]
 fn manual_selection_waits_without_execution_attempts_builds_or_provider_calls() {
   crate::factory::admission::tests::factory_admission_tests::run_ready(async {

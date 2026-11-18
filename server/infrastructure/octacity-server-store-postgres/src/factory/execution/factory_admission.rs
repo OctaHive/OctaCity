@@ -34,6 +34,7 @@ struct AdmissionRow {
   envelope: Json<WorkEnvelope>,
   configuration: Json<FactoryConfiguration>,
   code_pins: Option<Json<Vec<octacity_server_factory::FlowCodePin>>>,
+  execution_bindings: Option<Json<Vec<octacity_server_factory::FlowExecutionBinding>>>,
   access_profile: Option<Json<octacity_server_factory::FactoryAccessProfile>>,
   intent_digest: Vec<u8>,
   run_id: uuid::Uuid,
@@ -51,6 +52,7 @@ pub(crate) async fn recover<'e>(
   let row = sqlx::query_as::<_, AdmissionRow>(
     "SELECT work.envelope, configuration.definition AS configuration, work.intent_digest, \
             run.id AS run_id, run.flow_code_pins AS code_pins, run.flow_access_profile AS access_profile, \
+            run.flow_execution_bindings AS execution_bindings, \
             FLOOR(EXTRACT(EPOCH FROM run.admitted_at) * 1000)::BIGINT AS admitted_at_millis \
      FROM factory_work_envelopes AS work \
      JOIN factory_runs AS run ON run.work_envelope_id = work.id \
@@ -100,6 +102,7 @@ async fn replay_admission_identity<'e>(
   let row = sqlx::query_as::<_, AdmissionRow>(
     "SELECT work.envelope, configuration.definition AS configuration, work.intent_digest, \
             run.id AS run_id, run.flow_code_pins AS code_pins, run.flow_access_profile AS access_profile, \
+            run.flow_execution_bindings AS execution_bindings, \
             FLOOR(EXTRACT(EPOCH FROM run.admitted_at) * 1000)::BIGINT AS admitted_at_millis \
      FROM factory_work_envelopes AS work \
      JOIN factory_runs AS run ON run.work_envelope_id = work.id \
@@ -319,8 +322,8 @@ async fn admit_once(
   sqlx::query(
     "INSERT INTO factory_runs \
        (id, project_id, work_envelope_id, factory_configuration_id, factory_configuration_version, \
-        state, version, subject_digest, flow_admission_limits, flow_code_pins, flow_access_profile, admitted_at, updated_at) \
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $11, $12, \
+        state, version, subject_digest, flow_admission_limits, flow_code_pins, flow_access_profile, flow_execution_bindings, admitted_at, updated_at) \
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $11, $12, $13, \
              to_timestamp($10::double precision / 1000.0), to_timestamp($10::double precision / 1000.0))",
   )
   .bind(request.run.id().as_uuid())
@@ -335,6 +338,7 @@ async fn admit_once(
   .bind(request.admitted_at.unix_millis())
   .bind((!request.flow.code_pins().is_empty()).then(|| Json(request.flow.code_pins())))
   .bind(request.flow.access_profile().map(Json))
+  .bind((!request.flow.execution_bindings().is_empty()).then(|| Json(request.flow.execution_bindings())))
   .execute(&mut *transaction)
   .await
   .map_err(|error| classify(error, EntityKind::FactoryRun))?;
@@ -861,6 +865,7 @@ fn decode_admission(row: AdmissionRow) -> Result<PublishedFactoryAdmission, Stor
         work.subject().project_id(),
       )
     })
+    .and_then(|flow| flow.with_execution_bindings(row.execution_bindings.map_or_else(Vec::new, |pins| pins.0)))
     .map_err(|_| StoreError::Unavailable)?;
   Ok(PublishedFactoryAdmission {
     work,

@@ -66,7 +66,44 @@ pub enum FactoryRoleProfileIncompatibility {
 impl FactoryRoleProfileCapability {
   /// Checks settings against exact installed contracts without executing or resolving secrets.
   pub fn validate(&self, profile: &FactoryRoleProfile) -> Result<(), FactoryRoleProfileIncompatibility> {
+    self.validate_execution(profile, None)
+  }
+
+  /// Checks unchanged profile settings after admission has qualified a logical execution binding.
+  /// Only the physical Build may come from that binding; this does not grant execution authority.
+  pub fn validate_for_execution(
+    &self,
+    profile: &FactoryRoleProfile,
+    binding: &FlowBuildBinding,
+  ) -> Result<(), FactoryRoleProfileIncompatibility> {
+    self.validate_execution(profile, binding.execution_contract.as_ref().map(|_| binding))
+  }
+
+  fn validate_execution(
+    &self,
+    profile: &FactoryRoleProfile,
+    binding: Option<&FlowBuildBinding>,
+  ) -> Result<(), FactoryRoleProfileIncompatibility> {
     let definition = profile.definition();
+    let mut toolchain = definition.toolchain.clone();
+    if let Some(binding) = binding {
+      if binding.tool.identity() != toolchain.executable.identity()
+        || binding.plugin != toolchain.plugin
+        || binding.model_or_tool != toolchain.model
+      {
+        return Err(FactoryRoleProfileIncompatibility::Toolchain);
+      }
+      toolchain.executable = binding.tool.clone();
+    }
+    let build = binding.map_or(&definition.build_configuration, |binding| &binding.build_configuration);
+    let permissions = if binding.is_some() {
+      definition
+        .permissions
+        .for_execution_executable(&definition.toolchain.executable, &toolchain.executable)
+        .map_err(|_| FactoryRoleProfileIncompatibility::Permissions)?
+    } else {
+      definition.permissions.clone()
+    };
     let model = definition.model_identifier.as_deref();
     let selected = self.model_catalog.as_ref().and_then(|catalog| {
       catalog
@@ -87,9 +124,9 @@ impl FactoryRoleProfileCapability {
     if definition.thinking_parameter.is_some() && definition.thinking_parameter != ceiling.thinking_parameter {
       return Err(Failure::ModelParameters);
     }
-    if definition.toolchain != ceiling.toolchain
+    if toolchain != ceiling.toolchain
       || definition.execution_binding != ceiling.execution_binding
-      || (definition.execution_binding.is_profile() && definition.build_configuration != ceiling.build_configuration)
+      || (definition.execution_binding.is_profile() && build != &ceiling.build_configuration)
     {
       return Err(Failure::Toolchain);
     }
@@ -148,11 +185,11 @@ impl FactoryRoleProfileCapability {
     let effective = resolve_factory_permissions(
       &ceiling.permissions,
       &ceiling.permissions,
-      &definition.permissions,
+      &permissions,
       &self.local_permissions,
     )
     .map_err(|_| Failure::Permissions)?;
-    if effective != definition.permissions {
+    if effective != permissions {
       return Err(Failure::Permissions);
     }
     Ok(())

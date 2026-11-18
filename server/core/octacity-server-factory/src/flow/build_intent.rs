@@ -15,6 +15,14 @@ struct SelectedProfile {
   signal_usage: BudgetUsage,
 }
 
+/// The exact declared executable is needed when a shared ceiling also grants
+/// other versions of the same capability. It is not inferred from that ceiling.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+struct AdmittedExecution {
+  contract: crate::FactoryExecutionContractRef,
+  declared_executable: crate::ImmutableReference,
+}
+
 /// Frozen ordinary Build intent for any configured command or reasoning node.
 ///
 /// The Flow owner persists this intent before dispatch and supplies cumulative
@@ -33,6 +41,8 @@ pub struct FlowBuildIntent {
   usage_before: BudgetUsage,
   priority: i64,
   profile: FlowBuildProfile,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  execution: Option<AdmittedExecution>,
   #[serde(skip_serializing_if = "Option::is_none")]
   action: Option<crate::FlowActionBinding>,
   result_outcome: FactoryKey,
@@ -126,27 +136,27 @@ impl FlowBuildIntent {
     let candidate = selection
       .as_ref()
       .and_then(|selected| Self::candidate(declared, selected));
-    let binding = match &selection {
-      None => declared.build(),
-      Some(selected) => {
-        let candidate = candidate.ok_or_else(invalid)?;
-        if selected.budget != candidate.profile.definition().budget {
-          return Err(invalid());
-        }
-        if selected.signal_usage.attempts != 0
-          || declared
-            .profile_selection()
-            .ok_or_else(invalid)?
-            .selection_budget
-            .checked_sub(selected.signal_usage)
-            .is_none()
-        {
-          return Err(invalid());
-        }
-        Some(&candidate.build)
+    if let Some(selected) = &selection {
+      let candidate = candidate.ok_or_else(invalid)?;
+      if selected.budget != candidate.profile.definition().budget {
+        return Err(invalid());
+      }
+      if selected.signal_usage.attempts != 0
+        || declared
+          .profile_selection()
+          .ok_or_else(invalid)?
+          .selection_budget
+          .checked_sub(selected.signal_usage)
+          .is_none()
+      {
+        return Err(invalid());
       }
     }
-    .ok_or_else(invalid)?;
+    let binding = admitted.execution_binding(
+      definition.reference(),
+      declared.key(),
+      selection.as_ref().map(|selected| &selected.profile),
+    )?;
     let mut permissions = candidate.map_or_else(
       || declared.permissions().clone(),
       |candidate| {
@@ -162,6 +172,21 @@ impl FlowBuildIntent {
         return Err(invalid());
       }
       permissions = admitted.execution_permissions(&permissions);
+    }
+    let execution = if let Some(contract) = &binding.execution_contract {
+      let original = candidate
+        .map(|candidate| &candidate.build)
+        .or_else(|| declared.build())
+        .ok_or_else(invalid)?;
+      Some(AdmittedExecution {
+        contract: contract.clone(),
+        declared_executable: original.tool.clone(),
+      })
+    } else {
+      None
+    };
+    if let Some(execution) = &execution {
+      permissions = permissions.for_execution_executable(&execution.declared_executable, &binding.tool)?;
     }
     if node.factory_run_id() != input.factory_run_id()
       || node.flow_run_id() != input.flow_run_id()
@@ -206,6 +231,7 @@ impl FlowBuildIntent {
       usage_before,
       priority,
       profile,
+      execution,
       action: declared.action().cloned(),
       result_outcome: binding.result_outcome.clone(),
       permissions,
@@ -366,16 +392,7 @@ impl FlowBuildIntent {
   /// Resolves the exact binding of this verified intent, including a selected candidate's outputs.
   pub fn admitted_binding<'a>(&self, admitted: &'a AdmittedFlow) -> Result<&'a crate::FlowBuildBinding, FactoryError> {
     self.verify_admission(admitted)?;
-    let node = admitted
-      .closure()
-      .definition(self.input.definition())
-      .and_then(|definition| definition.node(self.input.node()))
-      .ok_or_else(invalid)?;
-    match &self.selection {
-      Some(selected) => Self::candidate(node, selected).map(|candidate| &candidate.build),
-      None => node.build(),
-    }
-    .ok_or_else(invalid)
+    admitted.execution_binding(self.input.definition(), self.input.node(), self.selected_profile())
   }
 
   /// Exact chosen profile identity, available without a mutable catalog during package recovery.
@@ -412,6 +429,19 @@ impl FlowBuildIntent {
   #[must_use]
   pub const fn profile(&self) -> &FlowBuildProfile {
     &self.profile
+  }
+  /// Logical qualification retained before this physical execution was selected.
+  pub fn execution_contract(&self) -> Option<&crate::FactoryExecutionContractRef> {
+    self.execution.as_ref().map(|execution| &execution.contract)
+  }
+  /// Projects a reviewed logical ceiling to this Run's exact executable before
+  /// ordinary signing/observation checks; every other grant remains unchanged.
+  pub fn execution_ceiling(&self, ceiling: &FactoryPermissionSet) -> Result<FactoryPermissionSet, FactoryError> {
+    if let Some(execution) = &self.execution {
+      ceiling.for_execution_executable(&execution.declared_executable, &self.profile.tool)
+    } else {
+      Ok(ceiling.clone())
+    }
   }
   /// Returns the operator-selected observation outcome, independent of provider fields.
   #[must_use]

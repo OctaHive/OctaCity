@@ -107,7 +107,7 @@ pub struct FactoryProfileSelectionProjection {
   pub deadline: Timestamp,
   /// Whether a later immutable revision superseded this row.
   pub superseded: bool,
-  /// Currently qualified choices while this occurrence remains actionable.
+  /// Qualified admitted choices while this occurrence remains actionable; no current replacements.
   pub eligible_candidates: Vec<FactoryProfileCandidateProjection>,
   /// Ordinary Build and retained package provenance.
   pub builds: Vec<FactoryProfileBuildProjection>,
@@ -170,7 +170,8 @@ pub(super) async fn project(
         row.input_digest(),
         candidate.profile.reference(),
         now,
-      ) && choices.is_some_and(|choices| candidate.validate_capabilities(choices).is_ok())
+      ) && crate::factory::profiles::factory_profile_selection::qualify_candidate(snapshot, choices, candidate)
+        .is_ok()
       {
         eligible_candidates.push(FactoryProfileCandidateProjection {
           candidate: key.clone(),

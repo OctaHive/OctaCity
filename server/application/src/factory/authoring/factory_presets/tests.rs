@@ -59,6 +59,7 @@ async fn delivery_fixture() -> DeliveryFixture {
   .unwrap();
   let (installed, definition) = installed_preset_choices(project);
   let build = FlowBuildBinding {
+    execution_contract: None,
     execution_permissions: None,
     tool: definition.toolchain.executable.clone(),
     plugin: definition.toolchain.plugin.clone(),
@@ -117,6 +118,7 @@ async fn delivery_fixture() -> DeliveryFixture {
   let target = ImmutableReference::new(key("review"), key("v1"), FactoryDigest::from_bytes([44; 32]));
   let mut installed = installed
     .with_build_pipeline_contract(FactoryBuildPipelineContract {
+      execution_contract: None,
       protected_tests: None,
       command: None,
       build_configuration: build.build_configuration.clone(),
@@ -188,6 +190,7 @@ async fn delivery_fixture() -> DeliveryFixture {
         })
         .unwrap()
         .with_build_pipeline_contract(FactoryBuildPipelineContract {
+          execution_contract: None,
           protected_tests: None,
           command: Some(FactoryBuildCommandContract {
             task_digest: command.task_digest,

@@ -635,6 +635,12 @@ export const ruMessages = {
   'factory.verificationHelp':
     'Подключите файлы к тестам, которые напишет Tester. Выполняются только выбранные скрипты и задачи Octafile. Остальные файлы доступны проверкам как данные.',
   'factory.verificationFrozen': 'Файлы и команды проверок зафиксированы для этого шага.',
+  'factory.executionContractUnavailable':
+    'Совместимое окружение выполнения не установлено. Установите совместимую реализацию или явно примите новый контракт.',
+  'factory.retainedExecutionUnavailable':
+    'Окружение выполнения, сохранённое для этого Run, недоступно. Восстановите именно эту реализацию: повтор не выберет ей замену.',
+  'factory.executionBlocked': 'Выполнение заблокировано',
+  'factory.executionStep': 'Шаг «{step}»',
   'factory.verificationRetentionUnavailable':
     'Срок хранения файлов ограничен. Замените вложение, если его срока не хватает для запуска.',
   'factory.verificationIncompatible':

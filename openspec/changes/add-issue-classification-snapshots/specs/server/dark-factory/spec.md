@@ -87,3 +87,52 @@ An agent SHALL be able to consume retained CI/CD results through existing declar
 #### Scenario: A Decision Signal selects the next route
 - **WHEN** an installed qualified provider evaluates declared CI/report/context input and returns a consumed finite routing disposition
 - **THEN** the ordinary configured route selects analysis, review or another declared outcome while scalar field-save authority remains governed by the selected form and common writer
+
+### Requirement: Compatible execution environments are resolved once for each new Run
+A published Factory Flow/Configuration SHALL select logical installed executor/command contracts and their supported compatibility major independently of physical environment images, implementation digests and worker Build bindings. The existing trusted installation owner SHALL be able to supply a new implementation within that contract to a new Run without step edits, profile/command reselection or new Flow/Configuration publication. Compatibility SHALL retain the declared input/output and evidence contracts, required logical capabilities and reviewed access/resource bounds; an image digest or minor/patch label alone SHALL NOT establish compatibility. Selected profile settings, business rules, source revisions and declared input/evidence identities SHALL retain their existing exact-selection semantics. This requirement SHALL NOT float arbitrary user-authored CI definitions.
+
+The existing admission owner SHALL resolve the concrete execution dependencies for the reachable Run closure, including eligible profile candidates and conditional/nested steps, and durably retain coherent exact image/content, installed executable/compiler and Build-configuration references in the existing Run admission snapshot/receipt before dispatch. Per-attempt Task Envelopes and ordinary Builds SHALL still materialize later from that resolution and declared inputs/results; admission SHALL NOT precompute future results or execute unused branches. Existing Runs, queued/deferred steps, child execution, retries, restart and lost-ack replay SHALL consume that original package without querying current installation choices as replacements. Concurrent installation update/admission SHALL retain a consistent resolution without mixed bindings, partial admission or duplicate Run identities.
+
+An incompatible contract major, input/output/protocol/evidence change, or wider logical access/resource requirement SHALL require explicit adoption through ordinary reviewed publication. If no compatible implementation is installed, new admission SHALL return a bounded actionable blocker. If an admitted implementation becomes unavailable, execution SHALL report it without silently replacing the retained implementation. Existing authorization/readiness enforcement SHALL remain authoritative. Reuse current installation and execution-package owners without a package manager, replacement graph, parallel resolver or legacy-format adapter.
+
+#### Scenario: Compatible CA fix serves the same published pipeline
+- **WHEN** Run A was admitted against one implementation and the installation then provides a compatible CA/tooling fix
+- **THEN** a deliberate new Run B from the unchanged published Flow and Configuration SHALL use the updated compatible implementation without pipeline editing, while A and its retries retain their original concrete dependencies
+
+#### Scenario: Installation changes before a deferred step starts
+- **WHEN** a Run is queued, awaits a human gate or has not yet selected a candidate or entered a nested Flow when a compatible update is installed
+- **THEN** its later execution SHALL use its admission-time resolved candidates and nested bindings rather than the new installation
+
+#### Scenario: Manual profile choice survives an installation update
+- **WHEN** a logically qualified Run awaits manual profile selection and the current installation catalog changes or becomes unavailable
+- **THEN** Run discovery SHALL offer its retained candidates using the same qualification as runtime, without adopting current replacements or bypassing the original deadline, cancellation, pending-control, cycle or execution-commitment checks
+
+#### Scenario: Admission acknowledgement is lost during an update
+- **WHEN** admission commits a dependency resolution and an installation update precedes retry of the same request after a lost acknowledgement
+- **THEN** replay SHALL return the original Work/Run and concrete package without resolving another environment or admitting again
+
+#### Scenario: Only an incompatible environment contract is available
+- **WHEN** the installation offers a different required contract major, incompatible schema or additional logical authority beyond the published requirement
+- **THEN** new admission SHALL explain the incompatibility and require explicit reviewed adoption, without selecting the latest image or widening access
+
+
+## MODIFIED Requirements
+
+### Requirement: Profile-selected nodes preserve immutable Flow and Build authority
+A model-backed Flow node SHALL be able to declare a profile-selection binding instead of one static logical execution binding. Publication SHALL pin every candidate's role/profile settings, logical execution contract and supported compatibility major, selection inputs/policy, stage contract and failure behavior in the immutable definition closure. Run admission SHALL resolve and retain the concrete compatible installed implementations for those candidates; a physical environment rebuild within the contract SHALL NOT require republishing the candidate settings or Flow. Runtime selection SHALL choose only one declared candidate using its admission-time resolved binding for the exact Node Attempt and SHALL retain that choice before committing an ordinary Build dispatch intent. No profile name, template, model output or provider result SHALL create a node kind, mutate the admitted graph, widen authority, change the stage result schema or bypass a required gate. Static logical command bindings SHALL use the same admission-time resolution; ordinary CI/CD Builds without Factory role selection SHALL retain their existing exact-definition behavior.
+
+#### Scenario: Different profiles implement the same stage contract
+- **WHEN** two compatible coding profiles are selectable for an operator-named implementation node
+- **THEN** the selected profile changes only its declared settings and admission-time resolved execution package and ordinary Build binding, and both executions SHALL satisfy the same stage result and downstream verification contracts
+
+#### Scenario: Manual selection waits without changing the graph
+- **WHEN** the node's configured selection policy requires an operator choice and the installation updates while it waits
+- **THEN** the exact pending selection SHALL remain durable under fenced ownership and choose from its original resolved candidates without inventing a HumanGate, mutating Flow edges or adopting the new implementation
+
+#### Scenario: A profile name resembles a business phase
+- **WHEN** an operator creates a role/profile with an arbitrary name or renames `coder-pro`
+- **THEN** only its explicit logical contract and retained resolved binding SHALL select execution behavior and no name-based dispatcher or mandatory role SHALL be introduced
+
+#### Scenario: Role features are absent
+- **WHEN** a deployment executes a static logical Factory command or an ordinary CI/CD Build without a role catalog or Decision API
+- **THEN** Factory commands SHALL resolve their installed environment at admission without requiring role selection, and ordinary CI/CD Build creation, execution, control and result behavior SHALL remain available

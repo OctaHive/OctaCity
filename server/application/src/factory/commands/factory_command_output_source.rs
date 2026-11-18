@@ -218,7 +218,7 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
     {
       return Err(Invalid);
     }
-    let profile = self.catalog.profile(&intent)?;
+    let profile = self.catalog.retained_profile(&intent, &snapshot.admitted_flow)?;
     if profile.requires_protected_tests() != self.test_observation.is_some() {
       return Err(Invalid);
     }
@@ -667,7 +667,9 @@ fn verify_compiled_command_job(
   use OrdinaryBuildApplicationError::Invalid;
   let permissions = resolve_factory_permissions(
     &profile.project_permissions,
-    admitted.limits().permissions(),
+    &intent
+      .execution_ceiling(admitted.limits().permissions())
+      .map_err(|_| Invalid)?,
     intent.permissions(),
     &profile.local_permissions,
   )

@@ -130,6 +130,8 @@ struct LifecycleDocument {
   progress: FactoryLifecycleProgress,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   awaiting_terminal_usage: Option<NodeAttemptId>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  unavailable_executions: Vec<NodeAttemptId>,
 }
 
 #[derive(FromRow)]
@@ -250,6 +252,7 @@ fn decode_locked_run(run_id: FactoryRunId, row: LockedRunRow) -> Result<LockedRu
   let LifecycleDocument {
     progress,
     awaiting_terminal_usage,
+    unavailable_executions,
   } = row.lifecycle.0;
   Ok(LockedRun {
     work,
@@ -269,6 +272,7 @@ fn decode_locked_run(run_id: FactoryRunId, row: LockedRunRow) -> Result<LockedRu
       run_version: version,
       progress,
       awaiting_terminal_usage,
+      unavailable_executions,
       cancellation_requested: row.cancellation_requested,
       recorded_at: timestamp(row.lifecycle_recorded_at_millis)?,
     },

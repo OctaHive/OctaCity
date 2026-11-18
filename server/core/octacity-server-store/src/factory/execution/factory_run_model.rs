@@ -113,6 +113,9 @@ pub struct FactoryLifecycleCheckpoint {
   pub progress: FactoryLifecycleProgress,
   /// Exact execution observed stopped before verified usage became available.
   pub awaiting_terminal_usage: Option<NodeAttemptId>,
+  /// Active attempts whose exact retained implementation could not be resolved.
+  /// This is availability metadata, never terminal usage or retry authority.
+  pub unavailable_executions: Vec<NodeAttemptId>,
   /// Whether durable cancellation intent has been accepted.
   pub cancellation_requested: bool,
   /// Authoritative commit time.
@@ -129,21 +132,40 @@ impl FactoryLifecycleCheckpoint {
     cancellation_requested: bool,
     recorded_at: Timestamp,
   ) -> Self {
-    let version = run_version.get().to_be_bytes();
-    let timestamp = recorded_at.unix_millis().to_be_bytes();
-    let id = FactoryDigest::sha256(
-      "octacity.factory.lifecycle-checkpoint.v1",
-      &[run_id.as_uuid().as_bytes(), &version, &timestamp],
-    );
+    let id = Self::identity(run_id, run_version, recorded_at);
     Self {
       id,
       run_id,
       run_version,
       progress,
       awaiting_terminal_usage: None,
+      unavailable_executions: vec![],
       cancellation_requested,
       recorded_at,
     }
+  }
+
+  /// Advances journal coordinates while preserving current technical state.
+  /// Only the execution owner observing recovery or termination clears waits.
+  #[must_use]
+  pub fn advance(&self, run_version: FactoryRunVersion, recorded_at: Timestamp) -> Self {
+    Self {
+      id: Self::identity(self.run_id, run_version, recorded_at),
+      run_version,
+      recorded_at,
+      ..self.clone()
+    }
+  }
+
+  fn identity(run_id: FactoryRunId, run_version: FactoryRunVersion, recorded_at: Timestamp) -> FactoryDigest {
+    FactoryDigest::sha256(
+      "octacity.factory.lifecycle-checkpoint.v1",
+      &[
+        run_id.as_uuid().as_bytes(),
+        &run_version.get().to_be_bytes(),
+        &recorded_at.unix_millis().to_be_bytes(),
+      ],
+    )
   }
 }
 
@@ -703,6 +725,17 @@ pub struct FactoryRunSnapshot {
 }
 
 impl FactoryRunSnapshot {
+  /// Current retained dependency waits; historical waits do not survive recovery.
+  #[must_use]
+  pub fn execution_unavailable(&self, attempt: NodeAttemptId) -> bool {
+    !self.run.state().is_terminal()
+      && self
+        .lifecycle_checkpoints
+        .iter()
+        .find(|row| row.id == self.current.lifecycle_checkpoint_id)
+        .is_some_and(|row| row.unavailable_executions.contains(&attempt))
+  }
+
   /// Whether the retained lifecycle contains a stop observation for this attempt.
   #[must_use]
   pub fn observed_waiting_for_terminal_usage(&self, attempt: NodeAttemptId) -> bool {

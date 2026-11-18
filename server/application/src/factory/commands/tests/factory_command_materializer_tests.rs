@@ -13,6 +13,131 @@ use std::{
 
 use crate::factory::execution::factory_test_support::ordinary_context;
 
+fn retained_command_fixture(logical: bool) -> (FlowBuildIntent, AdmittedFlow, FactoryCommandBuildProfile) {
+  let (_, _, mut original) = super::factory_command_tests::command_fixture();
+  let work = crate::factory_node_test_support::fixtures::work();
+  original.build_configuration = BuildConfigurationRef::new(
+    BuildConfigurationId::generate(),
+    BuildConfigurationVersion::INITIAL,
+    work.subject().project_id(),
+    FactoryDigest::from_bytes([90; 32]),
+  );
+  let mut binding = crate::factory_node_test_support::fixtures::binding(work.subject().project_id());
+  binding.build_configuration = original.build_configuration.clone();
+  binding.task_digest = original.task_digest();
+  binding.execution_contract = logical.then_some(FactoryExecutionContractRef {
+    identity: "installed.command".parse().unwrap(),
+    major: std::num::NonZeroU16::new(1).unwrap(),
+    digest: FactoryDigest::from_bytes([91; 32]),
+  });
+  let (_, flow, _, input, attempt) = crate::factory_node_test_support::fixtures::execution_fixture_with_permissions(
+    FlowNodeKind::BuildCommand,
+    work,
+    binding,
+    None,
+    FactoryPermissionSet::deny_all(),
+  );
+  let pins = flow.execution_requirements();
+  let admitted = flow.with_execution_bindings(pins).unwrap();
+  let intent = FlowBuildIntent::new(input, &admitted, attempt, Default::default(), 0).unwrap();
+  compile_factory_command_task(&intent, &admitted, &original).unwrap();
+  (intent, admitted, original)
+}
+
+#[test]
+fn missing_retained_command_implementation_has_a_bounded_blocker_and_never_publishes_inputs() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let (intent, admitted, original) = retained_command_fixture(true);
+    let mut replacement = original;
+    replacement.build_configuration = BuildConfigurationRef::new(
+      BuildConfigurationId::generate(),
+      BuildConfigurationVersion::INITIAL,
+      intent.input().subject().project_id(),
+      FactoryDigest::from_bytes([92; 32]),
+    );
+    let inputs = Arc::new(Inputs::default());
+    let compiler = FactoryCommandBuildMaterializer::new(
+      Arc::new(Context(context(&replacement, &intent))),
+      Arc::new(FactoryExecutionInputPublisher::new(
+        inputs.clone(),
+        Arc::new(Bytes),
+        Arc::new(Clock),
+      )),
+      vec![replacement],
+      Arc::new(Clock),
+    )
+    .unwrap();
+    let error = compiler
+      .materialize(
+        &intent,
+        &admitted,
+        FactoryClaimOwnership::new(intent.node().owner().clone(), intent.node().claim()),
+        at(41),
+      )
+      .await
+      .unwrap_err();
+    assert_eq!(error, OrdinaryBuildApplicationError::RetainedExecutionUnavailable);
+    assert!(inputs.0.lock().unwrap().is_empty());
+  });
+}
+
+#[test]
+fn command_context_distinguishes_missing_retained_versions_from_transient_outages() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    for (logical, missing_version, expected) in [
+      (true, true, OrdinaryBuildApplicationError::RetainedExecutionUnavailable),
+      (true, false, OrdinaryBuildApplicationError::Unavailable),
+      (false, true, OrdinaryBuildApplicationError::Unavailable),
+    ] {
+      let (intent, admitted, profile) = retained_command_fixture(logical);
+      let inputs = Arc::new(Inputs::default());
+      let compiler = FactoryCommandBuildMaterializer::new(
+        Arc::new(UnavailableContext { missing_version }),
+        Arc::new(FactoryExecutionInputPublisher::new(
+          inputs.clone(),
+          Arc::new(Bytes),
+          Arc::new(Clock),
+        )),
+        vec![profile],
+        Arc::new(Clock),
+      )
+      .unwrap();
+      let error = compiler
+        .materialize(
+          &intent,
+          &admitted,
+          FactoryClaimOwnership::new(intent.node().owner().clone(), intent.node().claim()),
+          at(41),
+        )
+        .await
+        .unwrap_err();
+      assert_eq!(error, expected, "logical={logical}, missing_version={missing_version}");
+      assert!(inputs.0.lock().unwrap().is_empty());
+    }
+  });
+}
+
+struct UnavailableContext {
+  missing_version: bool,
+}
+#[async_trait]
+impl BuildExecutionContextSource for UnavailableContext {
+  async fn load(
+    &self,
+    _: ProjectId,
+    _: BuildConfigurationId,
+    _: BuildConfigurationVersion,
+  ) -> Result<BuildExecutionContext, BuildExecutionContextError> {
+    Err(BuildExecutionContextError::Store(if self.missing_version {
+      StoreError::NotFound {
+        entity: EntityKind::Configuration,
+      }
+    } else {
+      StoreError::Unavailable
+    }))
+  }
+}
+
 pub(crate) struct Context(pub(crate) BuildExecutionContext);
 #[async_trait]
 impl BuildExecutionContextSource for Context {

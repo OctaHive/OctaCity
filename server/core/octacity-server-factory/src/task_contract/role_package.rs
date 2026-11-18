@@ -107,23 +107,42 @@ pub struct FactoryRoleExecutionPackageInput {
 pub struct FactoryRoleExecutionPackage {
   schema_version: u16,
   inputs: FactoryRoleExecutionPackageInput,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  execution_contract: Option<crate::FactoryExecutionContractRef>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PackageWire {
   schema_version: u16,
   inputs: FactoryRoleExecutionPackageInput,
+  #[serde(default)]
+  execution_contract: Option<crate::FactoryExecutionContractRef>,
 }
 impl TryFrom<PackageWire> for FactoryRoleExecutionPackage {
   type Error = FactoryError;
   fn try_from(wire: PackageWire) -> Result<Self, Self::Error> {
     require_version(wire.schema_version)?;
-    Self::new(wire.inputs)
+    Self::assemble(wire.inputs, wire.execution_contract)
   }
 }
 impl FactoryRoleExecutionPackage {
   /// Assembles already selected content without reading storage or contacting a provider.
   pub fn new(inputs: FactoryRoleExecutionPackageInput) -> Result<Self, FactoryError> {
+    Self::assemble(inputs, None)
+  }
+  /// Retains unchanged Role/Profile content alongside the Run-qualified physical task.
+  pub fn for_intent(
+    inputs: FactoryRoleExecutionPackageInput,
+    intent: &crate::FlowBuildIntent,
+  ) -> Result<Self, FactoryError> {
+    let package = Self::assemble(inputs, intent.execution_contract().cloned())?;
+    package.verify_intent(intent)?;
+    Ok(package)
+  }
+  fn assemble(
+    inputs: FactoryRoleExecutionPackageInput,
+    execution_contract: Option<crate::FactoryExecutionContractRef>,
+  ) -> Result<Self, FactoryError> {
     if inputs.project_rules.len() > crate::MAX_FACTORY_ROLE_PROFILE_ENTRIES {
       return Err(invalid("role Project rule count"));
     }
@@ -131,15 +150,26 @@ impl FactoryRoleExecutionPackage {
     let skills = inputs.role.effective_skills(&inputs.profile)?;
     let task = &inputs.task;
     let context = &inputs.context;
+    let permissions = if execution_contract.is_some() {
+      profile
+        .permissions
+        .for_execution_executable(&profile.toolchain.executable, task.executable())?
+    } else {
+      profile.permissions.clone()
+    };
     if inputs.profile.role() != inputs.role.reference()
       || inputs.role.reference().project_id != task.subject().project_id()
       || context.subject() != task.subject()
       || context.id() != task.context_manifest_id()
       || context.digest()? != task.context_manifest_digest()
       || task.plugin() != &profile.toolchain.plugin
-      || task.executable() != &profile.toolchain.executable
+      || if execution_contract.is_some() {
+        task.executable().identity() != profile.toolchain.executable.identity()
+      } else {
+        task.executable() != &profile.toolchain.executable
+      }
       || task.model() != &profile.toolchain.model
-      || !task.permissions().is_no_broader_than(&profile.permissions)
+      || !task.permissions().is_no_broader_than(&permissions)
       || !task.budget().fits_within(profile.budget)
       || profile.context_requirements.iter().any(|required| {
         !context
@@ -187,11 +217,31 @@ impl FactoryRoleExecutionPackage {
     let package = Self {
       schema_version: FACTORY_TASK_CONTRACT_VERSION,
       inputs,
+      execution_contract,
     };
     if package.canonical_bytes()?.len() > crate::MAX_FLOW_DATA_BYTES {
       return Err(invalid("role execution package bytes"));
     }
     Ok(package)
+  }
+  /// Checks the retained package against the exact admitted operation, including
+  /// its logical qualification. A serialized declaration alone grants nothing.
+  pub fn verify_intent(&self, intent: &crate::FlowBuildIntent) -> Result<(), FactoryError> {
+    let inputs = &self.inputs;
+    inputs.task.verify_build_intent(intent)?;
+    if self.execution_contract.as_ref() != intent.execution_contract()
+      || intent
+        .selected_profile()
+        .is_some_and(|profile| profile != inputs.profile.reference())
+      || (self.execution_contract.is_none()
+        && inputs.profile.definition().execution_binding.is_profile()
+        && inputs.profile.definition().build_configuration != intent.profile().build_configuration)
+      || inputs.task.permissions() != intent.permissions()
+      || inputs.task.budget() != intent.budget()
+    {
+      return Err(invalid("role execution package intent"));
+    }
+    Ok(())
   }
   /// Borrows the original source layers and exact settings without flattening or dropping them.
   pub const fn inputs(&self) -> &FactoryRoleExecutionPackageInput {

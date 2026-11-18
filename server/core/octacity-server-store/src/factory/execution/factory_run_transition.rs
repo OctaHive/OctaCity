@@ -225,6 +225,24 @@ pub fn validate_factory_transition(
     }
     canonical_lifecycle.awaiting_terminal_usage = Some(attempt_id);
   }
+  let unavailable = &request.lifecycle_checkpoint.unavailable_executions;
+  if !unavailable.windows(2).all(|pair| pair[0] < pair[1])
+    || unavailable.iter().any(|id| {
+      request.next_run.state().is_terminal()
+        || !history
+          .active_nodes()
+          .any(|attempt| attempt.id() == *id && history.is_current_cycle(attempt.workflow_cycle_id()))
+        || !baseline
+          .data
+          .build_intents
+          .iter()
+          .chain(&request.append.flow.data.build_intents)
+          .any(|intent| intent.node().id() == *id)
+    })
+  {
+    return Err(invalid());
+  }
+  canonical_lifecycle.unavailable_executions = unavailable.clone();
   let canonical_audit = FactoryAuditFact::new(
     request.audit.run_id,
     request.audit.actor_kind,

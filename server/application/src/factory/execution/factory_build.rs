@@ -151,6 +151,9 @@ pub struct FactoryBuildAcceptance {
 /// Failure from the existing Build application boundary.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 pub enum OrdinaryBuildApplicationError {
+  /// A Run's exact admitted implementation is no longer installed; another version is not a retry target.
+  #[error("the execution implementation retained by this Run is unavailable")]
+  RetainedExecutionUnavailable,
   /// The immutable request is invalid under ordinary Build policy.
   #[error("ordinary Build request is invalid")]
   Invalid,
@@ -160,6 +163,36 @@ pub enum OrdinaryBuildApplicationError {
   /// The ordinary Build application is temporarily unavailable.
   #[error("ordinary Build application is unavailable")]
   Unavailable,
+}
+impl OrdinaryBuildApplicationError {
+  /// A confirmed missing retained version is distinct from a storage or policy outage.
+  pub(crate) fn from_execution_context(
+    error: crate::BuildExecutionContextError,
+    intent: &octacity_server_factory::FlowBuildIntent,
+    admitted: &octacity_server_factory::AdmittedFlow,
+  ) -> Self {
+    match error {
+      crate::BuildExecutionContextError::Store(octacity_server_store::StoreError::NotFound { .. })
+        if intent.execution_contract().is_some() =>
+      {
+        Self::missing_execution(intent, admitted)
+      }
+      _ => Self::Unavailable,
+    }
+  }
+  pub(crate) fn missing_execution(
+    intent: &octacity_server_factory::FlowBuildIntent,
+    admitted: &octacity_server_factory::AdmittedFlow,
+  ) -> Self {
+    if intent
+      .admitted_binding(admitted)
+      .is_ok_and(|binding| binding.execution_contract.is_some())
+    {
+      Self::RetainedExecutionUnavailable
+    } else {
+      Self::Invalid
+    }
+  }
 }
 
 /// Narrow facade over the existing ordinary Build creation application.

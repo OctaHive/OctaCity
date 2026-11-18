@@ -20,6 +20,12 @@ pub use flow::{FlowProfileAdmissionOverride, FlowProfileAdmissionOverrides, Flow
 pub const MAX_FACTORY_EXECUTOR_BINDINGS: usize = 256;
 
 mod build_pipeline;
+mod execution_contract;
+pub use execution_contract::{
+  FactoryExecutionContract, FactoryExecutionContractDefinition, FactoryExecutionContractRef,
+};
+#[cfg(test)]
+mod execution_contract_tests;
 pub use build_pipeline::{
   FactoryBuildCommandContract, FactoryBuildCompilationContract, FactoryBuildPipelineContract,
   FactoryProtectedTestBuildContract,
@@ -208,12 +214,12 @@ pub use flow::{
   FlowComparison, FlowContextBinding, FlowContextProjection, FlowContextSelection, FlowContextSourceObservation,
   FlowDataHistory, FlowDataMapping, FlowDataProjection, FlowDataSchema, FlowDefinition, FlowDefinitionInput,
   FlowDefinitionRef, FlowDefinitionTemplate, FlowDirective, FlowDirectiveInputs, FlowDiscoveryFacts, FlowDiscoveryKind,
-  FlowExecutionPolicy, FlowFieldSchema, FlowGateBinding, FlowGateProgram, FlowGateRule, FlowHumanDisposition,
-  FlowHumanGateBinding, FlowHumanOperation, FlowIncomingData, FlowIncomingIssueSnapshot, FlowIncomingPredecessor,
-  FlowInputBinding, FlowInputPreparation, FlowInputSource, FlowInterpreter, FlowNodeCode, FlowNodeDefinition,
-  FlowNodeDefinitionInput, FlowNodeInput, FlowNodeRecord, FlowNodeStop, FlowNodeStopReason, FlowOperand,
-  FlowOutcomeDefinition, FlowOutcomeKind, FlowPayload, FlowPredicate, FlowPredicateFailure, FlowProcessDocument,
-  FlowProcessInputs, FlowProfileCandidate, FlowProfileRuleOutcome, FlowProfileSelectionBinding,
+  FlowExecutionBinding, FlowExecutionPolicy, FlowFieldSchema, FlowGateBinding, FlowGateProgram, FlowGateRule,
+  FlowHumanDisposition, FlowHumanGateBinding, FlowHumanOperation, FlowIncomingData, FlowIncomingIssueSnapshot,
+  FlowIncomingPredecessor, FlowInputBinding, FlowInputPreparation, FlowInputSource, FlowInterpreter, FlowNodeCode,
+  FlowNodeDefinition, FlowNodeDefinitionInput, FlowNodeInput, FlowNodeRecord, FlowNodeStop, FlowNodeStopReason,
+  FlowOperand, FlowOutcomeDefinition, FlowOutcomeKind, FlowPayload, FlowPredicate, FlowPredicateFailure,
+  FlowProcessDocument, FlowProcessInputs, FlowProfileCandidate, FlowProfileRuleOutcome, FlowProfileSelectionBinding,
   FlowProfileSelectionError, FlowProfileSelectionFailure, FlowProfileSelectionPolicy, FlowProfileSelectionRecord,
   FlowProfileSelectionRecovery, FlowProfileSelectionRule, FlowProfileSelectionSignal, FlowProgress, FlowQuantifier,
   FlowRecordObservation, FlowRecordReference, FlowRecordView, FlowRun, FlowRunParent, FlowRuntimeHistory,

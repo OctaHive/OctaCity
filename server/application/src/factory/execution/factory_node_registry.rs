@@ -39,7 +39,7 @@ impl FactoryNodeExecutorRegistry {
       .iter()
       .find(|(kind, identity, _)| *kind == request.attempt.node_kind() && identity == request.attempt.execution())
       .map(|(_, _, executor)| executor.as_ref())
-      .ok_or_else(ApplicationError::invalid)
+      .ok_or_else(|| request.missing_execution_error())
   }
 }
 

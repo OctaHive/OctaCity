@@ -193,3 +193,20 @@ The Console SHALL offer deletion of Factory Flows and Configurations with an exp
 
 - **WHEN** a confirmed Flow or Configuration deletion removes its original trigger from discovery
 - **THEN** keyboard focus SHALL return to the corresponding retained list heading; abandoning confirmation SHALL restore focus to its connected original trigger
+
+### Requirement: Compatible environments need no pipeline editing
+The Console SHALL allow new Runs of an unchanged published Flow/Configuration to use a compatible installed environment update without reselecting profiles or commands, editing image references or republishing either definition. A routine image/tooling rebuild within the logical contract SHALL NOT mark the pipeline as stale or require the operator to run an update wizard. The Run view SHALL distinguish its logical execution requirements from its exact admission-time resolved implementation, with image/content identities available as technical details. Existing Runs and their retries SHALL continue to show their original resolution.
+
+The ordinary Flow editor SHALL offer **Update pipeline dependencies** for explicit incompatible contract transitions. Its preview SHALL group affected dependencies and show old/new logical contracts, incompatible schemas, required access/resources and associated binding changes without making physical images mandatory step controls. Ambiguous or unavailable targets SHALL require an explained choice rather than name/hash inference. Confirmation SHALL apply the reviewed changes atomically to the open draft while preserving unrelated routes, Issue inputs, settings and drafts; cancel or stale review SHALL leave it unchanged. Normal versioned Flow/Configuration publication SHALL remain explicit, and preview/application SHALL start no Run or external effect. Reuse existing controls/discovery and support EN/RU, keyboard and narrow layouts.
+
+#### Scenario: An operator installs a compatible CA fix
+- **WHEN** the stand receives a compatible CA/tooling update and the operator starts another execution of the same Issue using its unchanged published Configuration
+- **THEN** the Console SHALL require no pipeline edits or dependency-update confirmation and the new Run details SHALL identify its newly resolved implementation while earlier Run details remain unchanged
+
+#### Scenario: An operator adopts a new contract major
+- **WHEN** the operator opens **Update pipeline dependencies** for an incompatible installed contract
+- **THEN** it SHALL preview the affected logical contracts, schemas and required access/resources before applying changes to the draft, and publishing the adopted Flow/Configuration SHALL be a separate normal action
+
+#### Scenario: A dependency review is cancelled or becomes stale
+- **WHEN** the operator cancels the preview or the open draft changes before confirmation
+- **THEN** no dependency changes SHALL be applied and unrelated authoring input SHALL be preserved until a fresh review

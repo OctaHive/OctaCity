@@ -25,6 +25,9 @@ pub enum ApplicationFailure {
 /// Transport-independent failure from a typed application handler.
 #[derive(Debug, Error)]
 pub enum ApplicationError {
+  /// An admitted Run cannot resolve its exact retained native implementation.
+  #[error("the execution implementation retained by this Run is unavailable")]
+  RetainedExecutionUnavailable,
   /// A required declared Context input could not be read or verified.
   /// Only the configured logical name and safe failure class reach diagnostics.
   #[error("required Context input {input} is unavailable ({failure:?})")]
@@ -110,7 +113,9 @@ impl ApplicationError {
       Self::ReporterRejected(octacity_server_store::FactoryOutboxFailure::Conflict) => ApplicationFailure::Conflict,
       Self::ReporterRejected(_) => ApplicationFailure::Unavailable,
       Self::PublicationRejected(_) => ApplicationFailure::Invalid,
-      Self::SourceDependency { .. } | Self::SourcePredecessorSearchPending(_) => ApplicationFailure::Unavailable,
+      Self::SourceDependency { .. } | Self::SourcePredecessorSearchPending(_) | Self::RetainedExecutionUnavailable => {
+        ApplicationFailure::Unavailable
+      }
       Self::InvalidInput | Self::FactoryValidation(_) => ApplicationFailure::Invalid,
       Self::CapabilityUnavailable => ApplicationFailure::CapabilityUnavailable,
       Self::PreconditionFailed => ApplicationFailure::PreconditionFailed,

@@ -147,11 +147,6 @@ fn selected_records<'a>(
         .iter()
         .find(|completion| completion.node_attempt_id() == source.node_attempt_id())
         .ok_or_else(invalid)?;
-      let definition = snapshot
-        .admitted_flow
-        .closure()
-        .definition(record.input().definition())
-        .ok_or_else(invalid)?;
       let schema = snapshot
         .admitted_flow
         .data_schema(record.payload().schema())
@@ -167,8 +162,15 @@ fn selected_records<'a>(
         return Err(invalid());
       }
       let bytes = serde_json::to_vec(record).map_err(|_| invalid())?;
-      FlowNodeRecord::restore(&bytes, record.input(), attempt, definition, schema, completion)
-        .map_err(|_| invalid())?;
+      FlowNodeRecord::restore(
+        &bytes,
+        record.input(),
+        attempt,
+        &snapshot.admitted_flow,
+        schema,
+        completion,
+      )
+      .map_err(|_| invalid())?;
       Ok(record)
     })
     .collect()

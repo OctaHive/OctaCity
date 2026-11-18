@@ -525,13 +525,8 @@ pub fn prepare_factory_run_control(
     version,
   )
   .map_err(|_| invalid())?;
-  let lifecycle = crate::FactoryLifecycleCheckpoint::new(
-    request.run_id,
-    version,
-    current.progress.clone(),
-    cancellation,
-    request.requested_at,
-  );
+  let mut lifecycle = current.advance(version, request.requested_at);
+  lifecycle.cancellation_requested = cancellation;
   let control = FactoryRunControlRecord::new(request.run_id, version, request.intent.clone(), request.requested_at);
   let key = |value| octacity_server_factory::FactoryKey::new(value).map_err(|_| invalid());
   let audit = crate::FactoryAuditFact::new(

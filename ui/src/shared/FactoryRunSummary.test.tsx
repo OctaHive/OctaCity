@@ -5,6 +5,7 @@ import { afterEach, expect, it } from 'vitest';
 import { runFixture } from '../../tests/fixtures/factory';
 import { issueFixture } from '../../tests/fixtures/issues';
 import { FactoryRunSummary } from './FactoryRunSummary';
+import { createManagementApiClient } from '../api/client';
 
 afterEach(cleanup);
 
@@ -169,4 +170,47 @@ it('explains a candidate gate preparation failure without an observation status'
   expect(
     within(alert).getByRole('link', { name: 'Open step diagnostics' }).getAttribute('href'),
   ).toContain('node_attempt_id=candidate-gate-attempt');
+});
+
+it('shows the persisted missing execution and the exact step from the Run details HTTP response', async () => {
+  const fixture = runFixture();
+  const retained = {
+    ...fixture,
+    state: 'waiting',
+    diagnostics: {
+      ...fixture.diagnostics,
+      execution_unavailable: {
+        id: 'retained-attempt',
+        flow_run_id: 'retained-flow',
+        cycle_id: 'retained-cycle',
+        node: 'implementation',
+        attempt: 1,
+      },
+    },
+  };
+  const api = createManagementApiClient(
+    async () =>
+      new Response(JSON.stringify(retained), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+  );
+  const { data: run } = await api.GET('/api/v1/factory-runs/{factory_run_id}', {
+    params: { path: { factory_run_id: fixture.id } },
+  });
+  if (!run) throw new Error('Run details must be returned');
+  render(
+    <RouterProvider
+      router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+    />,
+  );
+  const alert = screen.getByRole('alert');
+  expect(alert.textContent).toContain(
+    'The execution environment saved for this Run is unavailable.',
+  );
+  expect(alert.textContent).toContain('implementation');
+  expect(
+    within(alert).getByRole('link', { name: 'Open step diagnostics' }).getAttribute('href'),
+  ).toContain('node_attempt_id=retained-attempt');
+  expect(screen.queryByText('Run outcome: completed')).toBeNull();
 });

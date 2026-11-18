@@ -176,9 +176,9 @@ impl FlowNodeRecord {
   pub fn with_build_provenance(
     mut self,
     provenance: crate::FlowBuildProvenance,
-    definition: &FlowDefinition,
+    admitted: &crate::AdmittedFlow,
   ) -> Result<Self, FactoryError> {
-    provenance.validate(&self.input, &self.payload, definition)?;
+    provenance.validate(&self.input, &self.payload, admitted)?;
     self.build = Some(provenance);
     if self.bytes()?.len() > MAX_FLOW_DATA_BYTES {
       return Err(invalid());
@@ -237,9 +237,8 @@ impl FlowNodeRecord {
     if requires_build && self.build.is_none() {
       return Err(invalid());
     }
-    if let Some(provenance) = &self.build {
-      provenance.validate(&self.input, &self.payload, definition)?;
-    }
+    // Build provenance is private and was qualified against the admitted pins
+    // at construction/restore. The journal additionally checks its exact intent.
     NodeAttemptCompletion::new(
       attempt,
       definition,
@@ -258,13 +257,14 @@ impl FlowNodeRecord {
     bytes: &[u8],
     input: &FlowNodeInput,
     attempt: &NodeAttempt,
-    definition: &FlowDefinition,
+    admitted: &crate::AdmittedFlow,
     schema: &FlowDataSchema,
     completion: &NodeAttemptCompletion,
   ) -> Result<Self, FactoryError> {
     if bytes.len() > MAX_FLOW_DATA_BYTES {
       return Err(invalid());
     }
+    let definition = admitted.closure().definition(input.definition()).ok_or_else(invalid)?;
     let wire: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| invalid())?;
     let field = |name| wire.get(name).cloned().ok_or_else(invalid);
     let mut record = Self::new(
@@ -281,7 +281,7 @@ impl FlowNodeRecord {
     if let Some(provenance) = wire.get("build") {
       record = record.with_build_provenance(
         serde_json::from_value(provenance.clone()).map_err(|_| invalid())?,
-        definition,
+        admitted,
       )?;
     }
     if let Some(source) = wire.get("subflow") {

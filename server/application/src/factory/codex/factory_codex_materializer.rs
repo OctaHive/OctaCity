@@ -131,11 +131,7 @@ impl FactoryCodexCapturePolicy {
       Some(&self.instruction),
     )
     .map_err(|_| MissingAuthority)?;
-    let definition = admitted
-      .closure()
-      .definition(intent.input().definition())
-      .ok_or(MissingAuthority)?;
-    let binding = intent.profile().binding(definition).map_err(|_| MissingAuthority)?;
+    let binding = intent.admitted_binding(admitted).map_err(|_| MissingAuthority)?;
     let mut required = vec![CHANGE_SET_BUNDLE_OUTPUT, CHANGE_SET_MANIFEST_OUTPUT];
     if self.instruction.patch_max_bytes.is_some() {
       required.push(CHANGE_SET_PATCH_OUTPUT);
@@ -244,6 +240,7 @@ impl FactoryCodexBuildProfile {
     .parse()
     .expect("native output key");
     octacity_server_factory::FactoryBuildPipelineContract {
+      execution_contract: None,
       protected_tests: self.protected_tests.as_ref().map(|policy| {
         octacity_server_factory::FactoryProtectedTestBuildContract::Author {
           result_output: result_output.clone(),
@@ -686,7 +683,7 @@ impl<
         intent.profile().build_configuration.version(),
       )
       .await
-      .map_err(|_| Unavailable)?;
+      .map_err(|error| OrdinaryBuildApplicationError::from_execution_context(error, intent, admitted))?;
     crate::factory::execution::factory_build_materialization::validate_factory_build_context(&context, intent)?;
     let static_profile = if intent.selected_profile().is_none() {
       FactoryCodexBuildProfile::select_for_intent(&self.profiles, intent, None, self.candidate_context.as_deref())
@@ -694,6 +691,13 @@ impl<
         .map_err(super::factory_codex_candidate_context::classify_selection)?
     } else {
       None
+    };
+    // A static invocation has no selected Role package to recover when its
+    // original native implementation has disappeared.
+    let missing_static_error = if intent.selected_profile().is_none() {
+      OrdinaryBuildApplicationError::missing_execution(intent, admitted)
+    } else {
+      Invalid
     };
     let (profile, role) = if let Some(profile) = static_profile {
       (profile, None)
@@ -705,11 +709,16 @@ impl<
         self
           .role
           .as_ref()
-          .ok_or(Invalid)?
+          .ok_or(missing_static_error)?
           .invocation(intent, at, intent.node().deadline())
           .await
-          .map_err(|_| Unavailable)?
-          .ok_or(Invalid)?
+          .map_err(|error| match error {
+            crate::ApplicationError::RetainedExecutionUnavailable => {
+              OrdinaryBuildApplicationError::missing_execution(intent, admitted)
+            }
+            _ => Unavailable,
+          })?
+          .ok_or(missing_static_error)?
       };
       let profile = FactoryCodexBuildProfile::select_for_intent(
         &self.profiles,
@@ -719,7 +728,7 @@ impl<
       )
       .await
       .map_err(super::factory_codex_candidate_context::classify_selection)?
-      .ok_or(Invalid)?;
+      .ok_or_else(|| OrdinaryBuildApplicationError::missing_execution(intent, admitted))?;
       (profile, Some(role))
     };
     if let Some(capture) = &profile.capture {
@@ -739,7 +748,9 @@ impl<
     }
     let effective = octacity_server_factory::resolve_factory_permissions(
       &profile.project_permissions,
-      admitted.limits().permissions(),
+      &intent
+        .execution_ceiling(admitted.limits().permissions())
+        .map_err(|_| Invalid)?,
       intent.permissions(),
       &profile.local_permissions,
     )
@@ -871,7 +882,9 @@ impl<
         programs: BTreeMap::from([(profile.pipeline_node.clone(), program)]),
         policy_layers: FactoryBuildPolicyLayers {
           project: profile.project_permissions.clone(),
-          configuration: admitted.limits().permissions().clone(),
+          configuration: intent
+            .execution_ceiling(admitted.limits().permissions())
+            .map_err(|_| Invalid)?,
           task: intent.permissions().clone(),
           local: profile.local_permissions.clone(),
         },

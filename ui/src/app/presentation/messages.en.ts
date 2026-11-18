@@ -627,6 +627,12 @@ export const enMessages = {
   'factory.verificationHelp':
     'Attach verification files to run alongside the tests written by Tester. Only the selected scripts and Octafile tasks run. The other files are fixtures.',
   'factory.verificationFrozen': 'Verification inputs frozen for this step.',
+  'factory.executionContractUnavailable':
+    'No compatible execution environment is installed. Install a compatible implementation or explicitly adopt the new contract.',
+  'factory.retainedExecutionUnavailable':
+    'The execution environment saved for this Run is unavailable. Restore that exact implementation; retry will not select a replacement.',
+  'factory.executionBlocked': 'Execution blocked',
+  'factory.executionStep': 'Step “{step}”',
   'factory.verificationRetentionUnavailable':
     'Verification files expire. Replace the selection if it no longer covers the run.',
   'factory.verificationIncompatible':

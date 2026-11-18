@@ -653,6 +653,50 @@ impl TryFrom<OutputPermissionsWire> for FactoryOutputPermissions {
 }
 
 impl FactoryPermissionSet {
+  /// Projects an already granted executable capability onto its admitted physical
+  /// implementation. Call only after logical-contract qualification; no other
+  /// grant or argument changes, and an absent capability stays absent.
+  pub(crate) fn for_execution_executable(
+    &self,
+    original: &ImmutableReference,
+    executable: &ImmutableReference,
+  ) -> Result<Self, FactoryError> {
+    if original.identity() != executable.identity() {
+      return Err(invalid(PermissionCategory::ExecutableIdentity));
+    }
+    let mut resolved = self.clone();
+    if !resolved.executables.remove(original) {
+      return Ok(resolved);
+    }
+    resolved.executables.insert(executable.clone());
+    resolved.commands = self
+      .commands
+      .iter()
+      .map(|command| {
+        let mut command = command.clone();
+        if &command.executable == original {
+          command.executable = executable.clone();
+        }
+        command
+      })
+      .collect();
+    Ok(resolved)
+  }
+
+  /// Qualifies a native request against one already reviewed executable grant,
+  /// without merging argument authority across different physical versions.
+  pub(crate) fn accepts_execution_permissions(&self, requested: &Self, executable: &ImmutableReference) -> bool {
+    requested.is_no_broader_than(self)
+      || self
+        .executables
+        .iter()
+        .filter(|original| original.identity() == executable.identity())
+        .any(|original| {
+          self
+            .for_execution_executable(original, executable)
+            .is_ok_and(|ceiling| requested.is_no_broader_than(&ceiling))
+        })
+  }
   /// Returns a set granting no authority in any category.
   #[must_use]
   pub fn deny_all() -> Self {

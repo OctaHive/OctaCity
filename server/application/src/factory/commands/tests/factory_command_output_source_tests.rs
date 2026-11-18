@@ -589,15 +589,23 @@ async fn prepared_with_report(
     output_schema,
     primary,
     configure,
-    FixtureCode::Inherited,
-    None,
+    FixtureAdmission::default(),
   )
   .await
 }
+#[derive(Default)]
 enum FixtureCode {
+  #[default]
   Inherited,
   Scoped(FlowCodeScope),
   SourceFree,
+}
+
+#[derive(Default)]
+struct FixtureAdmission<'a> {
+  code: FixtureCode,
+  author: Option<&'a RetainedAuthorFixture>,
+  execution_contract: Option<FactoryExecutionContractRef>,
 }
 
 async fn prepared_scoped_report(
@@ -606,9 +614,13 @@ async fn prepared_scoped_report(
   output_schema: Option<FlowDataSchema>,
   primary: impl FnOnce(&FlowBuildIntent, &FactoryCommandBuildProfile) -> Option<serde_json::Value>,
   configure: impl FnOnce(&mut FactoryCommandBuildProfile),
-  code: FixtureCode,
-  author: Option<&RetainedAuthorFixture>,
+  admission: FixtureAdmission<'_>,
 ) -> Fixture {
+  let FixtureAdmission {
+    code,
+    author,
+    execution_contract,
+  } = admission;
   let work = author.map_or_else(fixtures::work, |author| author.work.clone());
   let work = if matches!(code, FixtureCode::SourceFree) {
     crate::factory_node_test_support::repository_free_work(&work)
@@ -634,6 +646,7 @@ async fn prepared_scoped_report(
   binding.task_digest = profile.task_digest();
   binding.result_output = profile.outputs[0].kind().clone();
   binding.evidence = profile.outputs[1..].to_vec();
+  binding.execution_contract = execution_contract;
   let (_, admitted, schema, input, _) = if matches!(code, FixtureCode::SourceFree) {
     assert!(output_schema.is_none());
     fixtures::execution_fixture_without_code(
@@ -660,6 +673,8 @@ async fn prepared_scoped_report(
       profile.project_permissions.clone(),
     )
   };
+  let pins = admitted.execution_requirements();
+  let admitted = admitted.with_execution_bindings(pins).unwrap();
   let input = if let Some(author) = author {
     let prior = input.context().unwrap();
     let artifact = author.bundle.artifact().clone();
@@ -2443,11 +2458,13 @@ fn scoped_command_results_settle_with_the_executed_source_visibility_guarantee()
       None,
       count_report,
       |_| {},
-      FixtureCode::Scoped(
-        serde_json::from_value(serde_json::json!({"kind":"selected","entries":[{"kind":"path","path":"README.md"}]}))
-          .unwrap(),
-      ),
-      None,
+      FixtureAdmission {
+        code: FixtureCode::Scoped(
+          serde_json::from_value(serde_json::json!({"kind":"selected","entries":[{"kind":"path","path":"README.md"}]}))
+            .unwrap(),
+        ),
+        ..Default::default()
+      },
     )
     .await;
     let observed = fixture
@@ -2471,11 +2488,13 @@ fn scoped_command_observation_rejects_a_different_retained_source_scope() {
       None,
       count_report,
       |_| {},
-      FixtureCode::Scoped(
-        serde_json::from_value(serde_json::json!({"kind":"selected","entries":[{"kind":"path","path":"README.md"}]}))
-          .unwrap(),
-      ),
-      None,
+      FixtureAdmission {
+        code: FixtureCode::Scoped(
+          serde_json::from_value(serde_json::json!({"kind":"selected","entries":[{"kind":"path","path":"README.md"}]}))
+            .unwrap(),
+        ),
+        ..Default::default()
+      },
     )
     .await;
     let mut template = serde_json::to_value(&fixture.query.attempt.jobs[0].job.job_spec_template).unwrap();
@@ -2570,8 +2589,10 @@ fn protected_baseline_rejects_conclusive_observations_without_required_test_resu
           Some(value)
         },
         |_| {},
-        FixtureCode::Inherited,
-        Some(&author),
+        FixtureAdmission {
+          author: Some(&author),
+          ..Default::default()
+        },
       )
       .await;
       let result = fixture
@@ -2611,8 +2632,10 @@ fn protected_baseline_observation_rechecks_the_signed_private_test_files() {
         Some(result)
       },
       |_| {},
-      FixtureCode::Inherited,
-      Some(&author),
+      FixtureAdmission {
+        author: Some(&author),
+        ..Default::default()
+      },
     )
     .await;
     for (source, expected) in [
@@ -2703,8 +2726,10 @@ fn retained_source_free_command_report_recovers_without_repository_provenance() 
       None,
       count_report,
       |_| {},
-      FixtureCode::SourceFree,
-      None,
+      FixtureAdmission {
+        code: FixtureCode::SourceFree,
+        ..Default::default()
+      },
     )
     .await;
     assert!(fixture.query.build.build.repository_id.is_none());
@@ -2739,5 +2764,79 @@ fn retained_source_free_command_report_recovers_without_repository_provenance() 
         .await,
       Err(OrdinaryBuildApplicationError::Invalid)
     ));
+  });
+}
+
+#[test]
+fn retained_command_outputs_preserve_a_missing_implementation_and_recover_the_original_result() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let (_, _, profile) = crate::factory::commands::tests::factory_command_tests::command_fixture();
+    let mut fixture = prepared_scoped_report(
+      profile,
+      "application/json",
+      None,
+      count_report,
+      |_| {},
+      FixtureAdmission {
+        execution_contract: Some(FactoryExecutionContractRef {
+          identity: fixtures::key("installed.command"),
+          major: std::num::NonZeroU16::new(1).unwrap(),
+          digest: FactoryDigest::from_bytes([91; 32]),
+        }),
+        ..Default::default()
+      },
+    )
+    .await;
+    let snapshot = fixture
+      .runs
+      .factory_run_snapshot(fixture.intent.input().factory_run_id())
+      .await
+      .unwrap();
+    let expected = fixture
+      .source(fixture.query.clone())
+      .published_outputs(
+        fixture.query.build.build.id,
+        fixture.query.attempt.id,
+        fixture.intent.budget().max_output_bytes(),
+      )
+      .await
+      .unwrap();
+    assert!(matches!(expected, FactoryNodeBuildOutputObservation::Verified(_)));
+    let original = fixture.profile.clone();
+    fixture.profile.build_configuration = BuildConfigurationRef::new(
+      BuildConfigurationId::generate(),
+      BuildConfigurationVersion::INITIAL,
+      fixture.intent.input().subject().project_id(),
+      FactoryDigest::from_bytes([92; 32]),
+    );
+    let Err(error) = fixture
+      .source(fixture.query.clone())
+      .published_outputs(
+        fixture.query.build.build.id,
+        fixture.query.attempt.id,
+        fixture.intent.budget().max_output_bytes(),
+      )
+      .await
+    else {
+      panic!("the current installation cannot replace retained output verification")
+    };
+    assert_eq!(error, OrdinaryBuildApplicationError::RetainedExecutionUnavailable);
+    fixture.profile = original;
+    assert!(matches!(
+      fixture
+        .source(fixture.query.clone())
+        .published_outputs(
+          fixture.query.build.build.id,
+          fixture.query.attempt.id,
+          fixture.intent.budget().max_output_bytes()
+        )
+        .await
+        .unwrap(),
+      FactoryNodeBuildOutputObservation::Verified(_)
+    ));
+    assert_eq!(
+      fixture.runs.factory_run_snapshot(snapshot.run.id()).await.unwrap(),
+      snapshot
+    );
   });
 }

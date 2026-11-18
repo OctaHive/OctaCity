@@ -4,6 +4,8 @@ use octacity_server_domain::PipelineNodeId;
 /// Exact single-job contract declared by an installed Build compiler, never a client grant.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FactoryBuildPipelineContract {
+  /// Optional logical installed interface. Absence retains an exact ordinary Build selection.
+  pub execution_contract: Option<crate::FactoryExecutionContract>,
   /// Immutable ordinary Build selection.
   pub build_configuration: BuildConfigurationRef,
   /// Exact selected compiler/executable capability.
@@ -75,6 +77,83 @@ impl FactoryBuildCommandContract {
   }
 }
 impl FactoryBuildPipelineContract {
+  /// Native prerequisites are checked against the caller for publication and fresh admission.
+  pub fn missing_node_prerequisite(&self, node: &crate::FlowNodeDefinition) -> Option<&'static str> {
+    let compiler = self.compilation.as_ref()?;
+    if compiler.requires_task_context && !node.context_binding().is_some_and(|binding| binding.guarantees_task()) {
+      Some("/context_binding/work_task")
+    } else if node.scoped_validation_runner().is_some() && !compiler.scoped_validation {
+      Some("/scoped_validation_runner")
+    } else {
+      None
+    }
+  }
+
+  pub(crate) fn matches_execution_contract(&self) -> bool {
+    let Some(contract) = &self.execution_contract else {
+      return true;
+    };
+    let expected = contract.definition();
+    let same_outputs = |outputs: &[crate::EvidenceRequirement]| {
+      outputs.len() == expected.outputs.len()
+        && expected.outputs.iter().all(|output| {
+          outputs.contains(output)
+            || (output.tool().identity() == self.tool.identity()
+              && outputs.contains(&crate::EvidenceRequirement::new(
+                output.kind().clone(),
+                output.output_kind(),
+                output.schema().clone(),
+                self.tool.clone(),
+                output.plugin().clone(),
+              )))
+        })
+    };
+    match (&self.command, &self.compilation) {
+      (Some(command), None) => {
+        expected
+          .permissions
+          .accepts_execution_permissions(&command.permissions, &self.tool)
+          && same_outputs(&command.outputs)
+          && expected.outputs.iter().any(|output| {
+            FactoryBuildCommandContract::accepts_primary_output(
+              command
+                .observation_schema
+                .as_ref()
+                .map(crate::FlowDataSchema::reference),
+              output.output_kind(),
+              output.schema(),
+            )
+          })
+      }
+      (None, Some(compiler)) => {
+        let Some(primary) = expected
+          .outputs
+          .iter()
+          .find(|output| output.kind() == &compiler.result_output)
+        else {
+          return false;
+        };
+        compiler.permissions.as_ref().is_some_and(|permissions| {
+          expected
+            .permissions
+            .accepts_execution_permissions(permissions, &self.tool)
+        }) && primary.output_kind() == compiler.result_output_kind
+          && compiler.mcp_result_tool.as_ref().map_or_else(
+            || primary.tool().identity() == self.tool.identity(),
+            |verifier| primary.tool() == verifier,
+          )
+          && primary.plugin() == &self.plugin
+          && expected.outputs.len() == compiler.evidence.len() + 1
+          && expected
+            .outputs
+            .iter()
+            .filter(|output| output.kind() != &compiler.result_output)
+            .all(|output| compiler.evidence.contains(output))
+      }
+      _ => false,
+    }
+  }
+
   /// Older command compilers declare a fixed primary output without a Role/Profile.
   pub fn legacy_command(&self) -> Option<&FactoryBuildCompilationContract> {
     self.compilation.as_ref().filter(|compiler| !compiler.role_profiles)

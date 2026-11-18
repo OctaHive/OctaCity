@@ -44,6 +44,7 @@ export type ManagementValidationIssue = Pick<
   | 'requested'
   | 'maximum'
   | 'node'
+  | 'definition'
   | 'issue_slot'
   | 'outcome'
 >;
@@ -258,6 +259,8 @@ function publicValidationIssues(value: unknown): readonly ManagementValidationIs
         issue.code !== 'concurrency_exceeds_ceiling' &&
         issue.code !== 'ambiguous_issue_presentation_slot' &&
         issue.code !== 'verification_retention_unavailable' &&
+        issue.code !== 'execution_contract_unavailable' &&
+        issue.code !== 'retained_execution_unavailable' &&
         issue.code !== 'issue_snapshot_missing_value' &&
         issue.code !== 'issue_snapshot_incompatible_value' &&
         issue.code !== 'issue_snapshot_semantic_binding_changed' &&
@@ -269,6 +272,13 @@ function publicValidationIssues(value: unknown): readonly ManagementValidationIs
         issue.code !== 'issue_snapshot_material_unavailable')
     )
       return [];
+    const executionBlocker =
+      issue.code === 'execution_contract_unavailable' ||
+      issue.code === 'retained_execution_unavailable';
+    const definition =
+      executionBlocker && 'definition' in issue
+        ? publicFlowDefinitionReference(issue.definition)
+        : undefined;
     const ceiling =
       'ceiling' in issue
         ? (
@@ -292,13 +302,14 @@ function publicValidationIssues(value: unknown): readonly ManagementValidationIs
       {
         field: issue.field,
         code: issue.code,
+        ...(definition ? { definition } : {}),
         ...(issue.code === 'ambiguous_issue_presentation_slot' &&
         'issue_slot' in issue &&
         typeof issue.issue_slot === 'string' &&
         /^[a-z0-9][a-z0-9_.-]{0,293}$/u.test(issue.issue_slot)
           ? { issue_slot: issue.issue_slot }
           : {}),
-        ...(issue.code === 'ambiguous_issue_presentation_slot' &&
+        ...((issue.code === 'ambiguous_issue_presentation_slot' || executionBlocker) &&
         'node' in issue &&
         typeof issue.node === 'string' &&
         /^[a-z0-9][a-z0-9_.-]{0,127}$/u.test(issue.node)
@@ -396,4 +407,26 @@ function hasControlCharacters(value: string): boolean {
       codePoint !== undefined && (codePoint <= 0x1f || (codePoint >= 0x7f && codePoint <= 0x9f))
     );
   });
+}
+
+/** Keeps only the public immutable location of a bounded execution blocker. */
+function publicFlowDefinitionReference(
+  value: unknown,
+): FactoryValidationIssue['definition'] | undefined {
+  if (
+    value === null ||
+    typeof value !== 'object' ||
+    !('id' in value) ||
+    !('version' in value) ||
+    !('digest' in value) ||
+    typeof value.id !== 'string' ||
+    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(value.id) ||
+    typeof value.version !== 'number' ||
+    !Number.isSafeInteger(value.version) ||
+    value.version < 1 ||
+    typeof value.digest !== 'string' ||
+    !/^[0-9a-f]{64}$/u.test(value.digest)
+  )
+    return undefined;
+  return { id: value.id, version: value.version, digest: value.digest };
 }

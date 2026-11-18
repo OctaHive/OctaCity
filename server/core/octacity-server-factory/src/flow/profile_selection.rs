@@ -93,22 +93,40 @@ pub struct FlowProfileSelectionBinding {
 impl FlowProfileCandidate {
   /// Qualifies this exact profile using the shared installed-capability contract.
   pub fn validate_capabilities(&self, choices: &crate::FactoryConfigurationChoices) -> Result<(), crate::FactoryError> {
-    if choices.role_is_available(self.profile.role().id)
-      && choices.supports_build_binding(&self.build)
+    self.validate_execution_capabilities(choices, &self.build)
+  }
+  /// Reuses the same complete qualification for an admission-resolved implementation.
+  pub fn validate_execution_capabilities(
+    &self,
+    choices: &crate::FactoryConfigurationChoices,
+    build: &FlowBuildBinding,
+  ) -> Result<(), crate::FactoryError> {
+    let requested = self
+      .build
+      .execution_permissions
+      .as_deref()
+      .map(|permissions| {
+        if build.execution_contract.is_some() {
+          permissions.for_execution_executable(&self.build.tool, &build.tool)
+        } else {
+          Ok(permissions.clone())
+        }
+      })
+      .transpose()?;
+    if self.build.accepts_execution(build)
+      && choices.role_is_available(self.profile.role().id)
+      && choices.supports_build_binding(build)
       && choices.role_profile_capabilities().iter().any(|(alias, capability)| {
         choices
           .available_role_profile_capability(alias, capability)
           .is_some_and(|capability| {
-            capability.ceiling.build_configuration == self.build.build_configuration
-              && capability.validate(&self.profile).is_ok()
+            capability.ceiling.build_configuration == build.build_configuration
+              && capability.validate_for_execution(&self.profile, build).is_ok()
               && (self.profile.definition().execution_binding.is_profile()
                 || choices
-                  .build_pipeline_contract(&self.build)
+                  .build_pipeline_contract(build)
                   .and_then(|contract| contract.compilation.as_ref())
-                  .is_some_and(|compiler| {
-                    compiler.permissions.is_some()
-                      && compiler.permissions.as_ref() == self.build.execution_permissions.as_deref()
-                  }))
+                  .is_some_and(|compiler| compiler.permissions.is_some() && compiler.permissions == requested))
           })
       })
     {

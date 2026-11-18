@@ -420,7 +420,7 @@ fn generic_node_record_rejects_substituted_attempts_schemas_and_retained_bytes()
   assert_eq!(completion.output_schema(), schema.reference());
   let bytes = serde_json::to_vec(&record).unwrap();
   assert_eq!(
-    FlowNodeRecord::restore(&bytes, &input, &attempt, definition, &schema, &completion).unwrap(),
+    FlowNodeRecord::restore(&bytes, &input, &attempt, &admitted, &schema, &completion).unwrap(),
     record
   );
   let (foreign_work, foreign, _) = node_fixture();
@@ -484,7 +484,7 @@ fn generic_node_record_rejects_substituted_attempts_schemas_and_retained_bytes()
       &serde_json::to_vec(&altered).unwrap(),
       &input,
       &attempt,
-      definition,
+      &admitted,
       &schema,
       &completion
     )
@@ -495,7 +495,7 @@ fn generic_node_record_rejects_substituted_attempts_schemas_and_retained_bytes()
       &bytes,
       &input,
       &attempt_for(input.digest().unwrap()),
-      definition,
+      &admitted,
       &schema,
       &completion
     )
@@ -508,7 +508,7 @@ fn generic_node_record_rejects_substituted_attempts_schemas_and_retained_bytes()
     let mut corrupted = serde_json::to_value(&completion).unwrap();
     corrupted[field] = value;
     let completion: NodeAttemptCompletion = serde_json::from_value(corrupted).unwrap();
-    assert!(FlowNodeRecord::restore(&bytes, &input, &attempt, definition, &schema, &completion).is_err());
+    assert!(FlowNodeRecord::restore(&bytes, &input, &attempt, &admitted, &schema, &completion).is_err());
   }
 }
 

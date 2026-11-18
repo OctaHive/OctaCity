@@ -39,6 +39,13 @@ For defects, a reproduced or not-reproduced claim SHALL require independent appl
 ### Requirement: Triage templates use universal field and policy configuration
 Triage templates SHALL configure selected-field filling, ordinary inputs, supported evidence checks, conditions, agents and existing display settings over common Flow mechanisms. Any supported core/custom scalar field SHALL be selectable without a global role or shared-code vocabulary. Publication SHALL generate one typed form and automatic guarded save for the same set; operators SHALL not configure result paths, duplicate schemas or a separate apply node. Obsolete specialized formats SHALL be replaced, not wrapped in adapters.
 
+The triage template SHALL use the same logical execution contracts and
+admission-time concrete environment resolution as other ordinary Flows.
+Compatible installed environment fixes SHALL require no triage-template,
+profile-selection or Flow/Configuration republication; each admitted Run SHALL
+retain its original resolved implementations. Incompatible changes SHALL follow
+the common explicit contract-adoption path without a triage-specific updater.
+
 #### Scenario: An operator changes the selected assessment fields
 - **WHEN** an operator selects a custom boolean, date and integer in the triage agent field form
 - **THEN** common authoring derives their Project types and the automatic trusted save records accepted values without modifying shared code or configuring mappings

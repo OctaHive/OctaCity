@@ -427,6 +427,8 @@ pub struct FactoryInputResultSummary {
 pub enum FactoryNodeWaitReason {
   /// The Build stopped but its verified terminal usage has yet to be recorded.
   AwaitingTerminalUsage,
+  /// The exact native implementation frozen for this attempt is unavailable.
+  RetainedExecutionUnavailable,
 }
 impl From<&octacity_server_factory::NodeAttempt> for FactoryNodeAttemptProjection {
   fn from(node: &octacity_server_factory::NodeAttempt) -> Self {
@@ -463,7 +465,9 @@ impl FactoryNodeAttemptProjection {
         && history.is_current_cycle(node.workflow_cycle_id())
         && history.active_nodes().any(|attempt| attempt.id() == node.id()),
     );
-    if projection.active == Some(true) && snapshot.observed_waiting_for_terminal_usage(node.id()) {
+    if projection.active == Some(true) && snapshot.execution_unavailable(node.id()) {
+      projection.wait_reason = Some(FactoryNodeWaitReason::RetainedExecutionUnavailable);
+    } else if projection.active == Some(true) && snapshot.observed_waiting_for_terminal_usage(node.id()) {
       projection.wait_reason = Some(FactoryNodeWaitReason::AwaitingTerminalUsage);
     }
     projection.retryable = Some(
@@ -606,8 +610,18 @@ impl<S: FactoryDiscoveryStore + FactoryRunStore + 'static> crate::ManagementQuer
     } else {
       None
     };
-    let choices = if let Some(snapshot) = &selection_snapshot {
-      // An unavailable optional catalog removes actionability, not retained history.
+    let choices = if let Some(snapshot) = &selection_snapshot
+      && snapshot
+        .admitted_flow
+        .closure()
+        .definitions()
+        .iter()
+        .flat_map(|definition| definition.nodes())
+        .filter_map(|node| node.profile_selection())
+        .flat_map(|selection| selection.candidates.values())
+        .any(|candidate| candidate.build.execution_contract.is_none())
+    {
+      // Only ordinary exact profiles depend on the optional current catalog.
       crate::factory::profiles::factory_profile_selection::current_choices(snapshot, self.profile_catalog.as_deref())
         .await
         .unwrap_or_default()

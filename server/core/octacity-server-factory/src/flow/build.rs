@@ -1,4 +1,4 @@
-use crate::{FactoryDigest, FactoryKey, FlowDefinition, FlowDefinitionRef, ImmutableReference};
+use crate::{FactoryDigest, FactoryKey, FlowDefinitionRef, ImmutableReference};
 use serde::{Deserialize, Serialize};
 
 /// Safe, bounded reasons why an installed verification environment could not be prepared.
@@ -47,6 +47,9 @@ pub struct CommandClassResult {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FlowBuildBinding {
+  /// Installation-owned logical requirement; concrete dependencies are frozen at Run admission.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub execution_contract: Option<crate::FactoryExecutionContractRef>,
   /// Installed mode's reviewed request for reusable profiles; actual access stays on the step.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub execution_permissions: Option<Box<crate::FactoryPermissionSet>>,
@@ -83,6 +86,23 @@ pub struct FlowBuildBinding {
 }
 
 impl FlowBuildBinding {
+  /// A logical requirement may resolve only its physical executable and Build/task.
+  /// Explicit verifiers and every model, protocol, argument/scope selection stay exact.
+  pub(crate) fn accepts_execution(&self, resolved: &Self) -> bool {
+    if self.execution_contract.is_none() {
+      return self == resolved;
+    }
+    if self.build_configuration.project_id() != resolved.build_configuration.project_id()
+      || self.tool.identity() != resolved.tool.identity()
+    {
+      return false;
+    }
+    let mut expected = self.clone();
+    expected.build_configuration = resolved.build_configuration.clone();
+    expected.task_digest = resolved.task_digest;
+    expected.tool = resolved.tool.clone();
+    expected == *resolved
+  }
   /// Returns the exact tool whose verified output can supply this node result.
   #[must_use]
   pub fn result_tool(&self) -> &ImmutableReference {
@@ -185,15 +205,26 @@ impl FlowBuildProfile {
       result_output_kind: binding.result_output_kind,
     }
   }
-  /// Resolves the frozen execution contract among the containing node's exact bindings.
-  /// Selection authority is checked by the intent and the complete owner journal.
-  pub fn binding<'a>(&self, definition: &'a FlowDefinition) -> Result<&'a FlowBuildBinding, crate::FactoryError> {
+  /// Checks the physical execution against the Run's retained resolution, without catalog lookup.
+  pub fn admitted_binding<'a>(
+    &self,
+    admitted: &'a crate::AdmittedFlow,
+  ) -> Result<&'a FlowBuildBinding, crate::FactoryError> {
     let invalid = || crate::FactoryError::InvalidConfiguration {
       field: "Flow Build profile",
     };
+    let definition = admitted.closure().definition(self.definition).ok_or_else(invalid)?;
     let node = definition.node(&self.node).ok_or_else(invalid)?;
     node
       .build_bindings()
+      .filter(|binding| binding.execution_contract.is_none())
+      .chain(
+        admitted
+          .execution_bindings()
+          .iter()
+          .filter(|pin| pin.definition == self.definition && pin.node == self.node)
+          .map(|pin| &pin.binding),
+      )
       .find(|binding| *self == Self::from_binding(definition.reference(), node.key().clone(), binding))
       .ok_or_else(invalid)
   }

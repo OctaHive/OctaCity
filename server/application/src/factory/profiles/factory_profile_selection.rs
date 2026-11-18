@@ -34,6 +34,13 @@ pub(crate) async fn prepare(
     .and_then(|definition| definition.node(input.node()))
     .and_then(|node| node.profile_selection())
     .ok_or_else(ApplicationError::invalid)?;
+  let reserve_uses_catalog = match &binding.failure {
+    octacity_server_factory::FlowProfileSelectionFailure::ReserveProfile { candidate } => binding
+      .candidates
+      .get(candidate)
+      .is_some_and(|reserve| reserve.build.execution_contract.is_none()),
+    _ => false,
+  };
   if !octacity_server_store::factory_profile_wait_is_open(snapshot, &input, at) {
     return Err(ApplicationError::invalid());
   }
@@ -57,10 +64,7 @@ pub(crate) async fn prepare(
       return Ok(Some(append));
     }
     if selection.needs_recovery() {
-      let choices = if matches!(
-        binding.failure,
-        octacity_server_factory::FlowProfileSelectionFailure::ReserveProfile { .. }
-      ) {
+      let choices = if reserve_uses_catalog {
         current_choices(snapshot, catalog).await?
       } else {
         None
@@ -83,11 +87,7 @@ pub(crate) async fn prepare(
   }
   let selection =
     FlowProfileSelectionRecord::select(&input, &snapshot.admitted_flow, at).map_err(|_| ApplicationError::invalid())?;
-  let needs_catalog = selection.needs_recovery()
-    && matches!(
-      binding.failure,
-      octacity_server_factory::FlowProfileSelectionFailure::ReserveProfile { .. }
-    );
+  let needs_catalog = selection.needs_recovery() && reserve_uses_catalog;
   let choices = if needs_catalog {
     current_choices(snapshot, catalog).await?
   } else {
@@ -104,17 +104,40 @@ pub(crate) async fn prepare(
   Ok(Some(append))
 }
 
-/// Current capability qualification never changes the pinned choice or invokes a selector.
+/// Reuses retained logical qualification; ordinary exact profiles still require the current catalog.
 pub(crate) async fn validate_candidate(
   snapshot: &FactoryRunSnapshot,
   catalog: Option<&dyn octacity_server_store::FactoryConfigurationStore>,
   candidate: &octacity_server_factory::FlowProfileCandidate,
 ) -> Result<(), ApplicationError> {
-  let choices = current_choices(snapshot, catalog)
-    .await?
-    .ok_or_else(ApplicationError::capability_unavailable)?;
+  let choices = if candidate.build.execution_contract.is_none() {
+    current_choices(snapshot, catalog).await?
+  } else {
+    None
+  };
+  qualify_candidate(snapshot, choices.as_ref(), candidate)
+}
+
+/// Runtime and discovery use one qualification rule; neither changes the admitted candidate set.
+pub(crate) fn qualify_candidate(
+  snapshot: &FactoryRunSnapshot,
+  choices: Option<&octacity_server_factory::FactoryConfigurationChoices>,
+  candidate: &octacity_server_factory::FlowProfileCandidate,
+) -> Result<(), ApplicationError> {
+  if candidate.build.execution_contract.is_some() {
+    return snapshot
+      .admitted_flow
+      .resolved_candidate(candidate)
+      .map(|_| ())
+      .ok_or_else(|| {
+        crate::FactoryValidationDiagnostics::unavailable_with_code(
+          "/execution_contracts",
+          "retained_execution_unavailable",
+        )
+      });
+  }
   candidate
-    .validate_capabilities(&choices)
+    .validate_capabilities(choices.ok_or_else(ApplicationError::capability_unavailable)?)
     .map_err(|_| ApplicationError::capability_unavailable())
 }
 

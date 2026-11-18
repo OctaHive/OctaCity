@@ -2646,3 +2646,97 @@ async fn private_catalog_preserves_the_exact_optional_installed_reviewer_policy(
   .unwrap();
   assert!(legacy.codex[0].reviewer.is_none());
 }
+
+#[tokio::test]
+async fn missing_retained_runtime_dispatch_preserves_the_cause_for_observation_and_cancellation() {
+  struct Never;
+  #[async_trait::async_trait]
+  impl FactoryNodeExecutor for Never {
+    async fn observe(&self, _: FactoryNodeExecutionRequest<'_>) -> Result<FactoryNodeExecutionStep, ApplicationError> {
+      panic!("a replacement must not execute an old retained intent")
+    }
+    async fn cancel(
+      &self,
+      _: FactoryNodeExecutionRequest<'_>,
+      _: octacity_server_domain::Timestamp,
+    ) -> Result<FactoryNodeCancellationStep, ApplicationError> {
+      panic!("a replacement must not cancel an old retained intent")
+    }
+  }
+  let mut outcomes = vec![];
+  for qualified in [true, false] {
+    for missing_executable in [true, false] {
+      let work = selection_fixtures::work();
+      let profile = super::factory_command_runtime_tests::command_profile(work.subject().project_id());
+      let mut binding = selection_fixtures::binding(work.subject().project_id());
+      binding.tool = profile.executor.clone();
+      binding.task_digest = profile.task_digest();
+      binding.build_configuration = profile.build_configuration.clone();
+      binding.execution_contract = qualified.then_some(FactoryExecutionContractRef {
+        identity: FactoryKey::new("installed.command").unwrap(),
+        major: std::num::NonZeroU16::new(1).unwrap(),
+        digest: FactoryDigest::from_bytes([91; 32]),
+      });
+      let (_, flow, _, input, node) = selection_fixtures::execution_fixture_for_work_with_binding(
+        FlowNodeKind::BuildCommand,
+        work.clone(),
+        binding,
+        None,
+        None,
+      );
+      let pins = flow.execution_requirements();
+      let admitted = flow.with_execution_bindings(pins).unwrap();
+      let intent = FlowBuildIntent::new(input, &admitted, node, BudgetUsage::default(), 7).unwrap();
+      intent.verify_admission(&admitted).unwrap();
+      let mut replacement = profile;
+      replacement.build_configuration = BuildConfigurationRef::new(
+        octacity_server_domain::BuildConfigurationId::generate(),
+        octacity_server_domain::BuildConfigurationVersion::INITIAL,
+        work.subject().project_id(),
+        FactoryDigest::from_bytes([92; 32]),
+      );
+      if missing_executable {
+        replacement.executor = ImmutableReference::new(
+          replacement.executor.identity().clone(),
+          FactoryKey::new("v2").unwrap(),
+          FactoryDigest::from_bytes([93; 32]),
+        );
+      }
+      let identity = NodeExecutionIdentity::External(replacement.executor.clone());
+      let mut commands = super::factory_command_runtime::FileCommandExecutors::default();
+      commands
+        .add(&[replacement], (FlowNodeKind::BuildCommand, identity, Arc::new(Never)))
+        .unwrap();
+      let registry = FactoryNodeExecutorRegistry::new(commands.bindings().collect()).unwrap();
+      let request = || FactoryNodeExecutionRequest {
+        run_id: intent.input().factory_run_id(),
+        admitted: &admitted,
+        work: &work,
+        input: intent.input(),
+        attempt: intent.node(),
+        build: Some(&intent),
+        ownership: FactoryClaimOwnership::new(intent.node().owner().clone(), intent.node().claim()),
+        observed_at: intent.node().started_at(),
+      };
+      for error in [
+        registry.observe(request()).await.err().unwrap(),
+        registry
+          .cancel(request(), intent.node().started_at())
+          .await
+          .err()
+          .unwrap(),
+      ] {
+        let bounded = matches!(error, ApplicationError::RetainedExecutionUnavailable);
+        if !qualified {
+          assert_eq!(error.classification(), ApplicationFailure::Invalid);
+        }
+        outcomes.push(bounded);
+      }
+    }
+  }
+  assert_eq!(
+    outcomes,
+    vec![true, true, true, true, false, false, false, false],
+    "only qualified missing executable/task policies retain the bounded cause during observation and cancellation"
+  );
+}

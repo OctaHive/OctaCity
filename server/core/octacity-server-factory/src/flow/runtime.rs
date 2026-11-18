@@ -15,6 +15,8 @@ pub struct AdmittedFlow {
   closure: PinnedFlowDefinitionClosure,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   code_pins: Vec<super::FlowCodePin>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub(super) execution_bindings: Vec<super::FlowExecutionBinding>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   access_profile: Option<Box<crate::FactoryAccessProfile>>,
   limits: FlowAdmissionLimits,
@@ -41,6 +43,7 @@ impl AdmittedFlow {
     let admitted = Self {
       closure,
       code_pins: vec![],
+      execution_bindings: vec![],
       access_profile: None,
       limits,
       wip_limits,
@@ -157,6 +160,7 @@ impl AdmittedFlow {
   /// the original admission limits.
   pub fn validated(&self) -> Result<crate::ValidatedFlowDefinitionClosure, FactoryError> {
     self.validate_root_bindings()?;
+    self.validate_execution_bindings()?;
     super::code::validate_pins(
       &self.closure,
       &self.code_pins,

@@ -194,6 +194,7 @@ pub(super) async fn insert_lifecycle(
   .bind(Json(LifecycleDocument {
     progress: lifecycle.progress.clone(),
     awaiting_terminal_usage: lifecycle.awaiting_terminal_usage,
+    unavailable_executions: lifecycle.unavailable_executions.clone(),
   }))
   .bind(lifecycle.cancellation_requested)
   .bind(lifecycle.recorded_at.unix_millis())

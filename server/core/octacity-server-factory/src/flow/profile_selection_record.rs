@@ -400,11 +400,13 @@ impl FlowProfileSelectionRecord {
     let recovery = match &binding.failure {
       crate::FlowProfileSelectionFailure::ManualSelection => FlowProfileSelectionRecovery::ManualSelection,
       crate::FlowProfileSelectionFailure::ReserveProfile { candidate } => {
-        if binding
-          .candidates
-          .get(candidate)
-          .is_some_and(|reserve| choices.is_some_and(|choices| reserve.validate_capabilities(choices).is_ok()))
-        {
+        if binding.candidates.get(candidate).is_some_and(|reserve| {
+          if reserve.build.execution_contract.is_some() {
+            admitted.resolved_candidate(reserve).is_some()
+          } else {
+            choices.is_some_and(|choices| reserve.validate_capabilities(choices).is_ok())
+          }
+        }) {
           FlowProfileSelectionRecovery::ReserveProfile
         } else {
           FlowProfileSelectionRecovery::ReserveUnavailable

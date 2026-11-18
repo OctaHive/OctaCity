@@ -73,6 +73,7 @@ impl ManagedFactorySource {
     )?
     .with_managed_connections(ManagedIntegrationConnections::new(sources.store.clone()))
     .with_repositories(sources.store.clone())
+    .with_execution_catalog(sources.store.clone())
     .with_verification_inputs(sources.store.clone())
     .with_issue_snapshots(issue_snapshots)
     .with_predecessors(Arc::new(IssueSourcePredecessorReader::new(

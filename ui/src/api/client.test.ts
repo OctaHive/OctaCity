@@ -338,3 +338,40 @@ it.each(['flow_definition', 'installation', 'installed_runtime_policy'])(
     expect(JSON.stringify(error.validationIssues)).not.toContain('private');
   },
 );
+
+it.each(['execution_contract_unavailable', 'retained_execution_unavailable'])(
+  'retains the bounded %s blocker and its exact step location',
+  async (code) => {
+    const definition = {
+      id: '11111111-1111-4111-8111-111111111111',
+      version: 2,
+      digest: 'a'.repeat(64),
+    };
+    const client = createManagementApiClient(async () =>
+      jsonResponse(
+        {
+          code: 'invalid_request',
+          message: 'application command is invalid',
+          request_id: REQUEST_ID,
+          diagnostics: {
+            errors: [
+              {
+                field: '/build/execution_contract',
+                code,
+                definition,
+                node: 'implementation',
+                provider_payload: 'private',
+              },
+            ],
+          },
+        },
+        400,
+      ),
+    );
+    const error = await captureApiError(client.GET(OPENAPI_PATH));
+    expect(error.validationIssues).toEqual([
+      { field: '/build/execution_contract', code, definition, node: 'implementation' },
+    ]);
+    expect(JSON.stringify(error.validationIssues)).not.toContain('private');
+  },
+);

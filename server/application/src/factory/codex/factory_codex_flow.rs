@@ -520,12 +520,8 @@ fn compile_flow_task(
   let mut report_count = 1;
   let mut private_paths = Vec::new();
   if let Some(policy) = options.protected_tests {
-    let definition = admitted
-      .closure()
-      .definition(intent.input().definition())
-      .ok_or(CodexCompilationError::NodeBindings)?;
     let binding = profile
-      .binding(definition)
+      .admitted_binding(admitted)
       .map_err(|_| CodexCompilationError::NodeBindings)?;
     if consumer != FactoryCredentialConsumer::ReadOnlyReview
       || options.reviewer.is_some()
