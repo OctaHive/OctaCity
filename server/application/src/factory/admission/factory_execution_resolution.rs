@@ -40,9 +40,26 @@ pub(super) fn resolve(
       .outcome(&pin.binding.result_outcome)
       .map(|outcome| outcome.schema())
       .ok_or_else(unavailable)?;
-    let mut selected = pin.binding.clone();
-    selected.build_configuration = implementation.build_configuration.clone();
-    selected.tool = implementation.tool.clone();
+    let mut selected = pin
+      .binding
+      .with_execution_implementation(implementation.build_configuration.clone(), implementation.tool.clone())
+      .map_err(|_| unavailable())?;
+    let native_outputs = implementation
+      .command
+      .as_ref()
+      .map(|command| command.outputs.as_slice())
+      .or_else(|| {
+        implementation
+          .compilation
+          .as_ref()
+          .map(|compiler| compiler.evidence.as_slice())
+      })
+      .unwrap_or_default();
+    for (selected, original) in selected.evidence.iter_mut().zip(&pin.binding.evidence) {
+      if native_outputs.contains(original) {
+        *selected = original.clone();
+      }
+    }
     let mut profile_candidate = None;
     let task = if let Some(command) = &implementation.command {
       if pin.candidate.is_some() || !selected.matches_outputs(schema, &command.outputs) {
@@ -65,12 +82,16 @@ pub(super) fn resolve(
       if !compiler.role_profiles
         || compiler.result_output != pin.binding.result_output
         || compiler.result_output_kind != pin.binding.result_output_kind
-        || compiler.evidence != pin.binding.evidence
+        || compiler.evidence != selected.evidence
         || compiler.capture_write_paths != pin.binding.capture_write_paths
       {
         return Err(unavailable());
       }
-      if compiler.mcp_result_tool.as_ref().unwrap_or(&implementation.tool) != selected.result_tool() {
+      // MCP verification is an installed option. Preserve the Flow's explicit
+      // result verifier; ordinary native results do not opt into that mode.
+      if selected.result_tool() != &implementation.tool
+        && compiler.mcp_result_tool.as_ref() != Some(selected.result_tool())
+      {
         return Err(unavailable());
       }
       profile_candidate = Some(candidate);

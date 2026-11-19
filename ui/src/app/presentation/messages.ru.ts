@@ -1,6 +1,31 @@
 import type { MessageCatalog } from './messages.en';
 
 export const ruMessages = {
+  'factory.dependencyLimits': 'Лимиты pipeline',
+  'factory.dependencyDraftPending':
+    'Сохраните или отмените открытые формы шагов и входных данных перед просмотром зависимостей.',
+  'factory.dependencySettingsUnchanged': 'Настройки AI-профиля не изменяются.',
+  'factory.dependencyProfileChoice': 'Опубликованный профиль для {name}',
+  'factory.dependencyProfileHelp':
+    'Выбранные настройки не подходят этому контракту. Выберите опубликованный профиль той же версии AI-агента. Здесь профили не создаются и не изменяются.',
+  'factory.dependencyProfileSettings': 'Настройки AI-профиля',
+  'factory.dependencyBefore': 'Сейчас',
+  'factory.dependencyAfter': 'После обновления',
+  'factory.dependencyBindings': 'Привязки результата',
+  'factory.dependencySchemas': 'Контракты входа, результата и свидетельств',
+  'factory.dependencyAccess': 'Необходимые доступы и ресурсы',
+  'factory.dependencyAmbiguous':
+    'Доступно несколько несовместимых вариантов. Выберите контракт для просмотра; автоматического выбора нет.',
+  'factory.dependencyReplacement': 'Новый контракт для {name}',
+  'factory.dependencyReviewChanged':
+    'Установка изменилась. Закройте просмотр и заново проверьте текущие зависимости.',
+  'factory.updateDependencies': 'Обновить зависимости pipeline',
+  'factory.dependencyReviewHelp':
+    'Проверьте несовместимые изменения контрактов. Применение меняет только черновик; затем отдельно проверьте и опубликуйте его. Совместимые обновления окружения не требуют правки pipeline.',
+  'factory.dependencyUnavailable':
+    'Нет доступной реализации этого логического контракта. Проверьте установку или выберите исполнителя в редакторе шага.',
+  'factory.dependenciesCurrent': 'Нет доступных несовместимых обновлений контрактов.',
+
   'issueDocuments.replacementMissing':
     'Заменяемый материал больше не выбран. Отмените замену и выберите материал заново.',
   'issues.commentMaterialHelp':

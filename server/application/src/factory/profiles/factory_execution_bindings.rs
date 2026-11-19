@@ -6,12 +6,32 @@ use octacity_server_store::{
   IntegrationProjectAccessStore,
 };
 
+pub(crate) fn capability_contract<'a>(
+  choices: &'a FactoryConfigurationChoices,
+  capability: &FactoryRoleProfileCapability,
+) -> Option<&'a FactoryExecutionContractRef> {
+  choices
+    .role_profile_implementation(capability)
+    .and_then(|installed| installed.execution_contract.as_ref())
+    .map(|contract| contract.reference())
+}
+
 pub(crate) fn for_profile(
   choices: &FactoryConfigurationChoices,
   profile: &FactoryRoleProfile,
   result_outcome: &FactoryKey,
   verify_mcp_evidence: bool,
 ) -> Option<FlowBuildBinding> {
+  let mut current = choices.role_profile_capabilities().values().filter_map(|capability| {
+    let native = choices.role_profile_implementation(capability)?;
+    if native.execution_contract.is_none() || capability.validate_for_implementation(profile, native).is_err() {
+      return None;
+    }
+    for_implementation(choices, profile, result_outcome, verify_mcp_evidence, native)
+  });
+  if let Some(first) = current.next() {
+    return current.all(|binding| binding == first).then_some(first);
+  }
   for_profile_build(
     choices,
     profile,
@@ -28,48 +48,69 @@ fn for_profile_build(
   verify_mcp_evidence: bool,
   configuration: &BuildConfigurationRef,
 ) -> Option<FlowBuildBinding> {
-  let definition = profile.definition();
-  let mut candidates = choices.build_pipeline_contracts().iter().filter_map(|installed| {
-    if &installed.build_configuration != configuration
-      || installed.tool != definition.toolchain.executable
-      || installed.plugin != definition.toolchain.plugin
-      || installed.model_or_tool != definition.toolchain.model
-    {
-      return None;
-    }
-    let compilation = installed.compilation.as_ref()?;
-    let result_tool = if verify_mcp_evidence {
-      Some(compilation.mcp_result_tool.clone()?)
-    } else {
-      None
-    };
-    let build = FlowBuildBinding {
-      execution_contract: None,
-      execution_permissions: (!definition.execution_binding.is_profile())
-        .then(|| compilation.permissions.clone())
-        .flatten()
-        .map(Box::new),
-      tool: installed.tool.clone(),
-      plugin: installed.plugin.clone(),
-      model_or_tool: installed.model_or_tool.clone(),
-      build_configuration: installed.build_configuration.clone(),
-      task_digest: if compilation.role_profiles {
-        crate::factory_role_task_digest(compilation.task_digest, profile)
-      } else {
-        compilation.task_digest
-      },
-      result_output: compilation.result_output.clone(),
-      result_output_kind: compilation.result_output_kind,
-      result_outcome: result_outcome.clone(),
-      result_tool,
-      capture_write_paths: compilation.capture_write_paths.clone(),
-      capture_deliverables: None,
-      evidence: compilation.evidence.clone(),
-    };
-    choices.supports_build_binding(&build).then_some(build)
-  });
+  let mut candidates = choices
+    .build_pipeline_contracts()
+    .iter()
+    .filter(|installed| &installed.build_configuration == configuration)
+    .filter_map(|installed| for_implementation(choices, profile, result_outcome, verify_mcp_evidence, installed));
   let first = candidates.next()?;
   candidates.next().is_none().then_some(first)
+}
+
+/// Keep the capability's exact native selection: other retained compilers on the
+/// same Build belong to admitted Runs and must not compete during discovery.
+fn for_implementation(
+  choices: &FactoryConfigurationChoices,
+  profile: &FactoryRoleProfile,
+  result_outcome: &FactoryKey,
+  verify_mcp_evidence: bool,
+  installed: &FactoryBuildPipelineContract,
+) -> Option<FlowBuildBinding> {
+  if choices.execution_is_retained(installed) {
+    return None;
+  }
+  let definition = profile.definition();
+  if (installed.tool != definition.toolchain.executable
+    && !(installed.execution_contract.is_some()
+      && installed.tool.identity() == definition.toolchain.executable.identity()))
+    || installed.plugin != definition.toolchain.plugin
+    || installed.model_or_tool != definition.toolchain.model
+  {
+    return None;
+  }
+  let compilation = installed.compilation.as_ref()?;
+  let result_tool = if verify_mcp_evidence {
+    Some(compilation.mcp_result_tool.clone()?)
+  } else {
+    None
+  };
+  let build = FlowBuildBinding {
+    execution_contract: installed
+      .execution_contract
+      .as_ref()
+      .map(|contract| contract.reference().clone()),
+    execution_permissions: (!definition.execution_binding.is_profile())
+      .then(|| compilation.permissions.clone())
+      .flatten()
+      .map(Box::new),
+    tool: installed.tool.clone(),
+    plugin: installed.plugin.clone(),
+    model_or_tool: installed.model_or_tool.clone(),
+    build_configuration: installed.build_configuration.clone(),
+    task_digest: if compilation.role_profiles {
+      crate::factory_role_task_digest(compilation.task_digest, profile)
+    } else {
+      compilation.task_digest
+    },
+    result_output: compilation.result_output.clone(),
+    result_output_kind: compilation.result_output_kind,
+    result_outcome: result_outcome.clone(),
+    result_tool,
+    capture_write_paths: compilation.capture_write_paths.clone(),
+    capture_deliverables: None,
+    evidence: compilation.evidence.clone(),
+  };
+  choices.supports_build_binding(&build).then_some(build)
 }
 
 /// Resolves one ordinary node binding without an existing Flow or any publication.
@@ -141,22 +182,35 @@ impl<
     let (capability, choices) = self
       .profile_capability(context, query.project_id, &query.capability)
       .await?;
-    if !choices.role_is_available(profile.role().id) || capability.validate(&profile).is_err() {
+    // The installed capability selects its current logical implementation. Exact
+    // user settings stay in the original Profile; no publication happens here.
+    let current = choices
+      .role_profile_implementation(&capability)
+      .filter(|native| native.execution_contract.is_some());
+    let build = if let Some(native) = current {
+      for_implementation(&choices, &profile, &query.result_outcome, false, native)
+    } else {
+      let configuration = if profile.definition().execution_binding.is_profile() {
+        &profile.definition().build_configuration
+      } else {
+        &capability.ceiling.build_configuration
+      };
+      for_profile_build(&choices, &profile, &query.result_outcome, false, configuration)
+    };
+    let compatible = build
+      .as_ref()
+      .map_or_else(
+        || capability.validate(&profile),
+        |build| capability.validate_for_execution(&profile, build),
+      )
+      .is_ok();
+    if !choices.role_is_available(profile.role().id) || !compatible {
       return Ok(FactoryExecutionBindingResolution {
         build: None,
         incompatibility: Some(FactoryExecutionBindingProblem::ProfileIncompatible),
       });
     }
-    // A manually authored outcome keeps its declared schema even when the
-    // executor uses MCP. Evidence verification is a separate result contract.
-    let configuration = if profile.definition().execution_binding.is_profile() {
-      &profile.definition().build_configuration
-    } else {
-      &capability.ceiling.build_configuration
-    };
-    let build = for_profile_build(&choices, &profile, &query.result_outcome, false, configuration).filter(|build| {
-      // Manual agent selection requires a compiler that actually retains the
-      // exact Role/Profile, rather than the static legacy task contract.
+    let build = build.filter(|build| {
       choices.build_pipeline_contract(build).is_some_and(|installed| {
         installed
           .compilation

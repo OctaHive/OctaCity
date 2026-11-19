@@ -28,7 +28,7 @@ pub use execution_contract::{
 mod execution_contract_tests;
 pub use build_pipeline::{
   FactoryBuildCommandContract, FactoryBuildCompilationContract, FactoryBuildPipelineContract,
-  FactoryProtectedTestBuildContract,
+  FactoryBuildPipelineSelection, FactoryProtectedTestBuildContract,
 };
 mod assessment;
 mod budget;

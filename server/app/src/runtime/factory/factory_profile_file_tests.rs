@@ -667,3 +667,512 @@ async fn file_installs_a_protected_observation_on_the_work_base() {
     "an unqualified command must not obtain protected files"
   );
 }
+
+#[tokio::test]
+async fn file_installation_advertises_one_current_contract_and_retains_both_native_builds() {
+  use octacity_server_factory::*;
+  use octacity_server_store::FactoryConfigurationAvailability;
+  let project = octacity_server_domain::ProjectId::generate();
+  let old = crate::runtime::factory::factory_command_runtime_tests::command_profile(project);
+  let mut current = old.clone();
+  current.build_configuration = BuildConfigurationRef::new(
+    octacity_server_domain::BuildConfigurationId::generate(),
+    octacity_server_domain::BuildConfigurationVersion::INITIAL,
+    project,
+    FactoryDigest::from_bytes([91; 32]),
+  );
+  current.executor = ImmutableReference::new(
+    old.executor.identity().clone(),
+    "v2".parse().unwrap(),
+    FactoryDigest::from_bytes([92; 32]),
+  );
+  current.outputs = current
+    .outputs
+    .iter()
+    .map(|output| {
+      EvidenceRequirement::new(
+        output.kind().clone(),
+        output.output_kind(),
+        output.schema().clone(),
+        current.executor.clone(),
+        output.plugin().clone(),
+      )
+    })
+    .collect();
+  let input = FlowDataSchema::new(
+    "command-input".parse().unwrap(),
+    "v1".parse().unwrap(),
+    FlowValueSchema::Object {
+      fields: Default::default(),
+    },
+  )
+  .unwrap();
+  let definition = FactoryExecutionContractDefinition {
+    input,
+    outputs: old.outputs.clone(),
+    capabilities: vec![old.plugin.clone()],
+    permissions: old.project_permissions.clone(),
+  };
+  let references = [&old.executor, &current.executor, &old.plugin, &old.identity].into_iter().enumerate()
+    .map(|(i, reference)| serde_json::json!({"kind":"node_capability","alias":format!("native-{i}"),"reference":reference}))
+    .collect::<Vec<_>>();
+  let document = serde_json::json!({"version":1,"codex":[],"projects":[{"project_id":project,
+    "references":references,"build_configurations":[{"alias":"old","reference":old.build_configuration},
+      {"alias":"current","reference":current.build_configuration}]}],
+    "commands":[command_entry(&old),command_entry(&current)],
+    "execution_contracts":[{"identity":"installed-check","major":1,"input":definition.input,
+      "capabilities":definition.capabilities,
+      "build_configuration":current.build_configuration,"tool":current.executor,"plugin":current.plugin,"model_or_tool":current.identity}]});
+  let mut initial = document.clone();
+  initial["execution_contracts"][0]["build_configuration"] = serde_json::to_value(&old.build_configuration).unwrap();
+  initial["execution_contracts"][0]["tool"] = serde_json::to_value(&old.executor).unwrap();
+  let parse = |value: &serde_json::Value| {
+    crate::runtime::factory::factory_profile_file::FileProfileInstaller::parse_json(
+      &serde_json::to_vec(value).unwrap(),
+      &[],
+    )
+  };
+  let mut first_resources = crate::runtime::factory::factory_tests::resources();
+  first_resources
+    .toolchain
+    .octa
+    .plugin_digests
+    .insert(old.plugin.identity().to_string(), old.plugin.digest().to_string());
+  let first = parse(&initial).unwrap().install(first_resources).await.unwrap();
+  let FactoryConfigurationAvailability::Available(first_choices) =
+    first.capabilities.availability(project).await.unwrap()
+  else {
+    panic!("initial installation")
+  };
+  let logical = first_choices
+    .build_pipeline_contracts()
+    .iter()
+    .find_map(|native| native.execution_contract.as_ref())
+    .unwrap();
+  let installer = crate::runtime::factory::factory_profile_file::FileProfileInstaller::parse_json(
+    &serde_json::to_vec(&document).unwrap(),
+    &[],
+  )
+  .expect("the existing installation owner accepts a logical declaration");
+  let mut resources = crate::runtime::factory::factory_tests::resources();
+  resources.toolchain.octa.plugin_digests.insert(
+    current.plugin.identity().to_string(),
+    current.plugin.digest().to_string(),
+  );
+  let installed = installer.install(resources).await.unwrap();
+  let FactoryConfigurationAvailability::Available(choices) =
+    installed.capabilities.availability(project).await.unwrap()
+  else {
+    panic!("installed Project")
+  };
+  let implementations = choices
+    .execution_implementations(logical.reference())
+    .collect::<Vec<_>>();
+  assert_eq!(
+    implementations.len(),
+    1,
+    "retaining A must not make current resolution ambiguous"
+  );
+  assert_eq!(implementations[0].build_configuration, current.build_configuration);
+  assert!(
+    choices
+      .build_pipeline_contracts()
+      .iter()
+      .any(|c| c.build_configuration == old.build_configuration),
+    "the old native Build remains installed for already admitted Run pins"
+  );
+  assert_eq!(
+    installed.executors.len(),
+    2,
+    "retain both physical executable revisions for old and new Runs"
+  );
+  let mut duplicate = document.clone();
+  let current = duplicate["execution_contracts"][0].clone();
+  duplicate["execution_contracts"].as_array_mut().unwrap().push(current);
+  assert!(
+    parse(&duplicate).is_err(),
+    "offline installation preflight must reject ambiguous current declarations"
+  );
+}
+
+#[tokio::test]
+async fn standard_installer_timeout_update_hides_retained_commands_in_public_discovery() {
+  use octacity_server_application::*;
+  use octacity_server_factory::*;
+  use octacity_server_store::testing::InMemoryFactoryConfigurationStore;
+  let pin = crate::runtime::factory::factory_tests::managed::reference("observation", "v1");
+  let contract: FactoryCommandObservationContract = serde_json::from_value(serde_json::json!({
+    "environment":pin,"criterion":pin,"requires_protected_tests":true,
+    "observations":FlowDataSchema::new("observation".parse().unwrap(),"v1".parse().unwrap(),
+      FlowValueSchema::Object { fields: [("failed".parse().unwrap(),FlowFieldSchema::required(FlowValueSchema::Boolean))].into() }).unwrap(),
+    "completion":{"operation":"exists","operand":{"source":"path","path":"/failed"}},
+    "symptom":{"operation":"compare","left":{"source":"path","path":"/failed"},
+      "comparison":"equal","right":{"source":"literal","value":true}}
+  })).unwrap();
+  // The packaged schema service is the external seam. Supply its actual Rust-derived pin.
+  let schema = contract.report_schema().unwrap().reference().clone();
+  for current_qualified in [true, false] {
+    let program = format!(
+      "current_qualified={}\n{}",
+      if current_qualified { "True" } else { "False" },
+      r#"
+project=c['projects'][0]
+worker=copy.deepcopy(c['codex'][0])
+worker['build_configuration']=r['code']
+author=next(row for row in c['codex'] if row.get('protected_tests'))
+plugins=[worker['toolchain']['plugin'],_reference('shell')]
+setup.resolve_observation_schemas=lambda contracts: [r['observation_schema'] for contract in contracts]
+for ui in (False,True):
+    for elapsed in (100000,80000):
+        worker['project_permissions']['resources']['elapsed_millis']=elapsed
+        selected=plugins if current_qualified or elapsed==100000 else [plugins[0],_reference('shell','v2')]
+        setup.install_test_commands(c,project,worker,selected,_reference('git'),None,author=author,ui_environment=ui)
+# A separately installed exact Build sharing the old tool/policy is still an ordinary choice.
+independent=copy.deepcopy(c['protected_validation'][0])
+independent['profiles'][0]['build_configuration']=r['scoped']
+c['protected_validation'].append(independent)
+if not current_qualified:
+    c=setup.current_runtime_catalog(c,plugins)
+json.dump(c,sys.stdout)
+"#
+    );
+    let (project, bytes) = standard_installer_catalog(&program, Some(schema.clone()));
+    let document: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let independent = &document["protected_validation"].as_array().unwrap().last().unwrap()["profiles"][0];
+    let independent_build: BuildConfigurationRef =
+      serde_json::from_value(independent["build_configuration"].clone()).unwrap();
+    let independent_tool: ImmutableReference = serde_json::from_value(independent["executor"].clone()).unwrap();
+    let installer =
+      crate::runtime::factory::factory_profile_file::FileProfileInstaller::parse_json(&bytes, &[]).unwrap();
+    let mut resources = crate::runtime::factory::factory_tests::resources();
+    let shell: ImmutableReference = serde_json::from_value(independent["plugin"].clone()).unwrap();
+    resources
+      .toolchain
+      .octa
+      .plugin_digests
+      .insert(shell.identity().to_string(), shell.digest().to_string());
+    let installed = installer.install(resources).await.unwrap();
+    let octacity_server_store::FactoryConfigurationAvailability::Available(choices) =
+      installed.capabilities.availability(project).await.unwrap()
+    else {
+      panic!("installed Project")
+    };
+    assert_eq!(
+      choices
+        .build_pipeline_contracts()
+        .iter()
+        .filter(|native| native.command.is_some())
+        .count(),
+      if current_qualified { 9 } else { 5 },
+      "retained commands and the independent exact Build remain installed"
+    );
+    let store = Arc::new(InMemoryFactoryConfigurationStore::new());
+    store.seed_project(project).unwrap();
+    store.enable_project(project, choices).unwrap();
+    let queries = AuthorizedQueryHandler::new(
+      Arc::new(TrustedNetworkManagementPolicy),
+      Arc::new(FactoryRoleProfileHandlers::new(store)),
+    );
+    let context = ManagementRequestContext::trusted_network(ManagementRequestId::new(uuid::Uuid::new_v4()).unwrap());
+    let result = queries
+      .handle_query(&context, GetFactoryAuthoringCapabilitiesQuery { project_id: project })
+      .await
+      .unwrap();
+    let mut logical = result
+      .commands
+      .iter()
+      .filter_map(|command| {
+        command
+          .execution
+          .execution_contract
+          .as_ref()
+          .map(|contract| contract.identity.as_str())
+      })
+      .collect::<Vec<_>>();
+    logical.sort_unstable();
+    assert_eq!(
+      logical,
+      if current_qualified {
+        vec![
+          "delivery-baseline-isolated-v2-tester-assertions",
+          "delivery-baseline-isolated-v2-ui-tester-assertions",
+          "delivery-candidate-isolated-v2-tester-assertions",
+          "delivery-candidate-isolated-v2-ui-tester-assertions",
+        ]
+      } else {
+        vec![]
+      }
+    );
+    assert!(
+      result
+        .commands
+        .iter()
+        .any(|command| command.execution.build_configuration == independent_build
+          && command.execution.tool == independent_tool
+          && command.execution.execution_contract.is_none()),
+      "an unrelated exact Build must not be hidden by a matching physical tool/policy"
+    );
+    assert_eq!(
+      result.commands.len(),
+      if current_qualified { 5 } else { 1 },
+      "new drafts see qualified current verifiers and the independent exact Build"
+    );
+    assert_eq!(
+      result.verification_runners.len(),
+      if current_qualified { 5 } else { 1 },
+      "retained-only validators must not leak into the runner picker"
+    );
+  }
+}
+
+#[tokio::test]
+async fn standard_installer_instruction_update_excludes_historical_ai_capabilities_and_bindings() {
+  use octacity_server_application::*;
+  use octacity_server_domain::Timestamp;
+  use octacity_server_factory::*;
+  use octacity_server_store::{
+    IdempotencyKey,
+    testing::{InMemoryFactoryConfigurationStore, MutationEvidenceProbe, role_profile_contract_intent},
+  };
+  let (project, bytes) = standard_installer_catalog(
+    r#"
+from unittest.mock import patch
+initial=copy.deepcopy(c)
+with patch.dict(setup.RUNTIME_INSTRUCTIONS,{'delivery-coder':setup.CODER_INSTRUCTIONS+' New reviewed instruction.'}):
+    updated=setup.delivery_models(c,c['projects'][0]['project_id'],_reference('git'),['public'],code_build=r['code'],scoped_build=r['scoped'])
+json.dump({'initial':initial,'updated':updated},sys.stdout)
+"#,
+    None,
+  );
+  let documents: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+  let definition: FactoryRoleProfileDefinition =
+    serde_json::from_value(documents["initial"]["projects"][0]["role_profiles"]["delivery-coder"]["ceiling"].clone())
+      .unwrap();
+  let store = Arc::new(InMemoryFactoryConfigurationStore::new());
+  store.seed_project(project).unwrap();
+  let policy = Arc::new(TrustedNetworkManagementPolicy);
+  let handlers = Arc::new(FactoryRoleProfileHandlers::new(store.clone()));
+  let commands = AuthorizedCommandHandler::new(policy.clone(), handlers.clone());
+  let queries = AuthorizedQueryHandler::new(policy, handlers);
+  let context = ManagementRequestContext::trusted_network(ManagementRequestId::new(uuid::Uuid::new_v4()).unwrap());
+  let mut profile = None;
+  for phase in ["initial", "updated"] {
+    let installer = crate::runtime::factory::factory_profile_file::FileProfileInstaller::parse_json(
+      &serde_json::to_vec(&documents[phase]).unwrap(),
+      &[],
+    )
+    .expect(phase);
+    let installed = installer
+      .install(crate::runtime::factory::factory_tests::resources())
+      .await
+      .unwrap();
+    let octacity_server_store::FactoryConfigurationAvailability::Available(choices) =
+      installed.capabilities.availability(project).await.unwrap()
+    else {
+      panic!("installed Project")
+    };
+    if phase == "updated" {
+      let old = choices
+        .build_pipeline_contracts()
+        .iter()
+        .find(|native| native.model_or_tool == definition.toolchain.model)
+        .unwrap();
+      assert!(
+        choices.execution_is_retained(old),
+        "the real installer declares the previous native history-only"
+      );
+    }
+    store.enable_project(project, choices).unwrap();
+    if phase == "initial" {
+      let mut intent = role_profile_contract_intent(project);
+      intent.profiles.truncate(1);
+      intent.profiles[0].definition = definition.clone();
+      profile = Some(
+        commands
+          .handle_command(
+            &context,
+            PublishFactoryRoleProfilesCommand {
+              intent,
+              idempotency_key: IdempotencyKey::new("before-instruction-update").unwrap(),
+              published_at: Timestamp::from_unix_millis(1).unwrap(),
+            },
+          )
+          .await
+          .unwrap()
+          .profiles[0]
+          .reference()
+          .clone(),
+      );
+    }
+    let reference = profile.as_ref().unwrap();
+    let resolution = queries
+      .handle_query(
+        &context,
+        ResolveFactoryExecutionBindingQuery {
+          project_id: project,
+          profile: reference.clone(),
+          capability: "delivery-coder".parse().unwrap(),
+          result_outcome: "observed".parse().unwrap(),
+        },
+      )
+      .await;
+    if phase == "initial" {
+      assert!(
+        resolution.unwrap().build.is_some(),
+        "published Profile works before the incompatible update"
+      );
+      continue;
+    }
+    let before = store.mutation_evidence_counts().await;
+    assert!(
+      matches!(
+        resolution,
+        Err(ManagementHandlerError::Application(
+          ApplicationError::CapabilityUnavailable
+        ))
+      ),
+      "history-only AI capability cannot resolve a fresh exact binding: {resolution:?}"
+    );
+    let page = queries
+      .handle_query(
+        &context,
+        ListFactoryRoleProfileCapabilitiesQuery {
+          page: CurrentDefinitionPageInput::try_new(project, None, 100).unwrap(),
+        },
+      )
+      .await
+      .unwrap();
+    assert!(
+      !page
+        .items
+        .iter()
+        .any(|capability| capability.alias.as_str() == "delivery-coder")
+    );
+    assert!(
+      page
+        .items
+        .iter()
+        .any(|capability| capability.alias.as_str().starts_with("delivery-coder-")
+          && capability.execution_contract.is_some()),
+      "the incompatible replacement remains discoverable"
+    );
+    let retained = queries
+      .handle_query(
+        &context,
+        GetFactoryRoleProfileQuery {
+          project_id: project,
+          id: reference.id,
+          version: Some(reference.version),
+        },
+      )
+      .await
+      .unwrap();
+    assert_eq!(
+      retained.definition(),
+      &definition,
+      "the accepted Profile remains readable unchanged"
+    );
+    assert_eq!(store.mutation_evidence_counts().await, before);
+  }
+}
+
+#[tokio::test]
+async fn standard_installer_model_declarations_qualify_against_native_compiler_facts() {
+  let (project, bytes) = standard_installer_catalog("json.dump(c,sys.stdout)", None);
+  let installer = crate::runtime::factory::factory_profile_file::FileProfileInstaller::parse_json(&bytes, &[])
+    .expect("ordinary installer declarations must use the native protocol, evidence and authority facts");
+  let installed = installer
+    .install(crate::runtime::factory::factory_tests::resources())
+    .await
+    .unwrap();
+  let octacity_server_store::FactoryConfigurationAvailability::Available(choices) =
+    installed.capabilities.availability(project).await.unwrap()
+  else {
+    panic!("installed Project")
+  };
+  assert_eq!(
+    choices
+      .build_pipeline_contracts()
+      .iter()
+      .filter(|native| native.execution_contract.is_some())
+      .count(),
+    7
+  );
+}
+
+/// Use the real installer with a native source-free profile; no Docker/model/provider is needed.
+fn standard_installer_catalog(
+  program: &str,
+  observation_schema: Option<ImmutableReference>,
+) -> (octacity_server_domain::ProjectId, Vec<u8>) {
+  use octacity_server_factory::*;
+  use std::io::Write;
+  use std::process::{Command, Stdio};
+  let mut profile = crate::runtime::factory::factory_tests::qualified_codex_profile();
+  let project = profile.build_configuration.project_id();
+  let mut permissions = serde_json::to_value(&profile.project_permissions).unwrap();
+  permissions["mounts"]
+    .as_array_mut()
+    .unwrap()
+    .retain(|mount| mount["root"] != "/workspace/source");
+  profile.project_permissions = serde_json::from_value(permissions).unwrap();
+  profile.local_permissions = LocalPermissionCeiling::fully_enforced(profile.project_permissions.clone());
+  let mut catalog = crate::runtime::factory::factory_tests::codex_catalog_document(&profile);
+  let mut ceiling = octacity_server_store::testing::role_profile_contract_definition(project);
+  ceiling.toolchain = profile.toolchain.clone();
+  ceiling.build_configuration = profile.build_configuration.clone();
+  ceiling.permissions = profile.project_permissions.clone();
+  ceiling.skills.clear();
+  ceiling.model_parameters.clear();
+  ceiling.execution.integrations.clear();
+  ceiling.execution.mcp_servers.clear();
+  ceiling.execution.environment.clear();
+  let input = FlowDataSchema::new(
+    "model-parameters".parse().unwrap(),
+    "v1".parse().unwrap(),
+    FlowValueSchema::Object {
+      fields: Default::default(),
+    },
+  )
+  .unwrap();
+  catalog["projects"][0]["role_profiles"] = serde_json::json!({"triage-runtime":{
+    "ceiling":ceiling,"parameters":input,"public_environment":{},"enforcement":PermissionCategory::ALL}});
+  catalog["projects"][0]["references"] = serde_json::json!([
+    {"kind":"node_capability","alias":"triage-runtime","reference":profile.toolchain.executable},
+    {"kind":"node_capability","alias":"plugin","reference":profile.toolchain.plugin},
+    {"kind":"node_capability","alias":"model","reference":profile.toolchain.model}
+  ]);
+  let build = |value| {
+    BuildConfigurationRef::new(
+      octacity_server_domain::BuildConfigurationId::generate(),
+      octacity_server_domain::BuildConfigurationVersion::INITIAL,
+      project,
+      FactoryDigest::from_bytes([value; 32]),
+    )
+  };
+  let code = build(81);
+  let scoped = build(82);
+  catalog["projects"][0]["build_configurations"]
+    .as_array_mut()
+    .unwrap()
+    .extend([
+      serde_json::json!({"alias":"code","reference":code}),
+      serde_json::json!({"alias":"scoped","reference":scoped}),
+    ]);
+  let request =
+    serde_json::json!({"catalog":catalog,"code":code,"scoped":scoped,"observation_schema":observation_schema});
+  let mut child = Command::new(if cfg!(windows) { "python" } else { "python3" })
+    .arg("-c").arg("import sys,json,copy;sys.path.insert(0,sys.argv[1]);import factory_delivery_setup as setup;from factory_triage_setup import _reference;r=json.load(sys.stdin);c=setup.delivery_models(r['catalog'],r['catalog']['projects'][0]['project_id'],_reference('git'),['public'],code_build=r['code'],scoped_build=r['scoped']);exec(sys.argv[2])")
+    .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools"))
+    .arg(program)
+    .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+  child
+    .stdin
+    .take()
+    .unwrap()
+    .write_all(&serde_json::to_vec(&request).unwrap())
+    .unwrap();
+  let result = child.wait_with_output().unwrap();
+  assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+  (project, result.stdout)
+}

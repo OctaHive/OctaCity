@@ -414,7 +414,7 @@ async fn visible_factory_choices_from<S: octacity_server_store::FactoryConfigura
       visible = qualified;
     }
   }
-  visible.intersect_role_availability(&choices);
+  visible.intersect_authoring_availability(&choices);
   for (alias, cap) in choices.role_profile_capabilities() {
     if let Some(cap) = visible.available_role_profile_capability(alias, cap) {
       visible = visible

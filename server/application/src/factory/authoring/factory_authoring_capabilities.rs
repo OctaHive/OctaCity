@@ -89,6 +89,9 @@ pub struct FactoryHumanGateContract {
 /// Exact ordinary command compiler facts. Routing is authored separately in the Flow.
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct FactoryCommandExecutionContract {
+  /// Logical requirement; implementation coordinates below are authoring hints, frozen again at admission.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub execution_contract: Option<FactoryExecutionContractRef>,
   /// Exact installed ordinary Build configuration.
   pub build_configuration: BuildConfigurationRef,
   /// Installed executable capability.
@@ -350,6 +353,7 @@ impl<S: FactoryConfigurationStore> ManagementQueryUseCase<GetFactoryAuthoringCap
           verification_authors(&choices),
           choices
             .unambiguous_build_pipeline_contracts()
+            .filter(|installed| !choices.execution_is_retained(installed))
             .filter(|contract| {
               contract
                 .compilation
@@ -360,12 +364,17 @@ impl<S: FactoryConfigurationStore> ManagementQueryUseCase<GetFactoryAuthoringCap
             .collect(),
           choices
             .unambiguous_build_pipeline_contracts()
+            .filter(|installed| !choices.execution_is_retained(installed))
             .filter_map(|contract| {
               let compiler = contract
                 .compilation
                 .as_ref()
                 .filter(|compiler| compiler.scoped_validation)?;
               Some(FactoryCommandExecutionContract {
+                execution_contract: contract
+                  .execution_contract
+                  .as_ref()
+                  .map(|contract| contract.reference().clone()),
                 build_configuration: contract.build_configuration.clone(),
                 tool: contract.tool.clone(),
                 plugin: contract.plugin.clone(),
@@ -378,6 +387,7 @@ impl<S: FactoryConfigurationStore> ManagementQueryUseCase<GetFactoryAuthoringCap
             .collect(),
           choices
             .unambiguous_build_pipeline_contracts()
+            .filter(|installed| !choices.execution_is_retained(installed))
             .filter(|contract| {
               matches!(
                 contract.protected_tests,
@@ -420,6 +430,7 @@ impl<S: FactoryConfigurationStore> ManagementQueryUseCase<GetFactoryAuthoringCap
 fn verification_authors(choices: &FactoryConfigurationChoices) -> Vec<FactoryVerificationAuthorChoice> {
   choices
     .unambiguous_build_pipeline_contracts()
+    .filter(|installed| !choices.execution_is_retained(installed))
     .filter_map(|installed| {
       let Some(FactoryProtectedTestBuildContract::Author {
         result_output,
@@ -445,6 +456,7 @@ fn command_contracts(choices: &FactoryConfigurationChoices) -> Vec<FactoryComman
   let entries = choices.entries();
   choices
     .unambiguous_build_pipeline_contracts()
+    .filter(|installed| !choices.execution_is_retained(installed))
     .filter_map(|installed| {
       let metadata = entries
         .references
@@ -463,6 +475,10 @@ fn command_contracts(choices: &FactoryConfigurationChoices) -> Vec<FactoryComman
         .0
         .clone();
       let execution = |task_digest, result_output, result_output_kind| FactoryCommandExecutionContract {
+        execution_contract: installed
+          .execution_contract
+          .as_ref()
+          .map(|contract| contract.reference().clone()),
         build_configuration: installed.build_configuration.clone(),
         tool: installed.tool.clone(),
         plugin: installed.plugin.clone(),

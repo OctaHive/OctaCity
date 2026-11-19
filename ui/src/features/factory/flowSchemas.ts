@@ -81,3 +81,52 @@ export function registerFlowSchemas(
   });
   return { ...draft, data_schemas };
 }
+
+type Draft = S['FactoryFlowDefinitionDraft'];
+
+export function sameInputSchema(
+  left: Draft['root']['input_schema'],
+  right: Draft['root']['input_schema'],
+) {
+  return (
+    left === right ||
+    (!!left &&
+      !!right &&
+      left.identity === right.identity &&
+      left.version === right.version &&
+      left.digest === right.digest)
+  );
+}
+
+/** A completion follows its producers; shared or manually divergent contracts stay explicit. */
+export function followCompletionSchemas(
+  previous: Draft['root'],
+  next: Draft['root'],
+): Draft['root'] {
+  const incoming = (root: Draft['root'], terminal: string) =>
+    root.transitions
+      .filter(
+        (edge) =>
+          (edge.target.kind === 'terminal' && edge.target.key === terminal) ||
+          edge.exhausted_terminal === terminal,
+      )
+      .map(
+        (edge) =>
+          root.nodes
+            .find((node) => node.key === edge.predecessor)
+            ?.outcomes.find((outcome) => outcome.key === edge.outcome)?.schema ?? null,
+      );
+  return {
+    ...next,
+    terminals: next.terminals.map((terminal) => {
+      const before = incoming(previous, terminal.key);
+      if (!before.length || !before.every((schema) => sameInputSchema(schema, terminal.schema)))
+        return terminal;
+      const after = incoming(next, terminal.key);
+      const schema = after[0];
+      return schema && after.every((candidate) => sameInputSchema(candidate, schema))
+        ? { ...terminal, schema }
+        : terminal;
+    }),
+  };
+}

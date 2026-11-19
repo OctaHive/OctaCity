@@ -218,6 +218,19 @@ impl FlowProfileSelectionBinding {
     for candidate in self.candidates.values() {
       let profile = candidate.profile.definition();
       let build = &candidate.build;
+      let logical = build.execution_contract.is_some();
+      let profile_permissions = if logical {
+        profile
+          .permissions
+          .for_execution_executable(&profile.toolchain.executable, &build.tool)?
+      } else {
+        profile.permissions.clone()
+      };
+      let permissions = if logical {
+        permissions.for_execution_executable(&profile.toolchain.executable, &build.tool)?
+      } else {
+        permissions.clone()
+      };
       let execution = profile.budget;
       self
         .selection_budget
@@ -232,10 +245,17 @@ impl FlowProfileSelectionBinding {
         .validate(node.budget())?;
       build.validate_node(node)?;
       if candidate.profile.role() != &self.role
-        || build.tool != profile.toolchain.executable
+        || if logical {
+          build.tool.identity() != profile.toolchain.executable.identity()
+        } else {
+          build.tool != profile.toolchain.executable
+        }
+        || build.build_configuration.project_id() != profile.build_configuration.project_id()
         || build.plugin != profile.toolchain.plugin
         || build.model_or_tool != profile.toolchain.model
-        || (profile.execution_binding.is_profile() && build.build_configuration != profile.build_configuration)
+        || (!logical
+          && profile.execution_binding.is_profile()
+          && build.build_configuration != profile.build_configuration)
         || build.result_output != first.build.result_output
         || build.result_output_kind != first.build.result_output_kind
         || build.result_outcome != first.build.result_outcome
@@ -245,9 +265,9 @@ impl FlowProfileSelectionBinding {
         || build.evidence != first.build.evidence
         || profile.credential_purpose != first.profile.definition().credential_purpose
         || if profile.execution_binding.is_profile() {
-          !profile.permissions.is_no_broader_than(&permissions)
+          !profile_permissions.is_no_broader_than(&permissions)
         } else {
-          !permissions.is_no_broader_than(&profile.permissions)
+          !permissions.is_no_broader_than(&profile_permissions)
         }
         || build.execution_permissions.as_ref().is_some_and(|required| {
           !required.is_no_broader_than(&permissions)

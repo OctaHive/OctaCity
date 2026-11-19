@@ -26,6 +26,9 @@ impl ManagementAuthorizationTarget for ListFactoryRoleProfileCapabilitiesQuery {
 /// Safe installed selections. Instructions, environment values, secret locators and argv are absent.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct FactoryRoleProfileChoice {
+  /// Logical requirement and explicit major; physical implementation details remain separate.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub execution_contract: Option<FactoryExecutionContractRef>,
   /// Authorized runtime/profile alias from the existing Factory choice catalog.
   pub alias: FactoryKey,
   /// Installed human-readable execution mode; absent on older servers.
@@ -96,9 +99,14 @@ pub struct FactoryRoleProfileValidation {
   pub incompatibility: Option<FactoryRoleProfileIncompatibility>,
 }
 
-fn projection(alias: FactoryKey, cap: &FactoryRoleProfileCapability) -> FactoryRoleProfileChoice {
+fn projection(
+  alias: FactoryKey,
+  cap: &FactoryRoleProfileCapability,
+  choices: &FactoryConfigurationChoices,
+) -> FactoryRoleProfileChoice {
   let definition = &cap.ceiling;
   FactoryRoleProfileChoice {
+    execution_contract: super::factory_execution_bindings::capability_contract(choices, cap).cloned(),
     alias,
     name: Some(definition.name.clone()),
     toolchain: definition.toolchain.clone(),
@@ -149,7 +157,7 @@ impl<
       let cap = self
         .available_profile_capability(context, query.page.project_id(), cap.clone())
         .await?;
-      items.push(projection(alias.clone(), &cap));
+      items.push(projection(alias.clone(), &cap, &choices));
     }
     let total = items.len() as u64;
     items.retain(|item| query.page.after().is_none_or(|after| &item.alias > after));
@@ -190,10 +198,16 @@ impl<
     }
     let profile = FactoryRoleProfile::publish(query.id, query.project_id, &role, query.definition)
       .map_err(|_| ApplicationError::invalid())?;
-    let (cap, _) = self
+    let (cap, choices) = self
       .profile_capability(context, query.project_id, &query.capability)
       .await?;
-    let incompatibility = cap.validate(&profile).err();
+    let incompatibility = choices
+      .role_profile_implementation(&cap)
+      .map_or_else(
+        || cap.validate(&profile),
+        |installed| cap.validate_for_implementation(&profile, installed),
+      )
+      .err();
     Ok(FactoryRoleProfileValidation {
       profile: incompatibility.is_none().then_some(profile),
       incompatibility,

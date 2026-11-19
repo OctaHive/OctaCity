@@ -2101,3 +2101,244 @@ control and Signal application tests passed**. Workspace Clippy (`--locked
 --workspace --all-targets --all-features -- -D warnings`), Rust formatting,
 architecture, strict OpenSpec validation and `git diff --check` passed. The
 correction changes no wire fields, client schema or database representation.
+
+
+### Installer-owned current implementations (change task 12.3)
+
+The public-boundary Red/Green sequence covers the ordinary installation and
+Project authoring queries. Red exposed lost logical bindings, rejection of an
+unchanged Profile after worker replacement, disclosure of retained workers as new
+command choices, and missing logical references in discovery. Green preserves
+exact Profile bytes while resolving the current qualified implementation. Example
+resolution uses that same path; its structural validation preserves Project,
+model, protocol, budget and permission boundaries.
+
+Installer Red also showed that a rebuilt guest manufactured Runtime/model
+variants, including after an earlier instruction-contract transition, and that
+Tester bootstrap publication changed its immutable request after a worker update.
+Green excludes physical coordinates from these identities, creates missing seeds
+only, retains earlier native compilers and keeps one current declaration. Source-free
+worker replacement preserves its original mode. A changed public CA creates a new
+guest archive directory without overwriting the admitted archive or receipt.
+A separate executable-revision regression verifies stable model contracts and
+shared Tester identities, including executor-owned inventory metadata; arbitrary
+model parameters and independent references remain exact. Verification-command
+regressions retain exact native inventory producers while their logical policy
+ignores only that producer’s physical revision. A program-only correction on the
+same Build retains both native executor hashes under the same logical contract,
+so offline installation can still select its current implementation uniquely.
+
+Native file-loader Red rejected the new declaration and later accepted ambiguous
+current declarations until startup. Green derives output/permission facts in
+Rust and validates a unique native selection during offline parsing. A
+Python-installer → native-loader regression qualifies the actual standard model
+catalog, including writable capture, private test inventory and shared Tester
+modes, without a model invocation or disposable services. Declarations for native
+implementations retired by current protocol/plugin qualification are removed from
+the active projection; the original catalog remains retained evidence.
+
+Admission regressions distinguish executor-owned evidence from exact independent
+outputs when the executable changes, retain explicit primary verifiers, and cover
+plain native results on an MCP-capable compiler without weakening selected MCP
+verification. Replay keeps the original Run and resolution in every case.
+Project Runtime settings also retain their original version and contents while
+projecting only their existing executable grant and argv onto a qualified revision.
+
+```sh
+python3 -m unittest discover -s tools/tests -p test_factory_delivery_setup.py
+python3 -m unittest discover -s tools/tests -p test_factory_stand_triage.py
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test --locked -p octacity-server-application --lib factory_execution_bindings_tests
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test --locked -p octacity-server-application --lib execution_resolution
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test --locked -p octacity-server-application --lib example_resolution_uses_current_worker_without_republishing_selected_agents
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test --locked -p octacity-server --lib factory_profile_file_tests
+```
+
+These are installer/catalog and execution-contract regressions. The ordinary
+stand/model/PR journey remains task 12.5; the Console action for incompatible
+contract adoption remains task 12.4. Documentation has no executable behavior;
+its checks are architecture, OpenSpec validation and whitespace.
+
+Observed verification for 12.3: the tools integration run passed **723 tests**
+(47 existing environment-dependent skips); the final installer regression run
+passed **32 tests** with one existing skip; final stand recovery (20) and triage
+installation (15) regressions also passed. Factory core (363), Store (140),
+Role/Profile contracts (45), application profile discovery (120), admission
+(160), presets (32), native file installation (15), REST roles (17), OpenAPI drift
+(18) and affected Console unit tests (25) passed. Workspace Clippy with warnings
+denied, API generation, Console typecheck, Rust formatting, architecture, strict
+OpenSpec validation and whitespace checks passed. No live stand/model/PR
+qualification was performed for this slice.
+
+
+### Reviewed incompatible dependency adoption (change task 12.4)
+
+The ordinary Flow editor is the test boundary. Console Red first showed that no
+update action existed. Subsequent Red/Green cases cover changed installation
+metadata, ambiguous target selection, all AI candidates with unchanged settings,
+explicit adoption of an incompatible published profile, producer schema/evidence
+connections, obsolete grants shared by another step, same-executor argv projection,
+independent unsaved process forms, and retained deliberate manual budgets. A
+schema-reference-only command uses the existing registry without copying a schema.
+Compatible physical rebuilds, missing/unrelated targets, cancellation, delayed
+reads and concurrent edits preserve the original draft and start no publication
+or execution. Profile and command labels expose logical contracts rather than
+physical worker coordinates.
+
+```sh
+pnpm --dir ui exec vitest run src/features/factory/PipelineDependencies.test.tsx src/features/factory/CommandStep.test.tsx
+pnpm --dir ui exec playwright test tests/browser/factory-setup.spec.ts
+pnpm --dir ui test:unit
+pnpm --dir ui typecheck
+pnpm --dir ui lint
+pnpm --dir ui format
+```
+
+The existing EN/desktop and RU/390px authoring journeys now install a different
+logical major in their authorized discovery fixture after authoring through UI.
+They open a grouped review, inspect schema/access changes, exercise keyboard focus
+and Escape cancellation, reopen, apply and submit the new draft through normal
+validation. They assert that dependency review makes no publication or execution
+requests. Browser Red exposed horizontal overflow in exact metadata and disabled
+read-only fields trapping focus; Green reuses wrapped metadata and the shared
+overlay's semantic tab stops, including accessible details summaries. The first
+browser attempt lacked the matching headless executable; that environment failure
+was not counted as Red. Installing the locked Playwright browser restored the
+same ordinary journey.
+
+The production-bundle test separately observed Red at 1,658,448 JavaScript bytes
+and 1,747,065 total static bytes. This feature's reviewed allowance adds only
+20 KiB to each aggregate ceiling (1,660,928 / 1,749,504). The synthetic boundary
+still rejects an additional KiB; entry, CSS, asset-count and dependency limits are
+unchanged. No new REST endpoint, wire field, package or storage owner is added by
+12.4; the generated discovery references from 12.3 are reused. The live ordinary
+stand/retry/PR integration remains task 12.5. Documentation-only updates have no
+executable TDD behavior and use the architecture/OpenSpec/whitespace checks.
+
+Observed 12.4 verification: **17 dependency-editor regressions**, the affected
+logical-command label case and all other Console tests passed in the full
+**1324-test / 149-file Vitest run**. All **47 script tests** passed, including the
+actual production build and near-ceiling rejection. The extended setup journey
+and affected definition/process/profile/action journeys passed **23 browser
+cases**, including both languages and narrow layouts. TypeScript, full ESLint,
+Prettier, frontend bundle/architecture checks, repository architecture, strict
+OpenSpec validation and whitespace checks passed.
+
+The broader definition journey initially exposed four stale assertions expecting
+a manual budget fieldset to be visible while automatic calculation intentionally
+keeps it collapsed. The same failure was reproduced with the original overlay
+helper. That test now checks the visible execution-limits section, retained
+automatic mode and exact submitted Flow budget; production Configuration behavior
+was unchanged. Tests use authorized finite API fixtures, with no live stand,
+credential, model call or provider effect. The normal native journey stays 12.5.
+
+
+### Review corrections for tasks 12.3–12.4
+
+The installer regression first observed Red after changing a verifier timeout:
+the current declaration list grew instead of advertising a transition of the
+same logical commands. It covers ordinary and UI verification plus an imported
+named test pack. Green keeps identities stable, changes the policy fingerprint
+and native program references, and preserves the previous validators and author.
+Physical program generations remain exact retained implementation details.
+
+The public agent-binding regression retains the previous executable/compiler
+alongside a new executable on the **same Build**. Its fixture explicitly checks
+that the original Profile qualifies against the current capability before
+querying discovery. Red still returned `profile_incompatible`; Green selects
+the capability's current native compiler directly. The published Profile and
+store mutation counters remain unchanged, and the previous binding stays
+available. Example resolution reuses the same native binding constructor.
+
+```sh
+python3 -m unittest discover -s tools/tests -p test_factory_delivery_setup.py
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test --locked -p octacity-server-application --lib public_agent_binding_chooses_the_current_executable_on_the_same_build
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test --locked -p octacity-server-application --lib factory::profiles::tests
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test --locked -p octacity-server-application --lib factory::authoring::factory_presets::tests
+```
+
+Documentation describes these selection and policy rules; it has no executable
+behavior for TDD. Architecture, strict OpenSpec validation and whitespace checks
+validate the documentation changes. These regressions do not invoke a model or
+publish a PR; the ordinary live-stand qualification remains task 12.5.
+
+
+Observed regression results: delivery setup **34 tests** (one existing skip),
+triage installation **15**, stand recovery **20**, application profile discovery
+**121**, preset authoring **28**, execution resolution **7**, and native file
+installation **15** passed. Both new regressions were observed failing before
+the corresponding implementation fix and passing afterwards.
+
+
+### Retained command visibility after a policy update
+
+The regression boundary is the actual Python installer output → strict native
+file installation → authorized `GetFactoryAuthoringCapabilitiesQuery`. It reuses
+the native source-free installation fixture and Rust's canonical observation
+schema service result, without Docker, credentials, models or another harness.
+Ordinary and UI verification commands are installed at elapsed budgets 100000
+and 80000 ms. The old native programs stay installed. A separate exact Build
+sharing the earlier tool/policy must also remain an ordinary authoring choice.
+
+Red exposed nine commands instead of the four current verifiers plus the
+independent exact Build. Green records explicit history-only native selections
+in the installation catalog and carries their exclusion through the authorized
+projection. It filters commands and verification-runner choices without guessing
+relationships from physical identities or hash suffixes.
+
+A second variant filters out the current incompatible plugin through the actual
+runtime-catalog projection. Red restored five old/exact choices instead of only
+the independent Build. History-only metadata is now independent of current
+contract declarations, so an unavailable replacement cannot revive an old choice.
+Core Red/Green cases reject contradictory current/history-only qualification in
+either registration order, including direct registration of an already qualified
+native contract, and preserve an exclusion when native metadata leaves
+and later re-enters the qualified catalog. Visibility metadata does not require
+that old native references remain authoring-qualified.
+
+```sh
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test --locked -p octacity-server --lib factory_profile_file_tests
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test --locked -p octacity-server-factory
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test --locked -p octacity-server-application --lib factory::authoring::factory_presets::tests
+python3 -m unittest discover -s tools/tests -p test_factory_delivery_setup.py
+```
+
+The complete native-selection regression installs independent compilers sharing
+Build/tool/model but using different plugins or different static task digests.
+Red hid those independent choices when retiring only one native; Green uses the
+compiler-owned complete selection, including its plugin and static task.
+
+The real-installer AI regression publishes Profile A, changes the native Coder
+instruction policy and installs B. Its initial A binding must work. Red then
+resolved A as an exact execution with no logical contract despite its history-only
+marker. Green removes A from capability discovery, rejects its new manual binding
+and keeps the original Profile readable without mutations. The ordinary example
+resolver has its own Red/Green boundary: the same existing Profiles construct a
+Flow before retirement and return bounded diagnostics afterwards. Neither path
+may silently fall back to the historical compiler.
+
+These checks cover authoring visibility and native retention. Normal dispatch and
+admitted Run pins keep their installed implementations. The correction adds no
+REST field, UI filtering workaround, publication, migration or replacement graph.
+Documentation has no executable TDD behavior; architecture, strict OpenSpec and
+whitespace checks validate these prose changes.
+
+
+Observed verification: the native file suite passed **17 tests**, including both
+public discovery variants; Factory core passed **366 unit tests** and its contract
+and doc-test suites. Profile discovery (**121**), preset authoring (**29**),
+execution resolution (**7**), delivery setup (**34**, one existing skip) and triage
+installation (**15**) passed. The regression's observed Reds were **9 vs 5**
+commands with a qualified replacement and **5 vs 1** without it; both are Green.
+
+Workspace Clippy (`--all-targets --all-features -- -D warnings`), Rust formatting,
+repository architecture, strict OpenSpec validation and whitespace checks passed.

@@ -73,6 +73,10 @@ pub(super) fn insert(schemas: &mut Map<String, Value>) {
     object(
       [
         (
+          "execution_contract",
+          nullable(schema_ref("FactoryExecutionContractReference")),
+        ),
+        (
           "build_configuration",
           schema_ref("FactoryBuildConfigurationReferenceResource"),
         ),
@@ -749,6 +753,10 @@ pub(super) fn insert(schemas: &mut Map<String, Value>) {
     "FactoryRoleProfileChoice".into(),
     object(
       [
+        (
+          "execution_contract",
+          nullable(schema_ref("FactoryExecutionContractReference")),
+        ),
         ("alias", key()),
         ("name", text()),
         ("toolchain", schema_ref("FactoryRoleToolchain")),

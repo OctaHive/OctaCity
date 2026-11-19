@@ -141,11 +141,17 @@ for (const language of ['en', 'ru'] as const) {
       await expect(runs).toHaveValue('3');
       await expect(launch).toHaveText('Source only · v2');
       await expect(
-        draft.getByRole('group', { name: t('factory.hardBudget'), exact: true }),
+        draft.getByRole('group', { name: t('factory.executionLimits'), exact: true }),
       ).toBeVisible();
       await expect(
         draft.getByRole('spinbutton', { name: t('factory.activeCalls'), exact: true }),
       ).toBeVisible();
+      await expect(
+        draft.getByRole('combobox', {
+          name: `${t('factory.hardBudget')} · ${t('factory.calculation')}`,
+          exact: true,
+        }),
+      ).toHaveText(t('factory.calculateAutomatically'));
       await draft.getByText(t('policy.bindingDetails'), { exact: true }).first().press('Enter');
       await expect(
         draft.getByText(t('policy.exactReference'), { exact: true }).first(),
@@ -159,6 +165,7 @@ for (const language of ['en', 'ru'] as const) {
       await expect(page.getByText(t('factory.validationPassed'), { exact: true })).toBeVisible();
       expect(requests).toHaveLength(1);
       expect(requests[0]!.definition).toMatchObject({
+        hard_budget: configuration.flow.limits.budget,
         wip_limits: { max_active_runs: 3 },
         admission_policy: { project_policy: alternate.policy.reference },
         permission_ceiling: { project_policy: access.policy.reference },

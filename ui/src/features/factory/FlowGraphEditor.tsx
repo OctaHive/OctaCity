@@ -1,3 +1,4 @@
+import { PipelineDependencies } from './PipelineDependencies';
 import { resolveDraftBindings } from './draftBindings';
 import { publishCandidateAction } from './PublicationStep';
 import { StepResults, type ResultDraft } from './StepResults';
@@ -35,7 +36,7 @@ import { profileBudget, flowBudget, flatGraphLimits } from './flowRequirements';
 import { FlowDocuments, type FlowDocumentServices } from './FlowDocuments';
 import { FlowProcess } from './FlowProcess';
 import { FlowIssueSnapshot } from './FlowIssueSnapshot';
-import { registerFlowSchemas } from './flowSchemas';
+import { registerFlowSchemas, sameInputSchema, followCompletionSchemas } from './flowSchemas';
 
 type Draft = components['schemas']['FactoryFlowDefinitionDraft'];
 type NodePatch = Partial<components['schemas']['FactoryFlowNodeDefinition']>;
@@ -129,6 +130,7 @@ export function FlowGraphEditor({
   };
   const [stepDrafts, setStepDrafts] = useState<Record<string, PrimitiveDraft>>({});
   const [inputPending, setInputPending] = useState(false);
+  const [processEditing, setProcessEditing] = useState(false);
   const [snapshotEditing, setSnapshotEditing] = useState(false);
   const [verificationPending, setVerificationPending] = useState(false);
   const [resultDrafts, setResultDrafts] = useState<Record<string, ResultDraft>>({});
@@ -261,6 +263,15 @@ export function FlowGraphEditor({
           }}
         />
       </label>
+      {authoring ? (
+        <PipelineDependencies
+          value={value}
+          services={authoring}
+          roles={roles}
+          disabled={isEditing || processEditing}
+          onChange={commitDraft}
+        />
+      ) : null}
       {authoring &&
       value.root.nodes.some((node) => node.action?.action === publishCandidateAction) ? (
         <PublicationAccessRequirements value={value} services={authoring} onChange={onChange} />
@@ -272,7 +283,10 @@ export function FlowGraphEditor({
           value={value}
           services={documents}
           onChange={onChange}
-          onEditingChange={onProcessEditingChange}
+          onEditingChange={(editing) => {
+            setProcessEditing(editing);
+            onProcessEditingChange?.(editing);
+          }}
         />
       ) : null}
       {codeResources ? (
@@ -630,50 +644,6 @@ export function FlowGraphEditor({
       />
     </section>
   );
-}
-
-function sameInputSchema(
-  left: Draft['root']['input_schema'],
-  right: Draft['root']['input_schema'],
-) {
-  return (
-    left === right ||
-    (!!left &&
-      !!right &&
-      left.identity === right.identity &&
-      left.version === right.version &&
-      left.digest === right.digest)
-  );
-}
-
-/** A completion follows its producers; shared or manually divergent contracts stay explicit. */
-function followCompletionSchemas(previous: Draft['root'], next: Draft['root']): Draft['root'] {
-  const incoming = (root: Draft['root'], terminal: string) =>
-    root.transitions
-      .filter(
-        (edge) =>
-          (edge.target.kind === 'terminal' && edge.target.key === terminal) ||
-          edge.exhausted_terminal === terminal,
-      )
-      .map(
-        (edge) =>
-          root.nodes
-            .find((node) => node.key === edge.predecessor)
-            ?.outcomes.find((outcome) => outcome.key === edge.outcome)?.schema ?? null,
-      );
-  return {
-    ...next,
-    terminals: next.terminals.map((terminal) => {
-      const before = incoming(previous, terminal.key);
-      if (!before.length || !before.every((schema) => sameInputSchema(schema, terminal.schema)))
-        return terminal;
-      const after = incoming(next, terminal.key);
-      const schema = after[0];
-      return schema && after.every((candidate) => sameInputSchema(candidate, schema))
-        ? { ...terminal, schema }
-        : terminal;
-    }),
-  };
 }
 
 /** An agent result rename retains routes, accepted inputs/code candidates and compiler result. */

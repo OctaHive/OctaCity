@@ -22,6 +22,7 @@ import configure_local_stand_agent as agent
 import configure_local_stand_server as server
 import factory_local_runtime as runtime
 import factory_stand_flow
+import factory_execution_contracts
 import local_stand_state as state
 import local_stand_build_inputs as build_inputs
 from factory_integrations import MANAGEMENT_PRINCIPAL
@@ -64,12 +65,10 @@ def prepare_guest_image(root: Path, native: Path, *, delivery: bool = False,
     repository = f"local.octacity/factory-{name}"
     identity = {"base": base, "ca_sha256": hashlib.sha256(certificate).hexdigest(),
                 "recipe_sha256": hashlib.sha256(recipe.encode()).hexdigest()}
-    work = root / f"{name}-guest"
     if sandbox is not None:
         identity["sandbox_sha256"] = sandbox["sha256"]
-        # Preserve archives already pinned by published Build configurations.
-        # New dependency recipes get a separate immutable installation.
-        work = work / hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+    # Both source-free and repository guests retain their admitted archives.
+    work = root / f"{name}-guest" / hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     _publish(work / "inputs.json", identity)
     home = microsandbox_home or agent.microsandbox_state_root(root) / "microsandbox"
     state.ensure_private_directory(home.parent)
@@ -464,6 +463,8 @@ def prepare_runtime(root: Path, native: dict, resources: dict, client) -> dict:
             "credential_purpose": "evaluator", "usage_policy": {"kind": "subscription"},
             "pipeline_node": resources["pipeline_node"], "parameters": {}, "project_permissions": permissions,
             "local_permissions": {"grants": permissions, "enforceable": native["policy"]["enforcement"]}}]}
+    factory_execution_contracts.declare_model(catalog, "triage-runtime", catalog["codex"][0],
+        catalog["projects"][0]["role_profiles"]["triage-runtime"], _reference("factory.codex.result.v1"))
     install_issue_classification(catalog, resources["project"])
     profiles, agent_profile = root / "triage/factory-profiles.json", root / "triage/agent.toml"
     _publish(profiles, catalog)

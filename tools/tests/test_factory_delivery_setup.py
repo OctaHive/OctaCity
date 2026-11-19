@@ -10,6 +10,34 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
+def model_installation_fixture():
+    project = "ab94c8a7-be1d-4bd4-9ea7-420319c562f6"
+    model = {"identity": "selected-model", "version": "v1", "digest": "a" * 64}
+    capture = {"identity": "git", "version": "2.50.0", "digest": "c" * 64}
+    build = {"id": "c52aa123-b92c-4134-855a-728bf7696c25", "project_id": project,
+             "version": 1, "definition_digest": "b" * 64}
+    toolchain = {"model": model, "plugin": {"identity": "codex", "version": "v1", "digest": "d" * 64},
+                 "executable": {"identity": "codex-cli", "version": "v1", "digest": "e" * 64}}
+    grants = {"mounts": [{"root": "/octacity/protected", "mode": "read_only"}],
+              "resources": {"cpu_millis": 1000},
+              "secret_profiles": ["triage-model", "triage-mcp"], "network_hosts": ["chatgpt.com", "issues.localhost"],
+              "outputs": {"kinds": ["codex-run-result"], "max_artifact_count": 4, "max_report_count": 4}}
+    triage = {"toolchain": toolchain, "build_configuration": build, "credentials": {
+        "model": "triage-author", "evaluator": "triage-model", "source": "triage-source", "delivery": "triage-delivery"},
+        "authentication": "native_login_file", "credential_purpose": "evaluator", "project_permissions": grants,
+        "local_permissions": {"grants": grants, "enforceable": []}, "pipeline_node": "worker"}
+    runtime = {"ceiling": {"toolchain": toolchain, "build_configuration": build,
+                           "budget": {"max_attempts": 1, "max_elapsed_millis": 300000,
+                                      "max_tokens": 150000, "max_cost_micro_units": 1000000,
+                                      "max_output_bytes": 67108864},
+                           "permissions": grants, "execution": {"environment": {"ISSUE_MCP_TOKEN": {}}}},
+               "parameters": {"reference": model, "shape": {"type": "object", "fields": {}}},
+               "settings_support": {"authenticated_mcp": {"issues": {"server": {"url": "https://issues.localhost/mcp"}}}}}
+    catalog = {"version": 1, "projects": [{"project_id": project, "role_profiles": {"triage-runtime": runtime},
+                                          "references": [], "build_configurations": []}], "codex": [triage]}
+    return catalog, project, capture, build, toolchain
+
+
 class FactoryDeliverySetupTests(unittest.TestCase):
     def setUp(self):
         from unittest import mock
@@ -173,6 +201,12 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         ceiling = {"execution_binding": "step", "execution": {}, "model": {}, "toolchain": {}, "permissions": {}}
         class Client:
             def get(self, path):
+                if "/factory-role-profiles/" in path:
+                    for profile in profiles:
+                        if path.endswith("/" + profile["id"]):
+                            return profile
+                    from bootstrap_local_stand import HttpStatusError
+                    raise HttpStatusError("profile", 404)
                 return {"definition": ceiling}
             def post(self, path, key, body):
                 previous = requests.setdefault((path, key), copy.deepcopy(body))
@@ -196,8 +230,10 @@ class FactoryDeliverySetupTests(unittest.TestCase):
             self.assertEqual(len(profiles), 1)
             self.assertEqual(profiles[0]["definition"]["name"], "Tester · Delivery")
             self.assertEqual(profiles[0]["definition"]["execution_binding"], "step")
+            first = copy.deepcopy(profiles[0])
+            ceiling["build_configuration"] = {"id": "compatible-environment-b"}
             publish_roles(Client(), "project", namespace, catalog)
-            self.assertEqual(profiles[0], profiles[1])
+            self.assertEqual(profiles, [first], "a compatible worker update must not republish a seeded agent")
 
     @unittest.skipUnless(os.name == "posix", "guest tool installation requires POSIX")
     def test_controller_installation_pins_both_guest_programs_outside_model_tools(self):
@@ -282,33 +318,232 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         install_access_ceiling(catalog, project)
         self.assertEqual(project, before)
 
+    def test_source_free_environment_update_retains_the_previous_native_compiler(self):
+        import factory_delivery_setup as setup
+        catalog, project_id, _, build, _ = model_installation_fixture()
+        project = catalog["projects"][0]
+        retained = copy.deepcopy(catalog["codex"][0])
+        original = {"runtime": {"immutable_image": "guest-a"}, "source": {"kind": "source_free_v1"}}
+        definitions = {build["id"]: original}
+        class Client:
+            def get(self, path):
+                return {"definition": definitions[path.split("/")[4]]}
+            def post(self, path, key, body):
+                self_path = "compatible-source-free-worker"
+                definitions[self_path] = body["definition"]
+                return {"resource": {"id": self_path, "project_id": project_id, "version": 1, **body}}
+        client = Client()
+        setup.install_source_free_runtime(client, catalog, project, "guest-b", "namespace")
+        self.assertEqual(catalog["codex"][0], retained)
+        self.assertEqual(len(catalog["codex"]), 2)
+        current = catalog["codex"][1]
+        self.assertEqual(current["toolchain"], retained["toolchain"])
+        self.assertEqual(project["role_profiles"]["triage-runtime"]["ceiling"]["build_configuration"], current["build_configuration"])
+        self.assertEqual(definitions[current["build_configuration"]["id"]]["source"], {"kind": "source_free_v1"})
+        logical, = catalog["execution_contracts"]
+        self.assertEqual(logical["identity"], "triage-runtime")
+        self.assertEqual(logical["build_configuration"], current["build_configuration"])
+        before = copy.deepcopy(catalog)
+        setup.install_source_free_runtime(client, catalog, project, "guest-b", "namespace")
+        self.assertEqual(catalog, before)
+
+    def test_compatible_guest_rebuild_preserves_logical_runtimes_and_model_settings(self):
+        from factory_delivery_setup import delivery_models
+        catalog, project, capture, build, _ = model_installation_fixture()
+        worker_a = {**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"}
+        first = delivery_models(catalog, project, capture, ["tools"], code_build=worker_a)
+        original = copy.deepcopy(first)
+        worker_b = {**worker_a, "id": "154f6d80-d610-4235-a54a-a565755a4118", "definition_digest": "f" * 64}
+        second = delivery_models(first, project, capture, ["tools"], code_build=worker_b)
+        before = first["projects"][0]["role_profiles"]
+        after = second["projects"][0]["role_profiles"]
+        self.assertEqual(set(after), set(before), "an image rebuild must not manufacture new runtime choices")
+        for alias in ("delivery-coder", "delivery-reviewer", "delivery-tester-prepare"):
+            self.assertEqual(after[alias]["ceiling"]["build_configuration"], worker_b)
+            self.assertEqual(after[alias]["ceiling"]["toolchain"], before[alias]["ceiling"]["toolchain"])
+        self.assertEqual(first, original, "an installation update must preserve the admitted generation")
+        self.assertEqual(second["codex"][:len(first["codex"])], first["codex"], "retain exact old compilers")
+        self.assertEqual(delivery_models(second, project, capture, [], code_build=worker_b), second)
+        current = {entry["identity"]: entry for entry in second["execution_contracts"]}
+        previous = {entry["identity"]: entry for entry in first["execution_contracts"]}
+        self.assertEqual(set(current), set(previous))
+        for alias in ("delivery-coder", "delivery-reviewer", "delivery-tester-prepare"):
+            self.assertEqual(current[alias]["build_configuration"], worker_b)
+            for field in ("major", "input", "capabilities", "model_or_tool"):
+                self.assertEqual(current[alias][field], previous[alias][field])
+
+    def test_native_executable_hash_is_not_part_of_the_logical_model_contract(self):
+        import factory_delivery_setup as setup
+        catalog, project, capture, build, toolchain = model_installation_fixture()
+        worker = {**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"}
+        first = setup.delivery_models(catalog, project, capture, ["tools"], code_build=worker)
+        repaired = copy.deepcopy(catalog)
+        replacement = {**toolchain["executable"], "digest": "f" * 64}
+        repaired["codex"][0]["toolchain"]["executable"] = replacement
+        repaired["projects"][0]["role_profiles"]["triage-runtime"]["ceiling"]["toolchain"]["executable"] = replacement
+        second = setup.delivery_models(repaired, project, capture, ["tools"], code_build=worker)
+        before = {entry["identity"]: entry for entry in first["execution_contracts"]}
+        after = {entry["identity"]: entry for entry in second["execution_contracts"]}
+        self.assertEqual(set(before), set(after))
+        for alias in before:
+            for field in ("major", "input", "capabilities", "model_or_tool"):
+                self.assertEqual(after[alias][field], before[alias][field], f"{alias}: {field}")
+
+    def test_current_executable_update_keeps_old_compilers_and_does_not_add_model_variants(self):
+        import factory_delivery_setup as setup
+        catalog, project, capture, build, toolchain = model_installation_fixture()
+        worker = {**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"}
+        first = setup.delivery_models(catalog, project, capture, ["tools"], code_build=worker)
+        current = copy.deepcopy(first)
+        observer = copy.deepcopy(current["codex"][0])
+        observer["toolchain"]["executable"] = {**toolchain["executable"], "digest": "f" * 64}
+        current["codex"].append(observer)
+        current["projects"][0]["role_profiles"]["triage-runtime"]["ceiling"]["toolchain"] = observer["toolchain"]
+        repaired = setup.delivery_models(current, project, capture, ["tools"], code_build=worker)
+        self.assertEqual(repaired["codex"][:len(first["codex"])], first["codex"])
+        self.assertEqual(set(repaired["projects"][0]["role_profiles"]), set(first["projects"][0]["role_profiles"]))
+        self.assertEqual(repaired["projects"][0]["role_profiles"]["delivery-coder"]["ceiling"]["toolchain"]["executable"],
+                         observer["toolchain"]["executable"])
+
+    def test_verification_commands_keep_their_contract_when_the_model_executable_is_rebuilt(self):
+        import factory_delivery_setup as setup
+        from factory_triage_setup import _reference
+        catalog, project_id, capture, build, toolchain = model_installation_fixture()
+        rows = []
+        for digest in (toolchain["executable"]["digest"], "f" * 64):
+            base = copy.deepcopy(catalog)
+            base["codex"][0]["project_permissions"]["resources"]["elapsed_millis"] = 300000
+            base["codex"][0]["toolchain"]["executable"]["digest"] = digest
+            base["projects"][0]["role_profiles"]["triage-runtime"]["ceiling"]["toolchain"]["executable"]["digest"] = digest
+            worker = {**base["codex"][0], "build_configuration": {**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"}}
+            model_catalog = setup.delivery_models(base, project_id, capture, ["tools"], code_build=worker["build_configuration"])
+            project = model_catalog["projects"][0]
+            selected = project["role_profiles"][setup.TESTER_PREPARE_MODE]["ceiling"]["toolchain"]
+            author = next(row for row in model_catalog["codex"] if row.get("protected_tests") and row["toolchain"] == selected)
+            setup.install_test_commands(model_catalog, project, worker, [toolchain["plugin"], _reference("shell")], capture, None, author=author)
+            self.assertTrue(all(row["inputs"]["inventory"] == author["protected_tests"]["inventory"]
+                                for row in model_catalog["protected_validation"]))
+            rows.append(([row["profiles"][0]["identity"] for row in model_catalog["protected_validation"]],
+                         [(row["identity"], row["capabilities"]) for row in model_catalog["execution_contracts"]
+                          if row["identity"].startswith("delivery-baseline-") or row["identity"].startswith("delivery-candidate-")]))
+        self.assertEqual(rows[0], rows[1], "inventory verification must not depend on the producer executable's physical hash")
+
+    def test_command_program_rebuild_retains_distinct_native_workers_under_one_logical_contract(self):
+        from unittest.mock import patch
+        import factory_delivery_setup as setup
+        from factory_triage_setup import _reference
+        catalog, project_id, capture, build, toolchain = model_installation_fixture()
+        worker = copy.deepcopy(catalog["codex"][0])
+        worker["project_permissions"]["resources"]["elapsed_millis"] = 300000
+        current = setup.delivery_models(catalog, project_id, capture, ["tools"],
+            code_build={**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"})
+        project = current["projects"][0]
+        selected = project["role_profiles"][setup.TESTER_PREPARE_MODE]["ceiling"]["toolchain"]
+        author = next(row for row in current["codex"] if row.get("protected_tests") and row["toolchain"] == selected)
+        setup.install_test_commands(current, project, worker, [toolchain["plugin"], _reference("shell")], capture, None, author=author)
+        previous = copy.deepcopy(current["protected_validation"])
+        declarations = copy.deepcopy(current["execution_contracts"])
+        runner = setup._verification_runner_source()
+        with patch.object(setup, "_verification_runner_source", return_value=runner + "\n// compatible internal fix\n"):
+            setup.install_test_commands(current, project, worker, [toolchain["plugin"], _reference("shell")], capture, None, author=author)
+        self.assertEqual(current["protected_validation"][:2], previous)
+        for before, after in zip(previous, current["protected_validation"][2:], strict=True):
+            self.assertEqual(before["profiles"][0]["identity"], after["profiles"][0]["identity"])
+            self.assertNotEqual(before["profiles"][0]["executor"], after["profiles"][0]["executor"],
+                                "native implementations on the same Build must be independently selectable")
+        self.assertEqual([(row["identity"], row["capabilities"]) for row in current["execution_contracts"]],
+                         [(row["identity"], row["capabilities"]) for row in declarations])
+
+    def test_command_policy_revision_keeps_one_current_logical_identity_and_retains_native_programs(self):
+        import factory_delivery_setup as setup
+        from factory_triage_setup import _reference
+        for ui_environment, pack in ((False, None), (True, None),
+                (False, setup.TestPack("reviewed-checks", "a" * 64, "b" * 64, b"exit 0\n"))):
+            with self.subTest(ui_environment=ui_environment, pack=pack and pack.name):
+                catalog, project_id, capture, build, toolchain = model_installation_fixture()
+                worker = copy.deepcopy(catalog["codex"][0])
+                worker["build_configuration"] = {**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"}
+                worker["project_permissions"]["resources"]["elapsed_millis"] = 100000
+                catalog = setup.delivery_models(catalog, project_id, capture, ["tools"], code_build=worker["build_configuration"])
+                project = catalog["projects"][0]
+                author = worker if pack else next(row for row in catalog["codex"] if row.get("protected_tests"))
+                plugins = [toolchain["plugin"], _reference("shell")]
+                setup.install_test_commands(catalog, project, worker, plugins, capture, pack,
+                    author=author, ui_environment=ui_environment)
+                initial = copy.deepcopy(catalog)
+                previous = [row for row in initial["execution_contracts"] if row["identity"].startswith(("delivery-baseline-", "delivery-candidate-", "delivery-author-", "delivery-reproduction-"))]
+                replacement = copy.deepcopy(worker)
+                replacement["project_permissions"]["resources"]["elapsed_millis"] = 80000
+                setup.install_test_commands(catalog, project, replacement, plugins, capture, pack,
+                    author=author, ui_environment=ui_environment)
+                current = [row for row in catalog["execution_contracts"] if row["identity"].startswith(("delivery-baseline-", "delivery-candidate-", "delivery-author-", "delivery-reproduction-"))]
+                self.assertEqual([row["identity"] for row in current], [row["identity"] for row in previous],
+                    "policy changes must be reviewable transitions of the same logical commands")
+                for before, after in zip(previous, current, strict=True):
+                    self.assertNotEqual(after["capabilities"], before["capabilities"], "the policy revision must be explicit")
+                    self.assertNotEqual(after["tool"], before["tool"], "native programs remain independently pinned")
+                self.assertEqual(catalog["protected_validation"][:2], initial["protected_validation"])
+                if pack:
+                    self.assertEqual(catalog["protected_test_authors"][0], initial["protected_test_authors"][0])
+
+    def test_contract_revision_keeps_the_logical_identity_and_advertises_only_its_current_implementation(self):
+        import factory_delivery_setup as setup
+        catalog, project, capture, build, _ = model_installation_fixture()
+        worker = {**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"}
+        first = setup.delivery_models(catalog, project, capture, ["tools"], code_build=worker)
+        previous = copy.deepcopy(first)
+        next(row for row in previous["codex"] if row.get("capture"))["instructions"] = "previous native contract"
+        current = setup.delivery_models(previous, project, capture, ["tools"], code_build=worker)
+        before = {entry["identity"] for entry in first["execution_contracts"]}
+        self.assertEqual({entry["identity"] for entry in current["execution_contracts"]}, before,
+                         "a contract revision changes meaning and current implementation, not the logical mode name")
+        selected, = [entry for entry in current["execution_contracts"] if entry["identity"] == "delivery-coder"]
+        self.assertNotEqual(selected["model_or_tool"], next(entry for entry in first["execution_contracts"]
+            if entry["identity"] == "delivery-coder")["model_or_tool"])
+
+    def test_compatible_rebuild_does_not_add_variants_after_an_earlier_contract_change(self):
+        import factory_delivery_setup as setup
+        catalog, project, capture, build, _ = model_installation_fixture()
+        worker = {**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"}
+        first = setup.delivery_models(catalog, project, capture, ["tools"], code_build=worker)
+        next(row for row in first["codex"] if row.get("capture"))["instructions"] = "previous native contract"
+        upgraded = setup.delivery_models(first, project, capture, ["tools"], code_build=worker)
+        replacement = {**build, "id": "154f6d80-d610-4235-a54a-a565755a4118", "definition_digest": "f" * 64}
+        rebuilt = setup.delivery_models(upgraded, project, capture, ["tools"], code_build=replacement)
+        self.assertEqual(set(rebuilt["projects"][0]["role_profiles"]), set(upgraded["projects"][0]["role_profiles"]),
+                         "physical worker coordinates must not enter an incompatible contract's stable alias")
+
+    def test_compatible_command_worker_rebuild_keeps_command_contracts_and_retained_programs(self):
+        import factory_delivery_setup as setup
+        from factory_triage_setup import _reference
+        catalog, project_id, capture, build, toolchain = model_installation_fixture()
+        worker = {**catalog["codex"][0], "build_configuration": {**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"}}
+        worker["project_permissions"]["resources"]["elapsed_millis"] = 300000
+        catalog = setup.delivery_models(catalog, project_id, capture, ["tools"], code_build=worker["build_configuration"])
+        project = catalog["projects"][0]
+        author = next(row for row in catalog["codex"] if row.get("protected_tests"))
+        plugins = [toolchain["plugin"], _reference("shell")]
+        setup.install_test_commands(catalog, project, worker, plugins, capture, None, author=author)
+        first = copy.deepcopy(catalog)
+        second_worker = {**worker, "build_configuration": {**worker["build_configuration"], "definition_digest": "f" * 64}}
+        setup.install_test_commands(catalog, project, second_worker, plugins, capture, None, author=author)
+        initial = [row["profiles"][0] for row in first["protected_validation"]]
+        current = [row["profiles"][0] for row in catalog["protected_validation"]][-2:]
+        self.assertEqual([row["identity"] for row in current], [row["identity"] for row in initial],
+                         "an environment rebuild must not change a published command contract")
+        self.assertEqual([row["executor"]["identity"] for row in current], [row["executor"]["identity"] for row in initial])
+        self.assertEqual(current[0]["build_configuration"], second_worker["build_configuration"])
+        self.assertEqual(catalog["protected_validation"][:2], first["protected_validation"])
+        selected = [row for row in catalog["execution_contracts"] if row["tool"]["identity"] == current[0]["executor"]["identity"]]
+        self.assertEqual(len(selected), 1, "only the current worker is advertised for the logical command")
+
     def test_delivery_model_installation_keeps_triage_and_separates_stage_authority(self):
         from factory_delivery_setup import TEST_AUTHOR_RUNTIME, delivery_models
         from factory_triage_setup import _reference
 
-        project = "ab94c8a7-be1d-4bd4-9ea7-420319c562f6"
-        model = {"identity": "selected-model", "version": "v1", "digest": "a" * 64}
-        capture = {"identity": "git", "version": "2.50.0", "digest": "c" * 64}
-        build = {"id": "c52aa123-b92c-4134-855a-728bf7696c25", "project_id": project,
-                 "version": 1, "definition_digest": "b" * 64}
-        toolchain = {"model": model, "plugin": {"identity": "codex", "version": "v1", "digest": "d" * 64},
-                     "executable": {"identity": "codex-cli", "version": "v1", "digest": "e" * 64}}
-        grants = {"mounts": [{"root": "/octacity/protected", "mode": "read_only"}],
-                  "resources": {"cpu_millis": 1000},
-                  "secret_profiles": ["triage-model", "triage-mcp"], "network_hosts": ["chatgpt.com", "issues.localhost"],
-                  "outputs": {"kinds": ["codex-run-result"], "max_artifact_count": 4, "max_report_count": 4}}
-        triage = {"toolchain": toolchain, "build_configuration": build, "credentials": {
-            "model": "triage-author", "evaluator": "triage-model", "source": "triage-source", "delivery": "triage-delivery"},
-            "authentication": "native_login_file", "credential_purpose": "evaluator", "project_permissions": grants,
-            "local_permissions": {"grants": grants, "enforceable": []}, "pipeline_node": "worker"}
-        runtime = {"ceiling": {"toolchain": toolchain, "build_configuration": build,
-                               "budget": {"max_attempts": 1, "max_elapsed_millis": 300000,
-                                          "max_tokens": 150000, "max_cost_micro_units": 1000000,
-                                          "max_output_bytes": 67108864},
-                               "permissions": grants, "execution": {"environment": {"ISSUE_MCP_TOKEN": {}}}},
-                   "settings_support": {"authenticated_mcp": {"issues": {"server": {"url": "https://issues.localhost/mcp"}}}}}
-        catalog = {"version": 1, "projects": [{"project_id": project, "role_profiles": {"triage-runtime": runtime},
-                                              "references": [], "build_configurations": []}], "codex": [triage]}
+        catalog, project, capture, build, toolchain = model_installation_fixture()
+        triage = catalog["codex"][0]
+        runtime = catalog["projects"][0]["role_profiles"]["triage-runtime"]
         original = copy.deepcopy(catalog)
 
         code_build = {**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"}
@@ -443,10 +678,10 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         self.assertEqual(upgraded["codex"][:len(additions["codex"])], additions["codex"],
                          "new guest dependencies must preserve every published compiler binding")
         upgraded_runtimes = upgraded["projects"][0]["role_profiles"]
-        self.assertEqual(upgraded_runtimes["delivery-coder"], additions["projects"][0]["role_profiles"]["delivery-coder"])
-        self.assertTrue(any(alias.startswith("delivery-coder-") and
-            row["ceiling"]["build_configuration"] == replacement_build
-            for alias, row in upgraded_runtimes.items()))
+        self.assertEqual(set(upgraded_runtimes), set(additions["projects"][0]["role_profiles"]))
+        self.assertEqual(upgraded_runtimes["delivery-coder"]["ceiling"]["build_configuration"], replacement_build)
+        self.assertEqual(upgraded_runtimes["delivery-coder"]["ceiling"]["toolchain"],
+                         additions["projects"][0]["role_profiles"]["delivery-coder"]["ceiling"]["toolchain"])
         self.assertEqual(delivery_models(upgraded, project, capture, ["tools", "tests"],
                                         code_build=replacement_build), upgraded)
         resumed = delivery_models(additions, project, capture, [], code_build=replacement_build)
@@ -909,7 +1144,8 @@ test ! -e /tmp/shared.env
         from factory_delivery_setup import TestPack, install_test_commands
         project_id = "ab94c8a7-be1d-4bd4-9ea7-420319c562f6"
         project = {"project_id": project_id, "references": []}
-        old = {"identity": "other-command"}
+        old = {"identity": "other-command", "build_configuration": {"project_id": project_id},
+               "program": {"octafile": "unrelated retained command"}}
         catalog = {"projects": [project], "commands": [old]}
         pin = {"identity": "shell", "version": "v1", "digest": "a" * 64}
         capture = {"identity": "git", "version": "2.50.0", "digest": "c" * 64}
@@ -972,7 +1208,7 @@ test ! -e /tmp/shared.env
                      "tool": shell, "plugin": shell}
         policy = {"classes": ["acceptance"], "max_files": 1, "max_bytes": 16000, "reserved_inputs": 8,
                   "retention_millis": 3600000}
-        tester = {"toolchain": {"model": model}, "protected_tests": {
+        tester = {"toolchain": {"model": model, "plugin": shell, "executable": shell}, "protected_tests": {
             "inventory": inventory, "policy": policy,
             "files": [{"output": "tester-checks", "class": "acceptance", "path": "checks.sh"}],
         }}
@@ -1152,6 +1388,24 @@ class RuntimeCatalogUpgradeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "triage installation differs"):
                 _publish(path, {"projects": [], "codex": [{"instructions": "b" * (150 * 1024)}]})
             self.assertEqual(json.loads(path.read_bytes()), catalog)
+
+    def test_current_native_inventory_removes_only_declarations_for_retired_implementations(self):
+        import factory_delivery_setup as setup
+        catalog, _, _, build, toolchain = model_installation_fixture()
+        current = catalog["codex"][0]
+        previous = copy.deepcopy(current)
+        previous["toolchain"]["plugin"]["digest"] = "f" * 64
+        previous["build_configuration"] = {**build, "definition_digest": "f" * 64}
+        declaration = lambda identity, row: {"identity": identity, "major": 1,
+            "build_configuration": row["build_configuration"], "tool": row["toolchain"]["executable"],
+            "plugin": row["toolchain"]["plugin"], "model_or_tool": row["toolchain"]["model"]}
+        catalog["codex"].insert(0, previous)
+        catalog["execution_contracts"] = [declaration("retired", previous), declaration("current", current)]
+        before = copy.deepcopy(catalog)
+        active = setup.current_runtime_catalog(catalog, [toolchain["plugin"]])
+        self.assertEqual(active["execution_contracts"], [catalog["execution_contracts"][1]],
+                         "strict installation cannot advertise a compiler removed by current qualification")
+        self.assertEqual(catalog, before)
 
     def test_current_native_inventory_does_not_activate_retained_older_compilers(self):
         import factory_delivery_setup as setup

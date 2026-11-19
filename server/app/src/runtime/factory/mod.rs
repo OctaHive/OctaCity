@@ -6,6 +6,7 @@ pub(in crate::runtime) mod factory_command_runtime_tests;
 pub(in crate::runtime) mod factory_connector_file;
 #[cfg(test)]
 pub(in crate::runtime) mod factory_evaluation_runtime_tests;
+mod factory_execution_contract_file;
 pub(in crate::runtime) mod factory_model_catalog;
 #[cfg(all(test, unix))]
 pub(in crate::runtime) mod factory_model_catalog_tests;

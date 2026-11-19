@@ -79,6 +79,85 @@ fn install(rows: &[FactoryBuildPipelineContract]) -> Result<FactoryConfiguration
 }
 
 #[test]
+fn retaining_one_native_preserves_independent_plugins_and_static_tasks() {
+  let project = ProjectId::generate();
+  let mut retired = implementation(project, logical(1, definition()), 90);
+  retired.execution_contract = None;
+  let mut other_plugin = retired.clone();
+  other_plugin.plugin = reference("independent-plugin");
+  let mut other_task = retired.clone();
+  other_task.command.as_mut().unwrap().task_digest = FactoryDigest::from_bytes([93; 32]);
+  let choices = install(&[retired.clone(), other_plugin.clone(), other_task.clone()]).unwrap();
+  assert_eq!(choices.unambiguous_build_pipeline_contracts().count(), 3);
+  let choices = choices
+    .with_retained_execution_implementation(retired.selection())
+    .unwrap();
+  assert!(choices.execution_is_retained(&retired));
+  assert!(
+    !choices.execution_is_retained(&other_plugin),
+    "an independent plugin is not the retired implementation"
+  );
+  assert!(
+    !choices.execution_is_retained(&other_task),
+    "a different static task is not the retired implementation"
+  );
+}
+
+#[test]
+fn retained_execution_stays_hidden_when_native_metadata_becomes_available_again() {
+  let project = ProjectId::generate();
+  let mut native = implementation(project, logical(1, definition()), 92);
+  native.execution_contract = None;
+  let entries = install(std::slice::from_ref(&native)).unwrap().entries();
+  let choices = FactoryConfigurationChoices::try_new(entries)
+    .unwrap()
+    .with_retained_execution_implementation(native.selection())
+    .expect("retention must not require currently qualified native metadata");
+  let choices = choices.with_build_pipeline_contract(native.clone()).unwrap();
+  assert!(
+    choices.execution_is_retained(&native),
+    "requalification cannot revive a superseded authoring choice"
+  );
+}
+
+#[test]
+fn retained_execution_cannot_be_declared_current_in_either_installation_order() {
+  let project = ProjectId::generate();
+  let contract = logical(1, definition());
+  let mut native = implementation(project, contract.clone(), 91);
+  native.execution_contract = None;
+  let choices = install(std::slice::from_ref(&native)).unwrap();
+  let retained = choices
+    .clone()
+    .with_retained_execution_implementation(native.selection())
+    .unwrap();
+  let mut already_qualified = native.clone();
+  already_qualified.execution_contract = Some(contract.clone());
+  assert!(
+    retained
+      .clone()
+      .with_build_pipeline_contract(already_qualified)
+      .is_err(),
+    "registering native metadata must not bypass the history-only qualification"
+  );
+  assert!(
+    retained
+      .with_current_execution_contract(&native.selection(), contract.clone())
+      .is_err(),
+    "current implementation cannot stay hidden as history-only"
+  );
+  let current = choices
+    .with_current_execution_contract(&native.selection(), contract)
+    .unwrap();
+  assert!(
+    current
+      .with_retained_execution_implementation(native.selection())
+      .is_err(),
+    "installation ordering must not permit contradictory declarations"
+  );
+}
+
+#[test]
 fn an_explicit_major_or_changed_interface_never_matches_the_published_requirement() {
   let original = logical(1, definition());
   let mut schema = definition();
@@ -393,4 +472,56 @@ fn an_admitted_executable_projects_only_its_original_grant_within_a_shared_ceili
   })
   .unwrap();
   assert_eq!(intent.execution_ceiling(&ceiling).unwrap(), expected);
+}
+
+#[test]
+fn native_profile_qualification_preserves_independent_verifiers_and_executor_owned_evidence() {
+  let project = ProjectId::generate();
+  let mut contract = definition();
+  let tool = reference("harness");
+  contract.outputs[0] = EvidenceRequirement::new(
+    key("report"),
+    EvidenceOutputKind::Report,
+    contract.input.reference().clone(),
+    reference("verified-report"),
+    reference("runner"),
+  );
+  contract.outputs.push(EvidenceRequirement::new(
+    key("inventory"),
+    EvidenceOutputKind::Artifact,
+    reference("inventory-schema"),
+    tool.clone(),
+    reference("runner"),
+  ));
+  let logical = FactoryExecutionContract::for_implementation(
+    key("installed-check"),
+    NonZeroU16::new(1).unwrap(),
+    contract.clone(),
+    &tool,
+  )
+  .unwrap();
+  let mut row = implementation(project, logical, 11);
+  row.command = None;
+  row.compilation = Some(FactoryBuildCompilationContract {
+    permissions: Some(contract.permissions),
+    scoped_validation: false,
+    role_profiles: true,
+    requires_task_context: true,
+    task_digest: FactoryDigest::from_bytes([11; 32]),
+    capture_write_paths: None,
+    result_output: key("report"),
+    result_output_kind: EvidenceOutputKind::Report,
+    mcp_result_tool: Some(reference("verified-report")),
+    evidence: vec![contract.outputs[1].clone()],
+  });
+  assert!(
+    install(&[row.clone()]).is_ok(),
+    "logical executor normalization must not reject its native inventory"
+  );
+  let mut substituted = row;
+  substituted.compilation.as_mut().unwrap().mcp_result_tool = Some(reference("unrelated-verifier"));
+  assert!(
+    install(&[substituted]).is_err(),
+    "an independent verifier remains exact"
+  );
 }

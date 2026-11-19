@@ -197,6 +197,81 @@ logical reference in the existing catalog; it does not pick a latest version,
 change selected Role/Profile settings or grant authority. Ordinary user-authored
 Builds without a logical declaration retain exact selection.
 
+The ordinary file installation declares `execution_contracts` alongside its native
+profiles and commands. Each entry selects one exact current Build/tool/model and
+an explicit identity, major, input protocol and policy capabilities. Profile
+compilers also declare their primary result protocol; business outcome schemas
+remain on the Flow. The offline loader derives outputs and reviewed permissions
+from native compiler facts, then canonicalizes only that executor's physical
+revision before content-addressing the contract. It rejects missing/ambiguous
+selections before startup. Independent verifier references stay exact. There is
+no duplicated output/permission schema in the installation entry.
+
+The installation retains older native compilers for admitted Runs, while only
+one implementation is current per logical reference. Public authoring discovery
+includes the logical requirement separately from current physical hints and
+omits superseded exact worker choices. The installation file explicitly lists
+`retained_execution_implementations` independently of current declarations.
+Its native selection includes Build, tool, plugin and model; static commands also
+pin their compiled task digest. The file loader resolves a selector against the
+complete native installation, including metadata outside authoring qualification,
+and derives the digest in Rust. An omitted static digest is accepted only when
+those native facts identify one compiler; ambiguous selectors are rejected. Removing an unavailable current declaration therefore
+cannot restore an older authoring choice. The loader
+marks these as history-only in the existing catalog, and authorized projections
+preserve that exclusion for every execution picker. Discovery does not infer
+replacement from physical names or shared tool/model references: an unrelated
+exact Build remains selectable. Native metadata and dispatch stay installed for
+retained Run pins; the exclusion changes only new authoring choices.
+Existing Role/Profile settings validate
+against the qualified current implementation without another Profile publication;
+Project Runtime settings retain their original bytes and project only an already
+reviewed same-executor grant. Example resolution and manual selection use the
+same catalog qualification. Discovery carries the capability's selected native
+compiler through binding construction; it does not rediscover all compilers on
+that Build. A retained executable revision on the same Build cannot compete with
+the current one or make an unchanged Profile incompatible. Other models,
+protocols, argv and access remain exact. Technical AI capability discovery also
+excludes history-only selections, even while their metadata is unqualified.
+Manual and example binding construction share the same exclusion: an incompatible
+current implementation cannot silently fall back to an older exact native without
+a logical requirement. Existing Profile publications remain readable unchanged;
+new authoring needs an explicitly compatible Profile.
+
+The Console reviews incompatible logical transitions in its ordinary Flow draft.
+It groups exact contract requirements across direct command bindings and AI profile
+candidates, reads current authorized discovery and resolves selected profiles via
+the existing server query. No replacement graph or image-version inference is
+involved. An unchanged logical reference produces no update even if the physical
+worker changes. Incompatible settings require an explicitly selected published
+profile rather than a synthesized or republished profile.
+
+Review holds one draft baseline and a complete proposed draft. Confirmation reads
+the relevant catalog again and re-resolves profiles; a stale draft, changed target,
+missing implementation, unresolved candidate or failed read cannot partially apply.
+Cancellation fences delayed replies. Normal versioned publication remains the
+validator and separate command. Source/capture settings, routing, Issue inputs,
+profile selection policy and unrelated permissions remain unchanged; only replaced
+compiler grants are retired, with grants still used by other steps/evidence retained.
+Producer schema references follow their explicit data connections and unanimous
+completion, while independent consumer mappings remain operator-owned. Manual Run
+budgets are retained when node resource needs do not change.
+
+The standard stand updates repository and source-free workers through its existing
+installation owner. Guest archives have separate content-addressed directories;
+older compilers and programs remain retained. Model configuration identities,
+shared Tester settings and command policies exclude image/worker coordinates.
+Their native task digest still pins the actual program and Build. Seed publication
+creates missing agents only and never republishes an existing agent during an
+environment update. Real schema, policy or authority changes produce different
+logical requirements for explicit reviewed adoption. There is no background
+republisher or another dependency store. Verification commands use a stable
+logical identity per mode and named suite. Policy generations remain in native
+program identities; timeouts and verification settings enter the logical policy
+fingerprint. A policy revision replaces the current declaration for that logical
+identity, so ordinary dependency review can show the transition while native
+programs used by admitted Runs remain retained.
+
 `FlowBuildBinding.execution_contract` selects that logical requirement. Fresh
 admission reads one owned view of the existing Project capability catalog and
 resolves every logical execution in the pinned closure, including conditional
@@ -229,8 +304,12 @@ Only a qualified implementation of the same logical contract and executable
 capability identity can replace the executable's physical version/digest.
 Models, plugin protocols and explicitly selected independent verifiers remain
 exact. An implicit primary result follows its admitted executor; it does not
-become an undeclared independent verifier. Both static command metadata shapes
-and profile compilers use this admission owner.
+become an undeclared independent verifier. Executor-owned additional evidence
+follows the admitted executor only when the native output contract declares that
+producer; exact independent outputs retain their verifiers. A compiler's optional
+MCP verification capability does not opt an ordinary result into MCP mode, and a
+Flow that selects MCP retains that exact verifier. Both static command metadata
+shapes and profile compilers use this admission owner.
 
 The permission owner projects only an already granted executable and its existing
 command argument patterns onto that physical reference. The intent retains the

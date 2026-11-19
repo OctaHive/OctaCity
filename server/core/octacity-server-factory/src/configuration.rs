@@ -182,7 +182,14 @@ pub struct FactoryConfigurationChoices {
   metadata: BTreeMap<(FactoryChoiceKind, FactoryKey), FactoryChoiceMetadata>,
   role_profiles: BTreeMap<FactoryKey, crate::FactoryRoleProfileCapability>,
   runtime_settings: BTreeMap<FactoryKey, crate::FactoryRuntimeSettingsSupport>,
+  authoring_availability: Box<AuthoringAvailability>,
+}
+
+/// One owned visibility policy travels with authorized catalog projections.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct AuthoringAvailability {
   excluded_roles: std::collections::BTreeSet<crate::FactoryRoleId>,
+  retained_executions: Vec<crate::FactoryBuildPipelineSelection>,
 }
 
 /// Safe authoring facts from the installed trusted publisher and its Project target.
@@ -320,7 +327,7 @@ impl FactoryConfigurationChoices {
       candidate_publications: Vec::new(),
       role_profiles: BTreeMap::new(),
       runtime_settings: BTreeMap::new(),
-      excluded_roles: Default::default(),
+      authoring_availability: Box::default(),
     })
   }
 
@@ -359,7 +366,8 @@ impl FactoryConfigurationChoices {
     mut self,
     contract: crate::FactoryBuildPipelineContract,
   ) -> Result<Self, FactoryError> {
-    if !contract.matches_execution_contract()
+    if (contract.execution_contract.is_some() && self.execution_is_retained(&contract))
+      || !contract.matches_execution_contract()
       || !self
         .build_configurations
         .values()
@@ -382,10 +390,89 @@ impl FactoryConfigurationChoices {
     }
     Ok(self)
   }
+  /// Qualifies one exact native implementation as current for a logical contract.
+  /// Other installed implementations remain exact choices for retained Run pins.
+  pub fn with_current_execution_contract(
+    mut self,
+    selection: &crate::FactoryBuildPipelineSelection,
+    contract: crate::FactoryExecutionContract,
+  ) -> Result<Self, FactoryError> {
+    let invalid = || FactoryError::InvalidConfiguration {
+      field: "installed execution contract",
+    };
+    if self.build_pipelines.iter().any(|native| {
+      native
+        .execution_contract
+        .as_ref()
+        .is_some_and(|current| current.reference() == contract.reference())
+    }) || self.authoring_availability.retained_executions.contains(selection)
+      || !self
+        .unambiguous_build_pipeline_contracts()
+        .any(|native| selection.matches(native))
+    {
+      return Err(invalid());
+    }
+    let native = self
+      .build_pipelines
+      .iter_mut()
+      .find(|native| selection.matches(native))
+      .ok_or_else(invalid)?;
+    if native.execution_contract.is_some() {
+      return Err(invalid());
+    }
+    native.execution_contract = Some(contract);
+    if !native.matches_execution_contract() {
+      return Err(invalid());
+    }
+    Ok(self)
+  }
+
   /// Trusted installed compiler declarations; they contain no credentials or executable paths.
   pub fn build_pipeline_contracts(&self) -> &[crate::FactoryBuildPipelineContract] {
     &self.build_pipelines
   }
+  /// Marks an exact installation-owned selection as history-only for authoring.
+  /// Its metadata may be temporarily unqualified or hidden; requalification
+  /// cannot restore it as a choice. This grants no execution authority.
+  pub fn with_retained_execution_implementation(
+    mut self,
+    selection: crate::FactoryBuildPipelineSelection,
+  ) -> Result<Self, FactoryError> {
+    if self
+      .build_pipelines
+      .iter()
+      .any(|native| selection.matches(native) && native.execution_contract.is_some())
+    {
+      return Err(FactoryError::InvalidConfiguration {
+        field: "retained execution implementation",
+      });
+    }
+    if !self.authoring_availability.retained_executions.contains(&selection) {
+      self.authoring_availability.retained_executions.push(selection);
+    }
+    Ok(self)
+  }
+  /// Installation-owned visibility using the complete exact native selection.
+  #[must_use]
+  pub fn execution_is_retained(&self, native: &crate::FactoryBuildPipelineContract) -> bool {
+    self
+      .authoring_availability
+      .retained_executions
+      .iter()
+      .any(|selection| selection.matches(native))
+  }
+
+  /// Returns the unique native compiler selected by this installed technical profile.
+  pub fn role_profile_implementation(
+    &self,
+    capability: &crate::FactoryRoleProfileCapability,
+  ) -> Option<&crate::FactoryBuildPipelineContract> {
+    let selection = capability.execution_selection();
+    self
+      .unambiguous_build_pipeline_contracts()
+      .find(|installed| selection.matches(installed))
+  }
+
   /// Enumerates implementations of one exact logical requirement without choosing a latest Build.
   /// Resolution/fencing belongs to admission; this read grants no execution authority.
   pub fn execution_implementations<'a>(
@@ -532,23 +619,37 @@ impl FactoryConfigurationChoices {
   }
 
   /// Applies reviewed Project choices without changing independently installed/local authority.
-  /// Stale toolchain pins make this Runtime unavailable until explicitly reviewed again.
+  /// Qualified executable revisions project only existing grants; protocol/model changes require review.
   pub fn with_runtime_settings(mut self, settings: &crate::FactoryRuntimeSettings) -> Result<Self, FactoryError> {
     let Some(mut cap) = self.role_profiles.get(settings.runtime()).cloned() else {
       return Ok(self);
     };
-    if cap.ceiling.toolchain != settings.definition().toolchain {
+    let original = &settings.definition().toolchain;
+    let current = &cap.ceiling.toolchain;
+    let qualified = self
+      .role_profile_implementation(&cap)
+      .is_some_and(|native| native.execution_contract.is_some());
+    if current != original
+      && !(qualified
+        && current.plugin == original.plugin
+        && current.model == original.model
+        && current.executable.identity() == original.executable.identity())
+    {
       self.role_profiles.remove(settings.runtime());
       return Ok(self);
     }
+    let permissions = settings
+      .definition()
+      .permissions
+      .for_execution_executable(&original.executable, &current.executable)?;
     let mut execution = settings.execution()?;
     let authority_preserved = crate::resolve_factory_permissions(
       &cap.ceiling.permissions,
       &cap.ceiling.permissions,
-      &settings.definition().permissions,
+      &permissions,
       &cap.local_permissions,
     )
-    .is_ok_and(|effective| effective == settings.definition().permissions);
+    .is_ok_and(|effective| effective == permissions);
     execution.mcp_servers.retain(|name, _| {
       let server = &settings.definition().mcp_servers[name].server;
       authority_preserved
@@ -569,15 +670,10 @@ impl FactoryConfigurationChoices {
             && authorization_current
             && match server {
               crate::FactoryMcpServer::Http { .. } => true,
-              crate::FactoryMcpServer::Stdio { command, .. } => {
-                support.mcp_executables.get(command).is_some_and(|reference| {
-                  settings
-                    .definition()
-                    .permissions
-                    .executables()
-                    .any(|allowed| allowed == reference)
-                })
-              }
+              crate::FactoryMcpServer::Stdio { command, .. } => support
+                .mcp_executables
+                .get(command)
+                .is_some_and(|reference| permissions.executables().any(|allowed| allowed == reference)),
             }
         })
     });
@@ -622,7 +718,7 @@ impl FactoryConfigurationChoices {
     });
     cap.ceiling.execution.mcp_servers.extend(execution.mcp_servers);
     cap.ceiling.execution.integrations.extend(execution.integrations);
-    cap.ceiling.permissions = cap.ceiling.permissions.intersection(&settings.definition().permissions);
+    cap.ceiling.permissions = cap.ceiling.permissions.intersection(&permissions);
     self.role_profiles.insert(settings.runtime().clone(), cap);
     Ok(self)
   }
@@ -654,17 +750,25 @@ impl FactoryConfigurationChoices {
   }
   /// Removes a deleted agent from all new candidate qualification, preserving retained content.
   pub fn exclude_role(&mut self, id: crate::FactoryRoleId) {
-    self.excluded_roles.insert(id);
+    self.authoring_availability.excluded_roles.insert(id);
   }
-  /// Keeps dynamic exclusions when an authorized subset rebuilds selectable entries.
-  /// Intersection can only narrow role eligibility, never restore a deleted role.
-  pub fn intersect_role_availability(&mut self, source: &Self) {
-    self.excluded_roles.extend(source.excluded_roles.iter().copied());
+  /// Keeps Role and native execution exclusions when rebuilding an authorized
+  /// subset. Projection cannot restore deleted Roles or history-only executors.
+  pub fn intersect_authoring_availability(&mut self, source: &Self) {
+    self
+      .authoring_availability
+      .excluded_roles
+      .extend(source.authoring_availability.excluded_roles.iter().copied());
+    for selection in &source.authoring_availability.retained_executions {
+      if !self.authoring_availability.retained_executions.contains(selection) {
+        self.authoring_availability.retained_executions.push(selection.clone());
+      }
+    }
   }
   /// Current eligibility is independent of immutable Role/Profile version reads.
   #[must_use]
   pub fn role_is_available(&self, id: crate::FactoryRoleId) -> bool {
-    !self.excluded_roles.contains(&id)
+    !self.authoring_availability.excluded_roles.contains(&id)
   }
   /// Borrows exact trusted declarations; authorization filters their dependencies before disclosure.
   #[must_use]
@@ -681,6 +785,13 @@ impl FactoryConfigurationChoices {
     alias: &FactoryKey,
     capability: &crate::FactoryRoleProfileCapability,
   ) -> Option<crate::FactoryRoleProfileCapability> {
+    if self
+      .authoring_availability
+      .retained_executions
+      .contains(&capability.execution_selection())
+    {
+      return None;
+    }
     let installed = |reference: &ImmutableReference| {
       self
         .references

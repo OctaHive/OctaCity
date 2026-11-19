@@ -1,4 +1,28 @@
 export const enMessages = {
+  'factory.dependencyLimits': 'Pipeline limits',
+  'factory.dependencyDraftPending':
+    'Finish or cancel the open step and input forms before reviewing dependencies.',
+  'factory.dependencySettingsUnchanged': 'AI profile settings are unchanged.',
+  'factory.dependencyProfileChoice': 'Published replacement profile for {name}',
+  'factory.dependencyProfileHelp':
+    'The selected settings cannot use this contract. Choose a published profile for the same AI agent version. No profile is created or edited here.',
+  'factory.dependencyProfileSettings': 'AI profile settings',
+  'factory.dependencyBefore': 'Before',
+  'factory.dependencyAfter': 'After',
+  'factory.dependencyBindings': 'Result bindings',
+  'factory.dependencySchemas': 'Input, result and evidence contracts',
+  'factory.dependencyAccess': 'Required access and resources',
+  'factory.dependencyAmbiguous':
+    'Several incompatible targets are available. Choose the contract to review; none is selected automatically.',
+  'factory.dependencyReplacement': 'Replacement contract for {name}',
+  'factory.dependencyReviewChanged':
+    'The installation changed. Close this preview and review the current dependencies again.',
+  'factory.updateDependencies': 'Update pipeline dependencies',
+  'factory.dependencyReviewHelp':
+    'Review incompatible contract changes. Applying changes only this draft; validate and publish it separately. Compatible environment updates need no pipeline edits.',
+  'factory.dependencyUnavailable':
+    'No available implementation of this logical contract. Check the installation or choose an executor in the step editor.',
+  'factory.dependenciesCurrent': 'No incompatible contract updates are available.',
   'issueDocuments.replacementMissing':
     'The material to replace is no longer selected. Cancel replacement and choose again.',
   'issues.commentMaterialHelp':

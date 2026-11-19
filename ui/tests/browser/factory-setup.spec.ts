@@ -17,6 +17,13 @@ for (const [language, width] of [
     const t = (key: MessageKey) => translate(language, key);
     const { role, profile, choice, capability } = factoryRoleFixture();
     const project = role.reference.project_id;
+    choice.execution_contract = { identity: 'factory.analysis', major: 1, digest: '1'.repeat(64) };
+    const dependencyRequests: string[] = [];
+    let recordingDependencies = false;
+    page.on('request', (request) => {
+      if (recordingDependencies && request.method() !== 'GET')
+        dependencyRequests.push(new URL(request.url()).pathname);
+    });
     profile.definition.context_requirements = ['task'];
     profile.definition.permissions.network_hosts = ['api.allowed.example'];
     profile.definition.permissions.secret_profiles = ['private-model'];
@@ -73,6 +80,7 @@ for (const [language, width] of [
         body = {
           incompatibility: null,
           build: {
+            execution_contract: choice.execution_contract,
             build_configuration: profile.definition.build_configuration,
             plugin: profile.definition.toolchain.plugin,
             tool: profile.definition.toolchain.executable,
@@ -215,6 +223,57 @@ for (const [language, width] of [
     await page.keyboard.press('Escape');
     await formats.click();
     await page.getByRole('button', { name: t('factory.addTransition'), exact: true }).click();
+    // A new contract is discovered through the same UI after this draft was authored.
+    choice.execution_contract = { identity: 'factory.analysis', major: 2, digest: '2'.repeat(64) };
+    recordingDependencies = true;
+    const dependencies = page.getByRole('button', {
+      name: t('factory.updateDependencies'),
+      exact: true,
+    });
+    await dependencies.focus();
+    await page.keyboard.press('Enter');
+    const dependencyDialog = page.getByRole('dialog', {
+      name: t('factory.updateDependencies'),
+      exact: true,
+    });
+    await expect(
+      dependencyDialog.getByRole('heading', { name: 'factory.analysis · v1 → v2' }),
+    ).toBeVisible();
+    await expect(dependencyDialog.getByRole('listitem').first()).toHaveText(
+      'project_check · default · v1',
+    );
+    await dependencyDialog.getByText(t('factory.dependencySchemas'), { exact: true }).click();
+    await expect(
+      dependencyDialog.getByText(t('factory.dependencyAccess'), { exact: true }),
+    ).toBeVisible();
+    expect(
+      await dependencyDialog.evaluate((element) => element.scrollWidth <= element.clientWidth),
+    ).toBe(true);
+    await dependencyDialog.focus();
+    await page.keyboard.press('Tab');
+    await expect(
+      dependencyDialog.getByText(t('factory.dependencySchemas'), { exact: true }),
+    ).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(
+      dependencyDialog.getByRole('button', { name: t('factory.applyToDraft'), exact: true }),
+    ).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(dependencyDialog).toHaveCount(0);
+    await expect(dependencies).toBeFocused();
+    await dependencies.click();
+    await expect(
+      dependencyDialog.getByRole('heading', { name: 'factory.analysis · v1 → v2' }),
+    ).toBeVisible();
+    await page.screenshot({ path: info.outputPath('dependency-review.png') });
+    await dependencyDialog
+      .getByRole('button', { name: t('factory.applyToDraft'), exact: true })
+      .click();
+    await expect(dependencyDialog).toHaveCount(0);
+    recordingDependencies = false;
+    expect(
+      dependencyRequests.every((path) => path.endsWith('/factory-execution-bindings/resolve')),
+    ).toBe(true);
     await page.getByRole('button', { name: t('factory.validateDraft'), exact: true }).click();
     await expect(page.getByText(t('factory.validationPassed'), { exact: true })).toBeVisible();
     expect(submitted?.definition.root.name).toBe(pipelineName);
@@ -229,6 +288,9 @@ for (const [language, width] of [
       submitted?.definition.root.execution.budget,
     );
     const node = submitted?.definition.root.nodes[0];
+    expect(
+      Object.values(node?.profile_selection?.candidates ?? {})[0]?.build.execution_contract,
+    ).toEqual(choice.execution_contract);
     expect(submitted?.definition.root.input_schema).toEqual(node?.input_schema);
     expect(node?.context_binding).toEqual({ entries: {}, work_task: 'task' });
     expect(node?.input_binding).toEqual({

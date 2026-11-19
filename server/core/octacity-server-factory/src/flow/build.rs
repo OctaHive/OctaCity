@@ -86,21 +86,56 @@ pub struct FlowBuildBinding {
 }
 
 impl FlowBuildBinding {
-  /// A logical requirement may resolve only its physical executable and Build/task.
-  /// Explicit verifiers and every model, protocol, argument/scope selection stay exact.
+  /// Projects a logical executor's coordinates and matching additional output tools.
+  /// Admission retains a separately declared verifier when native output facts require it.
+  /// An explicit primary verifier and every other published selection stay exact.
+  pub fn with_execution_implementation(
+    &self,
+    build: crate::BuildConfigurationRef,
+    tool: ImmutableReference,
+  ) -> Result<Self, crate::FactoryError> {
+    if self.execution_contract.is_none()
+      || self.build_configuration.project_id() != build.project_id()
+      || self.tool.identity() != tool.identity()
+    {
+      return Err(crate::FactoryError::InvalidConfiguration {
+        field: "execution implementation",
+      });
+    }
+    let mut selected = self.clone();
+    selected.build_configuration = build;
+    for evidence in &mut selected.evidence {
+      if evidence.tool() == &self.tool {
+        *evidence = crate::EvidenceRequirement::new(
+          evidence.kind().clone(),
+          evidence.output_kind(),
+          evidence.schema().clone(),
+          tool.clone(),
+          evidence.plugin().clone(),
+        );
+      }
+    }
+    selected.tool = tool;
+    Ok(selected)
+  }
+
   pub(crate) fn accepts_execution(&self, resolved: &Self) -> bool {
     if self.execution_contract.is_none() {
       return self == resolved;
     }
-    if self.build_configuration.project_id() != resolved.build_configuration.project_id()
-      || self.tool.identity() != resolved.tool.identity()
-    {
+    let Ok(mut expected) =
+      self.with_execution_implementation(resolved.build_configuration.clone(), resolved.tool.clone())
+    else {
       return false;
+    };
+    // A port can retain its exact independent verifier or follow its owning
+    // executor. Admission checks the choice against the installed native outputs.
+    for ((expected, original), actual) in expected.evidence.iter_mut().zip(&self.evidence).zip(&resolved.evidence) {
+      if actual == original {
+        *expected = original.clone();
+      }
     }
-    let mut expected = self.clone();
-    expected.build_configuration = resolved.build_configuration.clone();
     expected.task_digest = resolved.task_digest;
-    expected.tool = resolved.tool.clone();
     expected == *resolved
   }
   /// Returns the exact tool whose verified output can supply this node result.

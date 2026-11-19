@@ -64,6 +64,17 @@ pub enum FactoryRoleProfileIncompatibility {
   Permissions,
 }
 impl FactoryRoleProfileCapability {
+  /// Exact technical compiler slot. Its concrete task is derived from the
+  /// published Role/Profile, rather than a static command invocation.
+  pub fn execution_selection(&self) -> FactoryBuildPipelineSelection {
+    FactoryBuildPipelineSelection {
+      build_configuration: self.ceiling.build_configuration.clone(),
+      tool: self.ceiling.toolchain.executable.clone(),
+      plugin: self.ceiling.toolchain.plugin.clone(),
+      model_or_tool: self.ceiling.toolchain.model.clone(),
+      task_digest: None,
+    }
+  }
   /// Checks settings against exact installed contracts without executing or resolving secrets.
   pub fn validate(&self, profile: &FactoryRoleProfile) -> Result<(), FactoryRoleProfileIncompatibility> {
     self.validate_execution(profile, None)
@@ -76,26 +87,65 @@ impl FactoryRoleProfileCapability {
     profile: &FactoryRoleProfile,
     binding: &FlowBuildBinding,
   ) -> Result<(), FactoryRoleProfileIncompatibility> {
-    self.validate_execution(profile, binding.execution_contract.as_ref().map(|_| binding))
+    if binding.execution_contract.is_none() {
+      return self.validate(profile);
+    }
+    self.validate_qualified(
+      profile,
+      &binding.tool,
+      &binding.plugin,
+      &binding.model_or_tool,
+      &binding.build_configuration,
+    )
+  }
+
+  /// Qualifies unchanged settings against current native metadata for authoring.
+  /// The catalog owns the declaration; validation neither publishes nor grants it.
+  pub fn validate_for_implementation(
+    &self,
+    profile: &FactoryRoleProfile,
+    implementation: &FactoryBuildPipelineContract,
+  ) -> Result<(), FactoryRoleProfileIncompatibility> {
+    if implementation.execution_contract.is_none() {
+      return self.validate(profile);
+    }
+    self.validate_qualified(
+      profile,
+      &implementation.tool,
+      &implementation.plugin,
+      &implementation.model_or_tool,
+      &implementation.build_configuration,
+    )
+  }
+
+  fn validate_qualified(
+    &self,
+    profile: &FactoryRoleProfile,
+    tool: &ImmutableReference,
+    plugin: &ImmutableReference,
+    model: &ImmutableReference,
+    build: &BuildConfigurationRef,
+  ) -> Result<(), FactoryRoleProfileIncompatibility> {
+    if tool.identity() != profile.definition().toolchain.executable.identity()
+      || plugin != &profile.definition().toolchain.plugin
+      || model != &profile.definition().toolchain.model
+    {
+      return Err(FactoryRoleProfileIncompatibility::Toolchain);
+    }
+    self.validate_execution(profile, Some((tool, build)))
   }
 
   fn validate_execution(
     &self,
     profile: &FactoryRoleProfile,
-    binding: Option<&FlowBuildBinding>,
+    binding: Option<(&ImmutableReference, &BuildConfigurationRef)>,
   ) -> Result<(), FactoryRoleProfileIncompatibility> {
     let definition = profile.definition();
     let mut toolchain = definition.toolchain.clone();
-    if let Some(binding) = binding {
-      if binding.tool.identity() != toolchain.executable.identity()
-        || binding.plugin != toolchain.plugin
-        || binding.model_or_tool != toolchain.model
-      {
-        return Err(FactoryRoleProfileIncompatibility::Toolchain);
-      }
-      toolchain.executable = binding.tool.clone();
+    if let Some((tool, _)) = binding {
+      toolchain.executable = tool.clone();
     }
-    let build = binding.map_or(&definition.build_configuration, |binding| &binding.build_configuration);
+    let build = binding.map_or(&definition.build_configuration, |(_, build)| build);
     let permissions = if binding.is_some() {
       definition
         .permissions

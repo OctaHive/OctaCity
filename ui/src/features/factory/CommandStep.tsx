@@ -10,6 +10,10 @@ type Node = Schema['FactoryFlowNodeDefinition'];
 type Command = Schema['FactoryAuthoringCapabilities']['commands'][number];
 
 function commandChoiceLabel({ alias, execution }: Command) {
+  if (execution.execution_contract) {
+    const contract = execution.execution_contract;
+    return `${alias} · ${contract.identity} · v${contract.major}`;
+  }
   const { build_configuration, result_output, tool } = execution;
   return `${alias} · v${build_configuration.version} · ${result_output} · ${tool.identity} ${tool.version}`;
 }
@@ -24,7 +28,7 @@ export function commandOptions(commands: readonly Command[]) {
       label:
         labels.indexOf(label) === labels.lastIndexOf(label)
           ? label
-          : `${index + 1}. ${command.execution.task_digest.slice(0, 8)} · ${label}`,
+          : `${index + 1}. ${(command.execution.execution_contract?.digest ?? command.execution.task_digest).slice(0, 8)} · ${label}`,
     };
   });
 }

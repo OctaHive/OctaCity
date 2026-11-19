@@ -1,0 +1,325 @@
+import type { components } from '../../../.generated/api/schema';
+import { sourceReferenceKey } from '../../shared/sourceReferences';
+import { commandBuild } from './CommandStep';
+import { flowBudget, mergePermissions, profileBudget } from './flowRequirements';
+import { registerFlowSchemas, sameInputSchema, followCompletionSchemas } from './flowSchemas';
+import type { RoleServices } from './StageProfiles';
+
+type S = components['schemas'];
+export type DependencyDraft = S['FactoryFlowDefinitionDraft'];
+type Contract = S['FactoryExecutionContractReference'];
+export type DependencyUse = {
+  node: string;
+  candidate?: string;
+  build: S['FactoryFlowBuildBinding'];
+  profile?: S['FactoryRoleProfile'];
+};
+export type DependencyTarget =
+  | { kind: 'command'; command: S['FactoryCommandAuthoringContract'] }
+  | { kind: 'profile'; capability: S['FactoryRoleProfileChoice'] };
+export type DependencyGroup = {
+  before: Contract;
+  uses: DependencyUse[];
+  targets: DependencyTarget[];
+};
+export type DependencyUpdate = { group: DependencyGroup; target: DependencyTarget };
+export const contractKey = (ref: Contract) => JSON.stringify([ref.identity, ref.major, ref.digest]);
+export const dependencyUseKey = (use: DependencyUse) =>
+  JSON.stringify([use.node, use.candidate ?? null]);
+export const targetContract = (target: DependencyTarget) =>
+  (target.kind === 'command'
+    ? target.command.execution.execution_contract
+    : target.capability.execution_contract)!;
+export const targetLabel = (target: DependencyTarget) =>
+  target.kind === 'command'
+    ? target.command.alias
+    : (target.capability.name ?? target.capability.alias);
+export const groupKey = (group: DependencyGroup) =>
+  `${group.uses[0]?.profile ? 'profile' : 'command'}:${contractKey(group.before)}`;
+
+/** Only explicit logical identities establish upgrade relationships. No image/name inference. */
+export function dependencyGroups(
+  draft: DependencyDraft,
+  commands: readonly S['FactoryCommandAuthoringContract'][],
+  profiles: readonly S['FactoryRoleProfileChoice'][],
+) {
+  const groups = new Map<string, DependencyGroup>();
+  const targets: DependencyTarget[] = [
+    ...commands
+      .filter((command) => command.execution.execution_contract)
+      .map((command): DependencyTarget => ({ kind: 'command', command })),
+    ...profiles
+      .filter((capability) => capability.execution_contract)
+      .map((capability): DependencyTarget => ({ kind: 'profile', capability })),
+  ];
+  for (const node of draft.root.nodes) {
+    const uses: DependencyUse[] = [
+      ...(node.build ? [{ node: node.key, build: node.build }] : []),
+      ...Object.entries(node.profile_selection?.candidates ?? {}).map(([candidate, item]) => ({
+        node: node.key,
+        candidate,
+        ...item,
+      })),
+    ];
+    for (const use of uses) {
+      const before = use.build.execution_contract;
+      if (!before) continue;
+      const kind = use.profile ? 'profile' : 'command';
+      const key = `${kind}:${contractKey(before)}`;
+      const group = groups.get(key) ?? { before, uses: [], targets: [] };
+      group.uses.push(use);
+      group.targets = targets.filter(
+        (target) =>
+          target.kind === kind &&
+          targetContract(target).identity === before.identity &&
+          contractKey(targetContract(target)) !== contractKey(before) &&
+          (target.kind !== 'command' ||
+            (target.command.node_kind ?? 'build_command') === node.kind),
+      );
+      groups.set(key, group);
+    }
+  }
+  return [...groups.values()].filter(
+    (group) =>
+      group.targets.length ||
+      !targets.some(
+        (target) =>
+          target.kind === (group.uses[0]?.profile ? 'profile' : 'command') &&
+          contractKey(targetContract(target)) === contractKey(group.before),
+      ),
+  );
+}
+
+export async function installedProfiles(services: RoleServices | undefined, signal: AbortSignal) {
+  const choices: S['FactoryRoleProfileChoice'][] = [];
+  if (!services) return choices;
+  let cursor: string | null = null;
+  do {
+    const page = await services.api.listCapabilities(services.projectId, cursor, signal);
+    choices.push(...page.items);
+    cursor = page.next_cursor;
+  } while (cursor && !signal.aborted);
+  return choices;
+}
+
+function maximumBudget(
+  current: S['FactoryBudget'],
+  required: S['FactoryBudget'],
+): S['FactoryBudget'] {
+  return {
+    max_attempts: Math.max(current.max_attempts, required.max_attempts),
+    max_elapsed_millis: Math.max(current.max_elapsed_millis, required.max_elapsed_millis),
+    max_tokens: Math.max(current.max_tokens, required.max_tokens),
+    max_cost_micro_units: Math.max(current.max_cost_micro_units, required.max_cost_micro_units),
+    max_output_bytes: Math.max(current.max_output_bytes, required.max_output_bytes),
+  };
+}
+
+/** Prepare one complete draft; server resolution qualifies unchanged published AI settings. */
+export async function prepareDependencies(
+  draft: DependencyDraft,
+  updates: DependencyUpdate[],
+  roles: RoleServices | undefined,
+  signal: AbortSignal,
+  profiles: Record<string, S['FactoryRoleProfile']> = {},
+) {
+  const next = structuredClone(draft);
+  const additions: S['FactoryFlowDataSchema'][] = [];
+  const problems: DependencyUse[] = [];
+  const retired = new Map<
+    string,
+    {
+      plugins: S['FactoryImmutableReferenceResource'][];
+      executables: S['FactoryImmutableReferenceResource'][];
+    }
+  >();
+  for (const { group, target } of updates)
+    for (const use of group.uses) {
+      const node = next.root.nodes.find((node) => node.key === use.node)!;
+      const previous = use.build;
+      let build: S['FactoryFlowBuildBinding'];
+      let permissions: S['FactoryPermissions'] | undefined;
+      if (target.kind === 'command') {
+        const command = target.command;
+        build = commandBuild(command, previous.result_outcome);
+        permissions = command.permissions;
+        if (command.output_definition) additions.push(command.output_definition);
+        const output = command.output_definition?.reference ?? command.output_schema;
+        if (output) {
+          const prior = node.outcomes.find(
+            (outcome) => outcome.key === previous.result_outcome,
+          )?.schema;
+          next.root.data_projections = next.root.data_projections.map((projection) =>
+            projection.predecessor === use.node &&
+            projection.outcome === previous.result_outcome &&
+            sameInputSchema(projection.schema, prior ?? null)
+              ? { ...projection, schema: output }
+              : projection,
+          );
+          node.outcomes = node.outcomes.map((outcome) =>
+            outcome.key === previous.result_outcome ? { ...outcome, schema: output } : outcome,
+          );
+        }
+      } else {
+        const profile = profiles[dependencyUseKey(use)] ?? use.profile;
+        if (!roles || !profile) {
+          problems.push(use);
+          continue;
+        }
+        const resolved = await roles.api.resolveExecutionBinding(
+          roles.projectId,
+          {
+            profile: profile.reference,
+            capability: target.capability.alias,
+            result_outcome: previous.result_outcome,
+          },
+          signal,
+        );
+        if (
+          resolved.incompatibility ||
+          !resolved.build ||
+          !resolved.build.execution_contract ||
+          contractKey(resolved.build.execution_contract) !== contractKey(targetContract(target))
+        ) {
+          problems.push(use);
+          continue;
+        }
+        build = {
+          ...resolved.build,
+          ...(previous.result_tool ? { result_tool: previous.result_tool } : {}),
+        };
+        permissions =
+          profile.definition.execution_binding === 'step'
+            ? (build.execution_permissions ?? undefined)
+            : profileRequest(profile, build);
+      }
+      build = {
+        ...build,
+        ...(previous.capture_write_paths !== undefined
+          ? { capture_write_paths: previous.capture_write_paths }
+          : {}),
+        ...(previous.capture_deliverables !== undefined
+          ? { capture_deliverables: previous.capture_deliverables }
+          : {}),
+      };
+      const obsolete = retired.get(use.node) ?? { plugins: [], executables: [] };
+      if (sourceReferenceKey(previous.plugin) !== sourceReferenceKey(build.plugin))
+        obsolete.plugins.push(previous.plugin);
+      if (sourceReferenceKey(previous.tool) !== sourceReferenceKey(build.tool))
+        obsolete.executables.push(previous.tool);
+      retired.set(use.node, obsolete);
+      if (use.candidate !== undefined) {
+        node.profile_selection!.candidates[use.candidate]!.build = build;
+        if (profiles[dependencyUseKey(use)])
+          node.profile_selection!.candidates[use.candidate]!.profile =
+            profiles[dependencyUseKey(use)]!;
+      } else node.build = build;
+      if (permissions) node.permissions = mergePermissions(node.permissions, permissions);
+      node.budget = maximumBudget(node.budget, {
+        ...node.budget,
+        max_elapsed_millis: node.permissions.resources.elapsed_millis,
+        max_output_bytes:
+          node.permissions.outputs.max_artifact_bytes + node.permissions.outputs.max_report_bytes,
+      });
+      const selectedBudget = profileBudget(node);
+      if (selectedBudget) node.budget = maximumBudget(node.budget, selectedBudget);
+    }
+  for (const node of next.root.nodes) {
+    const obsolete = retired.get(node.key);
+    if (!obsolete) continue;
+    const bindings = [
+      ...(node.build ? [node.build] : []),
+      ...Object.values(node.profile_selection?.candidates ?? {}).map(
+        (candidate) => candidate.build,
+      ),
+    ];
+    node.permissions = retireGrants(node.permissions, obsolete, {
+      plugins: [
+        ...bindings.flatMap((build) => [
+          build.plugin,
+          ...(build.evidence ?? []).map((evidence) => evidence.plugin),
+        ]),
+        ...node.outcomes.flatMap((outcome) =>
+          outcome.issue_fields ? [outcome.issue_fields.writer] : [],
+        ),
+        ...(node.action ? [node.action.plugin] : []),
+      ],
+      executables: bindings.flatMap((build) => [
+        build.tool,
+        ...(build.result_tool ? [build.result_tool] : []),
+        ...(build.evidence ?? []).map((evidence) => evidence.tool),
+      ]),
+    });
+  }
+  const obsolete = {
+    plugins: [...retired.values()].flatMap((value) => value.plugins),
+    executables: [...retired.values()].flatMap((value) => value.executables),
+  };
+  const retained = {
+    plugins: next.root.nodes.flatMap((node) => node.permissions.plugins),
+    executables: next.root.nodes.flatMap((node) => node.permissions.executables),
+  };
+  next.root.execution.permissions = retireGrants(
+    next.root.execution.permissions,
+    obsolete,
+    retained,
+  );
+  next.limits.permissions = retireGrants(next.limits.permissions, obsolete, retained);
+  next.root = followCompletionSchemas(draft.root, next.root);
+  const permissions = next.root.nodes.reduce(
+    (all, node) => mergePermissions(all, node.permissions),
+    next.root.execution.permissions,
+  );
+  next.root.execution.permissions = permissions;
+  next.limits.permissions = mergePermissions(next.limits.permissions, permissions);
+  if (
+    next.root.nodes.some(
+      (node, index) =>
+        JSON.stringify(node.budget) !== JSON.stringify(draft.root.nodes[index]?.budget),
+    )
+  ) {
+    next.root.execution.budget = maximumBudget(
+      next.root.execution.budget,
+      flowBudget(next.root) ?? next.root.execution.budget,
+    );
+    next.limits.budget = maximumBudget(next.limits.budget, next.root.execution.budget);
+  }
+  return { draft: registerFlowSchemas(next, additions, []), problems };
+}
+
+/** Retire only replaced compiler grants; other steps and independent evidence keep theirs. */
+function retireGrants(
+  value: S['FactoryPermissions'],
+  obsolete: Pick<S['FactoryPermissions'], 'plugins' | 'executables'>,
+  retained: Pick<S['FactoryPermissions'], 'plugins' | 'executables'>,
+): S['FactoryPermissions'] {
+  const removed = (kind: 'plugins' | 'executables', ref: S['FactoryImmutableReferenceResource']) =>
+    obsolete[kind].some((old) => sourceReferenceKey(old) === sourceReferenceKey(ref)) &&
+    !retained[kind].some((current) => sourceReferenceKey(current) === sourceReferenceKey(ref));
+  return {
+    ...value,
+    plugins: value.plugins.filter((ref) => !removed('plugins', ref)),
+    executables: value.executables.filter((ref) => !removed('executables', ref)),
+    commands: value.commands.filter((command) => !removed('executables', command.executable)),
+  };
+}
+
+/** Server-qualified executable substitution changes only that request's existing grant and argv. */
+function profileRequest(
+  profile: S['FactoryRoleProfile'],
+  build: S['FactoryFlowBuildBinding'],
+): S['FactoryPermissions'] {
+  const original = profile.definition.toolchain.executable;
+  const request = profile.definition.permissions;
+  if (original.identity !== build.tool.identity) return request;
+  const substitute = (reference: S['FactoryImmutableReferenceResource']) =>
+    sourceReferenceKey(reference) === sourceReferenceKey(original) ? build.tool : reference;
+  return {
+    ...request,
+    executables: request.executables.map(substitute),
+    commands: request.commands.map((command) => ({
+      ...command,
+      executable: substitute(command.executable),
+    })),
+  };
+}

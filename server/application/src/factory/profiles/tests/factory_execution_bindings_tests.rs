@@ -136,6 +136,389 @@ fn selecting_a_coder_keeps_the_installed_capture_write_scope() {
   });
 }
 
+#[test]
+fn installed_logical_contract_is_preserved_by_public_agent_binding_discovery() {
+  use octacity_server_store::FactoryConfigurationStore as _;
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let fixture = fixture(true, false).await;
+    let octacity_server_store::FactoryConfigurationAvailability::Available(choices) = fixture
+      .store
+      .factory_configuration_availability(fixture.query.project_id)
+      .await
+      .unwrap()
+    else {
+      panic!("installed")
+    };
+    let mut compiler = choices.build_pipeline_contracts()[0].clone();
+    let native = compiler.compilation.as_mut().unwrap();
+    native.permissions = Some(FactoryPermissionSet::deny_all());
+    let logical = FactoryExecutionContract::new(
+      "ordinary-agent".parse().unwrap(),
+      std::num::NonZeroU16::new(1).unwrap(),
+      FactoryExecutionContractDefinition {
+        input: FlowDataSchema::new(
+          "native-input".parse().unwrap(),
+          "v1".parse().unwrap(),
+          FlowValueSchema::Boolean,
+        )
+        .unwrap(),
+        outputs: vec![EvidenceRequirement::new(
+          native.result_output.clone(),
+          native.result_output_kind,
+          compiler.model_or_tool.clone(),
+          compiler.tool.clone(),
+          compiler.plugin.clone(),
+        )],
+        capabilities: vec![],
+        permissions: FactoryPermissionSet::deny_all(),
+      },
+    )
+    .unwrap();
+    compiler.execution_contract = Some(logical.clone());
+    fixture
+      .store
+      .enable_project(
+        fixture.query.project_id,
+        FactoryConfigurationChoices::try_new(choices.entries())
+          .unwrap()
+          .with_role_profile_capability(
+            fixture.query.capability.clone(),
+            choices.role_profile_capabilities()[&fixture.query.capability].clone(),
+          )
+          .unwrap()
+          .with_build_pipeline_contract(compiler.clone())
+          .unwrap(),
+      )
+      .unwrap();
+    let before = fixture.store.mutation_evidence_counts().await;
+    let queries = AuthorizedQueryHandler::new(Arc::new(TrustedNetworkManagementPolicy), fixture.handlers);
+    let binding = queries
+      .handle_query(&context(), fixture.query.clone())
+      .await
+      .unwrap()
+      .build
+      .unwrap();
+    assert_eq!(
+      binding.execution_contract.as_ref(),
+      Some(logical.reference()),
+      "Console must publish the logical requirement instead of silently pinning the guest Build"
+    );
+    assert_eq!(fixture.store.mutation_evidence_counts().await, before);
+    let original = binding;
+    compiler.build_configuration = BuildConfigurationRef::new(
+      octacity_server_domain::BuildConfigurationId::generate(),
+      octacity_server_domain::BuildConfigurationVersion::INITIAL,
+      fixture.query.project_id,
+      FactoryDigest::from_bytes([92; 32]),
+    );
+    compiler.compilation.as_mut().unwrap().task_digest = FactoryDigest::from_bytes([93; 32]);
+    let mut entries = choices.entries();
+    entries.build_configurations.push((
+      "compatible-worker".parse().unwrap(),
+      compiler.build_configuration.clone(),
+    ));
+    let mut capability = choices.role_profile_capabilities()[&fixture.query.capability].clone();
+    capability.ceiling.build_configuration = compiler.build_configuration.clone();
+    fixture
+      .store
+      .enable_project(
+        fixture.query.project_id,
+        FactoryConfigurationChoices::try_new(entries)
+          .unwrap()
+          .with_role_profile_capability(fixture.query.capability.clone(), capability)
+          .unwrap()
+          .with_build_pipeline_contract(compiler.clone())
+          .unwrap(),
+      )
+      .unwrap();
+    let resolved = queries
+      .handle_query(&context(), fixture.query.clone())
+      .await
+      .unwrap()
+      .build
+      .expect("an unchanged published agent must use the compatible installed worker");
+    assert_eq!(resolved.execution_contract, original.execution_contract);
+    assert_eq!(resolved.build_configuration, compiler.build_configuration);
+    assert_ne!(resolved.task_digest, original.task_digest);
+    let page = queries
+      .handle_query(
+        &context(),
+        ListFactoryRoleProfileCapabilitiesQuery {
+          page: CurrentDefinitionPageInput::try_new(compiler.build_configuration.project_id(), None, 10).unwrap(),
+        },
+      )
+      .await
+      .unwrap();
+    assert_eq!(
+      serde_json::to_value(page).unwrap()["items"][0]["execution_contract"],
+      serde_json::to_value(logical.reference()).unwrap(),
+      "public discovery must distinguish contract changes from image rebuilds"
+    );
+    let retained = queries
+      .handle_query(
+        &context(),
+        GetFactoryRoleProfileQuery {
+          project_id: fixture.query.project_id,
+          id: fixture.query.profile.id,
+          version: Some(fixture.query.profile.version),
+        },
+      )
+      .await
+      .unwrap();
+    let reviewed = queries
+      .handle_query(
+        &context(),
+        ValidateFactoryRoleProfileQuery {
+          project_id: fixture.query.project_id,
+          id: fixture.query.profile.id,
+          role: retained.role().clone(),
+          capability: fixture.query.capability,
+          definition: retained.definition().clone(),
+        },
+      )
+      .await
+      .unwrap();
+    assert_eq!(
+      reviewed.incompatibility, None,
+      "unchanged agent settings must validate against their current logical implementation"
+    );
+    assert_eq!(
+      reviewed.profile.unwrap(),
+      retained,
+      "validation preserves the exact original Profile bytes"
+    );
+
+    assert_eq!(
+      fixture.store.mutation_evidence_counts().await,
+      before,
+      "discovery never republishes the agent"
+    );
+  });
+}
+
+#[test]
+fn public_agent_binding_chooses_the_current_executable_on_the_same_build_without_losing_retained_selection() {
+  use octacity_server_store::FactoryConfigurationStore as _;
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let fixture = fixture(true, false).await;
+    let queries = AuthorizedQueryHandler::new(Arc::new(TrustedNetworkManagementPolicy), fixture.handlers);
+    let profile = queries
+      .handle_query(
+        &context(),
+        GetFactoryRoleProfileQuery {
+          project_id: fixture.query.project_id,
+          id: fixture.query.profile.id,
+          version: Some(fixture.query.profile.version),
+        },
+      )
+      .await
+      .unwrap();
+    let original = queries
+      .handle_query(&context(), fixture.query.clone())
+      .await
+      .unwrap()
+      .build
+      .unwrap();
+    let octacity_server_store::FactoryConfigurationAvailability::Available(choices) = fixture
+      .store
+      .factory_configuration_availability(fixture.query.project_id)
+      .await
+      .unwrap()
+    else {
+      panic!("installed")
+    };
+    let retained = choices.build_pipeline_contracts()[0].clone();
+    let mut current = retained.clone();
+    current.tool = ImmutableReference::new(
+      current.tool.identity().clone(),
+      current.tool.version().clone(),
+      FactoryDigest::from_bytes([98; 32]),
+    );
+    current.compilation.as_mut().unwrap().task_digest = FactoryDigest::from_bytes([99; 32]);
+    current.compilation.as_mut().unwrap().permissions = Some(FactoryPermissionSet::deny_all());
+    let native = current.compilation.as_ref().unwrap();
+    let logical = FactoryExecutionContract::for_implementation(
+      "ordinary-agent".parse().unwrap(),
+      std::num::NonZeroU16::new(1).unwrap(),
+      FactoryExecutionContractDefinition {
+        input: FlowDataSchema::new(
+          "native-input".parse().unwrap(),
+          "v1".parse().unwrap(),
+          FlowValueSchema::Boolean,
+        )
+        .unwrap(),
+        outputs: vec![EvidenceRequirement::new(
+          native.result_output.clone(),
+          native.result_output_kind,
+          current.model_or_tool.clone(),
+          current.tool.clone(),
+          current.plugin.clone(),
+        )],
+        capabilities: vec![],
+        permissions: FactoryPermissionSet::deny_all(),
+      },
+      &current.tool,
+    )
+    .unwrap();
+    current.execution_contract = Some(logical.clone());
+    let mut entries = choices.entries();
+    entries.references.push(FactoryReferenceChoice {
+      kind: FactoryChoiceKind::NodeCapability,
+      alias: "retained-executable".parse().unwrap(),
+      reference: retained.tool.clone(),
+    });
+    entries
+      .references
+      .iter_mut()
+      .filter(|entry| entry.alias == fixture.query.capability)
+      .for_each(|entry| entry.reference = current.tool.clone());
+    let mut capability = choices.role_profile_capabilities()[&fixture.query.capability].clone();
+    capability.ceiling.toolchain.executable = current.tool.clone();
+    let permissions = FactoryPermissionSet::try_new(FactoryPermissionDraft {
+      executables: vec![current.tool.clone()],
+      commands: profile
+        .definition()
+        .permissions
+        .commands()
+        .map(|command| CommandPermission::try_new(current.tool.clone(), command.arguments().to_vec()).unwrap())
+        .collect(),
+      ..Default::default()
+    })
+    .unwrap();
+    capability.ceiling.permissions = permissions.clone();
+    capability.local_permissions = LocalPermissionCeiling::fully_enforced(permissions);
+    assert_eq!(
+      capability.validate_for_implementation(&profile, &current),
+      Ok(()),
+      "the retained Profile is compatible with the current native implementation"
+    );
+    let installed = FactoryConfigurationChoices::try_new(entries)
+      .unwrap()
+      .with_role_profile_capability(fixture.query.capability.clone(), capability)
+      .unwrap()
+      .with_build_pipeline_contract(retained.clone())
+      .unwrap()
+      .with_build_pipeline_contract(current.clone())
+      .unwrap();
+    assert!(
+      installed.supports_build_binding(&original),
+      "the original admitted selection remains available"
+    );
+    fixture
+      .store
+      .enable_project(fixture.query.project_id, installed)
+      .unwrap();
+    let before = fixture.store.mutation_evidence_counts().await;
+    let result = queries.handle_query(&context(), fixture.query.clone()).await.unwrap();
+    assert_eq!(
+      result.incompatibility, None,
+      "retention must not compete with the capability's current executable"
+    );
+    let binding = result.build.unwrap();
+    assert_eq!(binding.build_configuration, original.build_configuration);
+    assert_eq!(binding.tool, current.tool);
+    assert_ne!(binding.tool, original.tool);
+    assert_eq!(binding.execution_contract.as_ref(), Some(logical.reference()));
+    let unchanged = queries
+      .handle_query(
+        &context(),
+        GetFactoryRoleProfileQuery {
+          project_id: fixture.query.project_id,
+          id: fixture.query.profile.id,
+          version: Some(fixture.query.profile.version),
+        },
+      )
+      .await
+      .unwrap();
+    assert_eq!(unchanged, profile);
+    assert_eq!(fixture.store.mutation_evidence_counts().await, before);
+  });
+}
+
+#[test]
+fn command_discovery_advertises_current_logical_execution_without_offering_retained_workers() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let project = ProjectId::generate();
+    let base = crate::factory::execution::factory_test_support::installed_command_execution_choices(project);
+    let mut previous = base.build_pipeline_contracts()[0].clone();
+    previous.compilation.as_mut().unwrap().permissions = Some(FactoryPermissionSet::deny_all());
+    let mut current = previous.clone();
+    current.build_configuration = BuildConfigurationRef::new(
+      octacity_server_domain::BuildConfigurationId::generate(),
+      octacity_server_domain::BuildConfigurationVersion::INITIAL,
+      project,
+      FactoryDigest::from_bytes([94; 32]),
+    );
+    current.compilation.as_mut().unwrap().task_digest = FactoryDigest::from_bytes([95; 32]);
+    let compiler = current.compilation.as_ref().unwrap();
+    let logical = FactoryExecutionContract::new(
+      "ordinary-command".parse().unwrap(),
+      std::num::NonZeroU16::new(1).unwrap(),
+      FactoryExecutionContractDefinition {
+        input: FlowDataSchema::new(
+          "command-input".parse().unwrap(),
+          "v1".parse().unwrap(),
+          FlowValueSchema::Boolean,
+        )
+        .unwrap(),
+        outputs: vec![EvidenceRequirement::new(
+          compiler.result_output.clone(),
+          compiler.result_output_kind,
+          current.model_or_tool.clone(),
+          current.tool.clone(),
+          current.plugin.clone(),
+        )],
+        capabilities: vec![],
+        permissions: FactoryPermissionSet::deny_all(),
+      },
+    )
+    .unwrap();
+    current.execution_contract = Some(logical.clone());
+    let mut entries = base.entries();
+    entries
+      .build_configurations
+      .push(("current-worker".parse().unwrap(), current.build_configuration.clone()));
+    let choices = FactoryConfigurationChoices::try_new(entries)
+      .unwrap()
+      .with_choice_metadata(
+        FactoryChoiceKind::NodeCapability,
+        "dependency-1".parse().unwrap(),
+        FactoryChoiceMetadata {
+          node_kinds: vec![FlowNodeKind::BuildCommand],
+          ..Default::default()
+        },
+      )
+      .unwrap()
+      .with_build_pipeline_contract(previous.clone())
+      .unwrap()
+      .with_build_pipeline_contract(current)
+      .unwrap()
+      .with_retained_execution_implementation(previous.selection())
+      .unwrap();
+    let store = Arc::new(InMemoryFactoryConfigurationStore::new());
+    store.seed_project(project).unwrap();
+    store.enable_project(project, choices).unwrap();
+    let handlers = AuthorizedQueryHandler::new(
+      Arc::new(TrustedNetworkManagementPolicy),
+      Arc::new(FactoryRoleProfileHandlers::new(store)),
+    );
+    let result = handlers
+      .handle_query(&context(), GetFactoryAuthoringCapabilitiesQuery { project_id: project })
+      .await
+      .unwrap();
+    let encoded = serde_json::to_value(result).unwrap();
+    assert_eq!(
+      encoded["commands"].as_array().unwrap().len(),
+      1,
+      "retention must not offer a stale worker to new drafts"
+    );
+    assert_eq!(
+      encoded["commands"][0]["execution"]["execution_contract"],
+      serde_json::to_value(logical.reference()).unwrap()
+    );
+  });
+}
+
 fn context() -> ManagementRequestContext {
   ManagementRequestContext::trusted_network(ManagementRequestId::new(uuid::Uuid::new_v4()).unwrap())
 }
@@ -472,4 +855,96 @@ fn command_discovery_keeps_builtin_gates_but_discloses_no_hidden_compiler_or_pro
       assert_eq!(fixture.store.mutation_evidence_counts().await, before);
     }
   });
+}
+
+#[test]
+fn retained_project_runtime_settings_survive_a_qualified_executable_rebuild_without_mutation() {
+  let project = ProjectId::generate();
+  let (base, definition) = crate::factory::execution::factory_test_support::installed_role_execution_choices(project);
+  let alias: FactoryKey = "dependency-1".parse().unwrap();
+  let settings = FactoryRuntimeSettings::new(
+    project,
+    alias.clone(),
+    FactoryRuntimeSettingsVersion::INITIAL,
+    FactoryRuntimeSettingsDefinition {
+      toolchain: definition.toolchain.clone(),
+      mcp_servers: Default::default(),
+      integrations: Default::default(),
+      permissions: definition.permissions.clone(),
+    },
+  )
+  .unwrap();
+  let before = serde_json::to_value(&settings).unwrap();
+  let mut native = base.build_pipeline_contracts()[0].clone();
+  native.tool = ImmutableReference::new(
+    native.tool.identity().clone(),
+    "v2".parse().unwrap(),
+    FactoryDigest::from_bytes([98; 32]),
+  );
+  let permissions = FactoryPermissionSet::try_new(FactoryPermissionDraft {
+    executables: vec![native.tool.clone()],
+    commands: definition
+      .permissions
+      .commands()
+      .map(|command| CommandPermission::try_new(native.tool.clone(), command.arguments().to_vec()).unwrap())
+      .collect(),
+    ..Default::default()
+  })
+  .unwrap();
+  native.compilation.as_mut().unwrap().permissions = Some(permissions.clone());
+  native.execution_contract = Some(
+    FactoryExecutionContract::for_implementation(
+      "project-runtime".parse().unwrap(),
+      std::num::NonZeroU16::new(1).unwrap(),
+      FactoryExecutionContractDefinition {
+        input: FlowDataSchema::new(
+          "native-parameters".parse().unwrap(),
+          "v1".parse().unwrap(),
+          FlowValueSchema::Boolean,
+        )
+        .unwrap(),
+        outputs: vec![EvidenceRequirement::new(
+          "result".parse().unwrap(),
+          EvidenceOutputKind::Report,
+          native.model_or_tool.clone(),
+          native.tool.clone(),
+          native.plugin.clone(),
+        )],
+        capabilities: vec![],
+        permissions: permissions.clone(),
+      },
+      &native.tool,
+    )
+    .unwrap(),
+  );
+  let mut entries = base.entries();
+  entries
+    .references
+    .iter_mut()
+    .filter(|entry| entry.alias == alias)
+    .for_each(|entry| entry.reference = native.tool.clone());
+  let mut capability = base.role_profile_capabilities()[&alias].clone();
+  capability.ceiling.toolchain.executable = native.tool.clone();
+  capability.ceiling.permissions = permissions.clone();
+  capability.local_permissions = LocalPermissionCeiling::fully_enforced(permissions.clone());
+  let installed = FactoryConfigurationChoices::try_new(entries)
+    .unwrap()
+    .with_role_profile_capability(alias.clone(), capability)
+    .unwrap()
+    .with_build_pipeline_contract(native)
+    .unwrap();
+  let configured = installed.with_runtime_settings(&settings).unwrap();
+  let current = configured
+    .role_profile_capabilities()
+    .get(&alias)
+    .expect("Project settings must not hide the compatible current executable");
+  assert_eq!(
+    current.ceiling.permissions, permissions,
+    "project only the already reviewed executable grant and argv"
+  );
+  assert_eq!(
+    serde_json::to_value(settings).unwrap(),
+    before,
+    "never rewrite the retained Project settings version"
+  );
 }

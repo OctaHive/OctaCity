@@ -1,6 +1,33 @@
 //! Installation-owned ordinary Pipeline shape, shared with native materialization.
 use crate::{BuildConfigurationRef, FlowBuildBinding, ImmutableReference};
 use octacity_server_domain::PipelineNodeId;
+/// Exact native compiler selection. Static commands also pin their compiled task;
+/// Role/Profile compilers derive a task later from the selected immutable profile.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FactoryBuildPipelineSelection {
+  /// Ordinary immutable Build configuration.
+  pub build_configuration: BuildConfigurationRef,
+  /// Native executable.
+  pub tool: ImmutableReference,
+  /// Exact plugin protocol.
+  pub plugin: ImmutableReference,
+  /// Exact model or command policy.
+  pub model_or_tool: ImmutableReference,
+  /// Native static task; absent for profile-derived compilation.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub task_digest: Option<crate::FactoryDigest>,
+}
+impl FactoryBuildPipelineSelection {
+  /// Compares the immutable toolchain portion without interpreting display names.
+  pub fn matches_toolchain(&self, native: &FactoryBuildPipelineContract) -> bool {
+    (&self.build_configuration, &self.tool, &self.plugin, &self.model_or_tool) == native.toolchain_selection()
+  }
+  /// Full exact identity, including a static command's compiled task.
+  pub fn matches(&self, native: &FactoryBuildPipelineContract) -> bool {
+    self.matches_toolchain(native) && self.task_digest == native.command_digest()
+  }
+}
 /// Exact single-job contract declared by an installed Build compiler, never a client grant.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FactoryBuildPipelineContract {
@@ -94,19 +121,20 @@ impl FactoryBuildPipelineContract {
       return true;
     };
     let expected = contract.definition();
+    let implements_output = |outputs: &[crate::EvidenceRequirement], output: &crate::EvidenceRequirement| {
+      outputs.contains(output)
+        || (output.tool().identity() == self.tool.identity()
+          && outputs.contains(&crate::EvidenceRequirement::new(
+            output.kind().clone(),
+            output.output_kind(),
+            output.schema().clone(),
+            self.tool.clone(),
+            output.plugin().clone(),
+          )))
+    };
     let same_outputs = |outputs: &[crate::EvidenceRequirement]| {
       outputs.len() == expected.outputs.len()
-        && expected.outputs.iter().all(|output| {
-          outputs.contains(output)
-            || (output.tool().identity() == self.tool.identity()
-              && outputs.contains(&crate::EvidenceRequirement::new(
-                output.kind().clone(),
-                output.output_kind(),
-                output.schema().clone(),
-                self.tool.clone(),
-                output.plugin().clone(),
-              )))
-        })
+        && expected.outputs.iter().all(|output| implements_output(outputs, output))
     };
     match (&self.command, &self.compilation) {
       (Some(command), None) => {
@@ -148,7 +176,7 @@ impl FactoryBuildPipelineContract {
             .outputs
             .iter()
             .filter(|output| output.kind() != &compiler.result_output)
-            .all(|output| compiler.evidence.contains(output))
+            .all(|output| implements_output(&compiler.evidence, output))
       }
       _ => false,
     }
@@ -180,7 +208,7 @@ impl FactoryBuildPipelineContract {
   }
 
   pub(crate) fn matches_toolchain(&self, binding: &FlowBuildBinding) -> bool {
-    self.selection()
+    self.toolchain_selection()
       == (
         &binding.build_configuration,
         &binding.tool,
@@ -190,7 +218,7 @@ impl FactoryBuildPipelineContract {
   }
   /// Whether another declaration would compete for this exact Build selection.
   pub(crate) fn shares_selection(&self, other: &Self) -> bool {
-    self.selection() == other.selection()
+    self.toolchain_selection() == other.toolchain_selection()
       && self
         .command_digest()
         .zip(other.command_digest())
@@ -204,7 +232,17 @@ impl FactoryBuildPipelineContract {
       .map(|command| command.task_digest)
       .or_else(|| self.legacy_command().map(|compiler| compiler.task_digest))
   }
-  fn selection(
+  /// Derives the complete native selection at its existing compiler owner.
+  pub fn selection(&self) -> FactoryBuildPipelineSelection {
+    FactoryBuildPipelineSelection {
+      build_configuration: self.build_configuration.clone(),
+      tool: self.tool.clone(),
+      plugin: self.plugin.clone(),
+      model_or_tool: self.model_or_tool.clone(),
+      task_digest: self.command_digest(),
+    }
+  }
+  fn toolchain_selection(
     &self,
   ) -> (
     &BuildConfigurationRef,

@@ -72,3 +72,37 @@ it('binds the installed command request and gives it sufficient time and output 
     [report],
   );
 });
+
+it('labels logical commands by their contract rather than physical worker versions', async () => {
+  const { configuration } = configurationFixture();
+  const node = structuredClone(configuration.flow.closure.definitions[0]!.nodes[0]!);
+  node.kind = 'build_command';
+  const schema = configuration.flow.data_schemas[0]!;
+  node.outcomes = [{ key: 'checked', kind: 'success', schema: schema.reference }];
+  const ref = {
+    identity: 'implementation-only',
+    version: 'internal-build-200',
+    digest: 'd'.repeat(64),
+  };
+  const command: components['schemas']['FactoryCommandAuthoringContract'] = {
+    alias: 'Repository checks',
+    execution: {
+      execution_contract: { identity: 'repository-checks', major: 2, digest: 'a'.repeat(64) },
+      build_configuration: { ...configuration.reference, version: 73 },
+      tool: ref,
+      plugin: ref,
+      model_or_tool: ref,
+      task_digest: 'b'.repeat(64),
+      result_output: 'checks.json',
+      result_output_kind: 'report',
+    },
+    output_definition: schema,
+  };
+  render(<CommandStep node={node} commands={[command]} onChange={vi.fn()} />);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole('combobox', { name: 'Installed command' }));
+  expect(
+    screen.getByRole('option', { name: 'Repository checks · repository-checks · v2' }),
+  ).toBeTruthy();
+  expect(screen.queryByText(/internal-build-200/)).toBeNull();
+});

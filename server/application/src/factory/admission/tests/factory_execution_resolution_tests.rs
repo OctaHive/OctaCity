@@ -3,11 +3,23 @@ use super::*;
 use octacity_server_factory::*;
 
 fn fixture() -> (FactoryConfiguration, FactoryBuildPipelineContract) {
+  fixture_with_evidence(false)
+}
+fn fixture_with_evidence(inventory: bool) -> (FactoryConfiguration, FactoryBuildPipelineContract) {
   let original = octacity_server_store::testing::factory_node_journal_contract_fixture();
   let flow = &original.admission.flow;
   let root = flow.closure().definition(flow.closure().root()).unwrap();
   let node = &root.nodes()[0];
-  let binding = node.build().unwrap();
+  let mut binding = node.build().unwrap().clone();
+  if inventory {
+    binding.evidence.push(EvidenceRequirement::new(
+      key("inventory"),
+      EvidenceOutputKind::Artifact,
+      binding.model_or_tool.clone(),
+      binding.tool.clone(),
+      binding.plugin.clone(),
+    ));
+  }
   let output = node.outcome(&binding.result_outcome).unwrap().schema();
   let contract = FactoryExecutionContract::new(
     key("installed.audit"),
@@ -20,14 +32,21 @@ fn fixture() -> (FactoryConfiguration, FactoryBuildPipelineContract) {
         output.clone(),
         binding.result_tool().clone(),
         binding.plugin.clone(),
-      )],
+      )]
+      .into_iter()
+      .chain(binding.evidence.iter().cloned())
+      .collect(),
       capabilities: vec![],
       permissions: node.permissions().clone(),
     },
   )
   .unwrap();
-  let mut encoded = serde_json::to_value(binding).unwrap();
-  encoded["result_tool"] = serde_json::to_value(binding.result_tool()).unwrap();
+  let mut encoded = serde_json::to_value(&binding).unwrap();
+  encoded["result_tool"] = if inventory {
+    serde_json::Value::Null
+  } else {
+    serde_json::to_value(binding.result_tool()).unwrap()
+  };
   encoded["execution_contract"] = serde_json::to_value(contract.reference()).unwrap();
   let selected: FlowBuildBinding = serde_json::from_value(encoded).unwrap();
   let definition = FlowDefinition::new(FlowDefinitionInput {
@@ -73,7 +92,10 @@ fn fixture() -> (FactoryConfiguration, FactoryBuildPipelineContract) {
         output.clone(),
         binding.result_tool().clone(),
         binding.plugin.clone(),
-      )],
+      )]
+      .into_iter()
+      .chain(binding.evidence.iter().cloned())
+      .collect(),
       observation_schema: None,
       permissions: node.permissions().clone(),
     }),
@@ -127,67 +149,111 @@ fn install(
 #[test]
 fn unchanged_publication_admits_new_implementation_and_replay_keeps_the_original_package() {
   run_ready(async {
-    let (configuration, first) = fixture();
-    let project = configuration.reference().project_id();
-    let repository = repository(
-      project,
-      RepositoryId::generate(),
-      Some(SourceReference::new("refs/heads/main").unwrap()),
-    );
-    let store = Arc::new(InMemoryFactoryConfigurationStore::new());
-    store.seed_project(project).unwrap();
-    store.seed_repository_version(repository.clone()).unwrap();
-    seed_permitted_configuration(
-      &store,
-      PublishedFactoryConfiguration {
-        configuration: configuration.clone(),
-        published_at: time(1),
-      },
-    )
-    .unwrap();
-    install(&store, project, first.clone());
-    let handlers = FactoryAdmissionHandlers::new(store.clone(), Arc::new(RecordingResolver::default()))
-      .with_execution_catalog(store.clone());
-    let mut request = command(project, configuration.reference().id(), repository.id);
-    request.configuration_version = configuration.reference().version();
-    let a = admit(&handlers, request.clone()).await.unwrap();
-    let a_snapshot = store.factory_run_snapshot(a.factory_run_id).await.unwrap();
-    assert_eq!(
-      a_snapshot.admitted_flow.execution_bindings()[0]
-        .binding
-        .build_configuration,
-      first.build_configuration
-    );
-    let mut second = first;
-    second.build_configuration = BuildConfigurationRef::new(
-      BuildConfigurationId::generate(),
-      BuildConfigurationVersion::INITIAL,
-      project,
-      digest(88),
-    );
-    second.command.as_mut().unwrap().task_digest = digest(89);
-    install(&store, project, second.clone());
-    assert_eq!(
-      admit(&handlers, request.clone()).await.unwrap().factory_run_id,
-      a.factory_run_id
-    );
-    assert_eq!(store.factory_run_snapshot(a.factory_run_id).await.unwrap(), a_snapshot);
-    request.external_identity = ExternalWorkIdentity::new("manual/work-43").unwrap();
-    request.idempotency_key = IdempotencyKey::new("admit-work-43").unwrap();
-    let b = admit(&handlers, request).await.unwrap();
-    let b_snapshot = store.factory_run_snapshot(b.factory_run_id).await.unwrap();
-    assert_eq!(a_snapshot.admitted_flow.closure(), b_snapshot.admitted_flow.closure());
-    assert_eq!(a_snapshot.run.configuration(), b_snapshot.run.configuration());
-    assert_eq!(
-      b_snapshot.admitted_flow.execution_bindings()[0]
-        .binding
-        .build_configuration,
-      second.build_configuration
-    );
-    assert_eq!(
-      b_snapshot.admitted_flow.execution_bindings()[0].binding.task_digest,
-      second.command.unwrap().task_digest
-    );
+    for output_mode in [0, 1, 2] {
+      let inventory = output_mode != 0;
+      let (configuration, first) = fixture_with_evidence(inventory);
+      let project = configuration.reference().project_id();
+      let repository = repository(
+        project,
+        RepositoryId::generate(),
+        Some(SourceReference::new("refs/heads/main").unwrap()),
+      );
+      let store = Arc::new(InMemoryFactoryConfigurationStore::new());
+      store.seed_project(project).unwrap();
+      store.seed_repository_version(repository.clone()).unwrap();
+      seed_permitted_configuration(
+        &store,
+        PublishedFactoryConfiguration {
+          configuration: configuration.clone(),
+          published_at: time(1),
+        },
+      )
+      .unwrap();
+      install(&store, project, first.clone());
+      let handlers = FactoryAdmissionHandlers::new(store.clone(), Arc::new(RecordingResolver::default()))
+        .with_execution_catalog(store.clone());
+      let mut request = command(project, configuration.reference().id(), repository.id);
+      request.configuration_version = configuration.reference().version();
+      let a = admit(&handlers, request.clone()).await.unwrap();
+      let a_snapshot = store.factory_run_snapshot(a.factory_run_id).await.unwrap();
+      assert_eq!(
+        a_snapshot.admitted_flow.execution_bindings()[0]
+          .binding
+          .build_configuration,
+        first.build_configuration
+      );
+      let mut second = first;
+      second.build_configuration = BuildConfigurationRef::new(
+        BuildConfigurationId::generate(),
+        BuildConfigurationVersion::INITIAL,
+        project,
+        digest(88),
+      );
+      second.command.as_mut().unwrap().task_digest = digest(89);
+      if inventory {
+        second.tool = ImmutableReference::new(second.tool.identity().clone(), key("v2"), digest(90));
+        for output in &mut second.command.as_mut().unwrap().outputs {
+          if output_mode == 2 && output.kind() == &key("inventory") {
+            continue;
+          }
+          *output = EvidenceRequirement::new(
+            output.kind().clone(),
+            output.output_kind(),
+            output.schema().clone(),
+            second.tool.clone(),
+            output.plugin().clone(),
+          );
+        }
+      }
+
+      if output_mode == 2 {
+        let independent = configuration
+          .flow()
+          .closure
+          .definition(configuration.flow().closure.root())
+          .unwrap()
+          .nodes()[0]
+          .build()
+          .unwrap()
+          .tool
+          .clone();
+        store
+          .enable_project(
+            project,
+            catalog(&[second.clone()])
+              .with_reference_choice(FactoryReferenceChoice {
+                kind: FactoryChoiceKind::NodeCapability,
+                alias: key("retained-independent-output"),
+                reference: independent,
+              })
+              .unwrap(),
+          )
+          .unwrap();
+      } else {
+        install(&store, project, second.clone());
+      }
+      assert_eq!(
+        admit(&handlers, request.clone()).await.unwrap().factory_run_id,
+        a.factory_run_id
+      );
+      assert_eq!(store.factory_run_snapshot(a.factory_run_id).await.unwrap(), a_snapshot);
+      request.external_identity = ExternalWorkIdentity::new("manual/work-43").unwrap();
+      request.idempotency_key = IdempotencyKey::new("admit-work-43").unwrap();
+      let b = admit(&handlers, request).await.unwrap();
+      let b_snapshot = store.factory_run_snapshot(b.factory_run_id).await.unwrap();
+      assert_eq!(a_snapshot.admitted_flow.closure(), b_snapshot.admitted_flow.closure());
+      assert_eq!(a_snapshot.run.configuration(), b_snapshot.run.configuration());
+      assert_eq!(
+        b_snapshot.admitted_flow.execution_bindings()[0]
+          .binding
+          .build_configuration,
+        second.build_configuration
+      );
+      assert_eq!(
+        b_snapshot.admitted_flow.execution_bindings()[0].binding.task_digest,
+        second.command.unwrap().task_digest
+      );
+    }
   });
 }
 

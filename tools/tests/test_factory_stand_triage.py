@@ -119,6 +119,16 @@ class FactoryStandTriageTests(unittest.TestCase):
             self.assertEqual(setup.prepare_guest_image(root, root / "native", delivery=True,
                 microsandbox_home=second_home, execute=execute), delivery_image)
             self.assertTrue(any("load" in command for command in calls))
+            retained_archives = {path: path.read_bytes() for path in (root / "triage-guest").rglob("image.docker.tar")}
+            retained_receipts = {path: path.read_bytes() for path in (root / "triage-guest").rglob("image.json")}
+            certificate = root / "pki/local-ca.pem"
+            certificate.write_bytes(certificate.read_bytes() + b"\n# replacement public trust anchor\n")
+            digest = "sha256:" + "e" * 64
+            repaired = setup.prepare_guest_image(root, root / "native", execute=execute)
+            self.assertNotEqual(repaired, image)
+            self.assertEqual(len(list((root / "triage-guest").rglob("image.docker.tar"))), 2)
+            for path, contents in {**retained_archives, **retained_receipts}.items():
+                self.assertEqual(path.read_bytes(), contents, "new environments must preserve admitted image archives")
 
     def test_plain_cli_selects_the_triage_installer_instead_of_automatic_demonstration_runs(self):
         expected = {"project": "selected-project", "configuration": {"id": "triage", "version": 1}, "input": {"enabled": False}}
@@ -253,6 +263,12 @@ class FactoryStandTriageTests(unittest.TestCase):
                         "pipeline_node": "triage-agent"}, client)
                 self.assertEqual(result, again)
                 catalog = json.loads(Path(result["profiles"]).read_text())
+                logical, = catalog["execution_contracts"]
+                self.assertEqual(logical["identity"], "triage-runtime")
+                self.assertEqual(logical["major"], 1)
+                self.assertEqual(logical["build_configuration"], catalog["codex"][0]["build_configuration"])
+                self.assertEqual(logical["input"], native["policy"]["parameters"])
+
                 writer, = catalog["issue_classification_actions"]
                 self.assertEqual(writer["principal"], "local-stand-gateway")
                 self.assertEqual(writer["identity"]["identity"], "stand.issue-fields",

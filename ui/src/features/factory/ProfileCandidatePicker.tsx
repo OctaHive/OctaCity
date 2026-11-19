@@ -1,3 +1,4 @@
+import { sameExecutorReference } from './ExecutorPicker';
 import { useState } from 'react';
 import { usePresentation } from '../../app/presentation/PresentationProvider';
 import { queryKeys } from '../../app/query';
@@ -10,12 +11,14 @@ import type { components } from '../../../.generated/api/schema';
 export function ProfileCandidatePicker({
   services: { api, projectId },
   onSelect,
+  requiredRole,
 }: {
+  requiredRole?: components['schemas']['FactoryRoleReference'];
   services: RoleServices;
   onSelect: (profile: components['schemas']['FactoryRoleProfile']) => void;
 }) {
   const { t } = usePresentation();
-  const [role, setRole] = useState('');
+  const [role, setRole] = useState(requiredRole?.id ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const roles = useCursorPage(
@@ -24,26 +27,29 @@ export function ProfileCandidatePicker({
       const page = await api.listRoles(projectId, cursor, signal);
       return { ...page, items: page.items.map((item) => ({ ...item, id: item.reference.id })) };
     },
+    { enabled: !requiredRole },
   );
   return (
     <section>
-      <PagedExplorerBranch
-        query={roles}
-        empty={t('factory.noAgents')}
-        labels={catalogLabels(t('factory.agents'))}
-      >
-        {(items) => (
-          <ul>
-            {items.map((item) => (
-              <li key={item.id}>
-                <button type="button" onClick={() => setRole(item.id)}>
-                  {item.name}
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </PagedExplorerBranch>
+      {!requiredRole ? (
+        <PagedExplorerBranch
+          query={roles}
+          empty={t('factory.noAgents')}
+          labels={catalogLabels(t('factory.agents'))}
+        >
+          {(items) => (
+            <ul>
+              {items.map((item) => (
+                <li key={item.id}>
+                  <button type="button" onClick={() => setRole(item.id)}>
+                    {item.name}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </PagedExplorerBranch>
+      ) : null}
       {role ? (
         <CandidateProfiles
           key={role}
@@ -51,11 +57,18 @@ export function ProfileCandidatePicker({
           api={api}
           role={role}
           disabled={busy}
+          requiredRole={requiredRole}
           onSelect={async (reference) => {
             setBusy(true);
             setError(null);
             try {
-              onSelect(await api.getProfile(projectId, reference.id, reference.version));
+              const profile = await api.getProfile(projectId, reference.id, reference.version);
+              if (
+                !sameExecutorReference(profile.reference, reference) ||
+                (requiredRole && !sameExecutorReference(profile.role, requiredRole))
+              )
+                throw new Error('Selected profile response does not match');
+              onSelect(profile);
             } catch (failure) {
               setError(failure instanceof Error ? failure : new Error());
             } finally {
@@ -80,7 +93,9 @@ function CandidateProfiles({
   role,
   onSelect,
   disabled,
+  requiredRole,
 }: {
+  requiredRole?: components['schemas']['FactoryRoleReference'] | undefined;
   api: RoleServices['api'];
   project: string;
   role: string;
@@ -103,13 +118,15 @@ function CandidateProfiles({
     >
       {(items) => (
         <ul>
-          {items.map((item) => (
-            <li key={item.id}>
-              <button type="button" disabled={disabled} onClick={() => onSelect(item.reference)}>
-                {item.name} · v{item.reference.version}
-              </button>
-            </li>
-          ))}
+          {items
+            .filter((item) => !requiredRole || sameExecutorReference(item.role, requiredRole))
+            .map((item) => (
+              <li key={item.id}>
+                <button type="button" disabled={disabled} onClick={() => onSelect(item.reference)}>
+                  {item.name} · v{item.reference.version}
+                </button>
+              </li>
+            ))}
         </ul>
       )}
     </PagedExplorerBranch>

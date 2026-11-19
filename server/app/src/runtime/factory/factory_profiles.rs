@@ -423,6 +423,15 @@ pub(in crate::runtime) fn install_pipeline_contract(
   else {
     return;
   };
+  // File installation already qualified this exact compiler. Reinstalling its
+  // native facts must not add an unqualified duplicate or drop the logical pin.
+  if choices.build_pipeline_contracts().iter().any(|installed| {
+    let mut native = installed.clone();
+    native.execution_contract = None;
+    native == contract
+  }) {
+    return;
+  }
   if let Ok(qualified) = choices.clone().with_build_pipeline_contract(contract) {
     *choices = qualified;
   }

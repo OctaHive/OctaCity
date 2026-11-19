@@ -220,8 +220,7 @@ class FactoryStandRecoveryTests(unittest.TestCase):
 
     def test_resume_retires_old_observation_schemas_before_server_preflight_and_archives_the_original(self):
         catalog = json.loads(self.profiles.read_text())
-        contract = stand.delivery._observation(stand.triage._reference("criterion"),
-            {"build_configuration": {}}, protected=False)
+        contract = stand.delivery._observation(stand.triage._reference("criterion"), protected=False)
         legacy = {"identity": stand.triage._reference("old-observer"), "observation_contract": contract,
             "outputs": [{"output_kind": "report", "schema": {
                 "identity": "factory.command-observation", "version": "v1", "digest": "a" * 64}}]}

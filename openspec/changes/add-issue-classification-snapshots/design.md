@@ -154,6 +154,34 @@ contract, or increased logical permissions/resources beyond the reviewed bounds
 requires explicit operator adoption. Do not silently change models, instructions,
 required tests, publication targets, source write paths, secrets or network access.
 
+The existing file installer declares the current native Build/tool/model for each
+logical identity and explicit major. It reuses the current input/parameter schema
+and derives outputs and permission bounds from the native compiler, normalizing
+only its own executable revision. Validate these declarations offline before
+startup; retained native implementations stay available without becoming
+competing authoring defaults. Public profile and command discovery carries the
+logical reference separately from physical hints. Stand worker/image updates do
+not republish seeded agents, and shared model/command identities exclude physical
+Build coordinates even after an earlier incompatible contract change. Verification
+command identities remain stable per mode and suite when timeout/policy changes;
+these settings change the policy fingerprint and current declaration, not the
+upgrade relation. Retain previous native programs independently. Binding
+discovery uses the exact native compiler selected by the current capability,
+including executable-only updates on the same Build with old compilers retained.
+The installer carries exact retained implementation selections independently
+of current declarations, so removing an unavailable current declaration cannot
+restore a superseded authoring choice. The existing catalog excludes those selections from new
+authoring discovery while preserving them for admitted Runs. Authorized catalog
+projection retains these exclusions. Do not infer retirement from shared physical
+tool/model identities or hash suffixes; unrelated exact Builds stay selectable.
+Reuse one complete native selection: Build, tool, plugin, model and the compiled
+task for static commands. Resolve file selectors uniquely through native compiler
+facts rather than reproducing task hashing in Python. Apply history-only
+exclusions to technical AI capability discovery and both manual/example binding
+construction. An incompatible current implementation must not silently restore
+a historical exact binding without a logical contract; retained Profile reads and
+admitted Run dispatch remain available.
+
 ### Resolve once at Run admission
 
 At the existing durable Work/Run admission boundary, resolve the installed
@@ -228,6 +256,16 @@ must preserve the draft and explain the blocker. Publish through the normal
 versioned Flow/Configuration path; preview/application starts no Run or provider
 effect. Compatible environment rebuilds require neither this action nor a banner
 claiming that the pipeline is stale.
+
+The Console uses current profile/command discovery plus the existing execution
+binding resolver for this review. It groups declared identities, supports an
+explicit target when several exist, and can select an already published profile
+of the same Role version when old settings do not qualify. It never synthesizes
+profile publications. Re-read relevant discovery and resolve profiles before
+applying; compare the prepared draft as well as its baseline so installation
+changes and delayed replies cannot overwrite a newer edit. Keep arbitrary CI
+Builds and published subflow references exact. Existing overlays own keyboard
+focus; inherited-disabled controls and closed details are excluded from tab stops.
 
 Reuse the existing REST authoring/readiness and Run diagnostics contracts for
 safe logical requirements and resolved implementation identities. No new endpoint

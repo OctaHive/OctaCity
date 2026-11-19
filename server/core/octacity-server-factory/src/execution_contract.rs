@@ -75,6 +75,37 @@ impl FactoryExecutionContract {
     };
     Ok(Self { reference, definition })
   }
+  /// Canonicalizes only this native executor's physical revision. Independent
+  /// verifiers, plugin/model protocols and every other reviewed grant stay exact.
+  pub fn for_implementation(
+    identity: FactoryKey,
+    major: NonZeroU16,
+    mut definition: FactoryExecutionContractDefinition,
+    executable: &ImmutableReference,
+  ) -> Result<Self, FactoryError> {
+    let logical = ImmutableReference::new(
+      executable.identity().clone(),
+      FactoryKey::new(format!("contract-v{major}"))?,
+      FactoryDigest::sha256(
+        "octacity.factory.logical-executor.v1",
+        &[executable.identity().as_str().as_bytes(), &major.get().to_be_bytes()],
+      ),
+    );
+    definition.permissions = definition.permissions.for_execution_executable(executable, &logical)?;
+    for output in &mut definition.outputs {
+      if output.tool() == executable {
+        *output = EvidenceRequirement::new(
+          output.kind().clone(),
+          output.output_kind(),
+          output.schema().clone(),
+          logical.clone(),
+          output.plugin().clone(),
+        );
+      }
+    }
+    Self::new(identity, major, definition)
+  }
+
   /// Exact logical requirement, suitable for immutable publication without an implementation pin.
   pub const fn reference(&self) -> &FactoryExecutionContractRef {
     &self.reference

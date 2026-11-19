@@ -11,6 +11,8 @@ use octacity_server_store::{
 };
 use std::collections::BTreeMap;
 
+#[path = "compatible_execution_tests.rs"]
+mod compatible_execution;
 #[path = "issue_delivery_tests.rs"]
 mod issue_delivery;
 #[path = "selected_field_tests.rs"]

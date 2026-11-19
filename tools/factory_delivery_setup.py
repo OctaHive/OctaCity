@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 import local_stand_state as state
 
 import factory_triage_setup as triage
+import factory_execution_contracts as execution_contracts
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 POLICY = REPOSITORY / "deployment/local-stand/factory-delivery.json"
@@ -244,7 +245,9 @@ def current_observation_catalog(catalog: dict, *, resolve=None) -> dict:
     for kind in ("protected_validation", "promotions"):
         if kind in active:
             active[kind] = [row for row in catalog[kind] if all(compatible(profile) for profile in row["profiles"])]
-    return copy.deepcopy(active)
+    active = copy.deepcopy(active)
+    execution_contracts.retain_available(active)
+    return active
 
 
 def current_runtime_catalog(catalog: dict, plugins: list[dict]) -> dict:
@@ -267,6 +270,7 @@ def current_runtime_catalog(catalog: dict, plugins: list[dict]) -> dict:
     if "protected_test_authors" in active:
         active["protected_test_authors"] = [row for row in active["protected_test_authors"]
             if matches(row["command"]["project_permissions"])]
+    execution_contracts.retain_available(active)
     return active
 
 
@@ -318,17 +322,11 @@ def delivery_models(catalog: dict, project_id: str, capture_tool: dict, write_di
             < SCOPED_TESTER_CPU_MILLIS)
         instructions = RUNTIME_INSTRUCTIONS.get(alias)
         instructions_changed = alias in runtimes and not _runtime_instructions_current(catalog, runtimes[alias], alias)
-        if alias in runtimes and (plugin_changed or budget_changed or cpu_changed or instructions_changed or
-                (source_mode or alias == TEST_VERIFIER_RUNTIME) and runtimes[alias]["ceiling"]["build_configuration"] != selected_build):
+        if alias in runtimes and (plugin_changed or budget_changed or cpu_changed or instructions_changed):
             # Published profiles retain their exact compiler and guest. Install
             # a separate capability rather than silently replacing that binding.
-            identity = [selected_build, selected_plugin] if plugin_changed else selected_build
-            if cpu_changed:
-                identity = [identity, {"cpu_millis": SCOPED_TESTER_CPU_MILLIS}]
-            if instructions_changed:
-                identity = [identity, {"instructions": instructions}]
-            if budget_changed:
-                identity = [identity, {"budget": budget}]
+            identity = {"plugin": selected_plugin, "budget": budget, "instructions": instructions,
+                        "cpu_millis": SCOPED_TESTER_CPU_MILLIS if alias == TEST_VERIFIER_RUNTIME else None}
             runtime_alias += "-" + hashlib.sha256(_json(identity)).hexdigest()[:12]
         grants = copy.deepcopy(permissions)
         if plugin is not None:
@@ -385,17 +383,19 @@ def delivery_models(catalog: dict, project_id: str, capture_tool: dict, write_di
                 "observation": {"name": CAPTURE_OUTPUT, "schema": {
                     **{key: value for key, value in schema.items() if key != "digest"},
                     "sha256": schema["digest"]}}}}
-        _add(catalog["codex"], lambda item: item["toolchain"]["model"], entry)
+        _add(catalog["codex"], lambda item: (item["toolchain"], item["build_configuration"]), entry)
         runtime = {key: copy.deepcopy(value) for key, value in original.items()
                    if key not in {"model_discovery", "settings_support"}}
         runtime["ceiling"].update(name=f"Delivery {role.title()}", toolchain=toolchain, credential_purpose=purpose,
             budget=copy.deepcopy(budget),
             build_configuration=entry["build_configuration"], permissions=grants, context_requirements=["task"],
             execution={**ceiling["execution"], "environment": {}, "integrations": {}, "mcp_servers": {}})
-        if runtime_alias in runtimes and runtimes[runtime_alias] != runtime:
+        if runtime_alias in runtimes and execution_contracts.runtime_settings(runtimes[runtime_alias]) != execution_contracts.runtime_settings(runtime):
             raise ValueError("Delivery conflicts with an existing installed Runtime")
         runtimes[runtime_alias] = runtime
-        _choice(project, runtime_alias, toolchain["executable"])
+        execution_contracts.declare_model(catalog, alias, entry, runtime,
+            _schema("protected_test_handoff") if entry.get("protected_tests") else triage._reference("factory.codex.result.v1"))
+        _choice(project, runtime_alias, toolchain["executable"], current=True)
         _choice(project, runtime_alias + "-model", toolchain["model"])
         if alias in (TEST_AUTHOR_RUNTIME, TEST_VERIFIER_RUNTIME):
             tester_modes.append((entry, runtime))
@@ -407,7 +407,8 @@ def delivery_models(catalog: dict, project_id: str, capture_tool: dict, write_di
 
 def _install_tester_modes(catalog: dict, project: dict, modes: list) -> None:
     """Share AI settings while retaining independent, content-pinned step compilers."""
-    identity = hashlib.sha256(_json(modes)).hexdigest()
+    identity = hashlib.sha256(_json([execution_contracts.model_settings(compiler, runtime)
+        for compiler, runtime in modes])).hexdigest()
     permissions = _merge_permissions(*(runtime["ceiling"]["permissions"] for _, runtime in modes))
     model = {**modes[0][0]["toolchain"]["model"], "version": "delivery-tester-shared-" + identity[:16]}
     for alias, (compiler, runtime) in zip((TESTER_PREPARE_MODE, TESTER_ANALYZE_MODE), modes, strict=True):
@@ -417,12 +418,14 @@ def _install_tester_modes(catalog: dict, project: dict, modes: list) -> None:
         runtime["ceiling"]["name"] = ("Prepare protected tests" if alias == TESTER_PREPARE_MODE else "Analyze CI results")
         _add(catalog["codex"], lambda row: (row["toolchain"], row["build_configuration"]), compiler)
         previous = project["role_profiles"].get(alias)
-        if previous is not None and previous != runtime:
+        if previous is not None and execution_contracts.runtime_settings(previous) != execution_contracts.runtime_settings(runtime):
             retained = alias + "-" + hashlib.sha256(_json(previous)).hexdigest()[:12]
             project["role_profiles"].setdefault(retained, previous)
             _choice(project, retained, previous["ceiling"]["toolchain"]["executable"])
         project["role_profiles"][alias] = runtime
-        _choice(project, alias, compiler["toolchain"]["executable"])
+        execution_contracts.declare_model(catalog, alias, compiler, runtime,
+            _schema("protected_test_handoff") if compiler.get("protected_tests") else triage._reference("factory.codex.result.v1"))
+        _choice(project, alias, compiler["toolchain"]["executable"], current=True)
         _choice(project, alias + "-" + identity[:12], model)
 
 
@@ -471,10 +474,10 @@ def read_test_pack(path: Path, *, client=None, project: str | None = None) -> Te
         raise ValueError("Delivery test pack is invalid") from None
 
 
-def _observation(criterion: dict, worker: dict, *, protected: bool) -> dict:
+def _observation(criterion: dict, *, protected: bool) -> dict:
     shape = {"type": "object", "fields": {"failed": {"required": True, "value": {"type": "boolean"}}}}
     identity, version = "delivery-test-observation", "v1"
-    contract = {"environment": triage._reference("delivery-guest", digest=worker["build_configuration"].get("definition_digest")),
+    contract = {"environment": triage._reference("delivery-guest"),
         "criterion": criterion,
         "observations": {"reference": _schema_pin(identity, version, shape), "shape": shape},
         "completion": {"operation": "exists", "operand": {"source": "path", "path": "/failed"}},
@@ -485,12 +488,19 @@ def _observation(criterion: dict, worker: dict, *, protected: bool) -> dict:
 
 
 def _choice(project: dict, alias: str, reference: dict, *, node_kind: str | None = None,
-            command_output: dict | None = None) -> None:
+            command_output: dict | None = None, current: bool = False) -> None:
     item = {"kind": "node_capability", "alias": alias, "reference": reference}
     if node_kind is not None:
         item["metadata"] = {"node_kinds": [node_kind], "signal_purposes": [], "enforcement": [], "compatible_choices": []}
         if command_output is not None:
             item["metadata"]["command_output"] = command_output
+    if current:
+        installed = [row for row in project["references"] if (row["kind"], row["alias"]) == ("node_capability", alias)]
+        if len(installed) == 1 and installed[0]["reference"]["identity"] == reference["identity"]:
+            # Runtime aliases select the current same-capability executable;
+            # immutable independent choices and their metadata retain their owners.
+            installed[0]["reference"] = copy.deepcopy(reference)
+            return
     _add(project["references"], lambda row: (row["kind"], row["alias"]), item)
 
 
@@ -530,17 +540,19 @@ def install_test_commands(catalog: dict, project: dict, worker: dict, plugins: l
     if pack is None:
         author_profile = author["toolchain"]["model"]
         policy = author["protected_tests"]
-        name, identity = ("ui-tester-assertions" if ui_environment else "tester-assertions"), policy
+        logical_policy = execution_contracts.model_settings(author)["protected_tests"]
+        identity = logical_policy
+        name = "ui-tester-assertions" if ui_environment else "tester-assertions"
         entrypoints = [file["path"] for file in policy["files"]]
-        criterion = triage._reference("delivery-tester-acceptance", digest=hashlib.sha256(_json(policy)).hexdigest())
+        criterion = triage._reference("delivery-tester-acceptance", digest=hashlib.sha256(_json(logical_policy)).hexdigest())
     else:
         name, identity = pack.name, pack.digest
         entrypoints = [private["test-script"]]
         criterion = triage._reference("delivery-tests-" + name, digest=identity)
-    baseline = _observation(criterion, worker, protected=True)
+    baseline = _observation(criterion, protected=True)
     observations = {"baseline": baseline}
     if pack is not None:
-        observations["reproduction"] = _observation(criterion, worker, protected=False)
+        observations["reproduction"] = _observation(criterion, protected=False)
     schemas = dict(zip(observations, resolve_observation_schemas(list(observations.values())), strict=True))
     timeout = min(60000, worker["project_permissions"]["resources"]["elapsed_millis"] // 2)
     definition = {"entrypoints": entrypoints, "timeout": timeout, "isolate_checks": True}
@@ -565,13 +577,16 @@ def install_test_commands(catalog: dict, project: dict, worker: dict, plugins: l
         config["reproduction"] = ({**checked, "isolate_checks": True,
                                   **{key: reproduction[key] for key in ("environment", "criterion")}},
                                   {"reproduction.report": ("baseline.json", schemas["reproduction"])})
-    generation = hashlib.sha256(_json([identity, definition, runner, worker["build_configuration"], bundle_bytes])).hexdigest()[:12]
+    generation = hashlib.sha256(_json([identity, definition, bundle_bytes])).hexdigest()[:12]
     task = "test"
-    commands = {}
+    commands, logical_identities = {}, {}
     for mode, (parameters, reports) in config.items():
         binding = author if mode == "author" else worker
         isolation = "-isolated-v2" if parameters.get("isolate_checks") else ""
-        alias = f"delivery-{mode}{isolation}-{name}-{generation}"
+        # Mode and the selected named suite identify the logical command. Policy
+        # generations identify retained native programs, never the upgrade relation.
+        logical_identities[mode] = f"delivery-{mode}{isolation}-{name}"
+        alias = f"{logical_identities[mode]}-{generation}"
         arguments = shlex.join([mode, _json(parameters).decode(), "/octacity/protected", "/workspace/source", "/workspace/output"])
         command = {"dir": "/workspace", "shell": f"/usr/local/bin/node --input-type=module - {arguments} <<'DELIVERY_COMMAND'\n{runner}\nDELIVERY_COMMAND"}
         if reports:
@@ -581,6 +596,8 @@ def install_test_commands(catalog: dict, project: dict, worker: dict, plugins: l
             command["artifacts"] = [{"name": name, "path": f"output/{filename}", "content_type": "application/octet-stream"}
                                     for name, filename in private.items()]
         octafile = _json({"version": 1, "tasks": {task: command}}).decode()
+        # Keep native programs independently selectable even on the same Build;
+        # the logical contract excludes this executor-owned physical digest.
         executor = triage._reference(alias, digest=hashlib.sha256(octafile.encode()).hexdigest())
         def output(name, kind, schema):
             return {"kind": name, "output_kind": kind, "schema": schema, "tool": executor, "plugin": shell}
@@ -599,8 +616,11 @@ def install_test_commands(catalog: dict, project: dict, worker: dict, plugins: l
                       "inventory": inventory, "files": [{"output": "test-script", "class": name, "path": private["test-script"]}],
                       "transcript": "test-transcript"}
         grants["outputs"]["kinds"] = [item["kind"] for item in outputs] + (list(private) if mode == "author" else [])
-        identity = triage._reference(alias + "-policy", digest=hashlib.sha256(_json(policy)).hexdigest()
-                                     if mode == "author" else executor["digest"])
+        if mode == "author":
+            logical_author_policy = {**policy, "inventory": {**policy["inventory"],
+                "tool": {"identity": executor["identity"]}}}
+        identity = triage._reference(alias + "-policy", digest=hashlib.sha256(_json(logical_author_policy)).hexdigest()
+                                     if mode == "author" else None)
         commands[mode] = entry = {"identity": identity, "plugin": shell, "executor": executor,
             "build_configuration": binding["build_configuration"], "pipeline_node": binding["pipeline_node"],
             "program": {"octafile": octafile, "tasks": [task], "workspace_root": "/workspace", "credential_profile": None},
@@ -613,7 +633,7 @@ def install_test_commands(catalog: dict, project: dict, worker: dict, plugins: l
             entry["candidate_capture_tool"] = capture
         command_output = {"author": "protected_test_handoff", "candidate": "protected_validation_report"}.get(mode)
         _choice(project, alias, executor, node_kind="reasoning" if mode == "author" else "build_command",
-                command_output=_schema(command_output, include_shape=True) if command_output else None)
+                command_output=_schema(command_output, include_shape=True) if command_output else None, current=True)
         _choice(project, alias + "-policy", identity)
     for plugin in plugins:
         if not any(item["kind"] == "node_capability" and item["reference"] == plugin for item in project["references"]):
@@ -623,16 +643,24 @@ def install_test_commands(catalog: dict, project: dict, worker: dict, plugins: l
             _choice(project, alias, plugin)
     if pack is not None:
         author_profile = commands["author"]["identity"]
-        _add(catalog.setdefault("protected_test_authors", []), lambda item: item["command"]["identity"],
+        _add(catalog.setdefault("protected_test_authors", []), lambda item: (item["command"]["identity"], item["command"]["build_configuration"], item["command"]["program"]),
              {"command": commands["author"], "policy": policy})
-        _add(catalog.setdefault("commands", []), lambda item: item["identity"], commands["reproduction"])
+        _add(catalog.setdefault("commands", []), lambda item: (item["identity"], item["build_configuration"], item["program"]), commands["reproduction"])
     shared_inputs = {"author_profile": author_profile, "policy": policy["policy"], "inventory": policy["inventory"],
                      "accepts_supplement": True}
+    parameters = {"type": "object", "fields": {}}
+    command_input = {"reference": _schema_pin("factory.command.parameters", "v1", parameters), "shape": parameters}
+    logical_inventory = (logical_policy if pack is None else logical_author_policy)["inventory"]
+    logical_inputs = {**shared_inputs, "inventory": logical_inventory}
+    for mode, entry in commands.items():
+        execution_contracts.declare(catalog, logical_identities[mode], 1, entry, command_input,
+            semantics={"verification": definition, "observation": entry.get("observation_contract"), "inputs": logical_inputs})
     baseline, candidate = commands["baseline"], commands["candidate"]
     for entry in ({"profiles": [baseline], "inputs": shared_inputs, "report": baseline["outputs"][0]},
                   {"profiles": [candidate], "inputs": {**shared_inputs, "capture_tool": capture},
                    "report": candidate["outputs"][0], "facts": candidate["outputs"][1]}):
-        _add(catalog.setdefault("protected_validation", []), lambda item: item["profiles"][0]["identity"], entry)
+        _add(catalog.setdefault("protected_validation", []), lambda item: (item["profiles"][0]["identity"],
+            item["profiles"][0]["build_configuration"], item["profiles"][0]["program"]), entry)
 
 
 def install_worker(client, project: dict, worker: dict, image: str, namespace, *, repository_id: str | None = None,
@@ -663,6 +691,22 @@ def install_worker(client, project: dict, worker: dict, image: str, namespace, *
     _add(project["build_configurations"], lambda item: item["alias"],
          {"alias": f"delivery-checks-{identity[:12]}", "reference": build})
     return {**worker, "build_configuration": build}
+
+
+def install_source_free_runtime(client, catalog: dict, project: dict, image: str, namespace) -> None:
+    """Advance the current source-free worker, preserving native implementations and agent settings."""
+    runtime = project["role_profiles"]["triage-runtime"]
+    ceiling = runtime["ceiling"]
+    compiler, = (row for row in catalog["codex"] if row["toolchain"] == ceiling["toolchain"]
+                 and row["build_configuration"] == ceiling["build_configuration"])
+    selected = compiler["build_configuration"]
+    definition = client.get(f"/api/v1/build-configurations/{selected['id']}/versions/{selected['version']}")["definition"]
+    if definition["runtime"]["immutable_image"] == image:
+        return
+    current = install_worker(client, project, compiler, image, namespace)
+    _add(catalog["codex"], lambda row: (row["toolchain"], row["build_configuration"]), current)
+    ceiling["build_configuration"] = current["build_configuration"]
+    execution_contracts.declare_model(catalog, "triage-runtime", current, runtime, triage._reference("factory.codex.result.v1"))
 
 
 def _capture_policy(root: Path, agent_policy: dict) -> dict:
@@ -819,7 +863,7 @@ def install_access_ceiling(catalog: dict, project: dict) -> None:
 
 def stage(root: Path, directory: Path, installed: dict, project_id: str, repository_id: str, namespace, native: Path, client,
           packs: list[TestPack], write_directories: list[str], *,
-          publication: tuple[str, str, str] | None = None) -> dict[str, Path]:
+          publication: tuple[str, str, str] | None = None, source_free_image: str | None = None) -> dict[str, Path]:
     """Prepare additive immutable inputs for the ordinary installation updater."""
     import configure_local_stand_agent as agent
     import configure_local_stand_server as server
@@ -842,7 +886,10 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
         and row["build_configuration"]["project_id"] == project_id
         and client.get(f"/api/v1/build-configurations/{row['build_configuration']['id']}/versions/"
                        f"{row['build_configuration']['version']}")["definition"]["runtime"]["immutable_image"] == image]
-    if not (packs or write_directories or publication) and (
+    source_free = runtimes["triage-runtime"]["ceiling"]["build_configuration"] if source_free_image else None
+    source_free_current = source_free is None or client.get(
+        f"/api/v1/build-configurations/{source_free['id']}/versions/{source_free['version']}")["definition"]["runtime"]["immutable_image"] == source_free_image
+    if source_free_current and not (packs or write_directories or publication) and (
             {"delivery-reviewer", "delivery-devops", TEST_AUTHOR_RUNTIME, TEST_VERIFIER_RUNTIME,
              TESTER_PREPARE_MODE, TESTER_ANALYZE_MODE} <= runtimes.keys()
             and {"delivery-coder", "delivery-coder-readonly"} & runtimes.keys()
@@ -873,6 +920,9 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
     install_controller(root, agent_policy)
     capture = _capture_policy(root, agent_policy)
     catalog = with_bootstrap_compiler(catalog, project, root)
+    if source_free_image:
+        project, = (row for row in catalog["projects"] if row["project_id"] == project_id)
+        install_source_free_runtime(client, catalog, project, source_free_image, namespace)
     project, = (row for row in catalog["projects"] if row["project_id"] == project_id)
     runtimes = project["role_profiles"]
     ceiling = runtimes["triage-runtime"]["ceiling"]
@@ -964,9 +1014,19 @@ def publish_roles(client, project: str, namespace, catalog_path: Path) -> None:
         ceiling = client.get(f"{base}/factory-profile-capabilities/{runtime}")["definition"]
         if name == "Tester":
             # One shared AI profile, with immutable earlier versions left available to retained Flows.
-            profile_key = key + "-shared-" + hashlib.sha256(_json(ceiling)).hexdigest()[:12]
+            profile_key = key + "-shared-" + hashlib.sha256(_json(execution_contracts.runtime_settings({"ceiling": ceiling}))).hexdigest()[:12]
             profile_id = str(uuid.uuid5(namespace, profile_key + "-profile"))
+        # Bootstrap missing seeds only. Installed worker updates never republish
+        # an agent or overwrite operator-owned settings through an idempotency key.
+        from bootstrap_local_stand import HttpStatusError
+        try:
+            client.get(f"{base}/factory-role-profiles/{profile_id}")
+        except HttpStatusError as error:
+            if error.status != 404:
+                raise
         else:
+            continue
+        if name != "Tester":
             settings = {field: ceiling[field] for field in ("toolchain", "permissions")}
             client.post(f"{base}/factory-runtimes/{runtime}", f"{namespace}-{runtime}",
                 {"expected_version": None, "definition": {**settings, "integrations": {}, "mcp_servers": {}}})

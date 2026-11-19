@@ -1,5 +1,6 @@
 //! Strict deployment data, separate from provider transports and Flow definitions.
 use super::factory_command_runtime::FileCommandExecutors;
+use super::factory_execution_contract_file::ExecutionContractEntry;
 use crate::runtime::factory::factory_profiles::FactoryRuntimeProfileCatalog;
 use crate::runtime::{FactoryRuntimeInstallationError, FactoryRuntimeSignalConnector};
 use octacity_server_application::{
@@ -113,56 +114,6 @@ impl crate::runtime::FactoryRuntimeInstaller for FileProfileInstaller {
       self.providers.clone(),
     ));
     let mut catalog = self.catalog.clone();
-    use octacity_server_factory::{EvidenceOutputKind, FactoryProtectedTestBuildContract};
-    let commands = self.bindings.commands.iter().map(|profile| profile.pipeline_contract());
-    let authors = self.bindings.authors.iter().map(|profile| {
-      let mut contract = profile.command().pipeline_contract();
-      let report = profile
-        .command()
-        .outputs
-        .iter()
-        .find(|output| output.output_kind() == EvidenceOutputKind::Report)
-        .expect("qualified protected test author has one public handoff");
-      contract.protected_tests = Some(FactoryProtectedTestBuildContract::Author {
-        result_output: report.kind().clone(),
-        inventory: profile.inventory().clone(),
-      });
-      contract
-    });
-    let verifiers = self.bindings.protected_validation.iter().flat_map(|binding| {
-      binding.profiles.iter().map(|profile| {
-        let mut contract = profile.pipeline_contract();
-        contract.protected_tests = Some(FactoryProtectedTestBuildContract::Verifier {
-          author_profile: binding.author_profile.clone(),
-          inventory: binding.inventory.clone(),
-          accepts_supplement: binding.accepts_supplement,
-        });
-        contract
-      })
-    });
-    for contract in commands.chain(authors).chain(verifiers) {
-      crate::runtime::factory::factory_profiles::install_pipeline_contract(&mut catalog.projects, contract);
-    }
-    for binding in &self.bindings.promotions {
-      match binding {
-        PromotionCommandBinding::Builtin { profiles, .. } => {
-          for profile in profiles {
-            crate::runtime::factory::factory_profiles::install_pipeline_contract(
-              &mut catalog.projects,
-              profile.pipeline_contract(),
-            );
-          }
-        }
-        PromotionCommandBinding::Deployment { profiles, .. } => {
-          for profile in profiles {
-            crate::runtime::factory::factory_profiles::install_pipeline_contract(
-              &mut catalog.projects,
-              profile.command().pipeline_contract(),
-            );
-          }
-        }
-      }
-    }
     for action in &self.bindings.issue_status_actions {
       catalog.executors.push(resources.issue_status_executor(
         action.identity.clone(),
@@ -361,6 +312,10 @@ impl FileProfileInstaller {
 #[serde(deny_unknown_fields)]
 struct CatalogFile {
   version: u16,
+  #[serde(default)]
+  execution_contracts: Vec<ExecutionContractEntry>,
+  #[serde(default)]
+  retained_execution_implementations: Vec<FactoryBuildPipelineSelection>,
   #[serde(default)]
   issue_status_actions: Vec<IssueActionEntry>,
   #[serde(default)]
@@ -1015,7 +970,8 @@ impl FactoryRuntimeProfileCatalog {
     if file.version != 1 {
       return Err(Invalid);
     }
-    if file.signals.len() > MAX_FACTORY_EXECUTOR_BINDINGS
+    if file.execution_contracts.len() > MAX_FACTORY_EXECUTOR_BINDINGS
+      || file.signals.len() > MAX_FACTORY_EXECUTOR_BINDINGS
       || file.issue_status_actions.len() + file.issue_classification_actions.len() > MAX_FACTORY_EXECUTOR_BINDINGS
       || file.profile_selectors.len() > MAX_FACTORY_EXECUTOR_BINDINGS
       || file.tool_risk.len() > MAX_FACTORY_EXECUTOR_BINDINGS
@@ -1329,7 +1285,7 @@ impl FactoryRuntimeProfileCatalog {
         octacity_server_application::FactoryCodexToolRiskPolicy::from_binding(&policy.binding).map_err(|_| Invalid)?,
       );
     }
-    let catalog = Self {
+    let mut catalog = Self {
       projects,
       codex,
       signals,
@@ -1484,25 +1440,88 @@ impl FactoryRuntimeProfileCatalog {
         })
       })
       .collect::<Result<Vec<_>, FactoryRuntimeInstallationError>>()?;
-    Ok((
-      catalog,
-      FileBindings {
-        issue_status_actions: file.issue_status_actions,
-        issue_classification_actions: file.issue_classification_actions,
-        model_discovery,
-        protected_validation,
-        promotions,
-        commands,
-        authors,
-        protected_validation_evidence: file.protected_validation_evidence,
-        evaluation_decisions: file
-          .evaluation_decisions
-          .into_iter()
-          .map(EvaluationDecisionEntry::native)
-          .collect::<Result<_, _>>()?,
-        delivery: file.delivery,
-      },
-    ))
+    let bindings = FileBindings {
+      issue_status_actions: file.issue_status_actions,
+      issue_classification_actions: file.issue_classification_actions,
+      model_discovery,
+      protected_validation,
+      promotions,
+      commands,
+      authors,
+      protected_validation_evidence: file.protected_validation_evidence,
+      evaluation_decisions: file
+        .evaluation_decisions
+        .into_iter()
+        .map(EvaluationDecisionEntry::native)
+        .collect::<Result<_, _>>()?,
+      delivery: file.delivery,
+    };
+    let natives = bindings.pipeline_contracts(&catalog);
+    for native in &natives {
+      crate::runtime::factory::factory_profiles::install_pipeline_contract(&mut catalog.projects, native.clone());
+    }
+    for declaration in &file.execution_contracts {
+      declaration.apply(&mut catalog.projects, &natives)?;
+    }
+    for retained in &file.retained_execution_implementations {
+      super::factory_execution_contract_file::apply_retained(retained, &mut catalog.projects, &natives)?;
+    }
+    Ok((catalog, bindings))
+  }
+}
+
+impl FileBindings {
+  fn pipeline_contracts(&self, catalog: &FactoryRuntimeProfileCatalog) -> Vec<FactoryBuildPipelineContract> {
+    use octacity_server_factory::{EvidenceOutputKind, FactoryProtectedTestBuildContract};
+    let commands = self.commands.iter().map(|profile| profile.pipeline_contract());
+    let authors = self.authors.iter().map(|profile| {
+      let mut contract = profile.command().pipeline_contract();
+      let report = profile
+        .command()
+        .outputs
+        .iter()
+        .find(|output| output.output_kind() == EvidenceOutputKind::Report)
+        .expect("qualified protected test author has one public handoff");
+      contract.protected_tests = Some(FactoryProtectedTestBuildContract::Author {
+        result_output: report.kind().clone(),
+        inventory: profile.inventory().clone(),
+      });
+      contract
+    });
+    let verifiers = self.protected_validation.iter().flat_map(|binding| {
+      binding.profiles.iter().map(|profile| {
+        let mut contract = profile.pipeline_contract();
+        contract.protected_tests = Some(FactoryProtectedTestBuildContract::Verifier {
+          author_profile: binding.author_profile.clone(),
+          inventory: binding.inventory.clone(),
+          accepts_supplement: binding.accepts_supplement,
+        });
+        contract
+      })
+    });
+    let mut natives = commands.chain(authors).chain(verifiers).collect::<Vec<_>>();
+    for binding in &self.promotions {
+      match binding {
+        PromotionCommandBinding::Builtin { profiles, .. } => {
+          for profile in profiles {
+            natives.push(profile.pipeline_contract());
+          }
+        }
+        PromotionCommandBinding::Deployment { profiles, .. } => {
+          for profile in profiles {
+            natives.push(profile.command().pipeline_contract());
+          }
+        }
+      }
+    }
+    natives.extend(catalog.codex.iter().map(|profile| profile.pipeline_contract()));
+    let mut unique = Vec::new();
+    for native in natives {
+      if !unique.contains(&native) {
+        unique.push(native);
+      }
+    }
+    unique
   }
 }
 
