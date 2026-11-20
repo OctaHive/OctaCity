@@ -152,6 +152,7 @@ impl FactoryRuntimeResources {
       authorization,
       Arc::new(octacity_server_application::SystemFactoryExecutionClock),
     )
+    .with_execution_catalog(self.runs.clone())
     .with_repositories(self.runs.clone())
   }
   /// Explicitly installs provider-neutral verified Reporter profiles through the existing outbox.

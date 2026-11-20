@@ -86,11 +86,17 @@ export async function deliveryCode(page: Page, revision: string, directory: stri
     await choose(page, page, t('factory.graphNode'), key);
     const node = selectedNode(page);
     await choose(page, node, t('factory.stepCodeSelection'), 'triage-code · v1');
-    if (key === 'implementation')
+    if (['implementation', 'specification_author'].includes(key))
       await choose(page, node, t('factory.stepCodeAccess'), 'Read and write');
-    if (['implementation', 'protected_validation'].includes(key)) {
+    if (['implementation', 'specification_author', 'protected_validation'].includes(key)) {
       const summary = node.getByText(t('factory.candidateCapture'), { exact: true });
       if ((await summary.locator('..').getAttribute('open')) === null) await summary.click();
+      if (['implementation', 'specification_author'].includes(key))
+        await node
+          .getByRole('textbox', { name: t('factory.captureDirectories'), exact: true })
+          .fill(directory);
+    }
+    if (['implementation', 'protected_validation'].includes(key)) {
       const policy = node.getByRole('group', {
         name: t('factory.captureDeliverables'),
         exact: true,
@@ -98,14 +104,10 @@ export async function deliveryCode(page: Page, revision: string, directory: stri
       await policy
         .getByRole('textbox', { name: t('factory.capturePermitted'), exact: true })
         .fill(directory);
-      const kinds = policy.getByRole('textbox', { name: t('factory.captureKind'), exact: true });
-      for (let index = (await kinds.count()) - 1; index >= 0; index--)
-        if ((await kinds.nth(index).inputValue()) !== 'scripts')
-          await kinds
-            .nth(index)
-            .locator('xpath=ancestor::fieldset[1]')
-            .getByRole('button', { name: t('factory.removeItem'), exact: true })
-            .click();
+      // Retain the installer's declared kind; the one-directory fixture narrows only paths.
+      await expect(
+        policy.getByRole('textbox', { name: t('factory.captureRequired'), exact: true }),
+      ).toHaveCount(1);
       await policy
         .getByRole('textbox', { name: t('factory.captureRequired'), exact: true })
         .fill(directory);
@@ -139,15 +141,18 @@ export async function deliveryAssignments(page: Page, directory: string) {
   ] as const) {
     await choose(page, page, t('factory.graphNode'), step);
     const node = selectedNode(page);
-    await node
-      .getByRole('button', {
-        name: t('factory.addInstruction', { label: t('factory.taskInstructions').toLowerCase() }),
-        exact: true,
-      })
-      .click();
-    await node
-      .getByRole('textbox', { name: `${t('factory.taskInstructions')} 1`, exact: true })
-      .fill(instruction);
+    const assignment = node.getByRole('textbox', {
+      name: `${t('factory.taskInstructions')} 1`,
+      exact: true,
+    });
+    if (!(await assignment.count()))
+      await node
+        .getByRole('button', {
+          name: t('factory.addInstruction', { label: t('factory.taskInstructions').toLowerCase() }),
+          exact: true,
+        })
+        .click();
+    await assignment.fill(instruction);
   }
   await choose(page, page, t('factory.graphNode'), 'publish_pull_request');
   const publisher = selectedNode(page);
@@ -159,7 +164,7 @@ export async function deliveryAssignments(page: Page, directory: string) {
   await publisher.getByRole('button', { name: t('factory.saveResult'), exact: true }).click();
 }
 
-export async function publish(page: Page) {
+export async function publish(page: Page, { updating = false } = {}) {
   const access = page.getByRole('button', { name: t('factory.reviewRequiredAccess'), exact: true });
   if ((await access.count()) && (await access.isEnabled())) {
     await access.click();
@@ -174,16 +179,40 @@ export async function publish(page: Page) {
   ).toBeEnabled();
   await page.getByRole('button', { name: t('factory.reviewPublication'), exact: true }).click();
   const dialog = page.getByRole('dialog');
+  const acknowledgement = updating
+    ? page.waitForResponse(
+        (response) =>
+          response.request().method() === 'POST' &&
+          /^\/api\/v1\/(flow-definitions|factory-configurations)\/[^/]+\/versions$/.test(
+            new URL(response.url()).pathname,
+          ),
+      )
+    : null;
   await dialog.getByRole('button', { name: t('factory.confirmPublish'), exact: true }).click();
+  if (acknowledgement) {
+    expect((await acknowledgement).status()).toBe(201);
+    // Publishing a version refreshes the existing identity and closes its editor.
+    await expect(dialog).toHaveCount(0);
+    return;
+  }
   await expect(dialog).toContainText(t('factory.published'), { timeout: 20_000 });
   await dialog.getByRole('button', { name: t('common.close'), exact: true }).click();
 }
 
-export async function configuration(page: Page, project: string, flow: string, access: string) {
+export async function configuration(
+  page: Page,
+  project: string,
+  flow: string,
+  access: string,
+  activeRuns = 1,
+) {
   await page.getByRole('button', { name: t('factory.discardDraft'), exact: true }).click();
   await page.getByRole('button', { name: t('factory.createConfiguration'), exact: true }).click();
   const form = page.getByRole('group', { name: t('factory.configurationDraft'), exact: true });
   await choose(page, form, t('factory.rootFlow'), `${flow} · v1`);
+  await form
+    .getByRole('spinbutton', { name: t('factory.activeRuns'), exact: true })
+    .fill(String(activeRuns));
   // Select the published policy versions displayed by the normal installer.
   await form.getByRole('combobox', { name: 'Launch policy', exact: true }).click();
   await page

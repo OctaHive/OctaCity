@@ -1,6 +1,6 @@
 ## Context
 
-See [proposal.md](proposal.md). Completed tasks 1–11 provide Project fields, guarded selected-field writes, Issue materials, snapshot admission, ordinary UI triage/Delivery and definition lifecycle controls. Decisions 1–6 retain that baseline. The pending correction separates logical execution contracts from physical installed environments so compatible fixes no longer require pipeline republishing; its decisions and qualification are below.
+See [proposal.md](proposal.md). Completed tasks 1–11 provide Project fields, guarded selected-field writes, Issue materials, snapshot admission, ordinary UI triage/Delivery and definition lifecycle controls. Decisions 1–6 retain that baseline. Section 12 separates logical execution contracts from physical installed environments so compatible fixes no longer require pipeline republishing; its decisions and qualification are below.
 
 Existing foundations are sufficient: typed Project catalogs, accepted results/projections, trusted Issue action/transaction/replay owners, ordinary Flow gates, CI/CD report inputs and a provider-neutral Decision Signal port. Reuse these. There are no released old publications to support; replace the affected development formats/fixtures directly. New-model history, frozen inputs and idempotent receipts still survive normal edits/restart.
 
@@ -90,7 +90,7 @@ Adapt the existing ordinary-stand triage/Delivery journey for final protected te
 3. Publish one REST/client contract and wire the common field selector and stand capability configuration.
 4. Exercise CI analysis/Decision Signal composition and the existing triage/Delivery journey, then update docs for the actual controls.
 
-Manual result-to-Issue mapping and old-format compatibility are not deferred implementation tasks in this change. Completed tasks/reports remain historical; sections 10–11 retain completed corrections; pending section 12 tracks compatible execution-environment resolution.
+Manual result-to-Issue mapping and old-format compatibility are not deferred implementation tasks in this change. Completed tasks/reports remain historical; sections 10–11 retain completed corrections; section 12 records compatible execution-environment resolution and its [ordinary-stand qualification](verification-12.5.md).
 
 ## Admission usability and definition deletion
 
@@ -194,6 +194,11 @@ and the declared inputs/accepted results; admission does not invent future
 candidate revisions, precompute all invocation payloads or execute every branch.
 Reuse the current admission transaction, receipts, snapshot and execution-package
 owners; introduce no second snapshot store.
+Manual/Source admission and the shared text/Issue intake call the same resolver
+against one owned installation view before retaining the Run. Wire the catalog
+into the actual Issue execution publisher as well as direct text intake; a
+document-only reader does not need that execution dependency. Lost-ack replay
+returns the retained admission before consulting a replacement installation.
 The same published Configuration can admit Run A against installation A and,
 after a compatible update, Run B against installation B without changing either
 published definition.
@@ -285,3 +290,7 @@ same public boundary, an incompatible major/schema/permission update must block
 new admission until an explicit reviewed publication, with no automatic widening
 or latest-image fallback. Use the existing Console journey to cover preview,
 confirmation/cancellation and stale drafts; add no separate qualification system.
+The Delivery guest must also run the unchanged packaged Octa executable through
+its actual dynamic loader. Qualify a content-pinned official Node/Trixie base
+with the existing Linux image tests; do not patch the released runner or infer
+ABI compatibility from an image name alone.

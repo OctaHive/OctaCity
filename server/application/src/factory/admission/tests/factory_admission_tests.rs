@@ -37,7 +37,7 @@ mod source_configuration;
 mod profile_overrides;
 
 #[path = "factory_execution_resolution_tests.rs"]
-mod execution_resolution;
+pub(crate) mod execution_resolution;
 
 use crate::{
   AdmitManualFactoryWorkCommand, ApplicationFailure, AuthorizedCommandHandler, FactoryAdmissionHandlers,

@@ -1,6 +1,25 @@
 //! Resolve once against one owned catalog value; installation updates cannot mix slots.
 use crate::{ApplicationError, FactoryValidationDiagnostics};
 use octacity_server_factory::{AdmittedFlow, FactoryConfigurationChoices};
+
+/// Every admission ingress resolves against one catalog view before retaining its Run.
+pub(crate) async fn resolve_installed(
+  flow: AdmittedFlow,
+  catalog: Option<&dyn octacity_server_store::FactoryConfigurationStore>,
+  project: octacity_server_domain::ProjectId,
+) -> Result<AdmittedFlow, ApplicationError> {
+  if flow.execution_requirements().is_empty() {
+    return Ok(flow);
+  }
+  let catalog = catalog.ok_or_else(unavailable)?;
+  let octacity_server_store::FactoryConfigurationAvailability::Available(choices) =
+    catalog.factory_configuration_availability(project).await?
+  else {
+    return Err(unavailable());
+  };
+  resolve(flow, &choices)
+}
+
 pub(super) fn resolve(
   flow: AdmittedFlow,
   choices: &FactoryConfigurationChoices,

@@ -16,7 +16,7 @@
     },
     "node": {
       "platform": "linux/arm64",
-      "reference": "docker.io/library/node:24.21.0-bookworm-slim@sha256:24b8bc17702002d2ed0c1da9ad66c3ee507cc279d0856726662ff2b6fc35c149"
+      "reference": "docker.io/library/node:24.21.0-trixie-slim@sha256:173f125896c3b47ddf056734c7ea789d04595a6a08769a8f78e0df642781fb66"
     },
     "postgres": {
       "platform": "linux/arm64",

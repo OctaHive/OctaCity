@@ -114,6 +114,77 @@ fn submission(
   }
 }
 #[test]
+fn project_text_intake_resolves_installed_dependencies_and_replays_the_original_run() {
+  run(async {
+    use crate::factory::admission::tests::factory_admission_tests::{
+      execution_resolution::{fixture, install},
+      seed_permitted_configuration,
+    };
+    let (configuration, first) = fixture();
+    let project = configuration.reference().project_id();
+    let repo = RepositoryId::generate();
+    let store = Arc::new(InMemoryFactoryConfigurationStore::new());
+    store.seed_project(project).unwrap();
+    store
+      .seed_repository_version(repository(project, repo, Some("refs/heads/main".parse().unwrap())))
+      .unwrap();
+    seed_permitted_configuration(
+      &store,
+      PublishedFactoryConfiguration {
+        configuration: configuration.clone(),
+        published_at: time(1),
+      },
+    )
+    .unwrap();
+    install(&store, project, first.clone());
+    let bytes = Arc::new(Bytes {
+      store: store.clone(),
+      project,
+      objects: Default::default(),
+      key: Mutex::new("submit".parse().unwrap()),
+      writes: AtomicUsize::new(0),
+      lose_ack: AtomicBool::new(false),
+      corrupt: AtomicBool::new(false),
+    });
+    let intake = ProjectTextIntake::new(
+      store.clone(),
+      bytes.clone(),
+      Arc::new(RecordingResolver::default()),
+      Arc::new(TrustedNetworkManagementPolicy),
+      Arc::new(Clock),
+    )
+    .with_execution_catalog(store.clone());
+    let command = submission(project, configuration.reference().id(), repo);
+    let a = intake.submit(&context(), command.clone()).await.unwrap();
+    let snapshot = store.factory_run_snapshot(a.admission.run.id()).await.unwrap();
+    assert_eq!(snapshot.admitted_flow.execution_bindings()[0].binding.tool, first.tool);
+    let mut second = first.clone();
+    second.command.as_mut().unwrap().task_digest = FactoryDigest::from_bytes([99; 32]);
+    install(&store, project, second.clone());
+    assert_eq!(
+      intake.submit(&context(), command.clone()).await.unwrap().admission,
+      a.admission
+    );
+    let mut next = command;
+    next.intent.idempotency_key = "submit-b".parse().unwrap();
+    next.intent.external_identity = "manual/second-tooling-run".parse().unwrap();
+    *bytes.key.lock().unwrap() = next.intent.idempotency_key.clone();
+    let b = intake.submit(&context(), next).await.unwrap();
+    let repaired = store.factory_run_snapshot(b.admission.run.id()).await.unwrap();
+    assert_ne!(a.admission.run.id(), b.admission.run.id());
+    assert_eq!(repaired.run.configuration(), snapshot.run.configuration());
+    assert_eq!(
+      repaired.admitted_flow.execution_bindings()[0].binding.task_digest,
+      second.command.unwrap().task_digest
+    );
+    assert_eq!(
+      store.factory_run_snapshot(a.admission.run.id()).await.unwrap(),
+      snapshot
+    );
+  });
+}
+
+#[test]
 fn project_text_intake_publishes_exact_owned_inputs_and_uses_ordinary_admission() {
   run(async {
     let project = ProjectId::generate();

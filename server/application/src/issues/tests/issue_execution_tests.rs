@@ -10,6 +10,80 @@ mod projections;
 mod snapshots;
 
 #[test]
+fn issue_execution_publisher_freezes_logical_dependencies_through_text_intake() {
+  run_ready(async {
+    use crate::factory::admission::tests::factory_admission_tests::{
+      execution_resolution::{fixture_with_evidence, install},
+      seed_permitted_configuration,
+    };
+    let (store, factory, issue, mut command) = fixture().await;
+    let (configuration, native) = fixture_with_evidence(false, Some(issue.project_id));
+    seed_permitted_configuration(
+      &factory,
+      PublishedFactoryConfiguration {
+        configuration: configuration.clone(),
+        published_at: at(11),
+      },
+    )
+    .unwrap();
+    install(&factory, issue.project_id, native.clone());
+    command.intent.target.configuration_id = configuration.reference().id();
+    let policy = Arc::new(TrustedNetworkManagementPolicy);
+    let requests = AuthorizedCommandHandler::new(
+      policy.clone(),
+      Arc::new(IssueExecutionHandlers::new(
+        store.clone(),
+        factory.clone(),
+        policy.clone(),
+      )),
+    );
+    let reserved = requests
+      .handle_command(&context(), command.clone())
+      .await
+      .unwrap()
+      .request;
+    let publisher = AuthorizedCommandHandler::new(
+      policy.clone(),
+      Arc::new(
+        IssueExecutionPublisher::new(
+          store,
+          factory.clone(),
+          Arc::new(crate::management::tests::project_text_intake_tests::DocumentBytes::default()),
+          Arc::new(crate::factory::admission::tests::factory_admission_tests::RecordingResolver::default()),
+          policy,
+          crate::factory_node_test_support::clock(),
+        )
+        .with_execution_catalog(factory.clone()),
+      ),
+    );
+    let result = publisher
+      .handle_command(
+        &context(),
+        PublishIssueExecutionCommand {
+          project_id: issue.project_id,
+          issue_id: issue.id,
+          request_id: reserved.id,
+          classification: crate::factory::admission::tests::factory_admission_tests::command(
+            issue.project_id,
+            configuration.reference().id(),
+            command.intent.target.repository_id,
+          )
+          .classification,
+        },
+      )
+      .await
+      .unwrap();
+    let snapshot = factory
+      .factory_run_snapshot(result.association.unwrap().run_id)
+      .await
+      .unwrap();
+    assert_eq!(snapshot.run.configuration(), configuration.reference());
+    assert_eq!(snapshot.admitted_flow.execution_bindings()[0].binding.tool, native.tool);
+    snapshot.admitted_flow.validated().unwrap();
+  });
+}
+
+#[test]
 fn issue_discussion_mentions_and_approval_text_cannot_change_execution_context_or_later_inputs() {
   run_ready(async {
     let (store, factory, issue, command) = fixture().await;

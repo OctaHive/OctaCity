@@ -12,6 +12,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
 class FactoryDeliveryUIBuildTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("OCTACITY_TEST_DELIVERY_UI_IMAGE")
+                         and os.environ.get("OCTACITY_CONTRACT_OCTA_RELEASE_ROOT"),
+                         "requires the built UI guest and packaged Linux Octa release")
+    def test_ui_guest_runs_the_packaged_octa_runner(self):
+        """Exercise the actual dynamic loader, not a guessed minimum libc version."""
+        release = Path(os.environ["OCTACITY_CONTRACT_OCTA_RELEASE_ROOT"]).resolve()
+        self.assertTrue((release / "octa-runner").is_file())
+        result = subprocess.run(["docker", "run", "--rm", "--network", "none", "--read-only",
+            "--platform", "linux/arm64", "--mount", f"type=bind,source={release},target=/opt/octacity/octa,readonly",
+            "--entrypoint", "/opt/octacity/octa/octa-runner", os.environ["OCTACITY_TEST_DELIVERY_UI_IMAGE"],
+            "capabilities"], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), json.loads((release / "octa-runner-capabilities.json").read_text()))
+
     @unittest.skipUnless(sys.platform != "win32", "guest state requires POSIX ownership")
     def test_delivery_guest_extends_the_verified_ui_image_and_installs_only_public_inputs(self):
         import factory_triage_setup as triage

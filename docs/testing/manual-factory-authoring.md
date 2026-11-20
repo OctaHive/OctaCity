@@ -628,6 +628,61 @@ Completion requires protected authoring, implementation, review, mandatory valid
 confirmed trusted publication outcome. Test-side HTTP is read-only; it prepares
 neither pipeline nor gates/admission/configurations.
 
+Task 12.5 extends this same journey with two Delivery Runs of one published
+Configuration. The Console configures manual Profile choices before protected
+test authoring and implementation, plus two active Run slots. A is admitted before a compatible internal verifier rebuild;
+B is admitted afterwards without editing/reselecting/publishing the pipeline.
+B executes the rebuilt baseline verifier, waits before implementation and is
+cancelled before PR publication.
+A resumes after the installation restart and executes its original deferred
+verifier, then waits before implementation.
+Read-only `calls` checks compare exact tools, task digests and Build references,
+and both Runs keep the same published Configuration. A separate installer fixture
+changes the reviewed verification timeout from 60 to 50 seconds. The Console
+previews/cancels/reopens/applies that incompatible transition, then publishes
+ordinary Flow and Configuration version 2. Preview and application create no
+Run, publication or Issue mutation; A retains its original call and snapshot.
+Only then does A resume implementation and complete the one protected Delivery/PR
+qualification, including its original deferred candidate verifier. The extra Run
+cannot reach publication while awaiting its manual choice. The driver observes
+the bounded Profile journal before opening its UI; it does not assume a page
+opened earlier automatically refreshes later journal entries.
+
+The tooling fixture lives in the existing native stand test module and delegates
+to `install_test_commands` and the normal atomic installation update/preflight.
+It rebuilds the installed verifier program, not a second harness, a mocked
+Server or a new image-selection API. Earlier exact native programs remain in the
+catalog. The driver supplies its disposable root and Compose project to the
+browser; never point that test adapter at an operator's retained stand. Native
+inputs and one authorized draft-PR target are still the prerequisites below.
+
+For the actual task 12.5 execution and ABI Red/Green evidence, see
+[the qualification report](../../openspec/changes/add-issue-classification-snapshots/verification-12.5.md).
+The first ordinary-stand attempt admitted both Runs of the unchanged
+Configuration but exposed a runner ABI mismatch before inference. The pinned
+official Node/Trixie base now runs the same packaged executable and returns its
+declared capabilities. The report distinguishes that focused check from the
+full old-Run/incompatible-adoption/PR journey.
+
+The complete task 12.5 journey passed on macOS ARM64 in 548.233 seconds including
+ordinary stand setup and cleanup. It verified A/B execution from the same
+Configuration, explicit C adoption through both versioned publications, the old
+deferred verifier after C, preserved Issue fields/snapshot and one confirmed
+[test draft PR](https://github.com/OctaHive/OctaCity/pull/9). Complete Red/Green,
+exact artifacts and unavailable platform checks are in the report.
+
+Before the native journey, qualify the packaged Linux ARM64 Octa runner against
+the actual built UI/Delivery base. This invokes its dynamic loader, using no
+network and a read-only release mount, rather than asserting a distribution name
+or changing the released binary:
+
+```sh
+OCTACITY_TEST_DELIVERY_UI_IMAGE=local.octacity/ui-verification:content-<digest> \
+  OCTACITY_CONTRACT_OCTA_RELEASE_ROOT=/absolute/verified/native/octa \
+  PYTHONPATH=tools:tools/tests python3 -m unittest \
+  test_factory_delivery_ui.FactoryDeliveryUIBuildTests.test_ui_guest_runs_the_packaged_octa_runner
+```
+
 Set `OCTACITY_TEST_FACTORY_STAND_UI_INPUT` to a private JSON installation-input file
 with `native_installation`, `source_tree`, `server_image`, `gateway_image`,
 `github_token_file`, `source_repository`, `source_revision`,
@@ -2215,7 +2270,7 @@ and 1,747,065 total static bytes. This feature's reviewed allowance adds only
 still rejects an additional KiB; entry, CSS, asset-count and dependency limits are
 unchanged. No new REST endpoint, wire field, package or storage owner is added by
 12.4; the generated discovery references from 12.3 are reused. The live ordinary
-stand/retry/PR integration remains task 12.5. Documentation-only updates have no
+stand integration is recorded in [task 12.5's report](../../openspec/changes/add-issue-classification-snapshots/verification-12.5.md). Documentation-only updates have no
 executable TDD behavior and use the architecture/OpenSpec/whitespace checks.
 
 Observed 12.4 verification: **17 dependency-editor regressions**, the affected

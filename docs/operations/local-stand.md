@@ -577,6 +577,15 @@ The gateway still contains only static Console assets. The Delivery guest extend
 this verified Debian image and adds the public stand CA and pinned sandbox helper;
 model credentials and workstation files never enter its build context.
 
+The pinned Node image uses the official
+[Debian Trixie variant](https://github.com/nodejs/docker-node/blob/main/README.md#nodetrixie).
+It also supplies Delivery's GNU C library: the packaged Octa runner requires
+`GLIBC_2.39`, which the previous Bookworm guest could not load. Node's version
+is unchanged; the base is fixed by digest in `deployment/local-stand/inputs.json`.
+The ABI regression starts that unchanged packaged runner inside the actual built
+guest with no network and a read-only release mount. Rebuild the ordinary stand
+to install this compatible environment fix; new Runs resolve it normally.
+
 Each selected UI check receives a disposable copy of the source with the
 installed `ui/node_modules` and `ui/.generated` attached. The isolated check sees
 that prepared source read-only. Original source is not modified. Package and
@@ -1593,9 +1602,14 @@ plugin replacement is applied. Codex runs from
 its own writable scratch directory; output and exact writable source directories
 are selected from the step's existing grants and installed capture paths. Octa resource paths and the read-only workspace
 parent stay unchanged. The launcher installs matching plugin metadata under a
-new immutable native installation and publishes separate compatible Delivery
-profiles. Existing installation directories and published Flow definitions are
-retained. Select the new compatible profiles when publishing a new Flow version.
+new immutable native installation. Compatible physical environment updates keep
+the same logical contracts and require no Profile, Flow or Configuration
+republication. New Runs resolve the current implementation; already admitted
+Runs, deferred steps and retries keep their original programs and environment.
+Existing installation directories must remain available to those Runs. Use the
+ordinary **Update pipeline dependencies** draft preview and versioned publication
+only for incompatible contract/settings/authority changes, not for a new image
+or executable digest alone.
 Ordinary restart checks the installed Coder, Reviewer and Verifier instructions
 against their exact compiler bindings, even when the Delivery budget, guest and
 plugin are already current. Missing or older instructions select additive

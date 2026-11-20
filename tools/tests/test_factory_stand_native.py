@@ -8,6 +8,7 @@ it executes real triage/Delivery and creates a draft PR for review.
 """
 from contextlib import redirect_stdout
 import base64
+import copy
 import hashlib
 import io
 import json
@@ -24,6 +25,69 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import factory_local_stand as stand
 import local_stand_state as state
+
+
+def rebuild_verification_tools(catalog: dict, project_id: str, change: str) -> dict:
+    """Fixture updates use the real installer; they never publish business definitions.
+
+    B rebuilds the verifier program under its unchanged contract. C changes the
+    reviewed timeout policy (60 to 50 seconds), requiring explicit UI adoption.
+    Both retain the old exact programs for already admitted Runs.
+    """
+    if change not in {"compatible", "incompatible"}:
+        raise ValueError("unknown qualification tooling update")
+    updated = copy.deepcopy(catalog)
+    project, = (row for row in updated["projects"] if row["project_id"] == project_id)
+    ceiling = project["role_profiles"][stand.delivery.TESTER_PREPARE_MODE]["ceiling"]
+    author, = (row for row in updated["codex"] if row.get("protected_tests")
+               and row["toolchain"] == ceiling["toolchain"]
+               and row["build_configuration"] == ceiling["build_configuration"])
+    capture = next(row["inputs"]["capture_tool"] for row in updated["protected_validation"]
+                   if "capture_tool" in row["inputs"]
+                   and row["inputs"]["author_profile"] == author["toolchain"]["model"])
+    runner = stand.delivery._verification_runner_source() + "\n// qualification tooling rebuild B\n"
+    for ui in (False, True):
+        identity = "delivery-baseline-isolated-v2-" + ("ui-" if ui else "") + "tester-assertions"
+        declaration, = (row for row in updated["execution_contracts"] if row["identity"] == identity)
+        worker, = (row["profiles"][0] for row in updated["protected_validation"]
+                   if row["profiles"][0]["build_configuration"] == declaration["build_configuration"]
+                   and row["profiles"][0]["executor"] == declaration["tool"]
+                   and row["profiles"][0]["plugin"] == declaration["plugin"]
+                   and row["profiles"][0]["identity"] == declaration["model_or_tool"])
+        worker = copy.deepcopy(worker)
+        if change == "incompatible":
+            worker["project_permissions"]["resources"]["elapsed_millis"] = 100000
+        with patch.object(stand.delivery, "_verification_runner_source", return_value=runner):
+            stand.delivery.install_test_commands(updated, project, worker,
+                worker["project_permissions"]["plugins"], capture, None,
+                author=author, ui_environment=ui)
+    return updated
+
+
+def update_verification_tools(root: Path, project_id: str, change: str) -> None:
+    """Reinstall the journey's verifier fixture through the normal atomic owner."""
+    expected = stand.installation_update.installed_configuration_identity(root)
+    native = stand.installation_update.installed_native_installation(root)
+    if native is None:
+        raise ValueError("qualification requires an installed native bundle")
+    document = stand.launcher.load_build_inputs(stand.launcher.MANIFEST, stand.launcher.REPOSITORY)
+    with tempfile.TemporaryDirectory(prefix=".qualification-tooling-", dir=root) as temporary:
+        directory = Path(temporary)
+        selected = stand.installation_update.installed_factory_inputs(root, directory)
+        catalog = json.loads(selected["factory_profiles"].read_text())
+        profiles = directory / "profiles.json"
+        stand.triage._publish(profiles, rebuild_verification_tools(catalog, project_id, change))
+        selected["factory_profiles"] = profiles
+        arguments = ["up", "--root", str(root), "--update-factory-installation"]
+        for name, path in selected.items():
+            if path is not None:
+                arguments.extend(("--" + name.replace("_", "-"), str(path)))
+        # As at initial setup, the harness fixes verified artifact producers only.
+        # Preflight, private configuration exchange, services and Agents stay real.
+        with patch.object(stand.launcher, "_prepare_native_installation",
+                          return_value=stand.launcher.NativeInstallation(native, document)), \
+                patch.object(stand.launcher, "_build_images"):
+            stand.launcher.up(stand.launcher.parse_arguments(arguments), expected_configuration=expected)
 
 
 @unittest.skipUnless(os.environ.get("OCTACITY_TEST_FACTORY_STAND_INPUT") or os.environ.get("OCTACITY_TEST_FACTORY_STAND_UI_INPUT"), "requires explicit packaged development inputs and private credentials")
@@ -93,11 +157,13 @@ class FactoryStandNativeTests(unittest.TestCase):
                             "issue-delivery-authoring.spec.ts"], cwd=stand.launcher.REPOSITORY / "ui", check=True,
                             env={**os.environ, "OCTACITY_RELEASE_CONSOLE_ORIGIN": receipt["origin"],
                                 "OCTACITY_RELEASE_PROJECT_ID": project, "OCTACITY_RELEASE_CODE_REVISION": inputs["source_revision"],
+                                "OCTACITY_RELEASE_STAND_ROOT": str(root),
+                                "OCTACITY_RELEASE_COMPOSE_PROJECT": stand.launcher.PROJECT_NAME,
                                 "OCTACITY_RELEASE_SOURCE_REPOSITORY": inputs["source_repository"],
                                 "OCTACITY_RELEASE_DELIVERY_DIRECTORY": inputs["delivery_write_directory"],
                                 "OCTACITY_RELEASE_DELIVERY_FILE": inputs["delivery_file"],
                                 "OCTACITY_RELEASE_TLS_SPKI": base64.b64encode(hashlib.sha256(der).digest()).decode(),
-                                "NODE_EXTRA_CA_CERTS": str(root / "pki/local-ca.pem")}, timeout=960)
+                                "NODE_EXTRA_CA_CERTS": str(root / "pki/local-ca.pem")}, timeout=1260)
                         return
                     configuration = client.get(f"/api/v1/factory-configurations/{receipt['configuration']['id']}/versions/1")
                     self.assertFalse(configuration["configuration"]["enabled"])
@@ -190,3 +256,16 @@ class FactoryStandNativeTests(unittest.TestCase):
                     # Cleanup failures supplement the original qualification failure.
                     for error in cleanup_errors:
                         original_error.add_note(f"Native stand evidence/cleanup: {type(error).__name__}: {error}")
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Update only a disposable qualification stand's verifier tooling")
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--project", required=True)
+    parser.add_argument("--compose-project", required=True)
+    parser.add_argument("--tooling-update", choices=("compatible", "incompatible"), required=True)
+    arguments = parser.parse_args()
+    stand.launcher.PROJECT_NAME = arguments.compose_project
+    stand.launcher.NAMED_VOLUMES = tuple(f"{arguments.compose_project}_{name}" for name in ("postgres-data", "minio-data"))
+    update_verification_tools(arguments.root, arguments.project, arguments.tooling_update)

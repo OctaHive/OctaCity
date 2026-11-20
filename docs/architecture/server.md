@@ -300,6 +300,18 @@ step-associated `execution_contract_unavailable` diagnostic and no Work/Run.
 Receipt validation reuses `AdmittedFlow.validated` to reject a missing, duplicate
 or widened resolution.
 
+Manual/Source admission and the shared `ProjectTextIntake` use the same installed
+dependency resolver before retaining Work/Run. The Issue execution adapter and
+quickstart text ingress supply the existing installation catalog at composition;
+text publication alone must not bypass resolution or attempt to persist an
+unresolved logical Flow. Completed text-request replay returns its original
+receipt before consulting that mutable catalog.
+
+Command compilation obtains its output binding through the verified intent's
+retained admission, including the resolved primary tool. Reading the unchanged
+published node's Build binding here would reject B's native outputs against A's
+tool. The published schema and access checks still apply; earlier Runs keep A.
+
 Only a qualified implementation of the same logical contract and executable
 capability identity can replace the executable's physical version/digest.
 Models, plugin protocols and explicitly selected independent verifiers remain

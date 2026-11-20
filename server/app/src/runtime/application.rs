@@ -402,6 +402,7 @@ pub(super) fn management_application(
       management_policy.clone(),
       Arc::new(octacity_server_application::SystemFactoryExecutionClock),
     )
+    .with_execution_catalog(store.clone())
     .with_repositories(store.clone())
     .with_materials(material_readers),
   );

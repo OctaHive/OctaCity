@@ -45,6 +45,74 @@ fn retained_command_fixture(logical: bool) -> (FlowBuildIntent, AdmittedFlow, Fa
 }
 
 #[test]
+fn command_compilation_uses_the_admitted_rebuild_without_republishing_the_flow() {
+  let (original_intent, original_flow, original_profile) = retained_command_fixture(true);
+  let mut rebuilt = original_profile.clone();
+  rebuilt.executor = ImmutableReference::new(
+    original_profile.executor.identity().clone(),
+    original_profile.executor.version().clone(),
+    FactoryDigest::from_bytes([97; 32]),
+  );
+  rebuilt.outputs = rebuilt
+    .outputs
+    .iter()
+    .map(|output| {
+      EvidenceRequirement::new(
+        output.kind().clone(),
+        output.output_kind(),
+        output.schema().clone(),
+        rebuilt.executor.clone(),
+        output.plugin().clone(),
+      )
+    })
+    .collect();
+  let mut pins = original_flow.execution_requirements();
+  pins[0].binding = pins[0]
+    .binding
+    .with_execution_implementation(rebuilt.build_configuration.clone(), rebuilt.executor.clone())
+    .unwrap();
+  pins[0].binding.task_digest = rebuilt.task_digest();
+  let repaired_flow = original_flow.clone().with_execution_bindings(pins).unwrap();
+  assert_eq!(repaired_flow.closure(), original_flow.closure());
+  let previous = original_intent.node();
+  let node = NodeAttempt::new(
+    repaired_flow.root_run(),
+    repaired_flow.initial_cycle(),
+    repaired_flow
+      .closure()
+      .definition(original_intent.input().definition())
+      .unwrap(),
+    NodeAttemptInput {
+      id: previous.id(),
+      node_key: previous.node_key().clone(),
+      node_kind: previous.node_kind(),
+      number: previous.number(),
+      input_digest: previous.input_digest(),
+      budget: previous.budget(),
+      started_at: previous.started_at(),
+      deadline: previous.deadline(),
+      execution: NodeExecutionIdentity::External(rebuilt.executor.clone()),
+      ownership: FactoryClaimOwnership::new(previous.owner().clone(), previous.claim()),
+    },
+  )
+  .unwrap();
+  let repaired_intent = FlowBuildIntent::new(
+    original_intent.input().clone(),
+    &repaired_flow,
+    node,
+    original_intent.usage_before(),
+    original_intent.priority(),
+  )
+  .unwrap();
+  assert_eq!(repaired_intent.profile().tool, rebuilt.executor);
+  let compiled = compile_factory_command_task(&repaired_intent, &repaired_flow, &rebuilt)
+    .expect("the admitted implementation owns command outputs, not the unchanged published binding");
+  assert_eq!(compiled.documents().len(), 2);
+  compile_factory_command_task(&original_intent, &original_flow, &original_profile)
+    .expect("the original Run retains its original package");
+}
+
+#[test]
 fn missing_retained_command_implementation_has_a_bounded_blocker_and_never_publishes_inputs() {
   crate::factory::admission::tests::factory_admission_tests::run_ready(async {
     let (intent, admitted, original) = retained_command_fixture(true);

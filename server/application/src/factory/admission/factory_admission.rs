@@ -461,18 +461,8 @@ impl<S: FactoryAdmissionStore + 'static> FactoryAdmissionHandlers<S> {
     .await?;
     let project = command.project_id;
     let mut admission = materialize_subject_admission(command, probe, admission_context, subject)?;
-    if !admission.flow.execution_requirements().is_empty() {
-      let catalog = self
-        .execution_catalog
-        .as_ref()
-        .ok_or_else(super::factory_execution_resolution::unavailable)?;
-      let octacity_server_store::FactoryConfigurationAvailability::Available(choices) =
-        catalog.factory_configuration_availability(project).await?
-      else {
-        return Err(super::factory_execution_resolution::unavailable());
-      };
-      admission.flow = super::factory_execution_resolution::resolve(admission.flow, &choices)?;
-    }
+    admission.flow =
+      super::resolve_execution_dependencies(admission.flow, self.execution_catalog.as_deref(), project).await?;
     admission.flow = admission
       .flow
       .with_code_pins(pins, project)

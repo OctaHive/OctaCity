@@ -77,6 +77,11 @@ impl<S, F: ProjectTextInputStore + 'static, B: ArtifactBytePublisher + ArtifactB
     self.intake = self.intake.with_repositories(repositories);
     self
   }
+  /// Supplies installed implementations to the shared admission owner, including Issue launches.
+  pub fn with_execution_catalog(mut self, catalog: Arc<dyn octacity_server_store::FactoryConfigurationStore>) -> Self {
+    self.intake = self.intake.with_execution_catalog(catalog);
+    self
+  }
 }
 #[async_trait::async_trait]
 impl<

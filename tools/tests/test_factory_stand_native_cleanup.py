@@ -11,6 +11,34 @@ from tools.tests import test_factory_stand_native as native
 
 
 class FactoryStandNativeCleanupTests(unittest.TestCase):
+    def test_tooling_update_uses_the_installed_inputs_and_existing_atomic_update_owner(self):
+        import json
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "profiles.json"
+            source.write_text('{"original":true}')
+            installed = {"factory_profiles": source, "factory_agent_profile": root / "agent.toml"}
+            expected = {"config": (384, "original-digest")}
+            def update(arguments, **kwargs):
+                self.assertEqual(kwargs, {"expected_configuration": expected})
+                self.assertTrue(arguments.update_factory_installation)
+                self.assertEqual(arguments.root, root)
+                self.assertEqual(json.loads(arguments.factory_profiles.read_text()), {"repaired": True})
+                self.assertEqual(source.read_text(), '{"original":true}')
+            # This wiring test supplies artifact bytes; POSIX ownership belongs to the real installer tests.
+            with patch.object(native.stand.triage, "_publish",
+                              side_effect=lambda path, value: path.write_text(json.dumps(value))), \
+                    patch.object(native.state, "current_uid", side_effect=native.state.StateError("POSIX unavailable")), \
+                    patch.object(native.stand.installation_update, "installed_factory_inputs", return_value=installed), \
+                    patch.object(native.stand.installation_update, "installed_configuration_identity", return_value=expected), \
+                    patch.object(native.stand.installation_update, "installed_native_installation", return_value=root / "native"), \
+                    patch.object(native.stand.launcher, "load_build_inputs", return_value={}), \
+                    patch.object(native, "rebuild_verification_tools", return_value={"repaired": True}) as rebuild, \
+                    patch.object(native.stand.launcher, "up", side_effect=update) as up:
+                native.update_verification_tools(root, "project", "compatible")
+            rebuild.assert_called_once_with({"original": True}, "project", "compatible")
+            up.assert_called_once()
+
     def test_evidence_failures_preserve_the_journey_error_and_release_owned_resources(self):
         temporary_directory = tempfile.TemporaryDirectory
         for failure in (None, "directory", "copy", "docker", "reset", "tag"):

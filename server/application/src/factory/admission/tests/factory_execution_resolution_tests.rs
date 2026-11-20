@@ -2,15 +2,25 @@
 use super::*;
 use octacity_server_factory::*;
 
-fn fixture() -> (FactoryConfiguration, FactoryBuildPipelineContract) {
-  fixture_with_evidence(false)
+pub(crate) fn fixture() -> (FactoryConfiguration, FactoryBuildPipelineContract) {
+  fixture_with_evidence(false, None)
 }
-fn fixture_with_evidence(inventory: bool) -> (FactoryConfiguration, FactoryBuildPipelineContract) {
+pub(crate) fn fixture_with_evidence(
+  inventory: bool,
+  project: Option<ProjectId>,
+) -> (FactoryConfiguration, FactoryBuildPipelineContract) {
   let original = octacity_server_store::testing::factory_node_journal_contract_fixture();
   let flow = &original.admission.flow;
   let root = flow.closure().definition(flow.closure().root()).unwrap();
   let node = &root.nodes()[0];
+  let project = project.unwrap_or(original.admission.work.subject().project_id());
   let mut binding = node.build().unwrap().clone();
+  binding.build_configuration = BuildConfigurationRef::new(
+    binding.build_configuration.id(),
+    binding.build_configuration.version(),
+    project,
+    binding.build_configuration.definition_digest(),
+  );
   if inventory {
     binding.evidence.push(EvidenceRequirement::new(
       key("inventory"),
@@ -63,7 +73,7 @@ fn fixture_with_evidence(inventory: bool) -> (FactoryConfiguration, FactoryBuild
   })
   .unwrap();
   let configuration = configuration_with_flow(
-    original.admission.work.subject().project_id(),
+    project,
     FactoryConfigurationId::generate(),
     Some(
       FactoryFlowConfiguration::new(
@@ -138,7 +148,7 @@ fn catalog(implementations: &[FactoryBuildPipelineContract]) -> FactoryConfigura
     choices.with_build_pipeline_contract(implementation.clone()).unwrap()
   })
 }
-fn install(
+pub(crate) fn install(
   store: &InMemoryFactoryConfigurationStore,
   project: ProjectId,
   implementation: FactoryBuildPipelineContract,
@@ -151,7 +161,7 @@ fn unchanged_publication_admits_new_implementation_and_replay_keeps_the_original
   run_ready(async {
     for output_mode in [0, 1, 2] {
       let inventory = output_mode != 0;
-      let (configuration, first) = fixture_with_evidence(inventory);
+      let (configuration, first) = fixture_with_evidence(inventory, None);
       let project = configuration.reference().project_id();
       let repository = repository(
         project,

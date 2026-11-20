@@ -656,17 +656,7 @@ pub fn compile_factory_command_task(
   profile: &FactoryCommandBuildProfile,
 ) -> Result<CompiledFactoryCommandTask, OrdinaryBuildApplicationError> {
   let invalid = || OrdinaryBuildApplicationError::Invalid;
-  let reconstructed = FlowBuildIntent::new(
-    intent.input().clone(),
-    admitted,
-    intent.node().clone(),
-    intent.usage_before(),
-    intent.priority(),
-  )
-  .map_err(|_| invalid())?;
-  if &reconstructed != intent {
-    return Err(invalid());
-  }
+  let binding = intent.admitted_binding(admitted).map_err(|_| invalid())?;
   if !profile.matches_intent(intent)
     || profile.input_destination == OCTAFILE_DESTINATION
     || profile.program.tasks.is_empty()
@@ -681,12 +671,6 @@ pub fn compile_factory_command_task(
   {
     return Err(invalid());
   }
-  let binding = admitted
-    .closure()
-    .definition(intent.input().definition())
-    .and_then(|definition| definition.node(intent.input().node()))
-    .and_then(|node| node.build())
-    .ok_or_else(invalid)?;
   let node = admitted
     .closure()
     .definition(intent.input().definition())

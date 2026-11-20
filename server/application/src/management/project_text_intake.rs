@@ -20,6 +20,7 @@ pub struct ProjectTextIntake<S, B> {
   bytes: Arc<B>,
   revisions: Arc<dyn RevisionResolver>,
   repositories: Option<Arc<dyn octacity_server_store::ConfigurationStore>>,
+  execution_catalog: Option<Arc<dyn octacity_server_store::FactoryConfigurationStore>>,
   issues: Option<Arc<dyn octacity_server_store::IssueStore>>,
   issue_materials: Option<Arc<IssueSnapshotMaterialReaders>>,
   issue_observations: Option<Arc<IssueSnapshotObservations>>,
@@ -40,6 +41,7 @@ impl<S: ProjectTextInputStore + 'static, B: ArtifactBytePublisher + ArtifactByte
       bytes,
       revisions,
       repositories: None,
+      execution_catalog: None,
       issues: None,
       issue_materials: None,
       issue_observations: None,
@@ -50,6 +52,11 @@ impl<S: ProjectTextInputStore + 'static, B: ArtifactBytePublisher + ArtifactByte
   /// Uses the existing Project Repository catalog for declared step sources.
   pub fn with_repositories(mut self, repositories: Arc<dyn octacity_server_store::ConfigurationStore>) -> Self {
     self.repositories = Some(repositories);
+    self
+  }
+  /// Uses the same installed dependency resolution as manual and Source admission.
+  pub fn with_execution_catalog(mut self, catalog: Arc<dyn octacity_server_store::FactoryConfigurationStore>) -> Self {
+    self.execution_catalog = Some(catalog);
     self
   }
   /// Enables task-owned documents with current parent Issue checks; never grants Project publication rights.
@@ -303,6 +310,12 @@ impl<S: ProjectTextInputStore + 'static, B: ArtifactBytePublisher + ArtifactByte
     let probe = crate::factory::admission::factory_admission::admission_probe(context, &intent)?;
     let mut admission =
       crate::factory::admission::factory_admission::materialize_resolved_admission(intent, probe, selected, revision)?;
+    admission.flow = crate::factory::admission::resolve_execution_dependencies(
+      admission.flow,
+      self.execution_catalog.as_deref(),
+      record.intent.target.project_id,
+    )
+    .await?;
     admission.flow = admission
       .flow
       .with_code_pins(record.frozen_code_pins.clone(), record.intent.target.project_id)

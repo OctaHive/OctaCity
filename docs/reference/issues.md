@@ -1572,6 +1572,19 @@ publish a reviewed compatible update; do not replace its catalog with this
 minimal example. All sample UUIDs/digests are illustrative. Use actual returned
 IDs, publication references, sizes, catalog versions and snapshot digests.
 
+After a compatible installed Factory environment update, repeat the normal
+review/start sequence using the same published Configuration and a fresh
+execution request identity. No Flow, Configuration or Profile publication is
+needed, and current Issue classification remains the input. Replaying an old
+request returns its original Work/Run; retrying or resuming its node retains
+that Run's original implementation. Neither operation adopts an environment fix.
+Compare the existing `/api/v1/factory-runs/{run_id}/calls` diagnostics after
+dispatch: `record.profile.tool`, `task_digest` and `build_configuration` identify
+the exact implementation without returning executable bytes. A tooling rebuild
+can change a command's tool/task digests on the same Build. An incompatible
+contract update instead requires reviewed Flow/Configuration publication before
+starting another request; discovery and preview never start one themselves.
+
 1. With Project `Administer`, POST to
    `/api/v1/projects/{project_id}/issue-property-definitions`, using a fresh
    `Idempotency-Key`. The body is `PublishIssuePropertiesRequest`:

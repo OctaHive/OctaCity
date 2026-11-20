@@ -428,6 +428,43 @@ class FactoryDeliverySetupTests(unittest.TestCase):
                           if row["identity"].startswith("delivery-baseline-") or row["identity"].startswith("delivery-candidate-")]))
         self.assertEqual(rows[0], rows[1], "inventory verification must not depend on the producer executable's physical hash")
 
+    def test_native_journey_tooling_updates_preserve_contracts_until_explicit_policy_change(self):
+        from tools.tests.test_factory_stand_native import rebuild_verification_tools
+        import factory_delivery_setup as setup
+        from factory_triage_setup import _reference
+        catalog, project_id, capture, build, toolchain = model_installation_fixture()
+        worker = copy.deepcopy(catalog["codex"][0])
+        worker["project_permissions"]["resources"]["elapsed_millis"] = 300000
+        catalog = setup.delivery_models(catalog, project_id, capture, ["tools"],
+            code_build={**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"})
+        project = catalog["projects"][0]
+        selected = project["role_profiles"][setup.TESTER_PREPARE_MODE]["ceiling"]
+        author = next(row for row in catalog["codex"] if row.get("protected_tests")
+                      and row["toolchain"] == selected["toolchain"])
+        for ui in (False, True):
+            setup.install_test_commands(catalog, project, worker, [toolchain["plugin"], _reference("shell")],
+                                        capture, None, author=author, ui_environment=ui)
+        original = copy.deepcopy(catalog)
+        repaired = rebuild_verification_tools(catalog, project_id, "compatible")
+        changed = rebuild_verification_tools(repaired, project_id, "incompatible")
+        self.assertEqual(catalog, original, "the test installer must retain the original generation")
+        for alias in ("delivery-baseline-isolated-v2-tester-assertions",
+                      "delivery-candidate-isolated-v2-tester-assertions",
+                      "delivery-baseline-isolated-v2-ui-tester-assertions",
+                      "delivery-candidate-isolated-v2-ui-tester-assertions"):
+            a, b, c = [next(row for row in value["execution_contracts"] if row["identity"] == alias)
+                       for value in (original, repaired, changed)]
+            self.assertEqual(a["capabilities"], b["capabilities"], alias)
+            self.assertNotEqual(a["tool"]["digest"], b["tool"]["digest"], alias)
+            self.assertEqual(a["build_configuration"], b["build_configuration"], alias)
+            self.assertEqual(a["tool"]["identity"], b["tool"]["identity"], alias)
+            self.assertNotEqual(b["capabilities"], c["capabilities"], alias)
+        self.assertEqual(repaired["codex"], original["codex"], "do not republish AI settings")
+        self.assertEqual(changed["protected_validation"][:len(repaired["protected_validation"])],
+                         repaired["protected_validation"], "Run A and B must keep their native programs")
+        with self.assertRaises(ValueError):
+            rebuild_verification_tools(catalog, project_id, "typo")
+
     def test_command_program_rebuild_retains_distinct_native_workers_under_one_logical_contract(self):
         from unittest.mock import patch
         import factory_delivery_setup as setup

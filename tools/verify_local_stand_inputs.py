@@ -422,7 +422,8 @@ def validate_repository_pins(
         raise InputError("Rust image tag differs from rust-toolchain.toml")
 
     node_version = (repository / "ui/.node-version").read_text(encoding="ascii").strip()
-    if tags["node"] != f"{node_version}-bookworm-slim":
+    # The UI builder is also Delivery's guest; the released Octa runner needs its libc.
+    if tags["node"] != f"{node_version}-trixie-slim":
         raise InputError("Node image tag differs from ui/.node-version")
 
     workspace = tomllib.loads((repository / "Cargo.toml").read_text(encoding="utf-8"))
