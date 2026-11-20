@@ -288,6 +288,9 @@ pub enum FactoryRunCommandStatus {
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FactoryRunFailureSummary {
+  /// Positive Agent evidence of an environment startup failure, without raw logs.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub execution_not_started: bool,
   /// Exact failed attempt for navigation.
   pub node_attempt_id: octacity_server_factory::NodeAttemptId,
   /// Caller-configured step name.
@@ -463,6 +466,7 @@ impl FactoryRunSummaryDiagnostics {
       })
       .max_by_key(|(attempt, stop)| (stop.observed_at(), attempt.id()))
       .map(|(attempt, stop)| FactoryRunFailureSummary {
+        execution_not_started: stop.execution_not_started(),
         node_attempt_id: attempt.id(),
         node: attempt.node_key().clone(),
         build_id: snapshot

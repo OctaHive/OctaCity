@@ -486,6 +486,12 @@ impl RunnerEventPayload {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentLifecycleEvent {
+  /// The supervisor could not start the environment and sent no task request.
+  /// This is positive Agent evidence, never inferred from absent runner events.
+  ExecutionNotStarted {
+    /// Measured time spent preparing this Job before its startup refusal.
+    elapsed_millis: u64,
+  },
   /// The agent durably entered another attempt lifecycle phase.
   StateChanged {
     /// Newly entered phase.

@@ -187,6 +187,7 @@ impl crate::FactoryNodeExecutor for FactoryFlowActionAdapter {
         }
         crate::FactoryNodeCancellationStep::Stopped { execution, usage } => {
           Ok(crate::FactoryNodeExecutionStep::ExecutionStopped {
+            execution_not_started: false,
             rejection: None,
             execution,
             usage,

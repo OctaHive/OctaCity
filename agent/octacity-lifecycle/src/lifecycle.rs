@@ -126,6 +126,7 @@ struct FinalizedJob {
 }
 
 struct FinishingAttempt<'a> {
+  started: std::time::Instant,
   lifecycle: &'a JobLifecycle,
   lease: &'a LeaseAssignment,
   attempt_root: &'a std::path::Path,
@@ -316,6 +317,16 @@ impl FinishingAttempt<'_> {
       // keep the authoritative Job failure and never publish capture products.
       let (_, usage, execution, results, cleanup) = self.finish_success(completion).await;
       return (status, usage, execution, results, cleanup);
+    }
+    if matches!(failure.error(), JobError::Runner(error) if error.task_was_not_started()) {
+      let elapsed_millis = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+      if let Err(error) = self
+        .events
+        .execution_not_started(elapsed_millis, self.delivery_stop)
+        .await
+      {
+        self.active.error.get_or_insert(error);
+      }
     }
     let cleaning_recorded = record_cleaning(self.events, self.delivery_stop, &mut self.active.error).await;
     let cleanup = if cleaning_recorded {
@@ -566,6 +577,7 @@ impl JobLifecycle {
     mut snapshot: HostSnapshot,
     shutdown: CancellationToken,
   ) -> Result<JobLifecycleOutcome, JobLifecycleError> {
+    let started = std::time::Instant::now();
     let lease = verified.lease;
     let fence = LeaseFence::from(&lease);
     let attempt_root = create_attempt_root(&self.config.state_root, &fence)?;
@@ -706,6 +718,7 @@ impl JobLifecycle {
     active.drain_events(&mut attempt_events).await;
 
     let finalized = FinishingAttempt {
+      started,
       lifecycle: self,
       lease: &lease,
       attempt_root: &attempt_root,

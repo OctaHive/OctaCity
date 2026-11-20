@@ -125,6 +125,7 @@ pub use factory::execution::factory_node::{
   FactoryNodeRunner, FactoryNodeStep, FactoryNodeTarget, FactoryScopedValidationCall, SystemFactoryExecutionClock,
   prepare_factory_flow_input,
 };
+pub use factory::execution::factory_node_build::FactoryTerminalBuildUsage;
 pub use factory::execution::factory_node_build::{
   FactoryNodeBuildAdapter, FactoryNodeBuildCancellation, FactoryNodeBuildCompletion, FactoryNodeBuildExecutionFacts,
   FactoryNodeBuildOutputDocument, FactoryNodeBuildOutputObservation, FactoryNodeBuildOutputSource,
@@ -134,6 +135,7 @@ pub use factory::execution::factory_node_registry::{
   FactoryNodeExecutorBinding, FactoryNodeExecutorRegistry, MAX_FACTORY_EXECUTOR_BINDINGS,
 };
 pub use factory::execution::factory_operator::FactoryOperatorHandlers;
+pub use factory::execution::factory_preparation_outputs::FactoryPreparationAwareBuildOutputs;
 pub use factory::execution::factory_profile_signal::{
   FactoryProfileSelectionDriver, FactoryProfileSelector, FactoryProfileSelectors,
 };

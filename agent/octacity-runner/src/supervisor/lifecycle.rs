@@ -34,28 +34,33 @@ pub(super) async fn drive(
 ) -> Result<RunnerCompletion, RunnerSupervisionError> {
   let (mut stdin, stdout, private_variables) = protocol_io;
   let deadline = operation_deadline;
-  let run = build_run_request(&job.spec, &job.octa, job.cache.as_ref(), execution.paths())?;
   let mut stdout = BufReader::new(stdout);
-  let hello_deadline = operation_deadline.min(Instant::now() + policy.hello_timeout);
-  let hello = tokio::select! {
-    () = cancellation.cancelled() => return Err(ExecutionError::Cancelled.into()),
-    result = timeout_at(hello_deadline, crate::protocol::read_message(&mut stdout)) => {
-      result
-        .map_err(|_| protocol("hello timed out"))??
-        .ok_or_else(|| protocol("stdout closed before hello"))?
-    }
-  };
-  validate_hello(&hello, &job.octa)?;
-  debug!(request_id = %job.request_id, "validated octa-runner hello");
+  let run = build_run_request(&job.spec, &job.octa, job.cache.as_ref(), execution.paths())
+    .map_err(RunnerSupervisionError::before_task)?;
+  let start_command = async {
+    let hello_deadline = operation_deadline.min(Instant::now() + policy.hello_timeout);
+    let hello = tokio::select! {
+      () = cancellation.cancelled() => return Err(ExecutionError::Cancelled.into()),
+      result = timeout_at(hello_deadline, crate::protocol::read_message(&mut stdout)) => {
+        result
+          .map_err(|_| protocol("hello timed out"))??
+          .ok_or_else(|| protocol("stdout closed before hello"))?
+      }
+    };
+    validate_hello(&hello, &job.octa)?;
+    debug!(request_id = %job.request_id, "validated octa-runner hello");
 
-  let start_command = crate::private_variables::PrivateRunnerCommand::new(
-    RunnerCommand::Start {
-      protocol_version: job.octa.runner_protocol,
-      request_id: job.request_id.clone(),
-      request: Box::new(run),
-    },
-    private_variables.as_ref(),
-  )?;
+    crate::private_variables::PrivateRunnerCommand::new(
+      RunnerCommand::Start {
+        protocol_version: job.octa.runner_protocol,
+        request_id: job.request_id.clone(),
+        request: Box::new(run),
+      },
+      private_variables.as_ref(),
+    )
+  }
+  .await
+  .map_err(RunnerSupervisionError::before_task)?;
   tokio::select! {
     () = cancellation.cancelled() => return Err(ExecutionError::Cancelled.into()),
     result = timeout_at(deadline, write_command(&mut stdin, &start_command.command)) => {

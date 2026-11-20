@@ -2397,3 +2397,43 @@ commands with a qualified replacement and **5 vs 1** without it; both are Green.
 
 Workspace Clippy (`--all-targets --all-features -- -D warnings`), Rust formatting,
 repository architecture, strict OpenSpec validation and whitespace checks passed.
+
+### Backend startup failure and retained guest recovery
+
+Regression coverage uses the existing lifecycle, ordinary Build adapter, Flow
+owner/summary, Console, and installer boundaries. Observed Red/Green:
+
+- `backend_start_failure_retains_proof_that_no_task_was_started`: Red lacked a
+  durable startup fact; Green retains measured preparation time without leaking
+  the private registry diagnostic or claiming a Running task. A second Red/Green
+  covers EOF before runner hello; redacted stderr and cleanup wrappers preserve
+  the supervisor's known pre-task phase. Partial task-command delivery is excluded.
+- `preparation_failure_uses_agent_proof_without_requiring_model_artifacts`: Red
+  waited for unavailable reports; Green returns a technical stop. Missing event
+  pages and earlier retries still cannot establish zero model consumption.
+- `environment_startup_cause_survives_the_owner_journal_and_run_details`: Red
+  lost the cause at the Flow owner; Green retains it through stop restoration and
+  the public Run summary.
+- `FactoryRunSummary.test.tsx`: Red displayed generic missing metadata; Green
+  explains that the environment and task did not start, in EN/RU.
+- `test_environment_update_restores_retained_images_for_saved_runs_after_cache_loss`:
+  Red restored only image B, losing A after cache reset; Green imports both
+  original archives without rebuilding either image.
+
+Run the focused suites with:
+
+```sh
+cargo test --locked -p octacity-lifecycle --lib
+cargo test --locked -p octacity-server-application --lib factory_node_
+cargo test --locked -p octacity-job --lib preserves_backend_cancellation_and_timeout_as_job_outcomes
+cargo test --locked -p octacity-server --lib compatible_guest_worker_update_reuses_the_published_delivery_profile
+python3 -m unittest tools.tests.test_factory_delivery_ui tools.tests.test_factory_stand_triage
+pnpm --dir ui exec vitest run src/shared/FactoryRunSummary.test.tsx
+```
+
+The saved-Profile characterization passes the real Python Delivery installer
+catalog through native Rust installation and public Profile binding resolution.
+A compatible worker replacement preserves the saved Profile and logical contract
+while resolving its new physical Build. This focused check does not execute a
+changed AI guest or repeat the live draft-PR journey from task 12.5. Existing
+Run admission/replay tests separately cover freezing the selected Build.

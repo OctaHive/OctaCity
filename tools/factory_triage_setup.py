@@ -87,24 +87,39 @@ def prepare_guest_image(root: Path, native: Path, *, delivery: bool = False,
             raise ValueError("triage guest image identity is invalid")
         return value["digest"]
 
-    receipt = work / "image.json"
-    archive = work / "image.docker.tar"
-    if receipt.exists():
+    def restore(retained_work):
+        receipt = retained_work / "image.json"
+        archive = retained_work / "image.docker.tar"
         retained = state.load_json_object(state.read_regular_file(receipt, "triage guest image",
             max_bytes=4096, modes=frozenset({0o600})), "triage guest image")
+        reference = retained.get("reference", "")
+        if set(retained) != {"reference"} or not re.fullmatch(re.escape(repository) + r"@sha256:[0-9a-f]{64}", reference):
+            raise ValueError("retained guest image reference is invalid")
         try:
-            if retained["reference"] == repository + "@" + inspect(retained["reference"]):
-                return retained["reference"]
+            if reference == repository + "@" + inspect(reference):
+                return reference
         except subprocess.CalledProcessError:
-            # A rebuild can produce another image digest. Recovery must keep the
-            # immutable reference already pinned by ordinary Configurations.
+            # Retained Runs keep their original bytes, including after a worker
+            # cache reset. Rebuilding can produce a different immutable identity.
             descriptor, _ = state.open_regular_file(archive, "retained triage guest archive", max_bytes=2 * 1024**3,
                 modes=frozenset({0o600, 0o644}))
             os.close(descriptor)
-            run([msb, "image", "load", "--input", str(archive), "--tag", retained["reference"]])
-            if retained["reference"] != repository + "@" + inspect(retained["reference"]):
-                raise ValueError("restored triage guest differs from its retained identity")
-            return retained["reference"]
+            run([msb, "image", "load", "--input", str(archive), "--tag", reference])
+            if reference == repository + "@" + inspect(reference):
+                return reference
+        raise ValueError("restored triage guest differs from its retained identity")
+
+    # The installer retains these archives for admitted Runs. Restore them in
+    # each Agent's own home; only importing today's guest strands older Runs.
+    for previous in sorted(work.parent.iterdir()):
+        if previous != work and (previous / "image.json").exists():
+            if previous.is_symlink() or not re.fullmatch(r"[0-9a-f]{64}", previous.name):
+                raise ValueError("retained guest directory is invalid")
+            restore(previous)
+    receipt = work / "image.json"
+    archive = work / "image.docker.tar"
+    if receipt.exists():
+        return restore(work)
     context = work / "context"
     state.ensure_private_directory(context)
     (context / "Dockerfile").write_text(recipe)

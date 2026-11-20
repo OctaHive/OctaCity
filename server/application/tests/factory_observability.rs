@@ -386,6 +386,7 @@ impl FactoryNodeExecutor for Failed {
     request: FactoryNodeExecutionRequest<'_>,
   ) -> Result<FactoryNodeExecutionStep, ApplicationError> {
     Ok(FactoryNodeExecutionStep::ExecutionStopped {
+      execution_not_started: false,
       rejection: None,
       execution: Some(Box::new(
         FlowBuildExecution::new(

@@ -28,8 +28,11 @@ type NativeValidationInputs = FactoryStoredProtectedValidationInputSource<
 >;
 type NativeCommandBuilds =
   FactoryOrdinaryBuildService<PostgresAuthoritativeStore, PostgresStore, dyn FactoryBuildMaterializer>;
-type NativeCommandOutputs =
-  FactoryCommandBuildOutputSource<PostgresStore, PostgresAuthoritativeStore, PostgresStore, S3ArtifactStore>;
+type NativeCommandOutputs = FactoryPreparationAwareBuildOutputs<
+  PostgresAuthoritativeStore,
+  FactoryCommandBuildOutputSource<PostgresStore, PostgresAuthoritativeStore, PostgresStore, S3ArtifactStore>,
+  PostgresStore,
+>;
 
 /// Exact retained producer contracts for an independently installed verifier.
 #[derive(Clone)]
@@ -474,7 +477,11 @@ impl FactoryRuntimeResources {
         compiler,
         clock,
       )),
-      Arc::new(outputs),
+      Arc::new(FactoryPreparationAwareBuildOutputs::new(
+        self.builds.clone(),
+        Arc::new(outputs),
+        self.runs.clone(),
+      )),
     ))
   }
 

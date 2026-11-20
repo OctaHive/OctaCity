@@ -19,6 +19,7 @@ pub(crate) mod factory_node_registry;
 pub(crate) mod factory_observability;
 pub(crate) mod factory_operator;
 pub(crate) mod factory_phase_pool_selection;
+pub(crate) mod factory_preparation_outputs;
 pub(crate) mod factory_profile_signal;
 pub(crate) mod factory_promotion;
 pub(crate) mod factory_reconciliation;

@@ -104,6 +104,23 @@ impl AttemptEventState {
     flush(&self.spool, &self.work_available, &self.progress, cancellation).await
   }
 
+  pub(super) async fn execution_not_started(
+    &self,
+    elapsed_millis: u64,
+    cancellation: &CancellationToken,
+  ) -> Result<(), JobLifecycleError> {
+    append(
+      &self.spool,
+      &self.work_available,
+      &self.progress,
+      AttemptEventKind::Agent {
+        event: AgentLifecycleEvent::ExecutionNotStarted { elapsed_millis },
+      },
+      cancellation,
+    )
+    .await
+  }
+
   pub(super) async fn last_sequence(&self) -> u64 {
     self.spool.lock().await.last_sequence()
   }

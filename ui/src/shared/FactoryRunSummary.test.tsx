@@ -214,3 +214,30 @@ it('shows the persisted missing execution and the exact step from the Run detail
   ).toContain('node_attempt_id=retained-attempt');
   expect(screen.queryByText('Run outcome: completed')).toBeNull();
 });
+
+it('explains an environment startup failure without claiming that the agent executed the task', () => {
+  const original = runFixture();
+  const run = {
+    ...original,
+    state: 'stopped' as const,
+    diagnostics: {
+      ...original.diagnostics,
+      execution_failure: {
+        node_attempt_id: 'startup-attempt',
+        node: 'protected_tests',
+        build_id: 'failed-build',
+        rejection: null,
+        execution_not_started: true,
+      },
+    },
+  };
+  render(
+    <RouterProvider
+      router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+    />,
+  );
+  const alert = screen.getByRole('alert');
+  expect(within(alert).getByText(/execution environment could not start/i)).toBeTruthy();
+  expect(within(alert).getByText(/task was not started/i)).toBeTruthy();
+  expect(within(alert).queryByText(/metadata was not retained/i)).toBeNull();
+});

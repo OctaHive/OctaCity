@@ -77,7 +77,9 @@ class FactoryStandTriageTests(unittest.TestCase):
                     if missing["image"]:
                         missing["image"] = False
                         raise subprocess.CalledProcessError(1, arguments)
-                    return types.SimpleNamespace(stdout=json.dumps({"digest": digest, "os": "linux", "architecture": "arm64"}))
+                    reference = arguments[arguments.index("inspect") + 1]
+                    inspected_digest = reference.split("@", 1)[1] if "@sha256:" in reference else digest
+                    return types.SimpleNamespace(stdout=json.dumps({"digest": inspected_digest, "os": "linux", "architecture": "arm64"}))
                 if "save" in arguments:
                     Path(arguments[arguments.index("--output") + 1]).write_bytes(b"finite-immutable-image-archive")
                 return types.SimpleNamespace(stdout="")

@@ -242,6 +242,7 @@ impl FactoryNodeExecutor for FailedExecution {
   ) -> Result<FactoryNodeExecutionStep, ApplicationError> {
     let execution = FlowBuildExecution::new(request.build.unwrap(), self.ids.0, self.ids.1, vec![self.ids.2]).unwrap();
     Ok(FactoryNodeExecutionStep::ExecutionStopped {
+      execution_not_started: false,
       execution: Some(Box::new(execution)),
       rejection: Some(
         serde_json::from_value(serde_json::json!({
@@ -273,6 +274,7 @@ impl FactoryNodeExecutor for OverBudgetExecution {
     request: FactoryNodeExecutionRequest<'_>,
   ) -> Result<FactoryNodeExecutionStep, ApplicationError> {
     Ok(FactoryNodeExecutionStep::ExecutionStopped {
+      execution_not_started: false,
       rejection: None,
       execution: None,
       usage: BudgetUsage {
@@ -1145,4 +1147,108 @@ fn a_failed_retry_cannot_exceed_the_pinned_node_retry_allowance() {
   });
   let mut context = std::task::Context::from_waker(std::task::Waker::noop());
   assert!(std::future::Future::poll(future.as_mut(), &mut context).is_ready());
+}
+
+struct StartupFailure(ExecutionIds);
+#[async_trait]
+impl FactoryNodeExecutor for StartupFailure {
+  async fn cancel(
+    &self,
+    _: FactoryNodeExecutionRequest<'_>,
+    _: octacity_server_domain::Timestamp,
+  ) -> Result<FactoryNodeCancellationStep, ApplicationError> {
+    panic!("a failed environment is already stopped")
+  }
+  async fn observe(
+    &self,
+    request: FactoryNodeExecutionRequest<'_>,
+  ) -> Result<FactoryNodeExecutionStep, ApplicationError> {
+    Ok(FactoryNodeExecutionStep::ExecutionStopped {
+      execution_not_started: true,
+      execution: Some(Box::new(
+        FlowBuildExecution::new(request.build.unwrap(), self.0.0, self.0.1, vec![self.0.2]).unwrap(),
+      )),
+      usage: BudgetUsage {
+        elapsed_millis: 5,
+        ..Default::default()
+      },
+      rejection: None,
+    })
+  }
+}
+#[test]
+fn environment_startup_cause_survives_the_owner_journal_and_run_details() {
+  crate::factory_flow_tests::run_ready(async {
+    let fixture = octacity_server_store::testing::factory_node_journal_contract_fixture();
+    let store = Arc::new(octacity_server_store::testing::InMemoryFactoryConfigurationStore::new());
+    let audit = octacity_server_store::testing::management_mutation_with_request((), "startup-failure")
+      .audit()
+      .clone();
+    store
+      .seed_factory_run(fixture.admission.clone(), FactoryDigest::from_bytes([1; 32]), &audit)
+      .unwrap();
+    let run = &fixture.admission.run;
+    let claim = FactoryRunClaimRecord::new(run.id(), fixture.attempt.owner().clone(), fixture.attempt.claim());
+    store
+      .claim_factory_run(ClaimFactoryRun {
+        run_id: run.id(),
+        expected_version: run.version(),
+        record: claim.clone(),
+        audit: FactoryAuditFact::new(
+          run.id(),
+          AuditActorKind::Worker,
+          None,
+          FactoryKey::new("factory.claimed").unwrap(),
+          FactoryDigest::from_bytes([1; 32]),
+          FactoryKey::new("accepted").unwrap(),
+          at(10),
+        ),
+      })
+      .await
+      .unwrap();
+    let ids = (
+      octacity_server_domain::BuildId::generate(),
+      octacity_server_domain::AttemptId::generate(),
+      octacity_server_domain::JobId::generate(),
+    );
+    let target = FactoryNodeTarget {
+      flow_run_id: fixture.input.flow_run_id(),
+      cycle_id: fixture.input.cycle_id(),
+      node: fixture.input.node().clone(),
+    };
+    let runner = FactoryNodeRunner::new(
+      store.clone(),
+      Arc::new(StartupFailure(ids)),
+      crate::factory_node_test_support::clock(),
+    );
+    assert_eq!(
+      runner
+        .run_once(run.id(), claim.id, target.clone(), Some(fixture.input.clone()), at(11))
+        .await
+        .unwrap(),
+      FactoryNodeStep::Advanced
+    );
+    assert_eq!(
+      runner.run_once(run.id(), claim.id, target, None, at(12)).await.unwrap(),
+      FactoryNodeStep::ExecutionStopped
+    );
+    let stopped = store.factory_run_snapshot(run.id()).await.unwrap();
+    assert_eq!(serde_json::to_value(stopped.run.state()).unwrap(), "stopped");
+    assert_eq!(stopped.flow.runtime().active_node_count(), 0);
+    let summary =
+      serde_json::to_value(octacity_server_store::FactoryRunSummaryDiagnostics::from_snapshot(&stopped).unwrap())
+        .unwrap();
+    assert_eq!(summary["execution_failure"]["execution_not_started"], true);
+    assert_eq!(summary["execution_failure"]["build_id"], serde_json::json!(ids.0));
+    let stop = &stopped.flow.data.stops[0];
+    let restored = octacity_server_factory::FlowNodeStop::restore(
+      &serde_json::to_vec(stop).unwrap(),
+      &stopped.flow.attempts[0],
+      Some(&stopped.flow.data.build_executions[0]),
+      stop.digest().unwrap(),
+    )
+    .unwrap();
+    assert!(restored.execution_not_started());
+    assert_eq!(restored.usage().elapsed_millis, 5);
+  });
 }

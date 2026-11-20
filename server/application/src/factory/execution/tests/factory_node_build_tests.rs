@@ -990,6 +990,7 @@ fn ownership_and_frozen_deadlines_are_checked_before_any_ordinary_dispatch() {
     assert_eq!(
       step,
       FactoryNodeExecutionStep::ExecutionStopped {
+        execution_not_started: false,
         rejection: None,
         execution: None,
         usage: BudgetUsage::default()
@@ -1004,6 +1005,138 @@ struct TerminalConsumption {
   build: octacity_server_domain::BuildId,
   attempt: octacity_server_domain::AttemptId,
   available: bool,
+}
+
+#[test]
+fn preparation_failure_uses_agent_proof_without_requiring_model_artifacts() {
+  use octacity_server_domain::{AgentId, JobId, PoolId};
+  use octacity_server_store::*;
+  struct Events(JobId, bool);
+  #[async_trait::async_trait]
+  impl JobEventReadStore for Events {
+    async fn read_job_events(&self, request: ReadJobEvents) -> Result<JobEventPage, StoreError> {
+      assert_eq!(request.job_id, self.0);
+      Ok(JobEventPage {
+        cursor: 2,
+        events: if self.1 {
+          vec![
+            DurableJobEvent::new(
+              EventSequence::new(1).unwrap(),
+              JobEventKind::new("agent").unwrap(),
+              time(20),
+              serde_json::json!({"source":"agent","event":{"type":"state_changed","state":"preparing"}}),
+            )
+            .unwrap(),
+            DurableJobEvent::new(
+              EventSequence::new(2).unwrap(),
+              JobEventKind::new("agent").unwrap(),
+              time(25),
+              serde_json::json!({"source":"agent","event":{"type":"execution_not_started","elapsed_millis":5}}),
+            )
+            .unwrap(),
+          ]
+        } else {
+          vec![]
+        },
+      })
+    }
+  }
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let (work, admitted, schema, input, node) = execution_fixture(FlowNodeKind::Reasoning);
+    let intent = FlowBuildIntent::new(input, &admitted, node, Default::default(), 7).unwrap();
+    let builds = Arc::new(Builds::new_at(time(20)));
+    admit_pending_build(&builds, &intent, &admitted, &schema).await;
+    *builds.state.lock().unwrap() = octacity_server_orchestrator::BuildState::Failed;
+    let mut attempt = builds.latest_attempt(builds.acceptance.build_id).await.unwrap();
+    let job = &mut attempt.jobs[0];
+    job.event_cursor = 2;
+    job.assignment = Some(JobAssignmentRecord {
+      pool_id: PoolId::generate(),
+      agent_id: AgentId::generate(),
+    });
+    job.terminal = Some(JobTerminalRecord {
+      state: octacity_server_job::JobState::Failed,
+      failure_class: Some(octacity_server_job::JobFailureClass::Infrastructure),
+      timed_out: false,
+      completed_at: time(30),
+    });
+    *builds.latest.lock().unwrap() = Some(attempt);
+    let outputs = FactoryPreparationAwareBuildOutputs::new(
+      builds.clone(),
+      Arc::new(TerminalConsumption {
+        build: builds.acceptance.build_id,
+        attempt: builds.acceptance.attempt_id,
+        available: false,
+      }),
+      Arc::new(Events(builds.acceptance.job_ids[0], true)),
+    );
+    let adapter = FactoryNodeBuildAdapter::new(builds.clone(), Arc::new(outputs));
+    let observed = adapter
+      .observe(FactoryNodeExecutionRequest {
+        run_id: intent.input().factory_run_id(),
+        admitted: &admitted,
+        work: &work,
+        input: intent.input(),
+        attempt: intent.node(),
+        build: Some(&intent),
+        ownership: ownership(&intent),
+        observed_at: time(31),
+      })
+      .await
+      .unwrap();
+    let FactoryNodeExecutionStep::ExecutionStopped {
+      usage,
+      execution_not_started,
+      ..
+    } = observed
+    else {
+      panic!(
+        "a failed environment with positive Agent evidence must stop instead of waiting for nonexistent model reports: {observed:?}"
+      );
+    };
+    assert!(
+      execution_not_started,
+      "retain the safe preparation cause for Run details"
+    );
+    assert_eq!(usage.elapsed_millis, 5);
+    assert_eq!(usage.tokens, 0);
+    assert_eq!(usage.cost_micro_units, 0);
+    assert_eq!(usage.output_bytes, 0);
+    // A missing event page is not positive proof; retries may have already
+    // consumed tokens even when the latest environment never started.
+    let missing = FactoryPreparationAwareBuildOutputs::new(
+      builds.clone(),
+      Arc::new(TerminalConsumption {
+        build: builds.acceptance.build_id,
+        attempt: builds.acceptance.attempt_id,
+        available: false,
+      }),
+      Arc::new(Events(builds.acceptance.job_ids[0], false)),
+    );
+    assert_eq!(
+      missing
+        .terminal_usage(builds.acceptance.build_id, builds.acceptance.attempt_id)
+        .await,
+      Err(OrdinaryBuildApplicationError::Unavailable)
+    );
+    builds.latest.lock().unwrap().as_mut().unwrap().retry_of_attempt_id =
+      Some(octacity_server_domain::AttemptId::generate());
+    let retry = FactoryPreparationAwareBuildOutputs::new(
+      builds.clone(),
+      Arc::new(TerminalConsumption {
+        build: builds.acceptance.build_id,
+        attempt: builds.acceptance.attempt_id,
+        available: false,
+      }),
+      Arc::new(Events(builds.acceptance.job_ids[0], true)),
+    );
+    assert_eq!(
+      retry
+        .terminal_usage(builds.acceptance.build_id, builds.acceptance.attempt_id)
+        .await,
+      Err(OrdinaryBuildApplicationError::Unavailable)
+    );
+  });
 }
 #[test]
 fn failed_build_executor_requires_measured_consumption_without_provider_results() {

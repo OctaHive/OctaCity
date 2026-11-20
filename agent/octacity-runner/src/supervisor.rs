@@ -178,6 +178,9 @@ pub enum RunnerSupervisionError {
   #[error(transparent)]
   /// The selected execution backend failed.
   Execution(#[from] ExecutionError),
+  /// Environment preparation failed before any task command was sent to the runner.
+  #[error("execution environment could not start: {0}")]
+  Startup(#[source] Box<RunnerSupervisionError>),
   #[error(transparent)]
   /// Reading or writing runner protocol frames failed.
   ProtocolIo(#[from] RunnerProtocolError),
@@ -218,6 +221,28 @@ pub enum RunnerSupervisionError {
     /// Whitespace-normalized, secret-redacted diagnostic output.
     stderr: String,
   },
+}
+
+impl RunnerSupervisionError {
+  /// Positive supervisor knowledge that no task command was sent. Wrapper
+  /// diagnostics and cleanup failures do not erase the original phase.
+  pub fn task_was_not_started(&self) -> bool {
+    match self {
+      Self::Startup(_) => true,
+      Self::OperationAndCleanup { operation, .. } | Self::OperationWithStderr { operation, .. } => {
+        operation.task_was_not_started()
+      }
+      _ => false,
+    }
+  }
+  fn before_task(self) -> Self {
+    // Preserve the existing control outcomes. No successful or partially sent
+    // Start frame may be classified through this method.
+    match self {
+      Self::Execution(ExecutionError::Cancelled | ExecutionError::TimedOut { .. }) | Self::StartupTimeout => self,
+      error => Self::Startup(Box::new(error)),
+    }
+  }
 }
 
 /// Starts, drives, and unconditionally destroys one runner execution.
@@ -263,7 +288,8 @@ pub async fn supervise_with_private_variables(
   let program = runner.program_with_external_executables(&job.external_executables);
   let mut execution = backend
     .start(&program, job.execution.clone(), cancellation.clone())
-    .await?;
+    .await
+    .map_err(|error| RunnerSupervisionError::Execution(error).before_task())?;
   let io_result = if execution.paths().plugin_projection.is_none() {
     Err(RunnerSupervisionError::Invalid(
       "runner requires a projected plugin directory and lock".to_owned(),
@@ -274,6 +300,7 @@ pub async fn supervise_with_private_variables(
   let io = match io_result {
     Ok(io) => io,
     Err(operation) => {
+      let operation = operation.before_task();
       return match execution.destroy().await {
         Ok(()) => Err(operation),
         Err(cleanup) => Err(RunnerSupervisionError::OperationAndCleanup {

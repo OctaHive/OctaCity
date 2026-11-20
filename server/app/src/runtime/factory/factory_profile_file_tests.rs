@@ -1100,6 +1100,125 @@ async fn standard_installer_model_declarations_qualify_against_native_compiler_f
   );
 }
 
+/// The same published Profile must resolve today's compatible worker while
+/// an admitted binding remains immutable. The worker owns the guest image.
+#[tokio::test]
+async fn compatible_guest_worker_update_reuses_the_published_delivery_profile() {
+  use octacity_server_application::*;
+  use octacity_server_factory::*;
+  use octacity_server_store::{
+    IdempotencyKey,
+    testing::{InMemoryFactoryConfigurationStore, role_profile_contract_intent},
+  };
+  let (project, bytes) = standard_installer_catalog(
+    r#"
+initial=copy.deepcopy(c)
+worker={**r['code'],'id':'1396e7a7-e526-41fa-bf3d-f0ad51c064af','definition_digest':'f'*64}
+c['projects'][0]['build_configurations'].append({'alias':'current-code-worker','reference':worker})
+updated=setup.delivery_models(c,c['projects'][0]['project_id'],_reference('git'),['public'],code_build=worker,scoped_build=r['scoped'])
+json.dump({'initial':initial,'updated':updated,'worker':worker},sys.stdout)
+"#,
+    None,
+  );
+  let documents: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+  let definition: FactoryRoleProfileDefinition =
+    serde_json::from_value(documents["initial"]["projects"][0]["role_profiles"]["delivery-coder"]["ceiling"].clone())
+      .unwrap();
+  let expected: BuildConfigurationRef = serde_json::from_value(documents["worker"].clone()).unwrap();
+  let store = Arc::new(InMemoryFactoryConfigurationStore::new());
+  store.seed_project(project).unwrap();
+  let policy = Arc::new(TrustedNetworkManagementPolicy);
+  let handlers = Arc::new(FactoryRoleProfileHandlers::new(store.clone()));
+  let commands = AuthorizedCommandHandler::new(policy.clone(), handlers.clone());
+  let queries = AuthorizedQueryHandler::new(policy, handlers);
+  let context = ManagementRequestContext::trusted_network(ManagementRequestId::new(uuid::Uuid::new_v4()).unwrap());
+  let mut published = None;
+  let mut original_binding = None;
+  for phase in ["initial", "updated"] {
+    let installer = crate::runtime::factory::factory_profile_file::FileProfileInstaller::parse_json(
+      &serde_json::to_vec(&documents[phase]).unwrap(),
+      &[],
+    )
+    .unwrap();
+    let installed = installer
+      .install(crate::runtime::factory::factory_tests::resources())
+      .await
+      .unwrap();
+    let octacity_server_store::FactoryConfigurationAvailability::Available(choices) =
+      installed.capabilities.availability(project).await.unwrap()
+    else {
+      panic!("installed Project")
+    };
+    store.enable_project(project, choices).unwrap();
+    if phase == "initial" {
+      let mut intent = role_profile_contract_intent(project);
+      intent.profiles.truncate(1);
+      intent.profiles[0].definition = definition.clone();
+      published = Some(
+        commands
+          .handle_command(
+            &context,
+            PublishFactoryRoleProfilesCommand {
+              intent,
+              idempotency_key: IdempotencyKey::new("saved-delivery-profile").unwrap(),
+              published_at: octacity_server_domain::Timestamp::from_unix_millis(1).unwrap(),
+            },
+          )
+          .await
+          .unwrap()
+          .profiles[0]
+          .reference()
+          .clone(),
+      );
+    }
+    let profile = published.as_ref().unwrap();
+    let resolved = queries
+      .handle_query(
+        &context,
+        ResolveFactoryExecutionBindingQuery {
+          project_id: project,
+          profile: profile.clone(),
+          capability: "delivery-coder".parse().unwrap(),
+          result_outcome: "observed".parse().unwrap(),
+        },
+      )
+      .await
+      .unwrap()
+      .build
+      .expect("the saved Profile must remain runnable after a compatible guest worker update");
+    if phase == "initial" {
+      original_binding = Some(resolved);
+      continue;
+    }
+    assert_eq!(resolved.build_configuration, expected);
+    assert_ne!(
+      resolved.build_configuration,
+      original_binding.as_ref().unwrap().build_configuration
+    );
+    assert_eq!(
+      resolved.execution_contract,
+      original_binding.as_ref().unwrap().execution_contract
+    );
+    assert_eq!(resolved.model_or_tool, original_binding.as_ref().unwrap().model_or_tool);
+    let retained = queries
+      .handle_query(
+        &context,
+        GetFactoryRoleProfileQuery {
+          project_id: project,
+          id: profile.id,
+          version: Some(profile.version),
+        },
+      )
+      .await
+      .unwrap();
+    assert_eq!(
+      retained.definition(),
+      &definition,
+      "environment updates must not republish user settings"
+    );
+  }
+}
+
 /// Use the real installer with a native source-free profile; no Docker/model/provider is needed.
 fn standard_installer_catalog(
   program: &str,

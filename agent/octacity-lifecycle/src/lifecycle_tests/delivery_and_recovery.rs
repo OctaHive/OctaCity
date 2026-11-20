@@ -113,6 +113,38 @@ fn recovery_removes_only_recognized_attempt_state() {
   assert!(foreign.exists());
 }
 
+#[tokio::test]
+async fn backend_start_failure_retains_proof_that_no_task_was_started() {
+  for exit_before_hello in [false, true] {
+    let state_root = tempfile::tempdir().unwrap();
+    let work_root = tempfile::tempdir().unwrap();
+    let coordinator = Arc::new(LifecycleCoordinator::default());
+    coordinator.fail_backend_start.store(!exit_before_hello, Ordering::SeqCst);
+    coordinator.exit_before_hello.store(exit_before_hello, Ordering::SeqCst);
+    let (_cache_root, lifecycle, lease, snapshot) = lifecycle_fixture(
+      coordinator.clone(),
+      Arc::new(NoopOutputPublisher),
+      state_root.path(),
+      work_root.path(),
+      false,
+    );
+    let outcome = lifecycle.run(lease, snapshot, CancellationToken::new()).await.unwrap();
+    assert_eq!(outcome.status, JobCompletionStatus::InfrastructureFailed);
+    let events = coordinator.events.lock().unwrap();
+    let wire = serde_json::to_value(&*events).unwrap();
+    let proof = wire.as_array().unwrap().iter().find(|item| {
+      item["kind"]["event"]["type"] == "execution_not_started"
+    }).expect("a backend startup refusal must be durably distinguishable from missing accounting after execution");
+    assert!(proof["kind"]["event"]["elapsed_millis"].as_u64().is_some());
+    assert!(!wire.to_string().contains("private image registry diagnostic"));
+    assert!(!lifecycle_states(&events).contains(&JobLifecycleState::Running));
+    let completions = coordinator.completions.lock().unwrap();
+    assert_eq!(completions.len(), 1);
+    assert_eq!(completions[0].last_event_sequence, events.last().unwrap().stream_sequence);
+    assert!(fs::read_dir(work_root.path()).unwrap().next().is_none());
+  }
+}
+
 #[test]
 fn stable_completion_identity_contains_no_server_controlled_text() {
   let fence = LeaseFence {

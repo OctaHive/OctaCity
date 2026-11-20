@@ -100,6 +100,8 @@ pub enum FactoryNodeExecutionStep {
   },
   /// Execution failure stays distinct from a semantic configured outcome.
   ExecutionStopped {
+    /// Positive Agent evidence that the environment failed before task startup.
+    execution_not_started: bool,
     /// Exact stopped ordinary execution, when present.
     execution: Option<Box<FlowBuildExecution>>,
     /// Measured resources across the failed operation; unavailable usage cannot become zero.
@@ -594,6 +596,7 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
             return Ok(FactoryNodeStep::Waiting);
           }
           FactoryNodeExecutionStep::ExecutionStopped {
+            execution_not_started,
             execution,
             usage,
             rejection,
@@ -609,6 +612,8 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
               )
               .map_err(invalid)?
               .with_rejection(rejection)
+              .map_err(invalid)?
+              .with_execution_not_started(execution_not_started)
               .map_err(invalid)?,
             );
             retain_execution(&snapshot, &mut append, execution);

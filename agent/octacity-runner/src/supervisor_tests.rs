@@ -514,6 +514,10 @@ async fn pre_handshake_failures_retain_bounded_redacted_stderr() {
   )
   .await
   .unwrap_err();
+  assert!(
+    error.task_was_not_started(),
+    "stderr wrapping must preserve the known pre-task phase"
+  );
   let message = error.to_string();
 
   assert!(message.contains("stdout closed before hello"));
@@ -549,6 +553,10 @@ async fn blocked_start_delivery_cannot_outlive_the_job_deadline() {
   .await
   .unwrap_err();
 
+  assert!(
+    !error.task_was_not_started(),
+    "a partially written Start command may already have been consumed"
+  );
   assert!(matches!(error, RunnerSupervisionError::StartupTimeout));
   assert!(killed.load(Ordering::SeqCst));
   assert!(destroyed.load(Ordering::SeqCst));
@@ -1040,7 +1048,12 @@ async fn refuses_missing_runner_plugin_projection_before_taking_streams_and_dest
   )
   .await
   .unwrap_err();
-  assert!(matches!(error, RunnerSupervisionError::Invalid(_)), "{error:?}");
+  assert!(error.task_was_not_started(), "{error:?}");
+  assert!(
+    error
+      .to_string()
+      .contains("runner requires a projected plugin directory and lock")
+  );
   assert!(destroyed.load(Ordering::SeqCst));
 }
 

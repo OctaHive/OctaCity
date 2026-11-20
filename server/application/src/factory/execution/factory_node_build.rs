@@ -74,7 +74,15 @@ pub struct FactoryNodeBuildExecutionFacts {
   pub deadline: Timestamp,
 }
 
-/// Reads bounded retained bytes and actual execution facts from ordinary Builds.
+/// Verified consumption and positive startup evidence from the ordinary Job journal.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FactoryTerminalBuildUsage {
+  /// Measured resources across the entire operation.
+  pub usage: BudgetUsage,
+  /// The Agent confirmed that no task request was sent to the runner.
+  pub execution_not_started: bool,
+}
+/// Reads ordinary Build outputs and independently verified terminal consumption.
 #[async_trait]
 pub trait FactoryNodeBuildOutputSource: Send + Sync {
   /// Reads total measured consumption of the operation through its terminal Attempt,
@@ -85,6 +93,21 @@ pub trait FactoryNodeBuildOutputSource: Send + Sync {
     build: BuildId,
     attempt: AttemptId,
   ) -> Result<BudgetUsage, OrdinaryBuildApplicationError>;
+  /// Reads terminal consumption with safe startup metadata. Unknown consumption
+  /// remains unavailable; absent model reports never establish this evidence.
+  async fn terminal_consumption(
+    &self,
+    build: BuildId,
+    attempt: AttemptId,
+  ) -> Result<FactoryTerminalBuildUsage, OrdinaryBuildApplicationError> {
+    self
+      .terminal_usage(build, attempt)
+      .await
+      .map(|usage| FactoryTerminalBuildUsage {
+        usage,
+        execution_not_started: false,
+      })
+  }
   /// Enforces the byte ceiling before reading and returns no routing authority.
   /// Schema references come from trusted verification of these exact bytes,
   /// rather than provider JSON or the requested evidence requirement.
@@ -965,6 +988,7 @@ where
       .await?
     {
       FactoryNodeBuildStep::DispatchExpired => Ok(crate::FactoryNodeExecutionStep::ExecutionStopped {
+        execution_not_started: false,
         rejection: None,
         execution: None,
         usage: BudgetUsage::default(),
@@ -998,11 +1022,14 @@ where
             execution: Some(execution),
           });
         }
-        let usage = match usage {
-          Some(usage) => usage,
+        let consumption = match usage {
+          Some(usage) => FactoryTerminalBuildUsage {
+            usage,
+            execution_not_started: false,
+          },
           None => match self
             .outputs
-            .terminal_usage(execution.build_id(), execution.attempt_id())
+            .terminal_consumption(execution.build_id(), execution.attempt_id())
             .await
           {
             Ok(usage) => usage,
@@ -1016,7 +1043,8 @@ where
         };
         Ok(crate::FactoryNodeExecutionStep::ExecutionStopped {
           execution: Some(execution),
-          usage,
+          usage: consumption.usage,
+          execution_not_started: consumption.execution_not_started,
           rejection,
         })
       }

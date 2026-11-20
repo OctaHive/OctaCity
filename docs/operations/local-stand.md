@@ -1468,6 +1468,28 @@ and are not deleted by reset.
 
 ## Troubleshooting
 
+### A saved Run cannot find its guest after a worker cache reset
+
+The normal Factory installer checks every retained guest receipt in both the
+primary and verification Agent homes. Missing images are loaded from the
+original `triage-guest/<identity>/image.docker.tar` and
+`delivery-guest/<identity>/image.docker.tar`, then inspected against their
+retained immutable reference. This does not rebuild or substitute an admitted
+Run's image. Preserve these archives while their Runs remain usable. A missing
+or inconsistent archive is an installer error, not permission to select a
+replacement image.
+
+A backend startup refusal or a runner failure before its task command now produces
+durable Agent `execution_not_started`
+evidence with measured preparation time. Factory uses that positive fact to
+settle a first single-Job infrastructure failure, release the execution slot,
+and display a stopped Run with its startup explanation. No runner/model
+reports are fabricated. Missing/truncated evidence, a task-start event, or an
+operation with earlier retries remains unknown consumption. Historical failures
+without this evidence cannot be relabelled as zero consumption retroactively.
+The supervisor records its actual protocol phase; a partially written task command
+is excluded because the runner may already have consumed it.
+
 ### Rustup downloads development components during an image build
 
 The checked-in `rust-toolchain.toml` requests `clippy` and `rustfmt` for

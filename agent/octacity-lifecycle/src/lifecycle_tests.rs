@@ -197,6 +197,8 @@ struct LifecycleCoordinator {
   cache_begin_failure: bool,
   cache_revoke_failure: bool,
   panic_backend: Arc<AtomicBool>,
+  fail_backend_start: Arc<AtomicBool>,
+  exit_before_hello: Arc<AtomicBool>,
   orphan_cleanup_observed: Arc<AtomicBool>,
   events: StdMutex<Vec<octacity_protocol::AttemptEventEnvelope>>,
   completions: StdMutex<Vec<CompleteLeaseRequest>>,
@@ -215,6 +217,8 @@ impl Default for LifecycleCoordinator {
       cache_begin_failure: false,
       cache_revoke_failure: false,
       panic_backend: Arc::new(AtomicBool::new(false)),
+      fail_backend_start: Arc::new(AtomicBool::new(false)),
+      exit_before_hello: Arc::new(AtomicBool::new(false)),
       orphan_cleanup_observed: Arc::new(AtomicBool::new(false)),
       events: StdMutex::new(Vec::new()),
       completions: StdMutex::new(Vec::new()),
@@ -389,6 +393,8 @@ struct LifecycleBackend {
   wait_for_cancel: bool,
   usage_observed: Arc<Notify>,
   panic_on_start: Arc<AtomicBool>,
+  fail_on_start: Arc<AtomicBool>,
+  exit_before_hello: Arc<AtomicBool>,
   orphan_cleanup_observed: Arc<AtomicBool>,
 }
 
@@ -415,18 +421,25 @@ impl ExecutionBackend for LifecycleBackend {
     _cancellation: CancellationToken,
   ) -> Result<Box<dyn RunningExecution>, ExecutionError> {
     assert!(!self.panic_on_start.load(Ordering::SeqCst), "fixture backend panic");
+    if self.fail_on_start.load(Ordering::SeqCst) {
+      return Err(ExecutionError::Backend("private image registry diagnostic".to_owned()));
+    }
     let request_id = request.execution_id;
     let (agent_stdin, runner_input) = tokio::io::duplex(4096);
     let (runner_output, agent_stdout) = tokio::io::duplex(4096);
     let (agent_stderr, runner_stderr) = tokio::io::duplex(64);
     drop(agent_stderr);
-    tokio::spawn(lifecycle_runner(
-      request_id,
-      runner_input,
-      runner_output,
-      self.wait_for_cancel,
-      self.usage_observed.clone(),
-    ));
+    if self.exit_before_hello.load(Ordering::SeqCst) {
+      drop((runner_input, runner_output));
+    } else {
+      tokio::spawn(lifecycle_runner(
+        request_id,
+        runner_input,
+        runner_output,
+        self.wait_for_cancel,
+        self.usage_observed.clone(),
+      ));
+    }
     Ok(execution_fixture(
       ExecutionPaths {
         workspace: request.workspace,
@@ -737,6 +750,8 @@ fn lifecycle_fixture_with_identity(
           wait_for_cancel,
           usage_observed: coordinator.usage_observed.clone(),
           panic_on_start: coordinator.panic_backend.clone(),
+          fail_on_start: coordinator.fail_backend_start.clone(),
+          exit_before_hello: coordinator.exit_before_hello.clone(),
           orphan_cleanup_observed: coordinator.orphan_cleanup_observed.clone(),
         }) as Arc<dyn ExecutionBackend>,
       )]),

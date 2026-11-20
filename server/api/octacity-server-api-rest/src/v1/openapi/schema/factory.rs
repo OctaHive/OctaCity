@@ -380,6 +380,7 @@ pub(super) fn insert_factory_schemas(schemas: &mut Map<String, Value>) {
           "execution_failure",
           nullable(object(
             [
+              ("execution_not_started", json!({"type":"boolean"})),
               ("node_attempt_id", non_empty_string()),
               ("node", key()),
               ("build_id", nullable(non_empty_string())),

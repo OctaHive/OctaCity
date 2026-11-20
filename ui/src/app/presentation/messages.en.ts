@@ -2137,6 +2137,8 @@ export const enMessages = {
     'Field {field}: {actual} UTF-8 bytes; allowed range: {minimum}–{maximum}.',
   'factory.failureSchema':
     'The step result does not match its expected format and was not accepted.',
+  'factory.executionEnvironmentNotStarted':
+    'The execution environment could not start. The task was not started and no model reports are expected. Restore the installed environment before retrying the step.',
   'factory.failureUnknown':
     'The step execution failed. Detailed rejection metadata was not retained; open the step to inspect its execution.',
   'factory.failureOpenStep': 'Open failed step',

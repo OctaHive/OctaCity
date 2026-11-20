@@ -2154,6 +2154,8 @@ export const ruMessages = {
   'factory.failureStringBytes':
     'Поле {field}: {actual} байт UTF-8; допустимо: {minimum}–{maximum}.',
   'factory.failureSchema': 'Результат шага не соответствует ожидаемому формату и не был принят.',
+  'factory.executionEnvironmentNotStarted':
+    'Не удалось запустить окружение выполнения. Задача не запускалась, отчёты модели не ожидаются. Перед повтором шага восстановите установленное окружение.',
   'factory.failureUnknown':
     'Выполнение шага завершилось с ошибкой. Подробная причина не сохранена; откройте шаг для просмотра выполнения.',
   'factory.failureOpenStep': 'Открыть шаг с ошибкой',

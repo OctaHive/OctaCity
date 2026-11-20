@@ -12,6 +12,49 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
 class FactoryDeliveryUIBuildTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "guest state requires POSIX ownership")
+    def test_environment_update_restores_retained_images_for_saved_runs_after_cache_loss(self):
+        import factory_triage_setup as triage
+        import factory_delivery_ui as ui
+        sandbox = json.loads((triage.POLICY.parent / "factory-runtime-sandbox.json").read_text())
+        cache, builds = {}, []
+        current = {"digest": "a" * 64}
+        def extract(_archive, destination, **_options):
+            binary = destination / sandbox["executable"]
+            binary.parent.mkdir(parents=True)
+            binary.write_bytes(b"sandbox")
+        def execute(arguments, **options):
+            if arguments[:2] == ["docker", "build"]:
+                builds.append(arguments)
+            elif arguments[:3] == ["docker", "image", "save"]:
+                Path(arguments[arguments.index("--output") + 1]).write_text(current["digest"])
+            elif "load" in arguments:
+                digest = Path(arguments[arguments.index("--input") + 1]).read_text()
+                cache[arguments[arguments.index("--tag") + 1]] = digest
+            elif "inspect" in arguments:
+                reference = arguments[arguments.index("inspect") + 1]
+                if reference not in cache:
+                    raise subprocess.CalledProcessError(1, arguments)
+                return subprocess.CompletedProcess(arguments, 0, json.dumps({"os": "linux", "architecture": "arm64", "digest": "sha256:" + cache[reference]}))
+            return subprocess.CompletedProcess(arguments, 0, "")
+        with tempfile.TemporaryDirectory() as directory, patch.object(triage.runtime, "download"), \
+                patch.object(triage.runtime, "extract_tar_archive", side_effect=extract):
+            root = Path(directory)
+            (root / "pki").mkdir()
+            certificate = root / "pki/local-ca.pem"
+            certificate.write_bytes(b"public stand CA"); certificate.chmod(0o644)
+            def prepare(base):
+                with patch.object(ui, "prepare", return_value=base):
+                    return triage.prepare_guest_image(root, root / "native", delivery=True, microsandbox_home=root / "msb", execute=execute)
+            first = prepare("base-a")
+            current["digest"] = "b" * 64
+            second = prepare("base-b")
+            self.assertNotEqual(first, second)
+            cache.clear()
+            self.assertEqual(prepare("base-b"), second)
+            self.assertEqual(set(cache), {first, second}, "saved Runs must recover their own retained image; rebuilding only the current guest leaves them unusable")
+            self.assertEqual(len(builds), 2, "recovery must import the retained bytes without rebuilding")
+
     @unittest.skipUnless(os.environ.get("OCTACITY_TEST_DELIVERY_UI_IMAGE")
                          and os.environ.get("OCTACITY_CONTRACT_OCTA_RELEASE_ROOT"),
                          "requires the built UI guest and packaged Linux Octa release")

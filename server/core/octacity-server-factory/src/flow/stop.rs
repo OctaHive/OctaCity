@@ -32,6 +32,8 @@ pub struct FlowNodeStop {
   execution: Option<FactoryDigest>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   rejection: Option<crate::FlowResultRejection>,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  execution_not_started: bool,
 }
 impl FlowNodeStop {
   /// Binds a confirmed stop and its measured consumption to the current fenced observer.
@@ -66,6 +68,7 @@ impl FlowNodeStop {
       usage,
       execution: execution.map(FlowBuildExecution::digest).transpose()?,
       rejection: None,
+      execution_not_started: false,
     })
   }
   /// Restores canonical retained bytes against their exact attempt and execution link.
@@ -88,7 +91,8 @@ impl FlowNodeStop {
       wire.usage,
       execution,
     )?
-    .with_rejection(wire.rejection)?;
+    .with_rejection(wire.rejection)?
+    .with_execution_not_started(wire.execution_not_started)?;
     if value != serde_json::to_value(&restored).map_err(|_| invalid())? || restored.digest()? != expected {
       return Err(invalid());
     }
@@ -113,14 +117,32 @@ impl FlowNodeStop {
   }
   /// Attaches trusted validation metadata without retaining rejected content.
   pub fn with_rejection(mut self, rejection: Option<crate::FlowResultRejection>) -> Result<Self, FactoryError> {
-    if rejection
-      .as_ref()
-      .is_some_and(|detail| self.reason != FlowNodeStopReason::ExecutionFailed || !detail.is_valid())
-    {
+    if rejection.as_ref().is_some_and(|detail| {
+      self.reason != FlowNodeStopReason::ExecutionFailed || self.execution_not_started || !detail.is_valid()
+    }) {
       return Err(invalid());
     }
     self.rejection = rejection;
     Ok(self)
+  }
+  /// Retains positive Agent startup evidence without private backend diagnostics.
+  pub fn with_execution_not_started(mut self, value: bool) -> Result<Self, FactoryError> {
+    if value
+      && (self.reason != FlowNodeStopReason::ExecutionFailed
+        || self.execution.is_none()
+        || self.rejection.is_some()
+        || self.usage.tokens != 0
+        || self.usage.output_bytes != 0
+        || self.usage.cost_micro_units != 0)
+    {
+      return Err(invalid());
+    }
+    self.execution_not_started = value;
+    Ok(self)
+  }
+  /// Whether the Agent confirmed that no task was started for this operation.
+  pub const fn execution_not_started(&self) -> bool {
+    self.execution_not_started
   }
   /// Safe reason for rejecting an otherwise completed execution, when known.
   pub const fn rejection(&self) -> Option<&crate::FlowResultRejection> {
@@ -208,6 +230,34 @@ mod tests {
         receipt.digest().unwrap()
       )
       .is_err()
+    );
+  }
+  #[test]
+  fn an_unstarted_task_cannot_also_retain_a_rejected_result() {
+    let (_, admitted, _, input, attempt) = execution_fixture(crate::FlowNodeKind::Reasoning);
+    let intent = crate::FlowBuildIntent::new(input, &admitted, attempt.clone(), BudgetUsage::default(), 7).unwrap();
+    let execution = FlowBuildExecution::new(
+      &intent,
+      octacity_server_domain::BuildId::generate(),
+      octacity_server_domain::AttemptId::generate(),
+      vec![octacity_server_domain::JobId::generate()],
+    )
+    .unwrap();
+    let receipt = FlowNodeStop::new(
+      &attempt,
+      FactoryClaimOwnership::new(attempt.owner().clone(), attempt.claim()),
+      FlowNodeStopReason::ExecutionFailed,
+      time(15),
+      BudgetUsage::default(),
+      Some(&execution),
+    )
+    .unwrap()
+    .with_execution_not_started(true)
+    .unwrap();
+    let rejection = serde_json::from_value(serde_json::json!({"kind":"schema"})).unwrap();
+    assert!(
+      receipt.with_rejection(Some(rejection)).is_err(),
+      "a positive no-task fact cannot coexist with a rejected task result"
     );
   }
   #[test]

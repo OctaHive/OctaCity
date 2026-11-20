@@ -559,7 +559,9 @@ impl AttemptEventEnvelope {
         AgentLifecycleEvent::AccountingUnavailable { consecutive_failures } if *consecutive_failures == 0 => {
           return invalid("accounting failure count must be greater than zero");
         }
-        AgentLifecycleEvent::StateChanged { .. } | AgentLifecycleEvent::AccountingUnavailable { .. } => {}
+        AgentLifecycleEvent::StateChanged { .. }
+        | AgentLifecycleEvent::AccountingUnavailable { .. }
+        | AgentLifecycleEvent::ExecutionNotStarted { .. } => {}
       },
     }
     Ok(())

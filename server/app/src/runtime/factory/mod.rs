@@ -489,7 +489,11 @@ impl FactoryRuntimeResources {
       role_invocations = role_invocations.with_candidate_context_source(candidate_contexts.clone());
     }
     let compiler = compiler.with_role_invocation_source(Arc::new(role_invocations));
-    let outputs = Arc::new(outputs);
+    let outputs = Arc::new(FactoryPreparationAwareBuildOutputs::new(
+      self.builds.clone(),
+      Arc::new(outputs),
+      self.runs.clone(),
+    ));
     let compiler: Arc<dyn FactoryBuildMaterializer> = Arc::new(compiler);
     let builds = Arc::new(FactoryOrdinaryBuildService::new(
       self.builds.clone(),

@@ -90,16 +90,18 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
             <p role="status">{t('factory.runStopped')}</p>
             {failure ? <p>{t('factory.failureStep', { node: failure.node })}</p> : null}
             <p className={notice.requestIdentity}>
-              {rejection?.kind === 'string_bytes'
-                ? t('factory.failureStringBytes', {
-                    field: rejection.path,
-                    actual: rejection.actual,
-                    minimum: rejection.minimum,
-                    maximum: rejection.maximum,
-                  })
-                : rejection?.kind === 'schema'
-                  ? t('factory.failureSchema')
-                  : t('factory.failureUnknown')}
+              {failure?.execution_not_started
+                ? t('factory.executionEnvironmentNotStarted')
+                : rejection?.kind === 'string_bytes'
+                  ? t('factory.failureStringBytes', {
+                      field: rejection.path,
+                      actual: rejection.actual,
+                      minimum: rejection.minimum,
+                      maximum: rejection.maximum,
+                    })
+                  : rejection?.kind === 'schema'
+                    ? t('factory.failureSchema')
+                    : t('factory.failureUnknown')}
             </p>
             {failure ? (
               <Link

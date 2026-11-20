@@ -1,0 +1,160 @@
+//! Ordinary terminal accounting for an Agent-confirmed refusal before task startup.
+use crate::{
+  FactoryNodeBuildOutputObservation, FactoryNodeBuildOutputSource, FactoryTerminalBuildUsage,
+  OrdinaryBuildApplicationError,
+};
+use async_trait::async_trait;
+use octacity_server_domain::{AttemptId, BuildId};
+use octacity_server_factory::BudgetUsage;
+use octacity_server_store::{
+  BuildQueryStore, JobEventReadStore, JobEventReadVisibility, MAX_JOB_EVENT_READ_PAGE_SIZE, ReadJobEvents,
+};
+use std::sync::Arc;
+
+/// Shares preparation accounting across installed model and command verifiers.
+/// Missing runner reports alone never establish zero model consumption.
+pub struct FactoryPreparationAwareBuildOutputs<B, O, E> {
+  builds: Arc<B>,
+  source: Arc<O>,
+  events: Arc<E>,
+}
+impl<B, O, E> FactoryPreparationAwareBuildOutputs<B, O, E> {
+  /// Uses the existing ordinary Build and durable Job-event journals.
+  pub fn new(builds: Arc<B>, source: Arc<O>, events: Arc<E>) -> Self {
+    Self { builds, source, events }
+  }
+}
+#[async_trait]
+impl<B: BuildQueryStore, O: FactoryNodeBuildOutputSource, E: JobEventReadStore> FactoryNodeBuildOutputSource
+  for FactoryPreparationAwareBuildOutputs<B, O, E>
+{
+  async fn terminal_usage(
+    &self,
+    build: BuildId,
+    attempt: AttemptId,
+  ) -> Result<BudgetUsage, OrdinaryBuildApplicationError> {
+    self
+      .terminal_consumption(build, attempt)
+      .await
+      .map(|consumption| consumption.usage)
+  }
+  async fn terminal_consumption(
+    &self,
+    build: BuildId,
+    attempt: AttemptId,
+  ) -> Result<FactoryTerminalBuildUsage, OrdinaryBuildApplicationError> {
+    match self.source.terminal_consumption(build, attempt).await {
+      Err(OrdinaryBuildApplicationError::Unavailable) => {
+        self
+          .preparation_usage(build, attempt)
+          .await
+          .map(|usage| FactoryTerminalBuildUsage {
+            usage,
+            execution_not_started: true,
+          })
+      }
+      result => result,
+    }
+  }
+  async fn published_outputs(
+    &self,
+    build: BuildId,
+    attempt: AttemptId,
+    maximum: u64,
+  ) -> Result<FactoryNodeBuildOutputObservation, OrdinaryBuildApplicationError> {
+    self.source.published_outputs(build, attempt, maximum).await
+  }
+}
+
+impl<B: BuildQueryStore, O, E: JobEventReadStore> FactoryPreparationAwareBuildOutputs<B, O, E> {
+  async fn preparation_usage(
+    &self,
+    build: BuildId,
+    id: AttemptId,
+  ) -> Result<BudgetUsage, OrdinaryBuildApplicationError> {
+    use OrdinaryBuildApplicationError::{Invalid, Unavailable};
+    use octacity_protocol::{AgentLifecycleEvent, AttemptEventKind, JobLifecycleState};
+    use octacity_server_job::{JobFailureClass, JobState};
+    let attempt = self.builds.latest_attempt(build).await.map_err(|_| Unavailable)?;
+    // A previous Attempt may have consumed model resources. Its missing reports
+    // cannot be replaced by the latest Attempt's positive startup evidence.
+    if attempt.id != id
+      || attempt.build_id != build
+      || attempt.retry_of_attempt_id.is_some()
+      || attempt.number.get() != 1
+      || attempt.jobs.len() != 1
+    {
+      return Err(Unavailable);
+    }
+    let job = &attempt.jobs[0];
+    let terminal = job.terminal.as_ref().ok_or(Unavailable)?;
+    if job.attempt_id != id
+      || job.state != JobState::Failed
+      || terminal.state != job.state
+      || terminal.failure_class != Some(JobFailureClass::Infrastructure)
+      || terminal.timed_out
+      || job.assignment.is_none()
+      || job.event_cursor == 0
+      || job.event_cursor > MAX_JOB_EVENT_READ_PAGE_SIZE as u64
+    {
+      return Err(Unavailable);
+    }
+    let page = self
+      .events
+      .read_job_events(
+        ReadJobEvents::new(
+          job.id(),
+          0,
+          MAX_JOB_EVENT_READ_PAGE_SIZE as u16,
+          JobEventReadVisibility::restricted([job.id()]).map_err(|_| Invalid)?,
+        )
+        .map_err(|_| Invalid)?,
+      )
+      .await
+      .map_err(|_| Unavailable)?;
+    if page.cursor != job.event_cursor || page.events.len() as u64 != job.event_cursor {
+      return Err(Unavailable);
+    }
+    let mut elapsed = None;
+    let mut cleaning = false;
+    for (index, event) in page.events.iter().enumerate() {
+      if event.sequence().get() != index as u64 + 1
+        || event.kind().as_str() != "agent"
+        || event.occurred_at() < job.created_at
+        || event.occurred_at() > terminal.completed_at
+      {
+        return Err(Unavailable);
+      }
+      match serde_json::from_value::<AttemptEventKind>(event.payload().clone()).map_err(|_| Unavailable)? {
+        AttemptEventKind::Agent {
+          event: AgentLifecycleEvent::StateChanged {
+            state: JobLifecycleState::Preparing,
+          },
+        } if index == 0 => {}
+        AttemptEventKind::Agent {
+          event: AgentLifecycleEvent::ExecutionNotStarted { elapsed_millis },
+        } if index > 0 && elapsed.is_none() && !cleaning => elapsed = Some(elapsed_millis),
+        AttemptEventKind::Agent {
+          event:
+            AgentLifecycleEvent::StateChanged {
+              state: JobLifecycleState::Cleaning | JobLifecycleState::Completing,
+            },
+        } if elapsed.is_some() => cleaning = true,
+        _ => return Err(Unavailable),
+      }
+    }
+    let elapsed_millis = elapsed.ok_or(Unavailable)?;
+    if elapsed_millis
+      > terminal
+        .completed_at
+        .unix_millis()
+        .saturating_sub(job.created_at.unix_millis()) as u64
+    {
+      return Err(Unavailable);
+    }
+    Ok(BudgetUsage {
+      elapsed_millis,
+      ..Default::default()
+    })
+  }
+}
