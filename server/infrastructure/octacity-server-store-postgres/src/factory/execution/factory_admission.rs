@@ -274,7 +274,10 @@ async fn admit_once(
   if u64::try_from(active).map_err(|_| StoreError::Unavailable)?
     >= u64::from(configuration.wip_limits().max_active_runs())
   {
-    return Err(conflict(EntityKind::FactoryRun));
+    return Err(StoreError::FactoryRunLimitReached {
+      active_runs: u64::try_from(active).map_err(|_| StoreError::Unavailable)?,
+      max_active_runs: configuration.wip_limits().max_active_runs(),
+    });
   }
 
   let envelope_bytes = serde_json::to_vec(&request.work).map_err(|_| StoreError::Unavailable)?;

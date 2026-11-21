@@ -292,12 +292,12 @@ async fn admitted_issue_with_threshold(
   )
   .handle_command(
     &f.context,
-    PublishIssueExecutionCommand {
-      project_id: f.project,
-      issue_id: issue.id,
-      request_id: request.id,
-      classification: WorkClassification::new(WorkPriority::new(1).unwrap(), RiskClass::High, Default::default()),
-    },
+    PublishIssueExecutionCommand::new(
+      f.project,
+      issue.id,
+      request.id,
+      WorkClassification::new(WorkPriority::new(1).unwrap(), RiskClass::High, Default::default()),
+    ),
   )
   .await
   .unwrap();

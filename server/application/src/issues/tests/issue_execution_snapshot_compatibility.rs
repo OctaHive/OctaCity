@@ -104,17 +104,17 @@ fn snapshot_recovers_a_legacy_optional_empty_dependency_omission() {
       )
       .handle_command(
         &context(),
-        PublishIssueExecutionCommand {
-          project_id: issue.project_id,
-          issue_id: issue.id,
-          request_id: retained.id,
-          classification: crate::factory::admission::tests::factory_admission_tests::command(
+        PublishIssueExecutionCommand::new(
+          issue.project_id,
+          issue.id,
+          retained.id,
+          crate::factory::admission::tests::factory_admission_tests::command(
             issue.project_id,
             id,
             retained.intent.target.repository_id,
           )
           .classification,
-        },
+        ),
       )
       .await;
       if !compatible {

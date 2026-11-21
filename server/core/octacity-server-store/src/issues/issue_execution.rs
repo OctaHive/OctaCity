@@ -87,10 +87,77 @@ pub struct IssueWorkAssociation {
   /// The Work's original Factory Run, including all its retries.
   pub run_id: FactoryRunId,
 }
+/// Closed public preparation reasons; never provider messages, paths or credentials.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IssueExecutionPreparationFailure {
+  /// Selected inputs or bindings were rejected.
+  InvalidRequest,
+  /// A selected resource could not be found.
+  NotFound,
+  /// The reviewed selection conflicts with current state.
+  Conflict,
+  /// Authorization no longer permits preparation.
+  Forbidden,
+  /// The installed executor lacks a required capability.
+  CapabilityUnavailable,
+  /// A required dependency could not complete the operation.
+  Unavailable,
+  /// The server could not safely complete preparation.
+  Internal,
+  /// The original bounded publication task reached its deadline.
+  TimedOut,
+}
+/// Safe latest admission blocker, independent of Issue content and Run creation.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum IssueExecutionPreparationBlocker {
+  /// Preparation finished unsuccessfully; no raw error is retained.
+  Failed {
+    /// Safe reason supplied by the application owner.
+    failure: IssueExecutionPreparationFailure,
+    /// Trusted observation time.
+    observed_at: Timestamp,
+  },
+  /// The selected Configuration has no free Run slot.
+  RunLimit {
+    /// Count observed by the transactional admission owner.
+    active_runs: u64,
+    /// Ceiling of the exact reviewed Configuration.
+    max_active_runs: u32,
+    /// Trusted time of this observation; not a promise that capacity remains full.
+    observed_at: Timestamp,
+  },
+}
+impl IssueExecutionPreparationBlocker {
+  /// Trusted observation time for monotonic diagnostic updates.
+  pub const fn observed_at(&self) -> Timestamp {
+    match self {
+      Self::RunLimit { observed_at, .. } | Self::Failed { observed_at, .. } => *observed_at,
+    }
+  }
+}
+/// Runtime-owned diagnostic update for an already authorized execution request.
+#[derive(Clone, Debug)]
+pub struct RecordIssueExecutionBlocker {
+  /// Completed observation or actual ownership; checked atomically against the journal.
+  pub preparation_fence: crate::ProjectTextPreparationFence,
+  /// Original owning Project.
+  pub project_id: ProjectId,
+  /// Original Issue.
+  pub issue_id: IssueId,
+  /// Exact frozen request; no new reservation or membership is created.
+  pub request_id: octacity_server_domain::IssueExecutionRequestId,
+  /// Closed safe reason from the admission owner.
+  pub blocker: IssueExecutionPreparationBlocker,
+}
 /// Retained execution intent; a missing association means preparation is pending.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct IssueExecutionRequest {
+  /// Latest admission observation; absent once the original Work has been linked.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub preparation_blocker: Option<IssueExecutionPreparationBlocker>,
   /// Immutable producer-independent Issue input, absent on legacy requests.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub snapshot_digest: Option<FactoryDigest>,
@@ -118,17 +185,26 @@ pub struct IssueExecutionRequest {
   /// Durable link, present only after association commits.
   pub association: Option<IssueWorkAssociation>,
 }
-/// Original reservation receipt; current recovery uses the dedicated request read.
+/// Mutation receipt: original reservation or current diagnostic observation.
+/// Recovery uses the dedicated request read.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct IssueExecutionOutcome {
   /// Applied or exact replay.
   pub disposition: MutationDisposition,
-  /// Original reservation snapshot.
+  /// Request snapshot returned by this mutation.
   pub request: IssueExecutionRequest,
 }
 /// Narrow transactional reservation/read port; no provider, publisher or executor.
 #[async_trait::async_trait]
 pub trait IssueExecutionStore: Send + Sync {
+  /// Records safe publication diagnostics under the original request's security
+  /// partition. Generation comparison and diagnostic writes share a transaction.
+  /// Association wins races; stale observations return Replayed with the current request.
+  async fn record_issue_execution_blocker(
+    &self,
+    request: ManagementMutation<RecordIssueExecutionBlocker>,
+  ) -> Result<IssueExecutionOutcome, StoreError>;
+
   /// Resolves an original request only in its retained admission security partition.
   async fn issue_execution_for_admission(
     &self,
@@ -190,6 +266,37 @@ impl IssueExecutionMapping {
     match self {
       Self::TitleDescriptionAcceptanceV1 => format!("{}\n\n{}", content.title, content.description).into_bytes(),
     }
+  }
+}
+impl IssueExecutionRequest {
+  /// Applies a monotonic observation without changing sealed inputs or admission.
+  pub fn record_preparation_blocker(
+    &mut self,
+    blocker: IssueExecutionPreparationBlocker,
+    fence: crate::ProjectTextPreparationFence,
+    preparation: Option<&crate::ProjectTextPreparation>,
+  ) -> Result<crate::MutationDisposition, StoreError> {
+    if self.association.is_some() || !fence.permits(preparation, blocker.observed_at())? {
+      return Ok(crate::MutationDisposition::Replayed);
+    }
+    let observed_at = blocker.observed_at();
+    let invalid_limit = matches!(&blocker, IssueExecutionPreparationBlocker::RunLimit { active_runs, max_active_runs, .. }
+      if *max_active_runs == 0 || *active_runs < u64::from(*max_active_runs));
+    if invalid_limit || observed_at < self.requested_at {
+      return Err(StoreError::invalid(
+        crate::StoreOperation::RequestIssueExecution,
+        crate::StoreInputError::InvalidIssue,
+      ));
+    }
+    if self
+      .preparation_blocker
+      .as_ref()
+      .is_none_or(|old| old.observed_at() <= observed_at)
+    {
+      self.preparation_blocker = Some(blocker);
+      return Ok(crate::MutationDisposition::Applied);
+    }
+    Ok(crate::MutationDisposition::Replayed)
   }
 }
 impl IssueExecutionRequest {
@@ -311,6 +418,7 @@ impl RequestIssueExecution {
     Ok(IssueExecutionOutcome {
       disposition: MutationDisposition::Applied,
       request: IssueExecutionRequest {
+        preparation_blocker: None,
         snapshot_digest: self.snapshot_digest,
         admission_classification: self.admission_classification.clone(),
         id: self.id,

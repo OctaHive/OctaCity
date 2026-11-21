@@ -178,12 +178,8 @@ async fn assert_admission(kind: Source, change: Change) {
       .with_materials(reader),
     ),
   );
-  let command = PublishIssueExecutionCommand {
-    project_id: issue.project_id,
-    issue_id: issue.id,
-    request_id: request.id,
-    classification: submission.intent.classification,
-  };
+  let command =
+    PublishIssueExecutionCommand::new(issue.project_id, issue.id, request.id, submission.intent.classification);
   let publication = tokio::spawn(async move { publisher.handle_command(&context(), command).await });
   tokio::time::timeout(std::time::Duration::from_secs(10), bytes.reached.notified())
     .await

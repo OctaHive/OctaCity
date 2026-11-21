@@ -1273,7 +1273,86 @@ without accepting its semantic result; it does not replenish or raise any
 limit. Recovery charges the original receipt once. Subsequent dispatches and
 explicit retries still reserve against the full measured usage, including the
 overrun. Output verification keeps its original byte bounds. An operation with
-unverifiable usage keeps its reservation until accounting can be settled.
+unverifiable usage keeps its reservation while execution remains active. An
+explicitly cancelled Run is different: once the ordinary Build owner confirms
+that every owned Job has stopped, cancellation can settle without aggregate
+usage. Its immutable stop receipt records `usage_incomplete`, unknown cost and
+the original execution link; numeric counters are known subtotals, not a claim
+of zero consumption. The Run becomes `cancelled` and releases active Run/node
+capacity without accepting a result or dispatching a successor. The Console
+shows unavailable accounting explicitly. Missing reports alone never prove that
+Jobs stopped, and ordinary completion still requires its original accounting.
+
+An Issue launch refused by the Configuration's active Run limit remains a
+pending reviewed request, with no admitted Work or Run. Its persisted
+`preparation_blocker` contains an allowlisted reason and observation time.
+`run_limit` also records observed active/maximum counts. `failed` records a closed
+failure code: invalid request, missing resource, conflict, forbidden access,
+unavailable capability/dependency, internal failure or elapsed publication deadline.
+No provider message, credential, document body or private path is copied into it. Confirmation and Issue history show
+that reason rather than claiming preparation is running. The bounded HTTP wait
+only limits acknowledgement: an owned publication continues within the existing
+Project input preparation deadline after a pending response. Refreshing the
+request reads its durable outcome without starting another publication. A server
+restart can interrupt preparation; explicit replay uses the same frozen intent
+and owner lease rather than creating a second Work. The blocker is an observation,
+not a live queue position or automatic admission: stop or finish an active Run
+and explicitly resume the original request while its preparation is valid, or
+review a fresh launch after expiry. Reads never resume publication. A successful
+association clears the blocker; late or older observations cannot overwrite
+admission or newer diagnostics. Frozen inputs and security scope remain intact.
+
+The detached publication task retains late failures and its overall timeout before
+exiting, including failures after the HTTP acknowledgement. The Console shows the
+safe cause in both the request detail and history list after refresh. `pending`
+means that no association is retained yet; a `failed` observation means that the
+preparation task stopped, not that an unknown admission commit is proven absent.
+After a timeout, refresh or replay the same request to recover its original Work
+and Run before considering a fresh launch. Association wins a late failure and
+clears previous diagnostics. A failure to persist diagnostics emits only a safe
+failure class and request correlation in the server log; database unavailability
+cannot guarantee a durable diagnostic. Server/process loss still uses ordinary
+leased replay; the Console does not create a new launch automatically.
+
+Concurrent identical replay under a live Project text preparation lease is not a
+failed preparation. The shared journal distinguishes an active owner from an
+input conflict, and Issue publication returns the current scoped request without
+recording a failure or attempting another admission. Changed inputs still fail;
+lease expiry retains the existing fenced reclaim rules.
+
+Completion diagnostics distinguish an unread journal (`Unknown`), a completed
+read with no preparation (`Absent`), an observed generation and a generation
+actually claimed by this invocation. Before detaching publication, the HTTP
+adapter completes a scoped journal read and binds that observation. A failed read
+returns an error before a pending acknowledgement; `Unknown` cannot authorize a
+diagnostic write and is never silently interpreted as an obsolete generation.
+
+The initial observation stays fixed through preflight validation. Only successful
+reservation promotes it to ownership. A preflight failure can update the same
+observed generation only when no live owner remains; it cannot fail a healthy
+concurrent owner. The owning task can record its error or timeout even after its
+lease expires, provided no successor has claimed a newer generation. Thus a
+resumed early failure replaces the previous stopped attempt's reason, while stale
+owners and stale observations leave the current receipt intact. Association wins
+all diagnostic writes.
+
+The store applies this policy and the update in one transaction. PostgreSQL
+reuses the reservation advisory lock and row lock, including the first-reservation
+boundary; the memory adapters share the journal lock and the same pure policy.
+These fences are server-only and add no public Issue response field or database
+migration. Internal callers create a fresh `PublishIssueExecutionCommand::new` per
+invocation; clones share only that invocation's observation and ownership. A
+caller running a separate completion observer binds its completed journal read
+with `with_preparation_observation` before starting background authorization.
+
+The Console can resume only from the original mounted confirmation, which retains
+the confirmed inputs and idempotency key in memory. Leaving or reloading the Issue
+card loses that local continuation; history refresh only reads the server request.
+Keep the confirmation open and inspect another Run in a separate tab. If local
+continuation is lost, check history for the original association first. API replay
+requires the original body, `If-Match` and `Idempotency-Key`; a request ID from
+history is not a replacement key. Do not create another launch while admission of
+the original is unresolved.
 
 On restart, restore the same immutable profile/connector identities and let fenced
 recovery use durable inputs, receipts, original deadlines and budgets. A missing

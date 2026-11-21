@@ -182,6 +182,7 @@ impl crate::FactoryNodeExecutor for FactoryFlowActionAdapter {
       // that original operation and its measured usage; never dispatch it again.
       let deadline = request.attempt.deadline();
       return match self.cancel(request, deadline).await? {
+        crate::FactoryNodeCancellationStep::StoppedWithoutUsage { .. } => Err(ApplicationError::invalid()),
         crate::FactoryNodeCancellationStep::Waiting { execution } => {
           Ok(crate::FactoryNodeExecutionStep::Waiting { execution })
         }

@@ -121,7 +121,12 @@ impl ApplicationError {
       Self::PreconditionFailed => ApplicationFailure::PreconditionFailed,
       Self::Store(StoreError::InvalidInput { .. }) => ApplicationFailure::Invalid,
       Self::Store(StoreError::NotFound { .. }) => ApplicationFailure::NotFound,
-      Self::Store(StoreError::Conflict { .. } | StoreError::Duplicate { .. }) => ApplicationFailure::Conflict,
+      Self::Store(
+        StoreError::Conflict { .. }
+        | StoreError::Duplicate { .. }
+        | StoreError::FactoryRunLimitReached { .. }
+        | StoreError::ProjectTextInProgress,
+      ) => ApplicationFailure::Conflict,
       Self::Store(StoreError::Unavailable | StoreError::CapacityUnavailable) => ApplicationFailure::Unavailable,
       Self::Store(
         StoreError::Fenced { .. }
@@ -177,5 +182,19 @@ impl From<octacity_server_store::FactoryProjectPolicyPublicationError> for Appli
       octacity_server_store::FactoryProjectPolicyPublicationError::PreconditionFailed => Self::PreconditionFailed,
       octacity_server_store::FactoryProjectPolicyPublicationError::Store(error) => error.into(),
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn active_run_limit_keeps_the_admission_conflict_contract() {
+    let error = ApplicationError::Store(StoreError::FactoryRunLimitReached {
+      active_runs: 1,
+      max_active_runs: 1,
+    });
+    assert_eq!(error.classification(), ApplicationFailure::Conflict);
   }
 }

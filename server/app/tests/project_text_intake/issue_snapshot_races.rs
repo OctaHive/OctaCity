@@ -60,12 +60,8 @@ async fn assert_pending_change(change: ConcurrentChange) {
       Arc::new(Clock(AtomicI64::new(20))),
     )),
   );
-  let command = PublishIssueExecutionCommand {
-    project_id: issue.project_id,
-    issue_id: issue.id,
-    request_id: request.id,
-    classification: submission.intent.classification,
-  };
+  let command =
+    PublishIssueExecutionCommand::new(issue.project_id, issue.id, request.id, submission.intent.classification);
   let publication = tokio::spawn(async move { publisher.handle_command(&context(), command).await });
   tokio::time::timeout(std::time::Duration::from_secs(10), bytes.reached.notified())
     .await
@@ -236,12 +232,7 @@ async fn snapshot_review_requires_fresh_review_if_definitions_change_before_prep
   let error = handler
     .handle_command(
       &context(),
-      PublishIssueExecutionCommand {
-        project_id: issue.project_id,
-        issue_id: issue.id,
-        request_id: request.id,
-        classification: submission.intent.classification,
-      },
+      PublishIssueExecutionCommand::new(issue.project_id, issue.id, request.id, submission.intent.classification),
     )
     .await
     .expect_err("a changed reviewed catalog requires a new review, not silent substitution");

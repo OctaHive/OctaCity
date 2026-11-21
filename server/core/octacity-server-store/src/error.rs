@@ -681,6 +681,17 @@ pub enum StoreError {
   /// Ordinary dispatch waits for capacity without changing its immutable intent.
   #[error("execution capacity is unavailable")]
   CapacityUnavailable,
+  /// Identical Project text inputs are already being prepared under a live owner lease.
+  #[error("Project text preparation is already in progress")]
+  ProjectTextInProgress,
+  /// The selected Factory Configuration already owns its full active-Run allowance.
+  #[error("active Factory Run limit reached ({active_runs}/{max_active_runs})")]
+  FactoryRunLimitReached {
+    /// Authoritative active Run count at admission.
+    active_runs: u64,
+    /// Exact selected Configuration ceiling.
+    max_active_runs: u32,
+  },
   /// The request is invalid independently of current stored state.
   #[error("invalid {operation:?} input: {source}")]
   InvalidInput {

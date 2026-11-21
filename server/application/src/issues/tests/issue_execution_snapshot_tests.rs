@@ -250,12 +250,7 @@ fn manual_issue_snapshot_checks_code_dependent_assessments_against_the_resolved_
     let error = publisher
       .handle_command(
         &context(),
-        PublishIssueExecutionCommand {
-          project_id: issue.project_id,
-          issue_id: issue.id,
-          request_id: request.id,
-          classification,
-        },
+        PublishIssueExecutionCommand::new(issue.project_id, issue.id, request.id, classification),
       )
       .await
       .expect_err("an assessment of another base cannot qualify this code");

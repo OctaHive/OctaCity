@@ -349,7 +349,9 @@ impl BuildLogSearchError {
         | StoreError::Expired { .. }
         | StoreError::EventGap { .. }
         | StoreError::EventsMissing { .. }
-        | StoreError::CredentialRejected,
+        | StoreError::CredentialRejected
+        | StoreError::FactoryRunLimitReached { .. }
+        | StoreError::ProjectTextInProgress,
       ) => ApplicationFailure::Conflict,
       Self::AuthoritativeStore(StoreError::Unavailable | StoreError::CapacityUnavailable)
       | Self::SearchIndex(LogSearchError::Unavailable) => ApplicationFailure::Unavailable,

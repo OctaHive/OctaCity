@@ -174,12 +174,7 @@ async fn execute_triage(
   )
   .handle_command(
     &context(),
-    PublishIssueExecutionCommand {
-      project_id: issue.project_id,
-      issue_id: issue.id,
-      request_id: request.id,
-      classification: submission.intent.classification,
-    },
+    PublishIssueExecutionCommand::new(issue.project_id, issue.id, request.id, submission.intent.classification),
   )
   .await
   .unwrap();

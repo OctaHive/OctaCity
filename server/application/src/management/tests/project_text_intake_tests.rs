@@ -887,12 +887,7 @@ fn project_text_intake_issue_publication_recovers_original_revision_and_associat
       Arc::new(Clock),
     ));
     let commands = AuthorizedCommandHandler::new(Arc::new(AnyScope), publisher);
-    let command = PublishIssueExecutionCommand {
-      project_id: project,
-      issue_id: original.id,
-      request_id: request.id,
-      classification: generic.intent.classification,
-    };
+    let command = PublishIssueExecutionCommand::new(project, original.id, request.id, generic.intent.classification);
     let mut changed_review = command.clone();
     changed_review.classification = octacity_server_factory::WorkClassification::new(
       octacity_server_factory::WorkPriority::new(99).unwrap(),

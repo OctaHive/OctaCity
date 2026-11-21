@@ -1611,7 +1611,17 @@ export const ruMessages = {
   'issues.reviewExecution': 'Проверить запуск pipeline',
   'issues.confirmExecution': 'Подтвердить запуск pipeline',
   'issues.resumeExecution': 'Возобновить подготовку',
-  'issues.executionPending': 'Идёт подготовка — Work и Run ещё не допущены.',
+  'issues.preparation.invalid_request': 'Отклонены данные или привязки pipeline.',
+  'issues.preparation.not_found': 'Выбранный ресурс не найден.',
+  'issues.preparation.conflict': 'Настройки изменились. Обновите их.',
+  'issues.preparation.forbidden': 'Доступ к подготовке запрещён.',
+  'issues.preparation.capability_unavailable': 'Нет нужной возможности исполнителя.',
+  'issues.preparation.unavailable': 'Нужный сервис недоступен.',
+  'issues.preparation.internal': 'Ошибка сервера.',
+  'issues.preparation.timed_out': 'Истёк срок подготовки. Проверьте исходный запрос.',
+  'issues.executionRunLimit':
+    'Запуск заблокирован лимитом активных Run: занято {active} из {maximum} слотов. Work и Run ещё не допущены. Завершите или отмените активный Run, затем возобновите подготовку.',
+  'issues.executionPending': 'Подготовка не завершена — Work и Run ещё не допущены.',
   'issues.executionAdmitted': 'Work и Run допущены. Это не означает завершение Run.',
   'issues.executionEarlierRequirements':
     'Выполнение использует предыдущие требования. Текущие изменения войдут в следующий запуск.',
@@ -2130,6 +2140,9 @@ export const ruMessages = {
   'factory.budgetAttempts': 'Попытки',
   'factory.budgetTokens': 'Токены',
   'factory.budgetCost': 'Стоимость, микроединицы',
+  'factory.cancelledUsageUnavailable':
+    'Run отменён после остановки его Jobs. Полный расход неизвестен; сохранённые значения показывают только учтённую часть, а не нулевой расход.',
+  'factory.knownUsageSubtotal': 'Учтено: {used}',
   'factory.costUnknown': 'Неизвестна',
   'factory.knownCostSubtotal': 'Известная часть: {used} / {limit}',
   'factory.budgetTime': 'Время, мс',

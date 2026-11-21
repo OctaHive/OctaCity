@@ -1593,6 +1593,18 @@ export const enMessages = {
   'issues.reviewExecution': 'Review pipeline launch',
   'issues.confirmExecution': 'Confirm pipeline launch',
   'issues.resumeExecution': 'Resume preparation',
+  'issues.preparation.invalid_request':
+    'Preparation failed: the selected inputs or pipeline bindings were rejected.',
+  'issues.preparation.not_found': 'Selected resource not found.',
+  'issues.preparation.conflict': 'Settings changed. Refresh them.',
+  'issues.preparation.forbidden': 'Preparation access denied.',
+  'issues.preparation.capability_unavailable': 'Required executor capability unavailable.',
+  'issues.preparation.unavailable': 'Required service unavailable.',
+  'issues.preparation.internal': 'Server error.',
+  'issues.preparation.timed_out':
+    'Preparation stopped because its time limit expired. Check the original request.',
+  'issues.executionRunLimit':
+    'Launch blocked by the active Run limit: {active} of {maximum} slots are occupied. Work and Run have not been admitted. Finish or cancel an active Run, then resume preparation.',
   'issues.executionPending': 'Preparation pending — Work and Run are not admitted yet.',
   'issues.executionAdmitted': 'Work and Run admitted. This does not mean the Run has completed.',
   'issues.executionEarlierRequirements':
@@ -2112,6 +2124,9 @@ export const enMessages = {
   'factory.budgetAttempts': 'Attempts',
   'factory.budgetTokens': 'Tokens',
   'factory.budgetCost': 'Cost, micro-units',
+  'factory.cancelledUsageUnavailable':
+    'The Run was cancelled after its jobs stopped. Aggregate usage is unavailable; recorded values are known subtotals, not zero consumption.',
+  'factory.knownUsageSubtotal': 'Known subtotal: {used}',
   'factory.costUnknown': 'Unknown',
   'factory.knownCostSubtotal': 'Known subtotal: {used} / {limit}',
   'factory.budgetTime': 'Elapsed, ms',

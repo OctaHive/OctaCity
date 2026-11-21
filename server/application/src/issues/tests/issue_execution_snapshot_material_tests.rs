@@ -50,17 +50,17 @@ fn issue_material_snapshot_prepares_selected_comment_text_without_implicit_discu
     let published = publisher
       .handle_command(
         &context(),
-        PublishIssueExecutionCommand {
-          project_id: issue.project_id,
-          issue_id: issue.id,
-          request_id: request.id,
-          classification: crate::factory::admission::tests::factory_admission_tests::command(
+        PublishIssueExecutionCommand::new(
+          issue.project_id,
+          issue.id,
+          request.id,
+          crate::factory::admission::tests::factory_admission_tests::command(
             issue.project_id,
             request.intent.target.configuration_id,
             request.intent.target.repository_id,
           )
           .classification,
-        },
+        ),
       )
       .await
       .unwrap();

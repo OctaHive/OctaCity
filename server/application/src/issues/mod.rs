@@ -4,6 +4,7 @@ pub(crate) mod issue_code_review;
 pub(crate) mod issue_discussion;
 pub(crate) mod issue_execution;
 pub(crate) mod issue_execution_materials;
+pub(crate) mod issue_execution_preparation;
 pub(crate) mod issue_execution_publication;
 pub(crate) mod issue_execution_snapshot;
 pub(crate) mod issue_execution_snapshot_materials;

@@ -1,6 +1,8 @@
 use super::*;
 #[path = "journal.rs"]
 mod journal;
+#[path = "execution_preparation.rs"]
+mod preparation;
 #[path = "execution_snapshots.rs"]
 mod snapshots;
 use octacity_server_api_rest::v1::IssueExecutionManagementApplication;
@@ -56,6 +58,7 @@ where
     .with_publication(
       Arc::new(AuthorizedCommandHandler::new(policy.clone(), Arc::new(ExecutionStart))),
       Arc::new(AuthorizedCommandHandler::new(policy, publisher)),
+      Arc::new(RecordingApplication::default()),
       std::time::Duration::from_millis(5),
     ),
   )
@@ -220,6 +223,7 @@ async fn issue_execution_http_snapshot_start_uses_sealed_policy_without_caller_c
     .with_publication(
       Arc::new(AuthorizedCommandHandler::new(policy.clone(), Arc::new(SnapshotStart))),
       Arc::new(AuthorizedCommandHandler::new(policy, Arc::new(SnapshotStart))),
+      Arc::new(RecordingApplication::default()),
       std::time::Duration::from_secs(1),
     ),
   );
@@ -300,6 +304,7 @@ async fn issue_execution_http_exact_producer_input_keeps_its_original_typed_cont
       Arc::new(ExactProducerStart),
     )),
     Arc::new(AuthorizedCommandHandler::new(policy, Arc::new(ExactProducerStart))),
+    Arc::new(RecordingApplication::default()),
     std::time::Duration::from_secs(1),
   );
   let mut body: serde_json::Value = serde_json::from_str(&execution_body()).unwrap();
@@ -363,6 +368,7 @@ enum PendingPublication {
   Unavailable,
   Wait,
   Busy,
+  RunLimit,
 }
 #[async_trait]
 impl ManagementCommandUseCase<PublishIssueExecutionCommand> for PendingPublication {
@@ -374,6 +380,16 @@ impl ManagementCommandUseCase<PublishIssueExecutionCommand> for PendingPublicati
     _: PublishIssueExecutionCommand,
   ) -> Result<IssueExecutionRequest, ApplicationError> {
     match self {
+      Self::RunLimit => {
+        let mut request = execution();
+        request.preparation_blocker = Some(
+          serde_json::from_value(serde_json::json!({
+            "kind": "run_limit", "active_runs": 1, "max_active_runs": 1, "observed_at": 11
+          }))
+          .unwrap(),
+        );
+        Ok(request)
+      }
       Self::Wait => std::future::pending().await,
       Self::Unavailable => Err(ApplicationError::unavailable()),
       Self::Busy => Err(ApplicationError::Store(StoreError::Conflict {
@@ -381,6 +397,10 @@ impl ManagementCommandUseCase<PublishIssueExecutionCommand> for PendingPublicati
       })),
     }
   }
+}
+#[tokio::test]
+async fn issue_execution_http_exposes_the_specific_capacity_blocker_in_the_pending_response() {
+  pending_response(PendingPublication::RunLimit, false).await;
 }
 #[tokio::test]
 async fn issue_execution_http_retains_pending_request_when_shared_publication_is_unavailable() {
@@ -399,6 +419,7 @@ async fn issue_execution_http_reads_durable_association_after_unknown_publicatio
   pending_response(PendingPublication::Unavailable, true).await;
 }
 async fn pending_response(failure: PendingPublication, admitted: bool) {
+  let run_limit = matches!(failure, PendingPublication::RunLimit);
   let routes = publication_routes(Arc::new(TrustedNetworkManagementPolicy), Arc::new(failure), admitted);
   let response = routes
     .oneshot(json_request(
@@ -428,6 +449,14 @@ async fn pending_response(failure: PendingPublication, admitted: bool) {
     if admitted { "admitted" } else { "pending" }
   );
   assert_eq!(value["resource"]["association"].is_null(), !admitted);
+  if run_limit {
+    assert_eq!(
+      value["resource"]["preparation_blocker"],
+      serde_json::json!({
+        "kind": "run_limit", "active_runs": 1, "max_active_runs": 1, "observed_at": 11
+      })
+    );
+  }
   assert_json_matches_component(&openapi_document(), "IssueExecutionMutationResponse", &value);
 }
 
@@ -607,4 +636,94 @@ async fn issue_execution_http_rejects_unreviewed_or_open_ended_commands_before_d
     );
   }
   assert_json_matches_component(&openapi_document(), "RequestIssueExecutionRequest", &body);
+}
+
+struct SlowPublication(std::sync::atomic::AtomicBool);
+#[async_trait]
+impl ManagementCommandUseCase<PublishIssueExecutionCommand> for SlowPublication {
+  type Error = ApplicationError;
+  async fn execute_management_command(
+    &self,
+    _: &ManagementRequestContext,
+    _: &ManagementAuthorizationGrant,
+    _: PublishIssueExecutionCommand,
+  ) -> Result<IssueExecutionRequest, ApplicationError> {
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    self.0.store(true, Ordering::SeqCst);
+    Ok(admitted_execution())
+  }
+}
+#[async_trait]
+impl ManagementQueryUseCase<GetIssueExecutionQuery> for SlowPublication {
+  type Error = ApplicationError;
+  async fn execute_management_query(
+    &self,
+    context: &ManagementRequestContext,
+    grant: &ManagementAuthorizationGrant,
+    query: GetIssueExecutionQuery,
+  ) -> Result<IssueExecutionRequest, ApplicationError> {
+    ExecutionRead(self.0.load(Ordering::SeqCst))
+      .execute_management_query(context, grant, query)
+      .await
+  }
+}
+#[async_trait]
+impl ManagementQueryUseCase<ListIssueExecutionsQuery> for SlowPublication {
+  type Error = ApplicationError;
+  async fn execute_management_query(
+    &self,
+    context: &ManagementRequestContext,
+    grant: &ManagementAuthorizationGrant,
+    query: ListIssueExecutionsQuery,
+  ) -> Result<IssueExecutionHistoryPage, ApplicationError> {
+    ExecutionRead(self.0.load(Ordering::SeqCst))
+      .execute_management_query(context, grant, query)
+      .await
+  }
+}
+#[tokio::test]
+async fn issue_execution_http_pending_response_does_not_abort_the_owned_publication() {
+  let policy = Arc::new(TrustedNetworkManagementPolicy);
+  let publication = Arc::new(SlowPublication(std::sync::atomic::AtomicBool::new(false)));
+  let routes = execution_routes(
+    IssueExecutionManagementApplication::new(Arc::new(AuthorizedQueryHandler::new(
+      policy.clone(),
+      publication.clone(),
+    )))
+    .with_publication(
+      Arc::new(AuthorizedCommandHandler::new(policy.clone(), Arc::new(ExecutionStart))),
+      Arc::new(AuthorizedCommandHandler::new(policy, publication)),
+      Arc::new(RecordingApplication::default()),
+      std::time::Duration::from_millis(5),
+    ),
+  );
+  let response = routes
+    .clone()
+    .oneshot(json_request(
+      "POST",
+      &format!("{}/{ISSUE}/executions", root()),
+      "start-reviewed",
+      Some("\"2\""),
+      &execution_body(),
+    ))
+    .await
+    .unwrap();
+  assert_eq!(response.status(), StatusCode::ACCEPTED);
+  assert_eq!(document(response).await["resource"]["state"], "pending");
+  tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+  let response = routes
+    .oneshot(empty_request(
+      "GET",
+      &format!("{}/{ISSUE}/executions/{EXECUTION}", root()),
+      None,
+    ))
+    .await
+    .unwrap();
+  assert_eq!(response.status(), StatusCode::OK);
+  let resource = document(response).await;
+  assert_eq!(
+    resource["state"], "admitted",
+    "HTTP's bounded wait must not cancel preparation that owns the original lease"
+  );
+  assert!(!resource["association"].is_null());
 }

@@ -73,14 +73,7 @@ impl ProjectTextInputStore for PostgresStore {
     let proposed =
       ProjectTextPreparation::reserve(request.submission.clone(), audit.security_scope().clone(), request.now)?;
     let mut tx = self.pool().begin().await.map_err(unavailable)?;
-    // A transaction-level lock serializes both first reservation and concurrent claims.
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-      .bind(i64::from_be_bytes(
-        proposed.id.as_bytes()[..8].try_into().map_err(|_| conflict())?,
-      ))
-      .execute(&mut *tx)
-      .await
-      .map_err(unavailable)?;
+    lock_preparation(&mut tx, proposed.id).await?;
     let retained: Option<Json<Value>> =
       sqlx::query_scalar("SELECT document FROM project_text_preparations WHERE id=$1 FOR UPDATE")
         .bind(proposed.id.as_bytes().as_slice())
@@ -215,6 +208,21 @@ impl ProjectTextInputStore for PostgresStore {
   ) -> Result<FactoryAdmissionMutationOutcome, StoreError> {
     crate::factory::execution::factory_admission::admit_project_text(self.pool(), guard, request).await
   }
+}
+
+/// Shares the reservation lock with diagnostic writers, including an absent first row.
+pub(crate) async fn lock_preparation(
+  tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+  id: octacity_server_factory::FactoryDigest,
+) -> Result<(), StoreError> {
+  sqlx::query("SELECT pg_advisory_xact_lock($1)")
+    .bind(i64::from_be_bytes(
+      id.as_bytes()[..8].try_into().map_err(|_| conflict())?,
+    ))
+    .execute(&mut **tx)
+    .await
+    .map_err(unavailable)?;
+  Ok(())
 }
 
 pub(crate) async fn correlate_replay(

@@ -200,12 +200,12 @@ pub(super) async fn publish_snapshot_request(
   publisher
     .handle_command(
       &context(),
-      PublishIssueExecutionCommand {
-        project_id: request.intent.project_id,
-        issue_id: request.intent.issue_id,
-        request_id: request.id,
+      PublishIssueExecutionCommand::new(
+        request.intent.project_id,
+        request.intent.issue_id,
+        request.id,
         classification,
-      },
+      ),
     )
     .await
     .expect("a qualified snapshot publishes through ordinary intake")

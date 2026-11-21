@@ -30,12 +30,12 @@ async fn assert_substitution(another_request: bool) {
       Arc::new(Clock(AtomicI64::new(20))),
     )),
   );
-  let command = PublishIssueExecutionCommand {
-    project_id: issue.project_id,
-    issue_id: issue.id,
-    request_id: request.id,
-    classification: submission.intent.classification.clone(),
-  };
+  let command = PublishIssueExecutionCommand::new(
+    issue.project_id,
+    issue.id,
+    request.id,
+    submission.intent.classification.clone(),
+  );
   let publication = tokio::spawn(async move { publisher.handle_command(&context(), command).await });
   tokio::time::timeout(std::time::Duration::from_secs(10), bytes.reached.notified())
     .await

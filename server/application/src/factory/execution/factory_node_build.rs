@@ -951,10 +951,10 @@ where
         let usage = match &execution {
           Some(row) => match self.outputs.terminal_usage(row.build_id(), row.attempt_id()).await {
             Ok(usage) => usage,
-            // The owned Job has stopped, but settlement still needs real usage.
-            // Keep its reservation without blocking unrelated Run cancellation.
+            // Owned Jobs are independently confirmed stopped. Cancellation can
+            // finish while preserving their unavailable accounting explicitly.
             Err(crate::OrdinaryBuildApplicationError::Unavailable) => {
-              return Ok(crate::FactoryNodeCancellationStep::Waiting { execution });
+              return Ok(crate::FactoryNodeCancellationStep::StoppedWithoutUsage { execution: row.clone() });
             }
             Err(error) => return Err(build_error(error)),
           },

@@ -79,6 +79,11 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
           </div>
         </div>
       ) : null}
+      {diagnostics.budget.usage_incomplete ? (
+        <p role="alert" className={notice.notice}>
+          {t('factory.cancelledUsageUnavailable')}
+        </p>
+      ) : null}
       {run.state === 'stopped' ? (
         <div
           role="alert"
@@ -166,7 +171,21 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
             <div key={used}>
               <dt>{t(label)}</dt>
               <dd>
-                {typeof amount === 'number' ? (
+                {diagnostics.budget.usage_incomplete && used !== 'attempts' ? (
+                  <>
+                    <span>{t('factory.costUnknown')}</span>
+                    <span> / {diagnostics.budget.limit[limit]}</span>
+                    {(typeof amount === 'number' ? amount : amount.known_micro_units) > 0 ? (
+                      <span>
+                        {' '}
+                        ·{' '}
+                        {t('factory.knownUsageSubtotal', {
+                          used: typeof amount === 'number' ? amount : amount.known_micro_units,
+                        })}
+                      </span>
+                    ) : null}
+                  </>
+                ) : typeof amount === 'number' ? (
                   <>
                     {amount} <span>/ {diagnostics.budget.limit[limit]}</span>
                   </>

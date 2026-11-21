@@ -101,9 +101,33 @@ pub(super) fn insert(schemas: &mut Map<String, Value>) {
     ("issue_version",positive_integer())
   ],&["items","next_cursor","observation","watermark","issue_version"]));
   schemas.insert(
+    "IssueExecutionPreparationFailure".into(),
+    string_enum(&[
+      "invalid_request",
+      "not_found",
+      "conflict",
+      "forbidden",
+      "capability_unavailable",
+      "unavailable",
+      "internal",
+      "timed_out",
+    ]),
+  );
+  schemas.insert(
+    "IssueExecutionPreparationBlocker".into(),
+    json!({"oneOf":[
+      object([("kind", string_enum(&["run_limit"])), ("active_runs", non_negative_integer()),
+        ("max_active_runs",positive_integer()),("observed_at",non_negative_integer())],
+        &["kind","active_runs","max_active_runs","observed_at"]),
+      object([("kind", string_enum(&["failed"])), ("failure",schema_ref("IssueExecutionPreparationFailure")),
+        ("observed_at",non_negative_integer())], &["kind","failure","observed_at"])
+    ]}),
+  );
+  schemas.insert(
     "IssueExecutionResource".into(),
     object(
       [
+        ("preparation_blocker", schema_ref("IssueExecutionPreparationBlocker")),
         ("id", identity()),
         ("snapshot_digest", schema_ref("FactoryDigest")),
         ("admission_classification", schema_ref("FactoryWorkClassification")),

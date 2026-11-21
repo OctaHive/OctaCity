@@ -213,7 +213,12 @@ where
       .with_snapshot_queries(execution_queries.clone())
       .with_legacy_work(execution_queries.clone())
       .with_journal(execution_queries.clone(), execution_queries)
-      .with_publication(execution_commands.clone(), execution_commands, Duration::from_millis(5)),
+      .with_publication(
+        execution_commands.clone(),
+        execution_commands,
+        application.clone(),
+        Duration::from_millis(5),
+      ),
   )
   .with_issue_code_reviews(
     octacity_server_api_rest::v1::IssueCodeReviewManagementApplication::new(review_commands, review_queries.clone())
@@ -245,4 +250,23 @@ where
       .with_materials(issue_commands.clone())
       .with_retention(issue_commands, issue_queries),
   )
+}
+
+#[async_trait]
+impl octacity_server_application::IssueExecutionPreparationDiagnostics for RecordingApplication {
+  async fn observe_preparation(
+    &self,
+    _: &ManagementRequestContext,
+    _: &octacity_server_application::IssueExecutionRequest,
+  ) -> Result<Option<u64>, ApplicationError> {
+    Ok(None)
+  }
+  async fn record_failure(
+    &self,
+    _: &ManagementRequestContext,
+    _: &octacity_server_application::PublishIssueExecutionCommand,
+    _: octacity_server_application::IssueExecutionPreparationFailure,
+  ) -> Result<octacity_server_application::IssueExecutionOutcome, ApplicationError> {
+    Err(ApplicationError::unavailable())
+  }
 }

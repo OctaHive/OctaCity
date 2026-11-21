@@ -59,17 +59,17 @@ fn issue_execution_publisher_freezes_logical_dependencies_through_text_intake() 
     let result = publisher
       .handle_command(
         &context(),
-        PublishIssueExecutionCommand {
-          project_id: issue.project_id,
-          issue_id: issue.id,
-          request_id: reserved.id,
-          classification: crate::factory::admission::tests::factory_admission_tests::command(
+        PublishIssueExecutionCommand::new(
+          issue.project_id,
+          issue.id,
+          reserved.id,
+          crate::factory::admission::tests::factory_admission_tests::command(
             issue.project_id,
             configuration.reference().id(),
             command.intent.target.repository_id,
           )
           .classification,
-        },
+        ),
       )
       .await
       .unwrap();
@@ -80,6 +80,215 @@ fn issue_execution_publisher_freezes_logical_dependencies_through_text_intake() 
     assert_eq!(snapshot.run.configuration(), configuration.reference());
     assert_eq!(snapshot.admitted_flow.execution_bindings()[0].binding.tool, native.tool);
     snapshot.admitted_flow.validated().unwrap();
+  });
+}
+
+#[test]
+fn blocked_issue_publication_retains_the_run_limit_reason_without_creating_a_run() {
+  run_ready(async {
+    let (store, factory, issue, command) = fixture().await;
+    let policy = Arc::new(TrustedNetworkManagementPolicy);
+    let requests = AuthorizedCommandHandler::new(
+      policy.clone(),
+      Arc::new(IssueExecutionHandlers::new(
+        store.clone(),
+        factory.clone(),
+        policy.clone(),
+      )),
+    );
+    for index in 0..2 {
+      let mut input = command.clone();
+      input.idempotency_key = key(&format!("occupy-{index}"));
+      let reserved = requests.handle_command(&context(), input).await.unwrap().request;
+      admit_request(factory.clone(), &reserved).await;
+    }
+    let reserved = requests
+      .handle_command(&context(), command.clone())
+      .await
+      .unwrap()
+      .request;
+    let publisher = AuthorizedCommandHandler::new(
+      policy.clone(),
+      Arc::new(IssueExecutionPublisher::new(
+        store.clone(),
+        factory.clone(),
+        Arc::new(crate::management::tests::project_text_intake_tests::DocumentBytes::default()),
+        Arc::new(crate::factory::admission::tests::factory_admission_tests::RecordingResolver::default()),
+        policy,
+        crate::factory_node_test_support::clock(),
+      )),
+    );
+    let result = publisher
+      .handle_command(
+        &context(),
+        PublishIssueExecutionCommand::new(
+          issue.project_id,
+          issue.id,
+          reserved.id,
+          command.intent.classification.clone().unwrap(),
+        ),
+      )
+      .await
+      .expect("capacity must remain a durable pending request with an actionable reason");
+    assert!(result.association.is_none());
+    let wire = serde_json::to_value(&result).unwrap();
+    assert_eq!(wire["preparation_blocker"]["kind"], "run_limit");
+    assert_eq!(wire["preparation_blocker"]["active_runs"], 2);
+    assert_eq!(wire["preparation_blocker"]["max_active_runs"], 2);
+    let reloaded = store
+      .issue_execution(issue.project_id, issue.id, reserved.id)
+      .await
+      .unwrap();
+    assert_eq!(
+      serde_json::to_value(reloaded).unwrap()["preparation_blocker"],
+      wire["preparation_blocker"]
+    );
+    assert!(
+      factory
+        .recover_factory_admission(&FactoryAdmissionIdentity {
+          source_scope: FactoryWorkSourceScope {
+            source: "manual".parse().unwrap(),
+            security_scope: context().security_scope().to_store()
+          },
+          external_identity: reserved.external_identity(),
+        })
+        .await
+        .unwrap()
+        .is_none()
+    );
+  });
+}
+
+#[test]
+fn admitted_issue_execution_clears_blockers_and_ignores_late_failed_publication() {
+  run_ready(async {
+    let (store, factory, issue, command) = fixture().await;
+    let policy = Arc::new(TrustedNetworkManagementPolicy);
+    let requests = AuthorizedCommandHandler::new(
+      policy.clone(),
+      Arc::new(IssueExecutionHandlers::new(store.clone(), factory.clone(), policy)),
+    );
+    let reserved = requests.handle_command(&context(), command).await.unwrap().request;
+    let record = |observed_at| {
+      management_mutation(RecordIssueExecutionBlocker {
+        preparation_fence: ProjectTextPreparationFence::Absent,
+        project_id: issue.project_id,
+        issue_id: issue.id,
+        request_id: reserved.id,
+        blocker: IssueExecutionPreparationBlocker::RunLimit {
+          active_runs: 2,
+          max_active_runs: 2,
+          observed_at: at(observed_at),
+        },
+      })
+    };
+    store.record_issue_execution_blocker(record(21)).await.unwrap();
+    let admission = admit_request(factory.clone(), &reserved).await;
+    store
+      .associate_issue_work(management_mutation(AssociateIssueWork {
+        project_id: issue.project_id,
+        issue_id: issue.id,
+        request_id: Some(reserved.id),
+        admission,
+      }))
+      .await
+      .unwrap();
+    let linked = store
+      .issue_execution(issue.project_id, issue.id, reserved.id)
+      .await
+      .unwrap();
+    assert!(linked.association.is_some());
+    assert!(
+      linked.preparation_blocker.is_none(),
+      "admission must clear the earlier blocker"
+    );
+    let late = store.record_issue_execution_blocker(record(22)).await.unwrap();
+    assert_eq!(
+      late.request, linked,
+      "a late capacity observation cannot make an admitted request blocked again"
+    );
+  });
+}
+
+#[test]
+fn failed_preparation_diagnostics_preserve_frozen_inputs_and_cannot_override_admission() {
+  run_ready(async {
+    let (store, factory, issue, command) = fixture().await;
+    let policy = Arc::new(TrustedNetworkManagementPolicy);
+    let requests = AuthorizedCommandHandler::new(
+      policy.clone(),
+      Arc::new(IssueExecutionHandlers::new(store.clone(), factory.clone(), policy)),
+    );
+    let reserved = requests
+      .handle_command(&context(), command.clone())
+      .await
+      .unwrap()
+      .request;
+    let publication = PublishIssueExecutionCommand::new(
+      issue.project_id,
+      issue.id,
+      reserved.id,
+      command.intent.classification.unwrap(),
+    );
+    let diagnostics = StoreIssueExecutionPreparationDiagnostics::new(
+      store.clone(),
+      factory.clone(),
+      Arc::new(SystemFactoryExecutionClock),
+    );
+    let publication =
+      publication.with_preparation_observation(diagnostics.observe_preparation(&context(), &reserved).await.unwrap());
+    diagnostics
+      .record_failure(
+        &context(),
+        &publication,
+        IssueExecutionPreparationFailure::InvalidRequest,
+      )
+      .await
+      .unwrap();
+    let failed = store
+      .issue_execution(issue.project_id, issue.id, reserved.id)
+      .await
+      .unwrap();
+    assert!(matches!(
+      failed.preparation_blocker,
+      Some(IssueExecutionPreparationBlocker::Failed {
+        failure: IssueExecutionPreparationFailure::InvalidRequest,
+        ..
+      })
+    ));
+    let mut unchanged = failed;
+    unchanged.preparation_blocker = None;
+    assert_eq!(
+      unchanged, reserved,
+      "diagnostics cannot change sealed inputs or create an association"
+    );
+    let mut wrong_issue = publication.clone();
+    wrong_issue.issue_id = IssueId::generate();
+    assert!(
+      diagnostics
+        .record_failure(&context(), &wrong_issue, IssueExecutionPreparationFailure::TimedOut)
+        .await
+        .is_err()
+    );
+    let admission = admit_request(factory, &reserved).await;
+    store
+      .associate_issue_work(management_mutation(AssociateIssueWork {
+        project_id: issue.project_id,
+        issue_id: issue.id,
+        request_id: Some(reserved.id),
+        admission,
+      }))
+      .await
+      .unwrap();
+    let linked = diagnostics
+      .record_failure(&context(), &publication, IssueExecutionPreparationFailure::TimedOut)
+      .await
+      .unwrap();
+    assert!(linked.request.association.is_some());
+    assert!(
+      linked.request.preparation_blocker.is_none(),
+      "a late error cannot make admitted Work pending again"
+    );
   });
 }
 
@@ -365,6 +574,7 @@ async fn fixture_with_content(content: IssueContent) -> Fixture {
     ),
   );
   let command = request(&issue, configuration_id, repository_id, "start");
+  store.share_factory_inputs(factory.clone()).unwrap();
   (store, factory, issue, command)
 }
 struct ResourcePolicy {
@@ -721,12 +931,8 @@ fn explicit_producer_result_publication_executes_and_recovers_without_issue_clas
     let classification =
       crate::factory::admission::tests::factory_admission_tests::command(issue.project_id, triage_id, repo)
         .classification;
-    let publish = |request_id| PublishIssueExecutionCommand {
-      project_id: issue.project_id,
-      issue_id: issue.id,
-      request_id,
-      classification: classification.clone(),
-    };
+    let publish =
+      |request_id| PublishIssueExecutionCommand::new(issue.project_id, issue.id, request_id, classification.clone());
     for index in 0..crate::factory::sources::factory_source_admission::MAX_PREDECESSOR_SEARCH_PAGE {
       commands
         .handle_command(

@@ -10,12 +10,8 @@ async fn snapshot_pending_restart_rejects_later_edits_without_refreshing_its_inp
   let request = snapshot_request(store.clone(), &issue, &submission).await;
   let bytes = Arc::new(Bytes::new());
   bytes.lose_ack.store(true, Ordering::SeqCst);
-  let command = PublishIssueExecutionCommand {
-    project_id: issue.project_id,
-    issue_id: issue.id,
-    request_id: request.id,
-    classification: submission.intent.classification,
-  };
+  let command =
+    PublishIssueExecutionCommand::new(issue.project_id, issue.id, request.id, submission.intent.classification);
   assert!(
     publisher(
       store.clone(),
@@ -160,12 +156,12 @@ async fn snapshot_admitted_restart_recovers_after_private_cleanup_without_resurr
       Arc::new(Resolver(AtomicUsize::new(1))),
       Arc::new(Clock(AtomicI64::new(retained.expires_at.unix_millis()))),
     );
-    let command = PublishIssueExecutionCommand {
-      project_id: issue.project_id,
-      issue_id: issue.id,
-      request_id: request.id,
-      classification: submission.intent.classification.clone(),
-    };
+    let command = PublishIssueExecutionCommand::new(
+      issue.project_id,
+      issue.id,
+      request.id,
+      submission.intent.classification.clone(),
+    );
     let recovered = handler.handle_command(&context(), command.clone()).await.unwrap();
     let association = recovered.association.as_ref().unwrap();
     assert_eq!(association.work_id, admitted.work.id());

@@ -569,78 +569,87 @@ async fn configured_execution_failure_restores_the_exact_stop_and_usage_in_postg
 #[tokio::test]
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn configured_effectful_cancellation_retains_the_stop_receipt_and_budget_across_restart() {
-  let database = postgres_support::TestDatabase::migrated().await;
-  let fixture = octacity_server_store::testing::factory_node_journal_contract_fixture();
-  let store = admit(&database.pool, &fixture.admission).await;
-  let ids = (BuildId::generate(), AttemptId::generate(), JobId::generate());
-  let build_configuration = fixture
-    .admission
-    .flow
-    .closure()
-    .definition(fixture.input.definition())
-    .unwrap()
-    .node(fixture.input.node())
-    .unwrap()
-    .build()
-    .unwrap()
-    .build_configuration
-    .clone();
-  postgres_support::factory_build::seed_factory_build(
-    &database.pool,
-    fixture.admission.work.subject().repository().unwrap(),
-    RepositoryVersion::INITIAL,
-    build_configuration.id(),
-    ids.0,
-    ids.1,
-    ids.2,
-  )
-  .await;
-  let restarted = Arc::new(PostgresStore::new(database.pool.clone()));
-  sqlx::query("INSERT INTO retention_work (id,resource_kind,resource_identity,phase,available_at,deadline_at,attempt_count,project_id,build_id) VALUES ($1,'metadata',$2,'pending',to_timestamp(0.100),to_timestamp(0.100),0,$3,$4)")
-    .bind(uuid::Uuid::new_v4()).bind(ids.0.to_string()).bind(fixture.admission.work.subject().project_id().as_uuid())
-    .bind(ids.0.as_uuid()).execute(&database.pool).await.unwrap();
-  cancellation_contract::verify_effectful_cancellation(store.clone(), restarted.clone(), &fixture, ids).await;
-  let owner = WorkerOwner::new("configured-node-retention").unwrap();
-  assert!(
-    store
-      .claim_factory_retention_work(ClaimFactoryRetentionWork::new(owner.clone(), at(20), at(30), 1).unwrap())
-      .await
+  for usage_available in [true, false] {
+    let database = postgres_support::TestDatabase::migrated().await;
+    let fixture = octacity_server_store::testing::factory_node_journal_contract_fixture();
+    let store = admit(&database.pool, &fixture.admission).await;
+    let ids = (BuildId::generate(), AttemptId::generate(), JobId::generate());
+    let build_configuration = fixture
+      .admission
+      .flow
+      .closure()
+      .definition(fixture.input.definition())
       .unwrap()
-      .is_empty(),
-    "a generic Build's retained deadline must protect its owning Flow"
-  );
-  let mut completed = false;
-  for observed in 101..180 {
-    let claims = restarted
-      .claim_factory_retention_work(
-        ClaimFactoryRetentionWork::new(owner.clone(), at(observed), at(observed + 10), 1).unwrap(),
-      )
-      .await
-      .unwrap();
-    assert_eq!(claims.len(), 1);
-    assert_eq!(claims[0].run_id, fixture.admission.run.id());
-    let pass = restarted
-      .advance_factory_retention_work(
-        AdvanceFactoryRetentionWork::new(fixture.admission.run.id(), owner.clone(), at(observed), 2).unwrap(),
-      )
-      .await
-      .unwrap();
-    if pass.completed {
-      completed = true;
-      break;
+      .node(fixture.input.node())
+      .unwrap()
+      .build()
+      .unwrap()
+      .build_configuration
+      .clone();
+    postgres_support::factory_build::seed_factory_build(
+      &database.pool,
+      fixture.admission.work.subject().repository().unwrap(),
+      RepositoryVersion::INITIAL,
+      build_configuration.id(),
+      ids.0,
+      ids.1,
+      ids.2,
+    )
+    .await;
+    let restarted = Arc::new(PostgresStore::new(database.pool.clone()));
+    sqlx::query("INSERT INTO retention_work (id,resource_kind,resource_identity,phase,available_at,deadline_at,attempt_count,project_id,build_id) VALUES ($1,'metadata',$2,'pending',to_timestamp(0.100),to_timestamp(0.100),0,$3,$4)")
+      .bind(uuid::Uuid::new_v4()).bind(ids.0.to_string()).bind(fixture.admission.work.subject().project_id().as_uuid())
+      .bind(ids.0.as_uuid()).execute(&database.pool).await.unwrap();
+    cancellation_contract::verify_effectful_cancellation(
+      store.clone(),
+      restarted.clone(),
+      &fixture,
+      ids,
+      usage_available,
+    )
+    .await;
+    let owner = WorkerOwner::new("configured-node-retention").unwrap();
+    assert!(
+      store
+        .claim_factory_retention_work(ClaimFactoryRetentionWork::new(owner.clone(), at(20), at(30), 1).unwrap())
+        .await
+        .unwrap()
+        .is_empty(),
+      "a generic Build's retained deadline must protect its owning Flow"
+    );
+    let mut completed = false;
+    for observed in 101..180 {
+      let claims = restarted
+        .claim_factory_retention_work(
+          ClaimFactoryRetentionWork::new(owner.clone(), at(observed), at(observed + 10), 1).unwrap(),
+        )
+        .await
+        .unwrap();
+      assert_eq!(claims.len(), 1);
+      assert_eq!(claims[0].run_id, fixture.admission.run.id());
+      let pass = restarted
+        .advance_factory_retention_work(
+          AdvanceFactoryRetentionWork::new(fixture.admission.run.id(), owner.clone(), at(observed), 2).unwrap(),
+        )
+        .await
+        .unwrap();
+      if pass.completed {
+        completed = true;
+        break;
+      }
     }
+    assert!(
+      completed,
+      "bounded cleanup must delete stop receipts before their referenced execution and node"
+    );
+    assert!(
+      restarted
+        .factory_run_snapshot(fixture.admission.run.id())
+        .await
+        .is_err()
+    );
+    database.cleanup().await;
   }
-  assert!(
-    completed,
-    "bounded cleanup must delete stop receipts before their referenced execution and node"
-  );
-  assert!(
-    restarted
-      .factory_run_snapshot(fixture.admission.run.id())
-      .await
-      .is_err()
-  );
-  database.cleanup().await;
 }
 
 #[tokio::test]

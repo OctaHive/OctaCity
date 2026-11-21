@@ -134,6 +134,44 @@ pub struct ProjectTextSubmission {
   /// Exact private pair, stored separately from preparation metadata.
   pub documents: ProjectTextDocuments,
 }
+/// Server-only diagnostic fence; an unread journal is not proof of an absent lease.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ProjectTextPreparationFence {
+  /// No journal observation has completed; this cannot authorize a diagnostic write.
+  #[default]
+  Unknown,
+  /// A successful read found no preparation.
+  Absent,
+  /// A preparation was observed, but this invocation has not claimed it.
+  Observed {
+    /// Exact observed generation.
+    generation: u64,
+  },
+  /// This invocation successfully claimed the preparation before external I/O.
+  Owned {
+    /// Exact claimed generation.
+    generation: u64,
+  },
+}
+impl ProjectTextPreparationFence {
+  /// Binds a completed journal read, preserving a proven absence as a distinct state.
+  pub fn observed(generation: Option<u64>) -> Self {
+    generation.map_or(Self::Absent, |generation| Self::Observed { generation })
+  }
+  pub(crate) fn permits(self, current: Option<&ProjectTextPreparation>, now: Timestamp) -> Result<bool, StoreError> {
+    match self {
+      Self::Unknown => Err(StoreError::invalid(
+        StoreOperation::RequestIssueExecution,
+        StoreInputError::InvalidIssue,
+      )),
+      Self::Absent => Ok(current.is_none()),
+      Self::Observed { generation } => {
+        Ok(current.is_some_and(|current| current.generation == generation && !current.has_live_owner(now)))
+      }
+      Self::Owned { generation } => Ok(current.is_some_and(|current| current.generation == generation)),
+    }
+  }
+}
 /// Metadata retained before any byte write; no fabricated Build/Job/Agent provenance.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ProjectTextPreparation {
@@ -174,6 +212,10 @@ pub struct ProjectTextPreparation {
   pub admission: Option<PublishedFactoryAdmission>,
 }
 impl ProjectTextPreparation {
+  /// Stable journal identity, including the original Project/security-scoped replay key.
+  pub fn operation_id(project: ProjectId, scope: &ManagementSecurityScope, key: &IdempotencyKey) -> FactoryDigest {
+    crate::projects::project_input_policy::operation_id(project, scope, key)
+  }
   fn lease(&self) -> crate::projects::project_input_policy::InputLease {
     crate::projects::project_input_policy::InputLease {
       generation: self.generation,
@@ -183,6 +225,10 @@ impl ProjectTextPreparation {
       preparation_deadline: self.preparation_deadline,
       expires_at: self.expires_at,
     }
+  }
+  /// Whether the current generation still owns a live preparation lease at this trusted time.
+  pub fn has_live_owner(&self, now: Timestamp) -> bool {
+    self.lease().is_current(self.generation, now)
   }
   /// Compares exact intent using retained byte identities even after private body retirement.
   pub fn matches_submission(&self, submitted: &ProjectTextSubmission) -> bool {
@@ -438,11 +484,7 @@ impl ProjectTextPreparation {
     if s.documents.snapshot_digest()? != s.intent.snapshot_digest {
       return Err(project_text_conflict());
     }
-    let id = crate::projects::project_input_policy::operation_id(
-      s.intent.target.project_id,
-      &scope,
-      &s.intent.idempotency_key,
-    );
+    let id = Self::operation_id(s.intent.target.project_id, &scope, &s.intent.idempotency_key);
     let lease = crate::projects::project_input_policy::InputLease::reserve(now).ok_or_else(project_text_conflict)?;
     let objects = [
       (FactoryInputRole::Task, s.documents.task()),
@@ -474,7 +516,11 @@ impl ProjectTextPreparation {
   }
   /// Claims an elapsed/released lease without renewing original deadlines or identities.
   pub fn reclaim(&self, now: Timestamp) -> Result<Self, StoreError> {
-    let lease = self.lease().reclaim(now).ok_or_else(project_text_conflict)?;
+    let lease = self.lease();
+    if lease.is_current(self.generation, now) {
+      return Err(StoreError::ProjectTextInProgress);
+    }
+    let lease = lease.reclaim(now).ok_or_else(project_text_conflict)?;
     let mut next = self.clone();
     next.generation = lease.generation;
     next.attempts = lease.attempts;

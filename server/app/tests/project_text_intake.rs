@@ -386,12 +386,8 @@ async fn issue_publication_associates_only_original_work_and_revision_after_rest
   let bytes = Arc::new(Bytes::new());
   let resolver = Arc::new(Resolver(AtomicUsize::new(0)));
   let clock = Arc::new(Clock(AtomicI64::new(20)));
-  let command = PublishIssueExecutionCommand {
-    project_id: issue.project_id,
-    issue_id: issue.id,
-    request_id: request.id,
-    classification: submission.intent.classification,
-  };
+  let command =
+    PublishIssueExecutionCommand::new(issue.project_id, issue.id, request.id, submission.intent.classification);
   let first = publisher(store.clone(), bytes.clone(), resolver.clone(), clock.clone())
     .handle_command(&context(), command.clone())
     .await
@@ -443,12 +439,12 @@ async fn crash_child() {
     spec["root"].as_str().unwrap().into(),
     spec["pause_after"].as_u64().unwrap() as usize,
   ));
-  let command = PublishIssueExecutionCommand {
-    project_id: submission.intent.target.project_id,
-    issue_id: serde_json::from_value(spec["issue_id"].clone()).unwrap(),
-    request_id: serde_json::from_value(spec["request_id"].clone()).unwrap(),
-    classification: submission.intent.classification,
-  };
+  let command = PublishIssueExecutionCommand::new(
+    submission.intent.target.project_id,
+    serde_json::from_value(spec["issue_id"].clone()).unwrap(),
+    serde_json::from_value(spec["request_id"].clone()).unwrap(),
+    submission.intent.classification,
+  );
   publisher(
     store,
     bytes,
@@ -507,12 +503,7 @@ async fn killed_publishers_resume_at_byte_publication_admission_and_association_
     )
     .handle_command(
       &context(),
-      PublishIssueExecutionCommand {
-        project_id: issue.project_id,
-        issue_id: issue.id,
-        request_id: request.id,
-        classification: submission.intent.classification,
-      },
+      PublishIssueExecutionCommand::new(issue.project_id, issue.id, request.id, submission.intent.classification),
     )
     .await
     .unwrap();
@@ -995,12 +986,8 @@ async fn transaction_failures_never_expose_partial_publication_admission_or_issu
     let bytes = Arc::new(Bytes::new());
     let resolver = Arc::new(Resolver(AtomicUsize::new(0)));
     let clock = Arc::new(Clock(AtomicI64::new(20)));
-    let command = PublishIssueExecutionCommand {
-      project_id: issue.project_id,
-      issue_id: issue.id,
-      request_id: request.id,
-      classification: submission.intent.classification,
-    };
+    let command =
+      PublishIssueExecutionCommand::new(issue.project_id, issue.id, request.id, submission.intent.classification);
     assert!(
       publisher(store.clone(), bytes.clone(), resolver.clone(), clock.clone())
         .handle_command(&context(), command.clone())
@@ -1064,12 +1051,8 @@ async fn completed_issue_replay_survives_private_cleanup_without_restoring_bodie
   let request = reviewed_request(&store, &issue, &submission).await;
   let bytes = Arc::new(Bytes::new());
   let clock = Arc::new(Clock(AtomicI64::new(20)));
-  let command = PublishIssueExecutionCommand {
-    project_id: issue.project_id,
-    issue_id: issue.id,
-    request_id: request.id,
-    classification: submission.intent.classification,
-  };
+  let command =
+    PublishIssueExecutionCommand::new(issue.project_id, issue.id, request.id, submission.intent.classification);
   let first = publisher(
     store.clone(),
     bytes.clone(),
@@ -1153,12 +1136,8 @@ async fn admitted_pending_issue_association_recovers_after_private_body_cleanup(
    .execute(&database.pool).await.unwrap();
   let bytes = Arc::new(Bytes::new());
   let clock = Arc::new(Clock(AtomicI64::new(20)));
-  let command = PublishIssueExecutionCommand {
-    project_id: issue.project_id,
-    issue_id: issue.id,
-    request_id: request.id,
-    classification: submission.intent.classification,
-  };
+  let command =
+    PublishIssueExecutionCommand::new(issue.project_id, issue.id, request.id, submission.intent.classification);
   assert!(
     publisher(
       store.clone(),

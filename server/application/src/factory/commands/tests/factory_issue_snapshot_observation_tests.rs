@@ -262,12 +262,12 @@ fn direct_issue_snapshot_requires_current_trusted_observation_without_fixed_role
       .await
       .unwrap()
       .request;
-    let publish = PublishIssueExecutionCommand {
-      project_id: issue.project_id,
-      issue_id: issue.id,
-      request_id: request.id,
-      classification: snapshot.admission_classification.clone().unwrap(),
-    };
+    let publish = PublishIssueExecutionCommand::new(
+      issue.project_id,
+      issue.id,
+      request.id,
+      snapshot.admission_classification.clone().unwrap(),
+    );
     let publisher = |bytes| {
       AuthorizedCommandHandler::new(
         policy.clone(),

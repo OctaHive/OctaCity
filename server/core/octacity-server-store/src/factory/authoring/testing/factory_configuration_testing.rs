@@ -958,8 +958,9 @@ pub(crate) fn admit_factory_work_locked(
     .filter(|stored| stored.run().configuration() == request.work.configuration() && stored.run().state().is_active())
     .count();
   if active_runs >= configuration.configuration.wip_limits().max_active_runs() as usize {
-    return Err(StoreError::Conflict {
-      entity: EntityKind::FactoryRun,
+    return Err(StoreError::FactoryRunLimitReached {
+      active_runs: active_runs as u64,
+      max_active_runs: configuration.configuration.wip_limits().max_active_runs(),
     });
   }
   let outcome = PublishedFactoryAdmission {

@@ -14,6 +14,33 @@ pub use octacity_server_store::{
   ProjectTextSubmission,
 };
 use std::sync::Arc;
+/// One invocation's completed observation and subsequent ownership, shared with its observer.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ProjectTextPublicationAttempt(
+  Arc<std::sync::Mutex<octacity_server_store::ProjectTextPreparationFence>>,
+);
+impl ProjectTextPublicationAttempt {
+  pub(crate) fn observed(generation: Option<u64>) -> Self {
+    Self(Arc::new(std::sync::Mutex::new(
+      octacity_server_store::ProjectTextPreparationFence::observed(generation),
+    )))
+  }
+  pub(crate) fn observe(&self, generation: Option<u64>) -> Result<(), ApplicationError> {
+    let mut fence = self.0.lock().map_err(|_| ApplicationError::unavailable())?;
+    if *fence == octacity_server_store::ProjectTextPreparationFence::Unknown {
+      *fence = octacity_server_store::ProjectTextPreparationFence::observed(generation);
+    }
+    Ok(())
+  }
+  pub(crate) fn claim(&self, generation: u64) -> Result<(), ApplicationError> {
+    *self.0.lock().map_err(|_| ApplicationError::unavailable())? =
+      octacity_server_store::ProjectTextPreparationFence::Owned { generation };
+    Ok(())
+  }
+  pub(crate) fn fence(&self) -> Result<octacity_server_store::ProjectTextPreparationFence, ApplicationError> {
+    Ok(*self.0.lock().map_err(|_| ApplicationError::unavailable())?)
+  }
+}
 /// Shared recoverable publication; no Issue, installed Source or Build prerequisite.
 pub struct ProjectTextIntake<S, B> {
   store: Arc<S>,
@@ -88,7 +115,7 @@ impl<S: ProjectTextInputStore + 'static, B: ArtifactBytePublisher + ArtifactByte
     submission: ProjectTextSubmission,
     predecessor: Option<&FlowNodeRecord>,
   ) -> Result<FactoryAdmissionMutationOutcome, ApplicationError> {
-    self.submit_selected(context, submission, predecessor, false).await
+    self.submit_selected(context, submission, predecessor, None).await
   }
   /// Only the authorized Issue adapter can supply canonical snapshot data.
   pub(crate) async fn submit_issue_input(
@@ -96,17 +123,20 @@ impl<S: ProjectTextInputStore + 'static, B: ArtifactBytePublisher + ArtifactByte
     context: &ManagementRequestContext,
     submission: ProjectTextSubmission,
     predecessor: Option<&FlowNodeRecord>,
+    attempt: &ProjectTextPublicationAttempt,
   ) -> Result<FactoryAdmissionMutationOutcome, ApplicationError> {
-    self.submit_selected(context, submission, predecessor, true).await
+    self
+      .submit_selected(context, submission, predecessor, Some(attempt))
+      .await
   }
   async fn submit_selected(
     &self,
     context: &ManagementRequestContext,
     submission: ProjectTextSubmission,
     predecessor: Option<&FlowNodeRecord>,
-    issue_input: bool,
+    issue_input: Option<&ProjectTextPublicationAttempt>,
   ) -> Result<FactoryAdmissionMutationOutcome, ApplicationError> {
-    if (!issue_input && submission.documents.issue_snapshot().is_some())
+    if (issue_input.is_none() && submission.documents.issue_snapshot().is_some())
       || submission.documents.snapshot_digest()? != submission.intent.snapshot_digest
       || (submission.intent.snapshot_digest.is_some() && predecessor.is_some())
     {
@@ -129,6 +159,9 @@ impl<S: ProjectTextInputStore + 'static, B: ArtifactBytePublisher + ArtifactByte
         &submission.intent.idempotency_key,
       )
       .await?;
+    if let Some(attempt) = issue_input {
+      attempt.observe(original.as_ref().map(|record| record.generation))?;
+    }
     if let Some(original) = &original {
       if !original.matches_submission(&submission) {
         return Err(
@@ -201,6 +234,9 @@ impl<S: ProjectTextInputStore + 'static, B: ArtifactBytePublisher + ArtifactByte
         ReserveProjectText { submission, now },
       )?)
       .await?;
+    if let Some(attempt) = issue_input {
+      attempt.claim(record.generation)?;
+    }
     let guard = record.guard(self.clock.now()?);
     let result = self
       .publish_and_admit(context, record, selected, source, documents, predecessor)

@@ -319,6 +319,9 @@ pub struct FactoryRunNodeSummary {
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FactoryRunBudgetSummary {
+  /// Confirmed cancellation retained unavailable usage; numeric counters are known subtotals.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub usage_incomplete: bool,
   /// Consumption from the current immutable budget record.
   pub usage: octacity_server_factory::BudgetUsage,
   /// Limits frozen at admission.
@@ -535,6 +538,7 @@ impl FactoryRunSummaryDiagnostics {
       current_nodes: active,
       active_node_count,
       budget: FactoryRunBudgetSummary {
+        usage_incomplete: snapshot.flow.data.stops.iter().any(|stop| stop.usage_incomplete()),
         usage,
         limit: snapshot.admitted_flow.limits().budget(),
       },

@@ -34,6 +34,8 @@ pub struct FlowNodeStop {
   rejection: Option<crate::FlowResultRejection>,
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   execution_not_started: bool,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  usage_incomplete: bool,
 }
 impl FlowNodeStop {
   /// Binds a confirmed stop and its measured consumption to the current fenced observer.
@@ -69,6 +71,7 @@ impl FlowNodeStop {
       execution: execution.map(FlowBuildExecution::digest).transpose()?,
       rejection: None,
       execution_not_started: false,
+      usage_incomplete: false,
     })
   }
   /// Restores canonical retained bytes against their exact attempt and execution link.
@@ -92,7 +95,8 @@ impl FlowNodeStop {
       execution,
     )?
     .with_rejection(wire.rejection)?
-    .with_execution_not_started(wire.execution_not_started)?;
+    .with_execution_not_started(wire.execution_not_started)?
+    .with_incomplete_usage(wire.usage_incomplete)?;
     if value != serde_json::to_value(&restored).map_err(|_| invalid())? || restored.digest()? != expected {
       return Err(invalid());
     }
@@ -143,6 +147,27 @@ impl FlowNodeStop {
   /// Whether the Agent confirmed that no task was started for this operation.
   pub const fn execution_not_started(&self) -> bool {
     self.execution_not_started
+  }
+  /// Records unavailable aggregate accounting only for an accepted cancellation
+  /// of a confirmed stopped Build. Numeric usage remains the known subtotal;
+  /// the original attempt budget remains in history, not a zero-cost receipt.
+  pub fn with_incomplete_usage(mut self, incomplete: bool) -> Result<Self, FactoryError> {
+    if incomplete
+      && (!matches!(self.reason, FlowNodeStopReason::Cancelled { .. })
+        || self.execution.is_none()
+        || self.usage.cost_micro_units.is_known()
+        || self.usage.tokens != 0
+        || self.usage.elapsed_millis != 0
+        || self.usage.output_bytes != 0)
+    {
+      return Err(invalid());
+    }
+    self.usage_incomplete = incomplete;
+    Ok(self)
+  }
+  /// True when the receipt retains unavailable consumption rather than a measured zero.
+  pub const fn usage_incomplete(&self) -> bool {
+    self.usage_incomplete
   }
   /// Safe reason for rejecting an otherwise completed execution, when known.
   pub const fn rejection(&self) -> Option<&crate::FlowResultRejection> {

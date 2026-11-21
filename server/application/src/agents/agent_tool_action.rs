@@ -306,7 +306,9 @@ impl From<StoreError> for AgentToolActionError {
       | StoreError::EventsMissing { .. }
       | StoreError::CredentialRejected
       | StoreError::Unavailable
-      | StoreError::CapacityUnavailable => Self::Unavailable,
+      | StoreError::CapacityUnavailable
+      | StoreError::FactoryRunLimitReached { .. }
+      | StoreError::ProjectTextInProgress => Self::Unavailable,
     }
   }
 }

@@ -31,7 +31,10 @@ fn classify(error: &StoreError) -> (Outcome, Option<ErrorClass>) {
     StoreError::InvalidInput { .. } | StoreError::CredentialRejected | StoreError::NotFound { .. } => {
       (Outcome::Rejected, Some(ErrorClass::Invalid))
     }
-    StoreError::Conflict { .. } | StoreError::Duplicate { .. } => (Outcome::Rejected, Some(ErrorClass::Conflict)),
+    StoreError::Conflict { .. }
+    | StoreError::Duplicate { .. }
+    | StoreError::FactoryRunLimitReached { .. }
+    | StoreError::ProjectTextInProgress => (Outcome::Rejected, Some(ErrorClass::Conflict)),
     StoreError::Fenced { .. } => (Outcome::Rejected, Some(ErrorClass::Fenced)),
     StoreError::Expired { .. } => (Outcome::Rejected, Some(ErrorClass::Expired)),
     StoreError::EventGap { .. } | StoreError::EventsMissing { .. } => (Outcome::Rejected, Some(ErrorClass::Conflict)),

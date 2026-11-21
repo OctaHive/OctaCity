@@ -373,7 +373,9 @@ impl From<StoreError> for AgentExecutionError {
       | StoreError::Conflict { .. }
       | StoreError::Duplicate { .. }
       | StoreError::Unavailable
-      | StoreError::CapacityUnavailable => Self::Unavailable,
+      | StoreError::CapacityUnavailable
+      | StoreError::FactoryRunLimitReached { .. }
+      | StoreError::ProjectTextInProgress => Self::Unavailable,
     }
   }
 }

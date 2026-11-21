@@ -163,6 +163,99 @@ async fn execution_reservation_is_atomic_scoped_and_replays_original_revision_af
   database.cleanup().await;
 }
 
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn execution_blocker_survives_restart_is_scoped_and_does_not_change_sealed_inputs() {
+  let database = TestDatabase::migrated().await;
+  let store = PostgresStore::new(database.pool.clone());
+  for (index, failure) in [
+    None,
+    Some(IssueExecutionPreparationFailure::InvalidRequest),
+    Some(IssueExecutionPreparationFailure::TimedOut),
+  ]
+  .into_iter()
+  .enumerate()
+  {
+    let original = issue(&store).await;
+    let mut reservation = request(&original);
+    reservation.idempotency_key = key(&format!("execute-{index}"));
+    let reserved = store
+      .request_issue_execution(management_mutation(reservation.clone()))
+      .await
+      .unwrap()
+      .request;
+    let record = |active_runs, observed_at| RecordIssueExecutionBlocker {
+      preparation_fence: ProjectTextPreparationFence::Absent,
+      project_id: original.project_id,
+      issue_id: original.id,
+      request_id: reserved.id,
+      blocker: failure.map_or_else(
+        || IssueExecutionPreparationBlocker::RunLimit {
+          active_runs,
+          max_active_runs: 1,
+          observed_at: at(observed_at),
+        },
+        |failure| IssueExecutionPreparationBlocker::Failed {
+          failure,
+          observed_at: at(observed_at),
+        },
+      ),
+    };
+    let blocked = store
+      .record_issue_execution_blocker(management_mutation(record(2, 5)))
+      .await
+      .unwrap();
+    let restarted = PostgresStore::new(database.pool.clone());
+    assert_eq!(
+      restarted
+        .issue_execution(original.project_id, original.id, reserved.id)
+        .await
+        .unwrap(),
+      blocked.request
+    );
+    assert_eq!(
+      restarted
+        .record_issue_execution_blocker(management_mutation(record(1, 4)))
+        .await
+        .unwrap()
+        .request,
+      blocked.request,
+      "an older concurrent observation must not overwrite the later blocker"
+    );
+    let mut unchanged = blocked.request.clone();
+    unchanged.preparation_blocker = None;
+    assert_eq!(
+      unchanged, reserved,
+      "diagnostics cannot change the frozen request or issue intent"
+    );
+    let foreign = ManagementMutation::new(
+      record(1, 6),
+      MutationAuditContext::try_new(
+        AuditActor {
+          kind: AuditActorKind::UnauthenticatedManagement,
+          identity: None,
+        },
+        ManagementSecurityScope::new("another-partition").unwrap(),
+        "foreign-blocker",
+      )
+      .unwrap(),
+    );
+    assert!(matches!(
+      restarted.record_issue_execution_blocker(foreign).await,
+      Err(StoreError::NotFound { .. })
+    ));
+    assert_eq!(
+      restarted
+        .issue(original.project_id, original.id, None)
+        .await
+        .unwrap()
+        .version,
+      original.version
+    );
+  }
+  database.cleanup().await;
+}
+
 fn submission(issue: &IssueRevision, replay: &str) -> ProjectTextSubmission {
   let r = request(issue);
   ProjectTextSubmission {
@@ -931,6 +1024,82 @@ async fn standalone_project_documents_use_the_existing_input_journal_without_adm
       .await
       .unwrap()
       .is_none()
+  );
+  database.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn preparation_diagnostics_are_fenced_by_the_retained_lease_generation() {
+  let database = TestDatabase::migrated().await;
+  let store = PostgresStore::new(database.pool.clone());
+  let issue = issue(&store).await;
+  let reserved = store
+    .request_issue_execution(management_mutation(request(&issue)))
+    .await
+    .unwrap()
+    .request;
+  let submission = submission(&issue, reserved.admission_key().as_str());
+  let first = store
+    .reserve_project_text(management_mutation(ReserveProjectText {
+      submission: submission.clone(),
+      now: at(10),
+    }))
+    .await
+    .unwrap();
+  let second = store
+    .reserve_project_text(management_mutation(ReserveProjectText {
+      submission,
+      now: first.lease_until,
+    }))
+    .await
+    .unwrap();
+  assert_eq!(second.generation, first.generation + 1);
+  let record = |generation, failure, observed_at| {
+    management_mutation(RecordIssueExecutionBlocker {
+      project_id: issue.project_id,
+      issue_id: issue.id,
+      request_id: reserved.id,
+      preparation_fence: ProjectTextPreparationFence::Owned { generation },
+      blocker: IssueExecutionPreparationBlocker::Failed { failure, observed_at },
+    })
+  };
+  let stale = store
+    .record_issue_execution_blocker(record(
+      first.generation,
+      IssueExecutionPreparationFailure::Conflict,
+      at(30_011),
+    ))
+    .await
+    .unwrap();
+  assert_eq!(stale.disposition, MutationDisposition::Replayed);
+  assert_eq!(stale.request, reserved);
+  let current = store
+    .record_issue_execution_blocker(record(
+      second.generation,
+      IssueExecutionPreparationFailure::Unavailable,
+      at(30_012),
+    ))
+    .await
+    .unwrap();
+  assert_eq!(current.disposition, MutationDisposition::Applied);
+  let restarted = PostgresStore::new(database.pool.clone());
+  let late = restarted
+    .record_issue_execution_blocker(record(
+      first.generation,
+      IssueExecutionPreparationFailure::TimedOut,
+      at(30_013),
+    ))
+    .await
+    .unwrap();
+  assert_eq!(late.disposition, MutationDisposition::Replayed);
+  assert_eq!(late.request, current.request);
+  assert_eq!(
+    restarted
+      .issue_execution(issue.project_id, issue.id, reserved.id)
+      .await
+      .unwrap(),
+    current.request
   );
   database.cleanup().await;
 }

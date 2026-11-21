@@ -482,7 +482,9 @@ impl From<StoreError> for AgentCacheSessionError {
       | StoreError::EventGap { .. }
       | StoreError::EventsMissing { .. }
       | StoreError::Unavailable
-      | StoreError::CapacityUnavailable => Self::Unavailable,
+      | StoreError::CapacityUnavailable
+      | StoreError::FactoryRunLimitReached { .. }
+      | StoreError::ProjectTextInProgress => Self::Unavailable,
     }
   }
 }

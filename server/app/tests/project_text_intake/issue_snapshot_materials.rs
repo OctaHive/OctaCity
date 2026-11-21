@@ -175,12 +175,8 @@ async fn material_snapshot_recovers_frozen_sources_after_restart_and_content_ret
     .await
     .unwrap()
     .request;
-  let command = PublishIssueExecutionCommand {
-    project_id: issue.project_id,
-    issue_id: issue.id,
-    request_id: request.id,
-    classification: submission.intent.classification,
-  };
+  let command =
+    PublishIssueExecutionCommand::new(issue.project_id, issue.id, request.id, submission.intent.classification);
   bytes.lose_ack.store(true, Ordering::SeqCst);
   assert!(
     material_publisher(store.clone(), bytes.clone(), readers.clone(), 0, 40)

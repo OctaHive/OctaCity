@@ -118,6 +118,12 @@ pub enum FactoryNodeCancellationStep {
     /// Ordinary execution identities, when dispatched.
     execution: Option<Box<FlowBuildExecution>>,
   },
+  /// Every owned Job stopped, but aggregate terminal accounting is unavailable.
+  /// This confirms cessation of effects without claiming zero consumption.
+  StoppedWithoutUsage {
+    /// Exact stopped operation whose reservation remains in the journal.
+    execution: Box<FlowBuildExecution>,
+  },
   /// The operation is absent or all its owned effects have stopped.
   Stopped {
     /// Actual ordinary execution, when dispatched.
@@ -931,22 +937,36 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
         other => other?,
       };
       let mut append = FactoryRunHistoryAppend::default();
-      match step {
-        FactoryNodeCancellationStep::Waiting { execution } => retain_execution(snapshot, &mut append, execution),
-        FactoryNodeCancellationStep::Stopped { execution, usage } => {
-          append.flow.data.stops.push(
-            FlowNodeStop::new(
-              attempt,
-              ownership,
-              FlowNodeStopReason::Cancelled { requested_at },
-              at,
-              usage,
-              execution.as_deref(),
-            )
-            .map_err(invalid)?,
-          );
+      let stopped = match step {
+        FactoryNodeCancellationStep::Waiting { execution } => {
           retain_execution(snapshot, &mut append, execution);
+          None
         }
+        FactoryNodeCancellationStep::Stopped { execution, usage } => Some((execution, usage, false)),
+        FactoryNodeCancellationStep::StoppedWithoutUsage { execution } => Some((
+          Some(execution),
+          BudgetUsage {
+            cost_micro_units: BudgetCost::unknown(),
+            ..Default::default()
+          },
+          true,
+        )),
+      };
+      if let Some((execution, usage, incomplete)) = stopped {
+        append.flow.data.stops.push(
+          FlowNodeStop::new(
+            attempt,
+            ownership,
+            FlowNodeStopReason::Cancelled { requested_at },
+            at,
+            usage,
+            execution.as_deref(),
+          )
+          .map_err(invalid)?
+          .with_incomplete_usage(incomplete)
+          .map_err(invalid)?,
+        );
+        retain_execution(snapshot, &mut append, execution);
       }
       if snapshot.execution_unavailable(attempt.id()) {
         self

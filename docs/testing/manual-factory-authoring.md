@@ -2437,3 +2437,199 @@ A compatible worker replacement preserves the saved Profile and logical contract
 while resolving its new physical Build. This focused check does not execute a
 changed AI guest or repeat the live draft-PR journey from task 12.5. Existing
 Run admission/replay tests separately cover freezing the selected Build.
+
+## Cancellation with missing accounting and Issue admission limits
+
+The cancellation regressions exercise the ordinary Build executor and fenced Run
+owner. Red: stopped Jobs with unavailable aggregate usage remained waiting,
+without a stop receipt. Green: explicit cancellation retains an incomplete-usage
+receipt, closes the Run, releases active capacity, and preserves unknown cost
+through restart/replay. The same owner contract runs against memory and disposable
+PostgreSQL; running Jobs remain waiting and no semantic result is parsed.
+
+The Issue publication regression fills Configuration capacity through normal
+admission. Red: the next launch returned a generic conflict with no retained
+explanation. Green: it remains pending with the exact `run_limit` observation;
+a read returns the same explanation without creating Work/Run. A separate race
+was Red because association retained an obsolete blocker. Green: association wins
+both an earlier blocker and a delayed failed-publication observation. PostgreSQL
+also verifies restart, security partition and monotonic diagnostics without
+changing the frozen request or Issue revision. HTTP checks the 202 resource against
+OpenAPI. UI regressions cover confirmation and read-only history, plus explicit
+unknown usage in cancelled Run details.
+
+```sh
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --locked -p octacity-server-application --lib issues::tests::issue_tests::execution
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --locked -p octacity-server-application --lib factory_node_cancellation
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --locked -p octacity-server-application --lib node_build_executor_cancellation
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --locked -p octacity-server-api-rest --test v1_handlers issue_execution_http
+pnpm --dir ui exec vitest run src/shared/FactoryRunSummary.test.tsx src/features/issues/IssueExecutions.test.tsx
+```
+
+With `OCTACITY_POSTGRES_URL` pointing only at a disposable service:
+
+```sh
+cargo test --locked -p octacity-server-store-postgres --test issue_execution execution_blocker_survives_restart -- --ignored
+cargo test --locked -p octacity-server --test factory_configured_flow configured_effectful_cancellation_retains -- --ignored
+```
+
+A delayed-publication HTTP regression was Red because the pending response dropped
+the owned publication future before it could freeze source inputs. Green keeps
+that task alive under the original Project preparation time bound: the initial
+response is 202, and a later read returns the admitted association without a
+second publication request. This changes neither frozen inputs nor retry keys;
+process restart still requires explicit replay of the retained request.
+
+The late-error follow-up uses a notification-controlled HTTP fixture: return 202,
+release the failing publisher, then read the original request. Red: its failure
+was discarded with the detached task result. Green: GET retains `failed` with
+`invalid_request`. The deadline test uses paused Tokio time, advances the existing
+publication bound and verifies `failed / timed_out` on GET; Red had no retained
+reason. Neither test waits five real minutes or copies private error text. The
+same read contract validates against OpenAPI. UI regressions refresh pending Issue
+history after an error or timeout and assert an actionable reason without calling
+publication. Internal diagnostics use the original scoped request owner; an
+admitted association wins late errors and sealed inputs remain unchanged.
+
+```sh
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --locked -p octacity-server-api-rest --test v1_handlers issues::executions::preparation
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --locked -p octacity-server-application --lib failed_preparation_diagnostics
+pnpm --dir ui exec vitest run src/features/issues/IssueExecutions.test.tsx
+```
+
+## Repeated resume during owned preparation — 2026-11-21
+
+The regression uses real HTTP handlers, Issue publication, Project text intake and
+in-memory persistence, with only VCS resolution held behind a notification. The
+initial POST returns 202 while the first owner is blocked. An identical POST with
+the original confirmed inputs and idempotency key must return the same pending
+request without a failure. Red retained `failed / conflict` on this second POST.
+Green returns pending without that false failure; releasing VCS admits the original
+request, and subsequent replay returns the same Work/Run association. The public
+Factory discovery query verifies exactly one Run and its corresponding Work ID.
+No new execution is created on resume. Genuine changed-input conflicts still use
+the ordinary conflict path; both memory and PostgreSQL use the shared lease rule.
+
+The Russian operator guide now distinguishes an in-memory confirmation from
+read-only server history: leaving or reloading the Issue card loses the local
+continuation. Inspect another Run in a separate tab; history refresh does not
+resume preparation. Exact API replay requires the retained original body,
+`If-Match` and `Idempotency-Key`, rather than a reconstructed key.
+
+Red/Green command (first failed on the false conflict, then passed):
+
+```sh
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --locked -p octacity-server-api-rest --test v1_handlers resuming_owned_issue_preparation
+```
+
+HTTP regression command (28 passed):
+
+```sh
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --locked -p octacity-server-api-rest --test v1_handlers issues::executions
+```
+
+Additional regressions passed: 29 Project text tests and 109 application Issue
+execution tests. Reproduce with the same Rust profile environment:
+
+```sh
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --locked -p octacity-server-application --lib project_text
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --locked -p octacity-server-application --lib issues::tests::issue_tests::execution
+```
+
+Clippy passed for store, application, PostgreSQL and REST with all features, all
+targets and `-D warnings`; Rustfmt and whitespace checks also passed. No UI source
+or public response schema changed in this follow-up. Documentation-only edits were
+reviewed against the existing in-memory confirmation behavior; executable TDD does
+not apply to those edits. The operator stand was not updated by these checks.
+
+## Preparation generation fencing — 2026-11-21
+
+The HTTP regression uses the real Issue publisher and Project text intake with a
+controlled trusted clock and two blocked VCS resolutions. After moving beyond the
+first lease, the second request owns a new generation. Releasing the old resolution
+must leave the second pending without a false failure; releasing the second admits
+one original Work/Run. Replay returns that same association, and public Factory
+discovery verifies a single Run with the matching Work ID. Both a stale ownership
+conflict and a late VCS dependency failure are covered without waiting 30 seconds.
+Red retained `failed/conflict` from the old attempt. Green preserves the current
+receipt and admits exactly one Work/Run.
+
+The PostgreSQL regression first reproduced the independent storage race: an old
+generation was Applied despite a newer lease. Green rejects that observation as
+Replayed, accepts the current generation's real failure, then preserves that exact
+reason across restart and a later old-generation timeout. Both generation check
+and mutation hold the same reservation lock; a read followed by an unfenced write
+is not sufficient. No database migration, additional queue, public response field
+or browser setting was added.
+
+Red/Green commands (Rust commands use the reduced-debug profile):
+
+```sh
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --locked -p octacity-server-api-rest --test v1_handlers superseded_issue_preparation
+# OCTACITY_POSTGRES_URL must point only at a disposable PostgreSQL service.
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --locked -p octacity-server-store-postgres --test issue_execution preparation_diagnostics_are_fenced -- --ignored
+```
+
+Validation: 29 HTTP Issue execution tests, 109 application Issue execution tests
+and 29 Project text intake tests passed. Clippy passed for store, application,
+PostgreSQL, REST and the server with all features/all targets and `-D warnings`;
+Rustfmt and whitespace checks passed. Documentation edits have no executable
+behavior to drive with TDD and were checked against the implementation.
+
+The expanded disposable PostgreSQL `issue_execution -- --ignored --test-threads=2`
+run passed 37 tests, including generation fencing and diagnostic restart/scope
+contracts. Two unrelated historical-schema fixtures failed before reaching Issue
+publication: `classification_metadata_upgrade_keeps_committed_and_rejected_legacy_receipts`
+and `pipeline_status_upgrade_binds_the_original_reviewed_marker_instead_of_the_latest_head`.
+They call current Factory configuration publication on schema versions 115/77;
+the unchanged publication path queries the later `factory_flow_definitions.deleted`
+column. The database log confirms `column "deleted" does not exist`. These failures
+are not reported as passing and no unrelated migration fixture was altered here.
+The disposable service was removed after verification; the operator stand was not
+changed by these tests.
+
+## Early failure during resumed preparation — 2026-11-21
+
+The HTTP regression starts with an ordinary VCS dependency failure and waits for
+its persisted `unavailable` reason. It repeats the same confirmed POST, delaying
+the publisher's independent access check until after 202. Rejecting that check
+must replace the previous reason with `invalid_request` on the same retained
+Issue request. GET remains read-only and public Factory discovery remains empty:
+no Work/Run is admitted by a failed early access check.
+
+Red: the resumed task had numeric generation zero before reading the journal;
+the store treated its mismatch with the retained generation as obsolete, leaving
+the previous reason forever. Green: a scoped read before detaching the task binds
+proven absence or the exact observed generation. Unknown state does not authorize
+a write. Observed state does not grant ownership, and only reservation promotes
+the invocation to Owned. The pure store policy is shared by memory and PostgreSQL;
+preflight diagnostics cannot overwrite a live owner or a successor generation.
+
+Red/Green command:
+
+```sh
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --locked -p octacity-server-api-rest --test v1_handlers resumed_preparation_retains_early_failure
+```
+
+No public response change, database migration or UI setting is required. The
+operator guide describes replacing the old stopped attempt's reason after refresh
+and immediate errors when the initial journal read cannot complete.
+
+Validation passed: 30 HTTP execution tests, 109 application Issue execution tests
+and 37 disposable PostgreSQL contracts, including retained diagnostics and stale
+generation rejection. Clippy passed for store, application, PostgreSQL, REST and
+the server with all features/all targets and `-D warnings`. Rustfmt and whitespace
+checks passed. Documentation changes have no executable TDD behavior and were
+reviewed against the runtime boundary above.
+
+The two previously identified historical-schema fixtures were explicitly skipped;
+they still require their separate fixture repair for the missing `deleted` column.
+This is not a claim that the entire historical migration suite passes:
+
+```sh
+# OCTACITY_POSTGRES_URL points only at the disposable service.
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --locked -p octacity-server-store-postgres --test issue_execution -- --ignored --test-threads=2 --skip classification_metadata_upgrade_keeps_committed_and_rejected_legacy_receipts --skip pipeline_status_upgrade_binds_the_original_reviewed_marker_instead_of_the_latest_head
+```
+
+The 29 Project text intake regressions also passed. The owned disposable database
+service was removed after verification; the operator stand was left unchanged.

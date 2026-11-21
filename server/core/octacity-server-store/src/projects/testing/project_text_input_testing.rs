@@ -9,6 +9,19 @@ pub(crate) struct ProjectTextMemoryState {
   documents: BTreeMap<FactoryDigest, RetainedProjectInputBody>,
   keys: BTreeMap<(ProjectId, ManagementIdempotencyKey), FactoryDigest>,
 }
+impl ProjectTextMemoryState {
+  pub(crate) fn preparation(
+    &self,
+    project: ProjectId,
+    key: &ManagementIdempotencyKey,
+  ) -> Result<Option<&ProjectTextPreparation>, StoreError> {
+    self
+      .keys
+      .get(&(project, key.clone()))
+      .map(|id| self.records[id].work())
+      .transpose()
+  }
+}
 #[async_trait::async_trait]
 impl ProjectInputQueryStore for crate::testing::InMemoryFactoryConfigurationStore {
   async fn project_input_artifact(

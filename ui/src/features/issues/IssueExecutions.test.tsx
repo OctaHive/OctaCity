@@ -494,3 +494,58 @@ it('pins an explicitly selected earlier Issue run in the confirmed manual launch
     expect.objectContaining({ 'If-Match': '"1"' }),
   );
 });
+
+it.each(['confirmation', 'history'])(
+  'explains a full Run allowance in the %s view',
+  async (view) => {
+    const { executions } = setupExecution(
+      view === 'history' ? `${card}?section=runs&execution=request-one` : card,
+    );
+    const waiting = {
+      ...executionFixture('pending'),
+      preparation_blocker: {
+        kind: 'run_limit' as const,
+        active_runs: 1,
+        max_active_runs: 1,
+        observed_at: 100,
+      },
+    };
+    executions.get.mockResolvedValue(waiting);
+    executions.start.mockResolvedValue({ disposition: 'replayed', resource: waiting });
+    if (view === 'confirmation') {
+      await userEvent.click(await screen.findByRole('button', { name: 'Start pipeline' }));
+      await screen.findByRole('combobox', { name: 'Factory Configurations' });
+      await userEvent.click(await screen.findByRole('button', { name: 'Review pipeline launch' }));
+      await userEvent.click(screen.getByRole('button', { name: 'Confirm pipeline launch' }));
+    }
+    expect(await screen.findByText(/active Run limit.*1.*1/i)).toBeTruthy();
+    expect(screen.queryByText(/Preparation is running/i)).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Open Run' })).toBeNull();
+    expect(executions.start).toHaveBeenCalledTimes(view === 'confirmation' ? 1 : 0);
+  },
+);
+
+it.each([
+  [
+    'invalid_request',
+    /Preparation failed: the selected inputs or pipeline bindings were rejected/i,
+  ],
+  ['timed_out', /Preparation stopped because its time limit expired/i],
+] as const)(
+  'shows a retained late %s cause when Issue history is refreshed',
+  async (failure, message) => {
+    const { executions } = setupExecution(`${card}?section=runs&execution=request-one`);
+    executions.get.mockResolvedValue(executionFixture('pending'));
+    const selected = await screen.findByRole('region', { name: 'Selected execution' });
+    await within(selected).findByText(/Preparation pending/i);
+    executions.get.mockResolvedValue({
+      ...executionFixture('pending'),
+      preparation_blocker: { kind: 'failed', failure, observed_at: 100 },
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh executions' }));
+    expect(await within(selected).findByText(message)).toBeTruthy();
+    expect(within(selected).queryByText(/Preparation pending/i)).toBeNull();
+    expect(within(selected).queryByRole('link', { name: 'Open Run' })).toBeNull();
+    expect(executions.start).not.toHaveBeenCalled();
+  },
+);

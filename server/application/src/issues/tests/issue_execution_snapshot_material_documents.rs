@@ -103,17 +103,17 @@ impl MaterialFixture {
     publisher
       .handle_command(
         &context(),
-        PublishIssueExecutionCommand {
-          project_id: self.issue.project_id,
-          issue_id: self.issue.id,
-          request_id: request.id,
-          classification: crate::factory::admission::tests::factory_admission_tests::command(
+        PublishIssueExecutionCommand::new(
+          self.issue.project_id,
+          self.issue.id,
+          request.id,
+          crate::factory::admission::tests::factory_admission_tests::command(
             self.issue.project_id,
             request.intent.target.configuration_id,
             request.intent.target.repository_id,
           )
           .classification,
-        },
+        ),
       )
       .await
   }

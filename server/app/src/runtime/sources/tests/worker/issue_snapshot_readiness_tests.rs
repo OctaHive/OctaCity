@@ -207,12 +207,12 @@ async fn issue_snapshot_incompatible_code_subject_waits_with_existing_run_withou
   )
   .handle_command(
     &context,
-    PublishIssueExecutionCommand {
-      project_id: issue.project_id,
-      issue_id: issue.id,
-      request_id: requested.id,
-      classification: f.profile.preparation.classification.clone(),
-    },
+    PublishIssueExecutionCommand::new(
+      issue.project_id,
+      issue.id,
+      requested.id,
+      f.profile.preparation.classification.clone(),
+    ),
   )
   .await
   .unwrap();

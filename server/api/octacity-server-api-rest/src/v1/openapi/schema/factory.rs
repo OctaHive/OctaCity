@@ -393,6 +393,7 @@ pub(super) fn insert_factory_schemas(schemas: &mut Map<String, Value>) {
           "budget",
           object(
             [
+              ("usage_incomplete", json!({"type":"boolean"})),
               ("usage", schema_ref("FactoryBudgetUsage")),
               ("limit", schema_ref("FactoryBudget")),
             ],

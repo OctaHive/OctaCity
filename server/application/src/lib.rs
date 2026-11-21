@@ -44,6 +44,7 @@ pub use issues::issue_code_review::*;
 pub use issues::issue_discussion::*;
 pub use issues::issue_execution::*;
 pub use issues::issue_execution_materials::*;
+pub use issues::issue_execution_preparation::*;
 pub use issues::issue_execution_publication::*;
 pub use issues::issue_material::*;
 pub use issues::issue_outcome_links::*;
@@ -56,6 +57,7 @@ pub use octacity_server_store::AgentResources;
 pub mod testing {
   pub use crate::factory::execution::factory_test_support::*;
   pub use crate::issue_test_support::*;
+  pub use octacity_server_domain::ImmutableRevision;
   pub use octacity_server_store::testing::{
     InMemoryFactoryConfigurationStore, MutationEvidenceProbe, role_profile_contract_intent,
   };

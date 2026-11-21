@@ -8,9 +8,15 @@ use octacity_server_store::{
   ReadFactoryAdmissionContext,
 };
 use std::sync::Arc;
+/// Maximum execution time for publication, independent of HTTP acknowledgement.
+/// The original retained preparation deadline and lease remain authoritative.
+pub const ISSUE_EXECUTION_PUBLICATION_DEADLINE: std::time::Duration =
+  std::time::Duration::from_millis(octacity_server_store::PROJECT_INPUT_PREPARATION_DEADLINE_MILLIS as u64);
+
 /// Processes an already reviewed request using its sealed policy result or legacy explicit classification.
 #[derive(Clone, Debug)]
 pub struct PublishIssueExecutionCommand {
+  preparation: crate::management::project_text_intake::ProjectTextPublicationAttempt,
   /// Original owning Project.
   pub project_id: ProjectId,
   /// Original visible Issue.
@@ -19,6 +25,33 @@ pub struct PublishIssueExecutionCommand {
   pub request_id: IssueExecutionRequestId,
   /// Legacy explicit classification. A snapshot admission policy supplies its own retained result.
   pub classification: WorkClassification,
+}
+impl PublishIssueExecutionCommand {
+  /// Starts one publication invocation. Clones share its observation and subsequent ownership.
+  pub fn new(
+    project_id: octacity_server_domain::ProjectId,
+    issue_id: octacity_server_domain::IssueId,
+    request_id: octacity_server_domain::IssueExecutionRequestId,
+    classification: octacity_server_factory::WorkClassification,
+  ) -> Self {
+    Self {
+      project_id,
+      issue_id,
+      request_id,
+      classification,
+      preparation: Default::default(),
+    }
+  }
+  /// Binds the trusted journal read completed before starting background authorization.
+  pub fn with_preparation_observation(mut self, generation: Option<u64>) -> Self {
+    self.preparation = crate::management::project_text_intake::ProjectTextPublicationAttempt::observed(generation);
+    self
+  }
+  pub(crate) fn preparation_fence(
+    &self,
+  ) -> Result<octacity_server_store::ProjectTextPreparationFence, ApplicationError> {
+    self.preparation.fence()
+  }
 }
 impl Command for PublishIssueExecutionCommand {
   type Outcome = IssueExecutionRequest;
@@ -35,6 +68,7 @@ pub struct IssueExecutionPublisher<S, F, B> {
   factory: Arc<F>,
   intake: ProjectTextIntake<F, B>,
   policy: Arc<dyn ManagementAuthorizationPolicy>,
+  clock: Arc<dyn FactoryExecutionClock>,
   materials: Option<Arc<IssueSnapshotMaterialReaders>>,
   observations: Option<Arc<IssueSnapshotObservations>>,
 }
@@ -50,12 +84,13 @@ impl<S, F: ProjectTextInputStore + 'static, B: ArtifactBytePublisher + ArtifactB
     policy: Arc<dyn ManagementAuthorizationPolicy>,
     clock: Arc<dyn FactoryExecutionClock>,
   ) -> Self {
-    let intake = ProjectTextIntake::new(factory.clone(), bytes, revisions, policy.clone(), clock);
+    let intake = ProjectTextIntake::new(factory.clone(), bytes, revisions, policy.clone(), clock.clone());
     Self {
       issues,
       factory,
       intake,
       policy,
+      clock,
       materials: None,
       observations: None,
     }
@@ -147,6 +182,9 @@ impl<
         &request.admission_key(),
       )
       .await?;
+    command
+      .preparation
+      .observe(original.as_ref().map(|record| record.generation))?;
     let admission = if let Some(admission) = original.as_ref().and_then(|p| p.admission.as_ref()) {
       if original
         .as_ref()
@@ -235,7 +273,7 @@ impl<
           .into(),
         );
       }
-      self
+      let submitted = self
         .intake
         .submit_issue_input(
           context,
@@ -254,9 +292,53 @@ impl<
             documents,
           },
           predecessor.as_ref().map(|handoff| &handoff.record),
+          &command.preparation,
         )
-        .await?
-        .admission
+        .await;
+      match submitted {
+        Ok(submitted) => submitted.admission,
+        Err(ApplicationError::Store(octacity_server_store::StoreError::ProjectTextInProgress)) => {
+          // The original owner may complete concurrently; return its current receipt without
+          // recording an error or attempting another admission.
+          return Ok(
+            self
+              .issues
+              .issue_execution_for_admission(
+                command.project_id,
+                command.issue_id,
+                request.id,
+                &context.security_scope().to_store(),
+              )
+              .await?,
+          );
+        }
+        Err(ApplicationError::Store(octacity_server_store::StoreError::FactoryRunLimitReached {
+          active_runs,
+          max_active_runs,
+        })) => {
+          return Ok(
+            self
+              .issues
+              .record_issue_execution_blocker(crate::management_security::audited_mutation(
+                context,
+                octacity_server_store::RecordIssueExecutionBlocker {
+                  project_id: command.project_id,
+                  issue_id: command.issue_id,
+                  request_id: request.id,
+                  preparation_fence: command.preparation.fence()?,
+                  blocker: octacity_server_store::IssueExecutionPreparationBlocker::RunLimit {
+                    active_runs,
+                    max_active_runs,
+                    observed_at: self.clock.now()?.max(request.requested_at),
+                  },
+                },
+              )?)
+              .await?
+              .request,
+          );
+        }
+        Err(error) => return Err(error),
+      }
     };
     let linked = self
       .issues
@@ -271,6 +353,7 @@ impl<
       )?)
       .await?;
     Ok(IssueExecutionRequest {
+      preparation_blocker: None,
       association: Some(linked.association),
       ..request
     })

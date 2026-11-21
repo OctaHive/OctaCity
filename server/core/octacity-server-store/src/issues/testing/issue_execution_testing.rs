@@ -66,6 +66,45 @@ fn conflict() -> StoreError {
 }
 #[async_trait::async_trait]
 impl IssueExecutionStore for crate::testing::InMemoryProjectStore {
+  async fn record_issue_execution_blocker(
+    &self,
+    update: ManagementMutation<RecordIssueExecutionBlocker>,
+  ) -> Result<IssueExecutionOutcome, StoreError> {
+    let (update, audit) = update.into_parts();
+    // Keep the journal locked through the diagnostic write, just like the database transaction.
+    let factory = self.factory_inputs()?;
+    let inputs = factory.as_ref().map(|factory| factory.lock()).transpose()?;
+    let mut state = self.lock()?;
+    let (_, _, request) = state
+      .issues
+      .executions
+      .requests
+      .get_mut(&update.request_id)
+      .filter(|(scope, _, request)| {
+        scope == audit.security_scope()
+          && request.intent.project_id == update.project_id
+          && request.intent.issue_id == update.issue_id
+      })
+      .ok_or(StoreError::NotFound {
+        entity: EntityKind::Issue,
+      })?;
+    let preparation = inputs
+      .as_ref()
+      .map(|state| {
+        state.project_text.preparation(
+          update.project_id,
+          &audit.scoped_idempotency_key(&request.admission_key()),
+        )
+      })
+      .transpose()?
+      .flatten();
+    let disposition = request.record_preparation_blocker(update.blocker, update.preparation_fence, preparation)?;
+    Ok(IssueExecutionOutcome {
+      disposition,
+      request: request.clone(),
+    })
+  }
+
   async fn issue_execution_for_admission(
     &self,
     project_id: ProjectId,
@@ -195,14 +234,15 @@ impl IssueExecutionStore for crate::testing::InMemoryProjectStore {
             .insert(association.work_id, marker);
         }
         if let Some(id) = association.request_id {
-          transaction
+          let request = &mut transaction
             .issues
             .executions
             .requests
             .get_mut(&id)
             .ok_or_else(conflict)?
-            .2
-            .association = Some(association.clone());
+            .2;
+          request.association = Some(association.clone());
+          request.preparation_blocker = None;
         }
         Ok(())
       },

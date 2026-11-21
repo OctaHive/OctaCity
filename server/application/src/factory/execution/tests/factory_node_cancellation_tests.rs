@@ -22,6 +22,7 @@ impl FactoryFlowInputPreparer for Inputs {
 }
 
 struct StoppingExecution {
+  usage_available: bool,
   stopped: std::sync::atomic::AtomicBool,
   ids: (
     octacity_server_domain::BuildId,
@@ -46,6 +47,11 @@ impl FactoryNodeExecutor for StoppingExecution {
         execution: Some(Box::new(execution)),
       });
     }
+    if !self.usage_available {
+      return Ok(FactoryNodeCancellationStep::StoppedWithoutUsage {
+        execution: Box::new(execution),
+      });
+    }
     Ok(FactoryNodeCancellationStep::Stopped {
       execution: Some(Box::new(execution)),
       usage: BudgetUsage {
@@ -67,6 +73,7 @@ pub(crate) async fn verify_effectful_cancellation<
     octacity_server_domain::AttemptId,
     octacity_server_domain::JobId,
   ),
+  usage_available: bool,
 ) {
   let run = fixture.admission.run.clone();
   let claim = FactoryRunClaimRecord::new(run.id(), fixture.attempt.owner().clone(), fixture.attempt.claim());
@@ -88,6 +95,7 @@ pub(crate) async fn verify_effectful_cancellation<
     .await
     .unwrap();
   let executor = Arc::new(StoppingExecution {
+    usage_available,
     stopped: false.into(),
     ids,
   });
@@ -247,13 +255,24 @@ pub(crate) async fn verify_effectful_cancellation<
     receipt.reason(),
     octacity_server_factory::FlowNodeStopReason::Cancelled { requested_at: at(12) }
   );
-  assert_eq!(receipt.usage().tokens, 23);
+  assert_eq!(receipt.usage().tokens, if usage_available { 23 } else { 0 });
+  if !usage_available {
+    assert!(!receipt.usage().cost_micro_units.is_known());
+    assert_eq!(serde_json::to_value(receipt).unwrap()["usage_incomplete"], true);
+  }
   assert_eq!(
     resumed.reconcile_flow(run.id(), successor.id, at(17)).await.unwrap(),
     FactoryFlowStep::Cancelled
   );
   let cancelled = restarted.factory_run_snapshot(run.id()).await.unwrap();
   assert_eq!(cancelled.run.state(), FactoryRunState::Cancelled);
+  if !usage_available {
+    let diagnostics =
+      serde_json::to_value(octacity_server_store::FactoryRunSummaryDiagnostics::from_snapshot(&cancelled).unwrap())
+        .unwrap();
+    assert_eq!(diagnostics["budget"]["usage_incomplete"], true);
+  }
+
   assert!(cancelled.flow.completions.is_empty());
   assert!(cancelled.flow.data.records.is_empty());
   assert_eq!(cancelled.flow.data.stops, stopped.flow.data.stops);
@@ -265,7 +284,7 @@ pub(crate) async fn verify_effectful_cancellation<
       .unwrap()
       .usage
       .tokens,
-    23
+    if usage_available { 23 } else { 0 }
   );
   assert_eq!(
     resumed.reconcile_flow(run.id(), successor.id, at(18)).await.unwrap(),
@@ -289,8 +308,28 @@ fn effectful_node_cancellation_waits_for_a_retained_stop_receipt_and_charges_mea
       octacity_server_domain::AttemptId::generate(),
       octacity_server_domain::JobId::generate(),
     );
-    verify_effectful_cancellation(store.clone(), store, &fixture, ids).await;
+    verify_effectful_cancellation(store.clone(), store, &fixture, ids, true).await;
   });
   let mut context = std::task::Context::from_waker(std::task::Waker::noop());
   assert!(std::future::Future::poll(future.as_mut(), &mut context).is_ready());
+}
+
+#[test]
+fn cancellation_of_stopped_jobs_retains_unknown_usage_and_releases_run_capacity() {
+  crate::factory_flow_tests::run_ready(async {
+    let fixture = octacity_server_store::testing::factory_node_journal_contract_fixture();
+    let store = Arc::new(octacity_server_store::testing::InMemoryFactoryConfigurationStore::new());
+    let audit = octacity_server_store::testing::management_mutation_with_request((), "cancel-unknown-usage")
+      .audit()
+      .clone();
+    store
+      .seed_factory_run(fixture.admission.clone(), FactoryDigest::from_bytes([1; 32]), &audit)
+      .unwrap();
+    let ids = (
+      octacity_server_domain::BuildId::generate(),
+      octacity_server_domain::AttemptId::generate(),
+      octacity_server_domain::JobId::generate(),
+    );
+    verify_effectful_cancellation(store.clone(), store, &fixture, ids, false).await;
+  });
 }

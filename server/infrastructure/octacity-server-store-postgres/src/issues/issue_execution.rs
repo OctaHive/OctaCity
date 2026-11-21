@@ -23,6 +23,41 @@ fn identity(request: &ManagementMutation<RequestIssueExecution>) -> Result<Mutat
 }
 #[async_trait::async_trait]
 impl IssueExecutionStore for PostgresStore {
+  async fn record_issue_execution_blocker(
+    &self,
+    update: ManagementMutation<RecordIssueExecutionBlocker>,
+  ) -> Result<IssueExecutionOutcome, StoreError> {
+    let (update, audit) = update.into_parts();
+    let mut tx = self.pool().begin().await.map_err(unavailable)?;
+    let Json(mut request): Json<IssueExecutionRequest> = sqlx::query_scalar("SELECT document FROM issue_execution_requests WHERE id=$1 AND project_id=$2 AND issue_id=$3 AND security_scope=$4 FOR UPDATE")
+      .bind(update.request_id.as_uuid()).bind(update.project_id.as_uuid()).bind(update.issue_id.as_uuid()).bind(audit.security_scope().as_str())
+      .fetch_optional(&mut *tx).await.map_err(unavailable)?.ok_or(StoreError::NotFound { entity: EntityKind::Issue })?;
+    let preparation =
+      ProjectTextPreparation::operation_id(update.project_id, audit.security_scope(), &request.admission_key());
+    crate::projects::project_text_input::lock_preparation(&mut tx, preparation).await?;
+    let current: Option<Json<ProjectTextPreparation>> =
+      sqlx::query_scalar("SELECT document FROM project_text_preparations WHERE id=$1 FOR UPDATE")
+        .bind(preparation.as_bytes().as_slice())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(unavailable)?;
+    let disposition = request.record_preparation_blocker(
+      update.blocker,
+      update.preparation_fence,
+      current.as_ref().map(|current| &current.0),
+    )?;
+    if disposition == MutationDisposition::Applied {
+      sqlx::query("UPDATE issue_execution_requests SET document=$2 WHERE id=$1")
+        .bind(update.request_id.as_uuid())
+        .bind(Json(&request))
+        .execute(&mut *tx)
+        .await
+        .map_err(unavailable)?;
+    }
+    tx.commit().await.map_err(unavailable)?;
+    Ok(IssueExecutionOutcome { disposition, request })
+  }
+
   async fn replay_issue_execution(
     &self,
     request: &ManagementMutation<RequestIssueExecution>,
@@ -190,6 +225,7 @@ impl IssueExecutionStore for PostgresStore {
     insert_association(&mut tx, &association).await?;
     if let Some(mut reviewed) = reviewed {
       reviewed.association = Some(association.clone());
+      reviewed.preparation_blocker = None;
       sqlx::query("UPDATE issue_execution_requests SET document=$2 WHERE id=$1")
         .bind(reviewed.id.as_uuid())
         .bind(Json(reviewed))

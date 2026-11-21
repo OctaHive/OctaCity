@@ -257,12 +257,7 @@ async fn pipeline_status_native_owner_recovers_lost_ack_after_edits_and_rechecks
   )
   .handle_command(
     &context(),
-    PublishIssueExecutionCommand {
-      project_id: issue.project_id,
-      issue_id: issue.id,
-      request_id: request.id,
-      classification: submission.intent.classification,
-    },
+    PublishIssueExecutionCommand::new(issue.project_id, issue.id, request.id, submission.intent.classification),
   )
   .await
   .unwrap();
@@ -825,12 +820,7 @@ async fn run_local_classification(lock_issue: bool) {
   )
   .handle_command(
     &context(),
-    PublishIssueExecutionCommand {
-      project_id: issue.project_id,
-      issue_id: issue.id,
-      request_id: request.id,
-      classification: submission.intent.classification,
-    },
+    PublishIssueExecutionCommand::new(issue.project_id, issue.id, request.id, submission.intent.classification),
   )
   .await
   .unwrap();

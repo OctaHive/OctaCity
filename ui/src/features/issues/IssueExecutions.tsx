@@ -7,7 +7,7 @@ import { QueryContent, QueryEmptyNotice } from '../../shared/QueryStateNotice';
 import type { Issue } from './api';
 import type { IssueExecutionsApi } from './executionApi';
 import { IssueExecutionInput } from './IssueExecutionInput';
-import { ExecutionReceipt } from './IssueExecutionReceipt';
+import { ExecutionReceipt, ExecutionPreparationStatus } from './IssueExecutionReceipt';
 import { useIssueExecution } from './useIssueExecution';
 import { IssueRunDetails } from './IssueRunDetails';
 import { selectIssueExecution } from './issueExecutionSelection';
@@ -56,13 +56,7 @@ export function IssueExecutions({
                         {t('issues.executionReview', { version: entry.intent.expected_version })} ·{' '}
                         {new Date(entry.requested_at).toLocaleString(locale)} · {entry.id}
                       </Link>
-                      <p>
-                        {t(
-                          entry.state === 'pending'
-                            ? 'issues.executionPending'
-                            : 'issues.executionAdmitted',
-                        )}
-                      </p>
+                      <ExecutionPreparationStatus execution={entry} />
                     </li>
                   );
                 })}

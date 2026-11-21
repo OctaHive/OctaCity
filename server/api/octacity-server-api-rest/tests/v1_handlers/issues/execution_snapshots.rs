@@ -1,7 +1,8 @@
 //! Real Issue/Factory owners behind HTTP; only persistence, bytes and VCS use existing memory ports.
 use super::*;
+use octacity_server_application::StoreIssueExecutionPreparationDiagnostics;
 use octacity_server_application::testing::{
-  InMemoryFactoryConfigurationStore, MutationEvidenceProbe, issue_execution_factory,
+  ImmutableRevision, InMemoryFactoryConfigurationStore, MutationEvidenceProbe, issue_execution_factory,
 };
 use octacity_server_application::*;
 
@@ -103,8 +104,27 @@ async fn fixture_with_policy(
   shape: serde_json::Value,
   policy: Arc<dyn ManagementAuthorizationPolicy>,
 ) -> Fixture {
+  fixture_with_resolver(
+    input,
+    shape,
+    policy,
+    Arc::new(ExactRevisionResolver),
+    std::time::Duration::from_secs(30),
+    Arc::new(SystemFactoryExecutionClock),
+  )
+  .await
+}
+async fn fixture_with_resolver(
+  input: serde_json::Value,
+  shape: serde_json::Value,
+  policy: Arc<dyn ManagementAuthorizationPolicy>,
+  revisions: Arc<dyn RevisionResolver>,
+  acknowledgement_wait: std::time::Duration,
+  clock: Arc<dyn FactoryExecutionClock>,
+) -> Fixture {
   let issues = manual_issue_store(PROJECT.parse().unwrap()).await;
   let (factory, target) = issue_execution_factory(PROJECT.parse().unwrap(), input, shape);
+  issues.share_factory_inputs(factory.clone()).unwrap();
   let materials = Arc::new(IssueSnapshotMaterialReaders::new(Arc::new(
     AuthorizedQueryHandler::new(policy.clone(), Arc::new(SupplementaryBody)),
   )));
@@ -117,9 +137,9 @@ async fn fixture_with_policy(
       issues.clone(),
       factory.clone(),
       Arc::new(testing::InMemoryArtifactBytes::default()),
-      Arc::new(ExactRevisionResolver),
+      revisions,
       policy.clone(),
-      Arc::new(SystemFactoryExecutionClock),
+      clock.clone(),
     )
     .with_materials(materials),
   );
@@ -138,7 +158,12 @@ async fn fixture_with_policy(
           .with_publication(
             Arc::new(AuthorizedCommandHandler::new(policy.clone(), owner)),
             Arc::new(AuthorizedCommandHandler::new(policy, publisher)),
-            std::time::Duration::from_secs(30),
+            Arc::new(StoreIssueExecutionPreparationDiagnostics::new(
+              issues.clone(),
+              factory.clone(),
+              clock,
+            )),
+            acknowledgement_wait,
           ),
       ),
   );
@@ -787,4 +812,323 @@ async fn issue_snapshot_http_review_digest_fences_optional_availability_without_
     StatusCode::CONFLICT,
     "changing the precondition cannot reuse another confirmed request"
   );
+}
+
+struct PausedRevision {
+  block_first: std::sync::atomic::AtomicBool,
+  entered: tokio::sync::Notify,
+  release: tokio::sync::Notify,
+}
+#[async_trait]
+impl RevisionResolver for PausedRevision {
+  async fn resolve(&self, request: RevisionResolutionRequest) -> Result<ImmutableRevision, RevisionResolutionError> {
+    if self.block_first.swap(false, Ordering::SeqCst) {
+      self.entered.notify_one();
+      self.release.notified().await;
+    }
+    ExactRevisionResolver.resolve(request).await
+  }
+}
+#[tokio::test]
+async fn resuming_owned_issue_preparation_stays_pending_and_admits_exactly_one_work_and_run() {
+  let revisions = Arc::new(PausedRevision {
+    block_first: std::sync::atomic::AtomicBool::new(true),
+    entered: tokio::sync::Notify::new(),
+    release: tokio::sync::Notify::new(),
+  });
+  let f = fixture_with_resolver(
+    input(),
+    shape(),
+    Arc::new(TrustedNetworkManagementPolicy),
+    revisions.clone(),
+    std::time::Duration::from_millis(50),
+    Arc::new(SystemFactoryExecutionClock),
+  )
+  .await;
+  let post = || {
+    json_request(
+      "POST",
+      &format!("{}/executions", f.path),
+      "resume-owned",
+      Some("\"1\""),
+      &f.body.to_string(),
+    )
+  };
+  let response = f.router.clone().oneshot(post()).await.unwrap();
+  assert_eq!(response.status(), StatusCode::ACCEPTED);
+  let original = document(response).await["resource"].clone();
+  tokio::time::timeout(std::time::Duration::from_secs(1), revisions.entered.notified())
+    .await
+    .unwrap();
+  let response = f.router.clone().oneshot(post()).await.unwrap();
+  assert_eq!(response.status(), StatusCode::ACCEPTED);
+  let resumed = document(response).await["resource"].clone();
+  assert_eq!(resumed["id"], original["id"]);
+  assert!(resumed["association"].is_null());
+  assert!(
+    resumed.get("preparation_blocker").is_none(),
+    "an active publication owner is not a failed preparation: {resumed}"
+  );
+  let uri = format!("{}/executions/{}", f.path, original["id"].as_str().unwrap());
+  assert_eq!(read(&f.router, &uri).await, resumed);
+  revisions.release.notify_one();
+  let admitted = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    loop {
+      let value = read(&f.router, &uri).await;
+      if value["state"] == "admitted" {
+        break value;
+      }
+      tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+  })
+  .await
+  .expect("the original publication should complete after release");
+  let response = f.router.clone().oneshot(post()).await.unwrap();
+  assert_eq!(response.status(), StatusCode::OK);
+  let replayed = document(response).await["resource"].clone();
+  assert_eq!(replayed, admitted);
+  let runs = AuthorizedQueryHandler::new(
+    Arc::new(TrustedNetworkManagementPolicy),
+    Arc::new(FactoryDiscoveryHandlers::new(f.factory)),
+  )
+  .handle_query(
+    &ManagementRequestContext::trusted_network(ManagementRequestId::new(uuid::Uuid::new_v4()).unwrap()),
+    ListFactoryRunsQuery::try_new(Some(PROJECT.parse().unwrap()), Default::default(), None, 10).unwrap(),
+  )
+  .await
+  .unwrap();
+  assert_eq!(runs.items.len(), 1, "replay must not create another Work/Run");
+  assert!(runs.next_cursor.is_none());
+  assert_eq!(
+    runs.items[0].id.to_string(),
+    admitted["association"]["run_id"].as_str().unwrap()
+  );
+  assert_eq!(
+    runs.items[0].work_id.to_string(),
+    admitted["association"]["work_id"].as_str().unwrap()
+  );
+}
+
+#[derive(Default)]
+struct LeaseTestClock(std::sync::atomic::AtomicI64);
+impl FactoryExecutionClock for LeaseTestClock {
+  fn now(&self) -> Result<Timestamp, ApplicationError> {
+    Timestamp::from_unix_millis(SystemFactoryExecutionClock.now()?.unix_millis() + self.0.load(Ordering::SeqCst))
+      .map_err(|_| ApplicationError::invalid())
+  }
+}
+struct TwoGenerationRevision {
+  calls: std::sync::atomic::AtomicUsize,
+  entered: [tokio::sync::Notify; 2],
+  release: [tokio::sync::Notify; 2],
+  fail_old: bool,
+}
+#[async_trait]
+impl RevisionResolver for TwoGenerationRevision {
+  async fn resolve(&self, request: RevisionResolutionRequest) -> Result<ImmutableRevision, RevisionResolutionError> {
+    let attempt = self.calls.fetch_add(1, Ordering::SeqCst);
+    self.entered[attempt].notify_one();
+    self.release[attempt].notified().await;
+    if attempt == 0 && self.fail_old {
+      Err(RevisionResolutionError::Unavailable)
+    } else {
+      ExactRevisionResolver.resolve(request).await
+    }
+  }
+}
+#[tokio::test]
+async fn superseded_issue_preparation_cannot_overwrite_the_new_owner_and_admits_one_work_and_run() {
+  for fail_old in [false, true] {
+    let clock = Arc::new(LeaseTestClock::default());
+    let revisions = Arc::new(TwoGenerationRevision {
+      calls: std::sync::atomic::AtomicUsize::new(0),
+      entered: Default::default(),
+      release: Default::default(),
+      fail_old,
+    });
+    let f = fixture_with_resolver(
+      input(),
+      shape(),
+      Arc::new(TrustedNetworkManagementPolicy),
+      revisions.clone(),
+      std::time::Duration::from_secs(30),
+      clock.clone(),
+    )
+    .await;
+    let post = || {
+      json_request(
+        "POST",
+        &format!("{}/executions", f.path),
+        "two-generations",
+        Some("\"1\""),
+        &f.body.to_string(),
+      )
+    };
+    let first = tokio::spawn(f.router.clone().oneshot(post()));
+    tokio::time::timeout(std::time::Duration::from_secs(2), revisions.entered[0].notified())
+      .await
+      .unwrap();
+    // Advance the trusted clock beyond the original owner's lease, within the original deadline.
+    clock.0.store(31_000, Ordering::SeqCst);
+    let second = tokio::spawn(f.router.clone().oneshot(post()));
+    tokio::time::timeout(std::time::Duration::from_secs(2), revisions.entered[1].notified())
+      .await
+      .unwrap();
+    revisions.release[0].notify_one();
+    let stale = tokio::time::timeout(std::time::Duration::from_secs(2), first)
+      .await
+      .unwrap()
+      .unwrap()
+      .unwrap();
+    assert_eq!(stale.status(), StatusCode::ACCEPTED);
+    let pending = document(stale).await["resource"].clone();
+    assert!(pending["association"].is_null());
+    assert!(
+      pending.get("preparation_blocker").is_none(),
+      "a superseded attempt cannot fail the healthy owner: {pending}"
+    );
+    let uri = format!("{}/executions/{}", f.path, pending["id"].as_str().unwrap());
+    assert_eq!(read(&f.router, &uri).await, pending);
+    revisions.release[1].notify_one();
+    let admitted = tokio::time::timeout(std::time::Duration::from_secs(2), second)
+      .await
+      .unwrap()
+      .unwrap()
+      .unwrap();
+    assert_eq!(admitted.status(), StatusCode::OK);
+    let admitted = document(admitted).await["resource"].clone();
+    assert_eq!(admitted["id"], pending["id"]);
+    assert_eq!(admitted["state"], "admitted");
+    assert!(admitted.get("preparation_blocker").is_none());
+    let replay = f.router.clone().oneshot(post()).await.unwrap();
+    assert_eq!(replay.status(), StatusCode::OK);
+    assert_eq!(document(replay).await["resource"], admitted);
+    let runs = AuthorizedQueryHandler::new(
+      Arc::new(TrustedNetworkManagementPolicy),
+      Arc::new(FactoryDiscoveryHandlers::new(f.factory)),
+    )
+    .handle_query(
+      &ManagementRequestContext::trusted_network(ManagementRequestId::new(uuid::Uuid::new_v4()).unwrap()),
+      ListFactoryRunsQuery::try_new(Some(PROJECT.parse().unwrap()), Default::default(), None, 10).unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(runs.items.len(), 1);
+    assert!(runs.next_cursor.is_none());
+    assert_eq!(
+      runs.items[0].id.to_string(),
+      admitted["association"]["run_id"].as_str().unwrap()
+    );
+    assert_eq!(
+      runs.items[0].work_id.to_string(),
+      admitted["association"]["work_id"].as_str().unwrap()
+    );
+  }
+}
+
+#[derive(Default)]
+struct EarlyResumeAccess {
+  armed: std::sync::atomic::AtomicBool,
+  repository_views: std::sync::atomic::AtomicUsize,
+  entered: tokio::sync::Notify,
+  release: tokio::sync::Notify,
+}
+#[async_trait]
+impl ManagementAuthorizationPolicy for EarlyResumeAccess {
+  async fn authorize(
+    &self,
+    _: &ManagementRequestContext,
+    action: ManagementAction,
+    resource: &ManagementResource,
+  ) -> Result<ManagementAuthorizationGrant, ManagementAuthorizationDenial> {
+    // Allow reservation/replay access, then delay the publisher's independent access check.
+    if self.armed.load(Ordering::SeqCst)
+      && action == ManagementAction::View
+      && resource.kind() == ManagementResourceKind::Repository
+      && self.repository_views.fetch_add(1, Ordering::SeqCst) == 1
+    {
+      self.entered.notify_one();
+      self.release.notified().await;
+      return Err(ManagementAuthorizationDenial::forbidden());
+    }
+    Ok(ManagementAuthorizationGrant::new(ManagementVisibility::all()))
+  }
+}
+struct TransientPreparationRevision;
+#[async_trait]
+impl RevisionResolver for TransientPreparationRevision {
+  async fn resolve(&self, _: RevisionResolutionRequest) -> Result<ImmutableRevision, RevisionResolutionError> {
+    Err(RevisionResolutionError::Transient)
+  }
+}
+#[tokio::test]
+async fn resumed_preparation_retains_early_failure_after_202_instead_of_the_previous_attempt_reason() {
+  let access = Arc::new(EarlyResumeAccess::default());
+  let f = fixture_with_resolver(
+    input(),
+    shape(),
+    access.clone(),
+    Arc::new(TransientPreparationRevision),
+    std::time::Duration::from_millis(20),
+    Arc::new(SystemFactoryExecutionClock),
+  )
+  .await;
+  let post = || {
+    json_request(
+      "POST",
+      &format!("{}/executions", f.path),
+      "resume-early-failure",
+      Some("\"1\""),
+      &f.body.to_string(),
+    )
+  };
+  let first = f.router.clone().oneshot(post()).await.unwrap();
+  assert_eq!(first.status(), StatusCode::ACCEPTED);
+  let initial = document(first).await["resource"].clone();
+  let uri = format!("{}/executions/{}", f.path, initial["id"].as_str().unwrap());
+  tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    loop {
+      if read(&f.router, &uri).await["preparation_blocker"]["failure"] == "unavailable" {
+        break;
+      }
+      tokio::task::yield_now().await;
+    }
+  })
+  .await
+  .expect("first publication must stop and release its lease");
+  access.armed.store(true, Ordering::SeqCst);
+  let resumed = f.router.clone().oneshot(post()).await.unwrap();
+  assert_eq!(resumed.status(), StatusCode::ACCEPTED);
+  assert_eq!(document(resumed).await["resource"]["id"], initial["id"]);
+  tokio::time::timeout(std::time::Duration::from_secs(2), access.entered.notified())
+    .await
+    .unwrap();
+  access.release.notify_one();
+  let current = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    loop {
+      let current = read(&f.router, &uri).await;
+      if current["preparation_blocker"]["failure"] == "invalid_request" {
+        break current;
+      }
+      tokio::task::yield_now().await;
+    }
+  })
+  .await
+  .expect("the resumed early failure must replace the old reason after 202");
+  assert_eq!(current["id"], initial["id"]);
+  assert_eq!(current["state"], "pending");
+  assert!(current["association"].is_null());
+  assert_eq!(read(&f.router, &uri).await, current);
+  assert_json_matches_component(&openapi_document(), "IssueExecutionResource", &current);
+  let runs = AuthorizedQueryHandler::new(
+    Arc::new(TrustedNetworkManagementPolicy),
+    Arc::new(FactoryDiscoveryHandlers::new(f.factory)),
+  )
+  .handle_query(
+    &ManagementRequestContext::trusted_network(ManagementRequestId::new(uuid::Uuid::new_v4()).unwrap()),
+    ListFactoryRunsQuery::try_new(Some(PROJECT.parse().unwrap()), Default::default(), None, 10).unwrap(),
+  )
+  .await
+  .unwrap();
+  assert!(runs.items.is_empty(), "an early access failure cannot admit Work/Run");
 }

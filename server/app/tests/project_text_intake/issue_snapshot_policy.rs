@@ -46,16 +46,16 @@ async fn snapshot_policy_replay_keeps_scheduling_after_issue_edits_and_body_reti
   let request = snapshot_request(store.clone(), &issue, &submission).await;
   assert_eq!(request.admission_classification.as_ref().unwrap().priority().get(), 80);
   let bytes = Arc::new(Bytes::new());
-  let command = PublishIssueExecutionCommand {
-    project_id: issue.project_id,
-    issue_id: issue.id,
-    request_id: request.id,
-    classification: WorkClassification::new(
+  let command = PublishIssueExecutionCommand::new(
+    issue.project_id,
+    issue.id,
+    request.id,
+    WorkClassification::new(
       WorkPriority::new(1).unwrap(),
       RiskClass::High,
       serde_json::from_value(serde_json::json!({"accepted":"true","admission_risk":"high"})).unwrap(),
     ),
-  };
+  );
   bytes.lose_ack.store(true, Ordering::SeqCst);
   assert!(
     publisher(

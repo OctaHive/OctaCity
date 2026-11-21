@@ -570,6 +570,13 @@ pub(super) fn management_application(
     .with_publication(
       authorized_commands(&management_policy, executions),
       authorized_commands(&management_policy, execution_publication),
+      Arc::new(
+        octacity_server_application::StoreIssueExecutionPreparationDiagnostics::new(
+          store.clone(),
+          store.clone(),
+          Arc::new(octacity_server_application::SystemFactoryExecutionClock),
+        ),
+      ),
       ISSUE_EXECUTION_PUBLICATION_WAIT,
     ),
   )

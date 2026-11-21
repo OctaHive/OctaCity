@@ -16,6 +16,7 @@ struct Publication {
   request: Arc<dyn AuthorizedManagementCommandHandler<RequestIssueExecutionCommand, Error = ApplicationError>>,
   publish: Arc<dyn AuthorizedManagementCommandHandler<PublishIssueExecutionCommand, Error = ApplicationError>>,
   timeout: Duration,
+  diagnostics: Arc<dyn octacity_server_application::IssueExecutionPreparationDiagnostics>,
 }
 /// Optional execution services independent of manual Issue management.
 pub struct IssueExecutionManagementApplication {
@@ -107,7 +108,13 @@ impl IssueExecutionManagementApplication {
     self
   }
   /// Installs reviewed reservation and the shared publisher with a bounded HTTP wait.
-  pub fn with_publication<C, P>(mut self, requests: Arc<C>, publisher: Arc<P>, timeout: Duration) -> Self
+  pub fn with_publication<C, P>(
+    mut self,
+    requests: Arc<C>,
+    publisher: Arc<P>,
+    diagnostics: Arc<dyn octacity_server_application::IssueExecutionPreparationDiagnostics>,
+    timeout: Duration,
+  ) -> Self
   where
     C: AuthorizedManagementCommandHandler<RequestIssueExecutionCommand, Error = ApplicationError> + 'static,
     P: AuthorizedManagementCommandHandler<PublishIssueExecutionCommand, Error = ApplicationError> + 'static,
@@ -115,6 +122,7 @@ impl IssueExecutionManagementApplication {
     self.publication = Some(Publication {
       request: requests,
       publish: publisher,
+      diagnostics,
       timeout,
     });
     self
@@ -275,24 +283,52 @@ pub(super) async fn start(
     )
     .await
     .map_err(|e| authorized_handler_error(e, &id))?;
-  let command = PublishIssueExecutionCommand {
-    project_id: outcome.request.intent.project_id,
-    issue_id: outcome.request.intent.issue_id,
-    request_id: outcome.request.id,
-    classification: outcome
+  let generation = services
+    .diagnostics
+    .observe_preparation(&context, &outcome.request)
+    .await
+    .map_err(|error| application_error(error.classification(), &id))?;
+  let command = PublishIssueExecutionCommand::new(
+    outcome.request.intent.project_id,
+    outcome.request.intent.issue_id,
+    outcome.request.id,
+    outcome
       .request
       .effective_classification()
       .cloned()
       .ok_or_else(invalid)?,
-  };
-  let publication = tokio::time::timeout(
-    services.timeout,
-    services.publish.handle_authorized_command(&context, command),
   )
-  .await;
+  .with_preparation_observation(generation);
+  let publisher = services.publish.clone();
+  let diagnostics = services.diagnostics.clone();
+  let publication_context = context.clone();
+  // The HTTP wait bounds acknowledgement, not the leased preparation. Dropping
+  // this JoinHandle detaches a bounded task; replay still uses the same owner.
+  let mut task = tokio::spawn(async move {
+    let outcome = match tokio::time::timeout(
+      octacity_server_application::ISSUE_EXECUTION_PUBLICATION_DEADLINE,
+      publisher.handle_authorized_command(&publication_context, command.clone()),
+    )
+    .await
+    {
+      Ok(result) => result.map_err(octacity_server_application::IssueExecutionPublicationError::Failed),
+      Err(_) => Err(octacity_server_application::IssueExecutionPublicationError::TimedOut),
+    };
+    octacity_server_application::observe_issue_execution_publication(
+      outcome,
+      diagnostics.as_ref(),
+      &publication_context,
+      command,
+    )
+    .await
+  });
+  let publication = tokio::time::timeout(services.timeout, &mut task)
+    .await
+    .ok()
+    .and_then(Result::ok);
   let request = match publication {
-    Ok(Ok(request)) => request,
-    Ok(Err(error))
+    Some(Ok(request)) => request,
+    Some(Err(error))
       if !error.application().is_some_and(|e| {
         matches!(
           e.classification(),

@@ -241,3 +241,24 @@ it('explains an environment startup failure without claiming that the agent exec
   expect(within(alert).getByText(/task was not started/i)).toBeTruthy();
   expect(within(alert).queryByText(/metadata was not retained/i)).toBeNull();
 });
+
+it('keeps cancelled accounting explicitly incomplete instead of claiming zero consumption', () => {
+  const run = runFixture();
+  const resource = {
+    ...run,
+    state: 'cancelled' as const,
+    diagnostics: {
+      ...run.diagnostics,
+      budget: { ...run.diagnostics.budget, usage_incomplete: true },
+    },
+  };
+  render(
+    <RouterProvider
+      router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={resource} /> }])}
+    />,
+  );
+  expect(screen.getByRole('alert').textContent).toMatch(/cancelled.*usage.*unavailable/i);
+  const tokens = screen.getByText('Tokens').closest('div')!;
+  expect(within(tokens).getByText('Unknown')).toBeTruthy();
+  expect(tokens.textContent).not.toMatch(/0 \/ /);
+});

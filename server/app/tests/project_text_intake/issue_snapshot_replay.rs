@@ -15,12 +15,12 @@ async fn snapshot_byte_ack_recovery_reuses_original_inputs_and_resolved_code_aft
   let request = snapshot_request(store.clone(), &issue, &submission).await;
   let bytes = Arc::new(Bytes::new());
   bytes.lose_ack.store(true, Ordering::SeqCst);
-  let command = PublishIssueExecutionCommand {
-    project_id: issue.project_id,
-    issue_id: issue.id,
-    request_id: request.id,
-    classification: submission.intent.classification.clone(),
-  };
+  let command = PublishIssueExecutionCommand::new(
+    issue.project_id,
+    issue.id,
+    request.id,
+    submission.intent.classification.clone(),
+  );
   assert!(
     publisher(
       store.clone(),
@@ -162,12 +162,12 @@ async fn snapshot_process_restart_keeps_original_input_at_each_publication_bound
       Arc::new(Resolver(AtomicUsize::new(1))),
       Arc::new(Clock(AtomicI64::new(30_020))),
     );
-    let command = PublishIssueExecutionCommand {
-      project_id: issue.project_id,
-      issue_id: issue.id,
-      request_id: request.id,
-      classification: submission.intent.classification.clone(),
-    };
+    let command = PublishIssueExecutionCommand::new(
+      issue.project_id,
+      issue.id,
+      request.id,
+      submission.intent.classification.clone(),
+    );
     let recovered = handler.handle_command(&context(), command.clone()).await.unwrap();
     let association = recovered.association.as_ref().unwrap();
     if let Some(admission) = retained.admission.as_ref() {

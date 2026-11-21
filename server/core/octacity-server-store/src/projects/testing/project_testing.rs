@@ -19,6 +19,7 @@ use crate::{
 /// Deterministic process-local Project-store adapter for application tests.
 #[derive(Default)]
 pub struct InMemoryProjectStore {
+  factory_inputs: Mutex<Option<std::sync::Arc<crate::testing::InMemoryFactoryConfigurationStore>>>,
   state: Mutex<ProjectMemoryState>,
 }
 
@@ -51,6 +52,20 @@ impl InMemoryProjectStore {
   pub fn fail_next_create_at(&self, point: MutationFailurePoint) -> Result<(), StoreError> {
     self.lock()?.next_create_failure = Some(point);
     Ok(())
+  }
+
+  /// Composes the Issue and Factory memory ports into the same input-journal transaction boundary.
+  pub fn share_factory_inputs(
+    &self,
+    factory: std::sync::Arc<crate::testing::InMemoryFactoryConfigurationStore>,
+  ) -> Result<(), StoreError> {
+    *self.factory_inputs.lock().map_err(|_| StoreError::Unavailable)? = Some(factory);
+    Ok(())
+  }
+  pub(crate) fn factory_inputs(
+    &self,
+  ) -> Result<Option<std::sync::Arc<crate::testing::InMemoryFactoryConfigurationStore>>, StoreError> {
+    Ok(self.factory_inputs.lock().map_err(|_| StoreError::Unavailable)?.clone())
   }
 
   pub(crate) fn lock(&self) -> Result<MutexGuard<'_, ProjectMemoryState>, StoreError> {

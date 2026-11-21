@@ -735,7 +735,9 @@ impl From<StoreError> for AgentArtifactError {
       | StoreError::EventGap { .. }
       | StoreError::EventsMissing { .. }
       | StoreError::Unavailable
-      | StoreError::CapacityUnavailable => Self::Unavailable,
+      | StoreError::CapacityUnavailable
+      | StoreError::FactoryRunLimitReached { .. }
+      | StoreError::ProjectTextInProgress => Self::Unavailable,
     }
   }
 }

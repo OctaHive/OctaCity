@@ -1253,7 +1253,7 @@ impl FactoryNodeBuildOutputSource for TerminalConsumption {
   }
 }
 #[test]
-fn node_build_executor_cancellation_requires_actual_terminal_consumption_without_parsing_results() {
+fn node_build_executor_cancellation_retains_unavailable_consumption_without_parsing_results() {
   crate::factory::admission::tests::factory_admission_tests::run_ready(async {
     let (work, admitted, schema, input, node) = execution_fixture(FlowNodeKind::BuildCommand);
     let intent = FlowBuildIntent::new(input, &admitted, node, BudgetUsage::default(), 7).unwrap();
@@ -1303,13 +1303,12 @@ fn node_build_executor_cancellation_requires_actual_terminal_consumption_without
         available: false,
       }),
     );
-    let FactoryNodeCancellationStep::Waiting {
-      execution: Some(pending),
-    } = FactoryNodeExecutor::cancel(&unavailable, request(33), time(32))
-      .await
-      .unwrap()
+    let FactoryNodeCancellationStep::StoppedWithoutUsage { execution: pending } =
+      FactoryNodeExecutor::cancel(&unavailable, request(33), time(32))
+        .await
+        .unwrap()
     else {
-      panic!("unknown usage must retain the stopped execution without failing other cancellations");
+      panic!("confirmed stopped Jobs must permit cancellation while retaining their unavailable accounting");
     };
     assert_eq!(pending.build_id(), builds.acceptance.build_id);
     assert_eq!(pending.attempt_id(), builds.acceptance.attempt_id);
