@@ -896,6 +896,7 @@ async fn prepared_role_source_with_mcp_evidence(
 
 #[derive(Default)]
 struct PreparedRoleOptions {
+  selected_capture_paths: Option<Vec<FactoryRepositoryPath>>,
   logical_execution: bool,
   source_free: bool,
   code_scope: Option<FlowCodeScope>,
@@ -912,7 +913,13 @@ struct PreparedRoleOptions {
 }
 
 async fn prepared_role_options(options: PreparedRoleOptions) -> SourceFixture {
+  // Keep the full signed-Job fixture off the bounded native test thread stack.
+  Box::pin(build_role_source_fixture(options)).await
+}
+
+async fn build_role_source_fixture(options: PreparedRoleOptions) -> SourceFixture {
   let PreparedRoleOptions {
+    selected_capture_paths,
     logical_execution,
     source_free,
     code_scope,
@@ -1079,6 +1086,9 @@ async fn prepared_role_options(options: PreparedRoleOptions) -> SourceFixture {
         binding.plugin.clone(),
       ));
     }
+  }
+  if let Some(paths) = &selected_capture_paths {
+    binding.capture_write_paths = Some(paths.clone());
   }
   binding.task_digest = profile.task_digest();
   if logical_execution {
@@ -1312,6 +1322,16 @@ async fn prepared_role_options(options: PreparedRoleOptions) -> SourceFixture {
       .await
       .unwrap();
   }
+  // The signed Job fixture uses the selected step scope; the output reader
+  // below receives the original, broader installed compiler.
+  let installed_capture = profile.capture.clone();
+  let mut profile = profile;
+  if let Some(paths) = &selected_capture_paths {
+    let capture = profile.capture.as_ref().unwrap();
+    let mut instruction = capture.instruction().clone();
+    instruction.policy.allowed_path_prefixes = paths.iter().map(|path| path.as_str().to_owned()).collect();
+    profile.capture = Some(FactoryCodexCapturePolicy::new(capture.tool().clone(), instruction).unwrap());
+  }
   let compiled = compile_codex_flow_task_with_options(
     intent,
     &admitted,
@@ -1324,7 +1344,7 @@ async fn prepared_role_options(options: PreparedRoleOptions) -> SourceFixture {
       mcp_configurations: mcp_configuration.as_ref().map(std::slice::from_ref),
       role: role.as_ref(),
       context: Some(&context_map),
-      capture: profile.capture.as_ref(),
+      capture: installed_capture.as_ref(),
       ..Default::default()
     },
   )
@@ -1393,6 +1413,7 @@ async fn prepared_role_options(options: PreparedRoleOptions) -> SourceFixture {
   })
   .await;
   fixture.role = selected_role.then_some(retained);
+  fixture.profile.capture = installed_capture;
   fixture
 }
 struct PreparedSourceInput {
@@ -2023,6 +2044,15 @@ fn retained_role_for_intent(
 
 #[test]
 fn installed_coding_profile_signs_scoped_capture_from_the_exact_retained_candidate() {
+  assert_candidate_capture_materialization(false);
+}
+
+#[test]
+fn narrowed_capture_is_signed_without_expanding_the_steps_write_paths() {
+  assert_candidate_capture_materialization(true);
+}
+
+fn assert_candidate_capture_materialization(narrow_capture: bool) {
   crate::factory::admission::tests::factory_admission_tests::run_ready(async {
     use crate::factory::commands::tests::factory_command_materializer_tests::{
       Bytes, Context, Inputs, managed_context,
@@ -2050,6 +2080,12 @@ fn installed_coding_profile_signs_scoped_capture_from_the_exact_retained_candida
       .unwrap()
       .work;
     let mut profile = author.profile;
+    if narrow_capture {
+      let capture = profile.capture.as_ref().unwrap();
+      let mut instruction = capture.instruction().clone();
+      instruction.policy.allowed_path_prefixes = vec!["public".to_owned()];
+      profile.capture = Some(FactoryCodexCapturePolicy::new(capture.tool().clone(), instruction).unwrap());
+    }
     profile.candidate_capture_tool = Some(fixtures::reference("git.capture"));
     let mut grants = serde_json::to_value(&profile.project_permissions).unwrap();
     grants["resources"]["elapsed_millis"] = serde_json::json!(1000);
@@ -2148,7 +2184,10 @@ fn installed_coding_profile_signs_scoped_capture_from_the_exact_retained_candida
     assert_eq!(parent.bundle_input, candidate.bundle_id.to_string());
     assert_eq!(parent.manifest_input, candidate.manifest_id.to_string());
     assert_eq!(causal.source_write_paths.as_deref().unwrap(), ["public/approved"]);
-    assert!(causal.change_set_capture.is_some());
+    assert_eq!(
+      causal.change_set_capture.as_ref().unwrap().policy.allowed_path_prefixes,
+      ["public/approved"],
+    );
     assert!(managed.permissions().tools.is_empty());
   });
 }
@@ -2975,6 +3014,42 @@ fn selected_role_outputs_recover_the_original_package_and_verify_the_ordinary_jo
         &serde_json::json!({"count":9})
       );
     }
+  });
+}
+
+#[test]
+fn narrowed_capture_outputs_are_verified_using_the_signed_step_scope() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let mut instruction = capture_policy(true, 2).instruction().clone();
+    instruction.policy.allowed_path_prefixes = vec!["public".to_owned()];
+    let fixture = prepared_role_options(PreparedRoleOptions {
+      selected_role: true,
+      logical_execution: true,
+      capture: Some(FactoryCodexCapturePolicy::new(fixtures::reference("git.capture"), instruction).unwrap()),
+      selected_capture_paths: Some(vec![FactoryRepositoryPath::new("public/approved").unwrap()]),
+      ..Default::default()
+    })
+    .await;
+    let FactoryNodeBuildOutputObservation::Verified(outputs) = fixture
+      .source(fixture.query.clone())
+      .published_outputs(
+        fixture.query.build.build.id,
+        fixture.query.attempt.id,
+        fixture.intent.budget().max_output_bytes(),
+      )
+      .await
+      .unwrap()
+    else {
+      panic!("a narrowed step must retain its verified results");
+    };
+    assert_eq!(
+      outputs.execution.profile.capture_write_paths,
+      Some(vec![FactoryRepositoryPath::new("public/approved").unwrap()])
+    );
+    assert_eq!(
+      outputs.documents[0].data.as_ref().unwrap().payload().value(),
+      &serde_json::json!({"count":9})
+    );
   });
 }
 

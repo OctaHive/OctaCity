@@ -233,7 +233,13 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
       .ok_or_else(missing_implementation)?;
       (profile, Some(role))
     };
-    let capture = profile.capture.as_ref();
+    let selected_capture = profile
+      .capture
+      .as_ref()
+      .map(|capture| capture.for_intent(intent))
+      .transpose()
+      .map_err(|_| Invalid)?;
+    let capture = selected_capture.as_ref();
     let write_paths = crate::factory::execution::factory_build_materialization::factory_capture_source_paths(
       intent,
       capture.map(FactoryCodexCapturePolicy::instruction),

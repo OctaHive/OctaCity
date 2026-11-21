@@ -2,7 +2,21 @@ use super::*;
 
 #[test]
 fn every_profile_candidate_is_resolved_before_later_selection_without_republishing_its_settings() {
+  assert_profile_resolution(false);
+}
+
+#[test]
+fn compatible_profile_admission_preserves_narrowed_capture_paths_without_republishing() {
+  assert_profile_resolution(true);
+}
+
+fn assert_profile_resolution(narrow_capture: bool) {
   run_ready(async {
+    let capture_paths = narrow_capture.then(|| {
+      ["openspec/changes", "openspec/specs"]
+        .map(|path| FactoryRepositoryPath::new(path).unwrap())
+        .to_vec()
+    });
     for native_mcp in [false, true] {
       let (store, old, mut request) = super::super::profile_overrides::fixture();
       let project = old.reference().project_id();
@@ -61,7 +75,11 @@ fn every_profile_candidate_is_resolved_before_later_selection_without_republishi
           result_output: primary.result_output.clone(),
           result_output_kind: primary.result_output_kind,
           mcp_result_tool: native_mcp.then(crate::factory_mcp_evidence_verifier),
-          capture_write_paths: None,
+          capture_write_paths: narrow_capture.then(|| {
+            ["docs", "openspec", "ui"]
+              .map(|path| FactoryRepositoryPath::new(path).unwrap())
+              .to_vec()
+          }),
           evidence: vec![],
         }),
       };
@@ -72,6 +90,7 @@ fn every_profile_candidate_is_resolved_before_later_selection_without_republishi
         .collect();
       for candidate in selection.candidates.values_mut() {
         candidate.build.execution_contract = Some(logical.reference().clone());
+        candidate.build.capture_write_paths = capture_paths.clone();
         candidate.build.task_digest = crate::factory_role_task_digest(digest(91), &candidate.profile);
       }
       let mut wire = serde_json::to_value(node).unwrap();
@@ -185,6 +204,7 @@ fn every_profile_candidate_is_resolved_before_later_selection_without_republishi
       {
         assert_eq!(pin.binding.build_configuration, native.build_configuration);
         assert_eq!(pin.binding.tool, native.tool);
+        assert_eq!(pin.binding.capture_write_paths, capture_paths);
         assert_eq!(pin.binding.result_tool(), &native.tool);
         assert_eq!(
           pin.binding.task_digest,
@@ -205,6 +225,49 @@ fn every_profile_candidate_is_resolved_before_later_selection_without_republishi
           profile
         );
       }
+      if narrow_capture {
+        // An installation that cannot cover both selected roots must not admit
+        // the Run, even when its logical declaration has not been withdrawn.
+        for (case, roots) in [
+          ("capture-removed", None),
+          ("missing-selected-root", Some(vec!["openspec/changes"])),
+          (
+            "component-prefix-lookalike",
+            Some(vec!["openspec/change", "openspec/spec"]),
+          ),
+        ] {
+          let mut restricted = native.clone();
+          restricted.compilation.as_mut().unwrap().capture_write_paths = roots.map(|roots| {
+            roots
+              .into_iter()
+              .map(|path| FactoryRepositoryPath::new(path).unwrap())
+              .collect()
+          });
+          let mut unavailable = FactoryConfigurationChoices::try_new(installed.entries())
+            .unwrap()
+            .with_build_pipeline_contract(restricted)
+            .unwrap();
+          for (alias, capability) in installed.role_profile_capabilities() {
+            unavailable = unavailable
+              .with_role_profile_capability(alias.clone(), capability.clone())
+              .unwrap();
+          }
+          store.enable_project(project, unavailable).unwrap();
+          let mut fresh = request.clone();
+          fresh.external_identity = ExternalWorkIdentity::new(case).unwrap();
+          fresh.idempotency_key = IdempotencyKey::new(case).unwrap();
+          let error = admit(&handlers, fresh).await.expect_err(case);
+          let crate::ApplicationError::FactoryValidation(report) = error else {
+            panic!("unsupported capture scope must block admission");
+          };
+          assert_eq!(report.errors[0].code, "execution_contract_unavailable");
+          assert_eq!(
+            store.factory_run_snapshot(accepted.factory_run_id).await.unwrap(),
+            snapshot
+          );
+        }
+      }
+
       // An installation cannot add an unsatisfied native input prerequisite
       // behind the same logical declaration.
       assert!(!node.context_binding().is_some_and(|binding| binding.guarantees_task()));

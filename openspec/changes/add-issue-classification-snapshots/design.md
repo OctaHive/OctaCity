@@ -138,6 +138,14 @@ profile names or hash suffixes. Reuse existing checks once at their owner; do no
 build a semantic-version inference engine, dependency graph or general resolver.
 A minor/patch label cannot excuse an incompatible schema or wider logical access.
 
+A step's capture paths may narrow the installed compiler's supported paths,
+including descendants of an installed root. Admission preserves that exact
+selection rather than requiring equality with the entire installation ceiling.
+The native capture instruction is narrowed to those frozen paths for signing
+and retained output verification; its other limits, exclusions and verifier
+identity stay installed and exact. Missing capture support or a path outside
+that ceiling blocks execution, including component-prefix lookalikes.
+
 The original Profile publication remains intact when its executable/Build
 coordinates differ from a newly admitted compatible implementation. Retain the
 logical qualification with the existing Build intent and Role package, and

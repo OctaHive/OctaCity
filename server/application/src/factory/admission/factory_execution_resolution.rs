@@ -102,7 +102,13 @@ pub(super) fn resolve(
         || compiler.result_output != pin.binding.result_output
         || compiler.result_output_kind != pin.binding.result_output_kind
         || compiler.evidence != selected.evidence
-        || compiler.capture_write_paths != pin.binding.capture_write_paths
+        || match (&compiler.capture_write_paths, &pin.binding.capture_write_paths) {
+          (None, None) => false,
+          (Some(ceiling), Some(paths)) => paths
+            .iter()
+            .any(|path| !ceiling.iter().any(|parent| path.is_within(parent))),
+          _ => true,
+        }
       {
         return Err(unavailable());
       }

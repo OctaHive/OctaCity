@@ -119,6 +119,30 @@ impl FactoryCodexCapturePolicy {
       &[&base.as_bytes(), &bytes],
     )
   }
+  /// Narrows the signed instruction to the admitted step without changing the
+  /// installed policy used to identify the native compiler's task.
+  pub(crate) fn for_intent(&self, intent: &FlowBuildIntent) -> Result<Self, crate::CodexCompilationError> {
+    use crate::CodexCompilationError::MissingAuthority;
+    let paths = intent.profile().capture_write_paths.as_ref().ok_or(MissingAuthority)?;
+    let ceiling = self
+      .instruction
+      .policy
+      .allowed_path_prefixes
+      .iter()
+      .map(octacity_server_factory::FactoryRepositoryPath::new)
+      .collect::<Result<Vec<_>, _>>()
+      .map_err(|_| MissingAuthority)?;
+    if paths
+      .iter()
+      .any(|path| !ceiling.iter().any(|parent| path.is_within(parent)))
+    {
+      return Err(MissingAuthority);
+    }
+    let mut instruction = self.instruction.clone();
+    instruction.policy.allowed_path_prefixes = paths.iter().map(|path| path.as_str().to_owned()).collect();
+    Self::new(self.tool.clone(), instruction)
+  }
+
   pub(crate) fn validate_intent(
     &self,
     intent: &FlowBuildIntent,
@@ -126,9 +150,10 @@ impl FactoryCodexCapturePolicy {
   ) -> Result<(), crate::CodexCompilationError> {
     use crate::CodexCompilationError::MissingAuthority;
     use octacity_protocol::{CHANGE_SET_BUNDLE_OUTPUT, CHANGE_SET_MANIFEST_OUTPUT, CHANGE_SET_PATCH_OUTPUT};
+    let selected = self.for_intent(intent)?;
     crate::factory::execution::factory_build_materialization::factory_capture_source_paths(
       intent,
-      Some(&self.instruction),
+      Some(selected.instruction()),
     )
     .map_err(|_| MissingAuthority)?;
     let binding = intent.admitted_binding(admitted).map_err(|_| MissingAuthority)?;
@@ -731,6 +756,12 @@ impl<
       .ok_or_else(|| OrdinaryBuildApplicationError::missing_execution(intent, admitted))?;
       (profile, Some(role))
     };
+    let selected_capture = profile
+      .capture
+      .as_ref()
+      .map(|capture| capture.for_intent(intent))
+      .transpose()
+      .map_err(|_| Invalid)?;
     if let Some(capture) = &profile.capture {
       if profile.consumer != FactoryCredentialConsumer::CodingNode
         || profile.tool_risk.is_some()
@@ -893,7 +924,7 @@ impl<
       FactoryManagedSourcePlan {
         command: None,
         candidate: candidate.map(|context| context.candidate().clone()),
-        capture: profile.capture.as_ref().map(|capture| capture.instruction().clone()),
+        capture: selected_capture.map(|capture| capture.instruction().clone()),
       },
     )
   }
