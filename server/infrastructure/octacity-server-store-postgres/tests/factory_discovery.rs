@@ -3,6 +3,9 @@ mod support;
 #[path = "factory_discovery/input_rejection.rs"]
 mod input_rejection;
 
+#[path = "factory_discovery/completion.rs"]
+mod completion;
+
 #[path = "factory_discovery/code_pins.rs"]
 mod code_pins;
 
@@ -512,6 +515,7 @@ async fn assert_configured_node_discovery(kind: &str) {
   assert!(summary.diagnostics.escalation.is_none());
   cleanup_generic_node_journal(
     &restarted,
+    &database.pool,
     node_fixture.admission.run.id(),
     node_fixture.execution.build_id(),
   )
@@ -526,9 +530,9 @@ async fn run_discovery_filters_authoritative_decisions_and_delivery_states() {
   assert_configured_node_discovery("delivery").await;
 }
 
-async fn cleanup_generic_node_journal(store: &PostgresStore, run_id: FactoryRunId, build_id: BuildId) {
+async fn resolve_generic_node_journal(store: &PostgresStore, run_id: FactoryRunId) {
   use octacity_server_factory::*;
-  use octacity_server_store::{FactoryRetentionStore as _, FactoryRunStore as _, *};
+  use octacity_server_store::{FactoryRunStore as _, *};
   let snapshot = store.factory_run_snapshot(run_id).await.unwrap();
   let claim = snapshot.current_claim.as_ref().unwrap();
   let version = FactoryRunVersion::new(snapshot.run.version().get() + 1).unwrap();
@@ -611,7 +615,62 @@ async fn cleanup_generic_node_journal(store: &PostgresStore, run_id: FactoryRunI
     })
     .await
     .unwrap();
+}
+
+async fn cleanup_generic_node_journal(
+  store: &PostgresStore,
+  pool: &sqlx::PgPool,
+  run_id: FactoryRunId,
+  build_id: BuildId,
+) {
+  use octacity_server_factory::*;
+  use octacity_server_store::{FactoryRetentionStore as _, FactoryRunStore as _, *};
+  resolve_generic_node_journal(store, run_id).await;
+  let snapshot = store.factory_run_snapshot(run_id).await.unwrap();
   let owner = WorkerOwner::new("flow-contract-retention").unwrap();
+  // Read through both public discovery boundaries after reconnecting, before
+  // retention removes private node records. A technical Completed state must
+  // retain the configured business outcome and its exact navigation target.
+  let restarted = PostgresStore::new(pool.clone());
+  let summary = restarted
+    .factory_run_summary(run_id, FactoryRunListVisibility::all())
+    .await
+    .unwrap();
+  let completion = summary
+    .diagnostics
+    .completion
+    .expect("completed Flow outcome in public discovery");
+  assert_eq!(completion.terminal, key("done"));
+  assert_eq!(completion.node, key("accessibility_audit"));
+  assert_eq!(completion.outcome, key("observed"));
+  assert_eq!(completion.kind, FlowOutcomeKind::Success);
+  assert_eq!(
+    completion.node_attempt_id,
+    snapshot.flow.completions[0].node_attempt_id()
+  );
+  let page = restarted
+    .list_factory_runs(
+      ListFactoryRuns::new(
+        None,
+        FactoryRunFilter::default(),
+        None,
+        10,
+        FactoryRunListVisibility::all(),
+      )
+      .unwrap(),
+    )
+    .await
+    .unwrap();
+  assert_eq!(
+    page
+      .items
+      .iter()
+      .find(|item| item.id == run_id)
+      .unwrap()
+      .diagnostics
+      .completion,
+    Some(completion)
+  );
   store
     .place_build_result_hold(management_mutation_with_request(
       PlaceBuildResultHold {

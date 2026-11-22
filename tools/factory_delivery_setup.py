@@ -87,7 +87,11 @@ TEST_AUTHOR_INSTRUCTIONS = (
     "browsers during verification. Source and installed dependencies stay read-only: write test files, "
     "reports and tool caches under /workspace/scratch. For Vite use createServer with configLoader: runner "
     "and an explicit cacheDir under /workspace/scratch (or configFile: false with a self-contained config); "
-    "the default config bundler and node_modules/.vite cache require writes. Keep infrastructure failures "
+    "the default config bundler and node_modules/.vite cache require writes. For the Playwright child process, "
+    "set cwd to the supplied source directory + '/ui', keeping testDir and all outputs in scratch. Older "
+    "repository fixtures resolve their files from that working directory even when imported by absolute path. "
+    "Test discovery and fixture-loading errors are environment failures: exit 2, never report them as "
+    "failed product assertions. Preflight the complete shell entrypoint before submitting its bytes. Keep infrastructure failures "
     "distinct from failing assertions."
 )
 RUNTIME_INSTRUCTIONS = {

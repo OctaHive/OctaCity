@@ -161,8 +161,11 @@ function assertionFeedback(stdout) {
   const assertions = [];
   try {
     for (const line of stdout.split('\n')) {
-      if (!line.startsWith('octacity:assertion: ')) continue;
-      const item = JSON.parse(line.slice('octacity:assertion: '.length));
+      const prefix = 'octacity:assertion:';
+      // Match the verdict check's trimEnd(): CRLF and trailing whitespace do
+      // not turn the terminal marker into a malformed JSON observation.
+      if (!line.startsWith(prefix) || line.trimEnd() === `${prefix}failed`) continue;
+      const item = JSON.parse(line.slice(prefix.length));
       if (!item || Object.keys(item).length !== 4 ||
           !Object.keys(item).every((key) => ['acceptance_line', 'comparison', 'expected', 'actual'].includes(key)) ||
           !Number.isInteger(item.acceptance_line) || item.acceptance_line < 1 || item.acceptance_line > 65535 ||
@@ -204,6 +207,13 @@ function runChecks(checks, source, deadline, testsRoot, output, octaRunner, poli
     let assertions = [];
     try {
       if (files) stageFiles(files, scratch);
+      if (policy.ui_environment && !files) {
+        // Tester creates temporary TypeScript checks outside the ESM checkout.
+        // Preserve its module mode there too, so Playwright does not compile
+        // the imported repository fixture graph (including import.meta) as CJS.
+        // Imported test packs keep their own explicit package configuration.
+        writeFileSync(join(scratch, 'package.json'), '{"type":"module"}', { flag: 'wx', mode: 0o400 });
+      }
       const prepared = policy.ui_environment ? join(scratch, 'source') : null;
       let available = true;
       if (prepared) {

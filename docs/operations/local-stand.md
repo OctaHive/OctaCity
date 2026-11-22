@@ -650,6 +650,17 @@ terminal source attempt. A preparation cause cannot be attached to a passed or
 failed assertion. Private subprocess text is never copied into a report or summary. Explicitly
 imported test packs keep their own declared environment requirements.
 
+A technically `completed` Run can have a failed terminal such as
+`test_preparation_blocked`. PostgreSQL-backed detail and list reads retain that
+configured outcome, its source step and the closed preparation reason. The
+Console displays `blocked` and the reason rather than presenting technical
+completion as successful delivery. This also restores the summary of earlier
+completed Runs with retained source records; it does not retry them. A baseline
+environment failure ends before implementation and PR publication, so that Run
+has no delivered pull request. A confirmed failed candidate assertion follows
+the configured bounded rework route with numeric feedback and no protected test
+source; an unavailable environment must never masquerade as such an assertion.
+
 Tester may preflight a fresh copy with:
 
 ```sh
@@ -667,6 +678,17 @@ protected verification. Keep test files, reports and caches under
 the default config bundler and dependency cache write under `node_modules`.
 This environment supports the repository's UI checks;
 it is not a package resolver for arbitrary repositories or changed lockfiles.
+
+For generated UI checks, the installed verifier marks each private scratch root
+as an ESM package. Playwright can then load temporary `.ts` specs and the
+repository's `import.meta` fixture graph without interpreting it as CommonJS.
+Imported test packs retain their own package configuration. Run the Playwright
+child with `cwd` set to the supplied source's `ui` directory while keeping
+`testDir`, reports and caches in scratch: historical repository fixtures may
+resolve server fixture files relative to that working directory. Current shared
+fixtures resolve them from their module URL and also work from temporary paths.
+Test discovery and fixture-loading errors are environment failures (exit 2),
+not failed product assertions. Preflight the entire authored shell entrypoint.
 
 The post-review verifier's **Verification analysis** selects **Without AI
 analysis** or a separate **Tester · Delivery (verification)** step. Factory
@@ -867,6 +889,14 @@ New standard commands require safe feedback before that final marker:
 octacity:assertion: {"acceptance_line":2,"comparison":"equal","expected":1,"actual":0}
 octacity:assertion:failed
 ```
+
+Whitespace between `octacity:assertion:` and its JSON object is optional.
+Both forms use the same closed numeric validation; neither admits test text,
+stack traces, paths or arbitrary messages.
+Reports accept LF or CRLF line endings and trailing spaces or tabs after the
+final `octacity:assertion:failed` marker. The marker is normalized the same way
+for the exit verdict and numeric-feedback parsing, so formatting cannot discard
+an otherwise valid failed assertion. Arbitrary text after the marker is invalid.
 
 `acceptance_line` is a one-based line of the original public Work acceptance
 document (1–65535). Comparisons are `equal`, `greater` and `less_or_equal`, with

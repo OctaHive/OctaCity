@@ -36,6 +36,65 @@ def stage_fixture(source, tools):
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("node"), "requires Node and POSIX symlinks")
 class DeliveryUIEnvironmentTests(unittest.TestCase):
+    def test_failure_feedback_survives_crlf_and_marker_trailing_whitespace(self):
+        import hashlib
+        import shlex
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, protected = root / "source", root / "protected"
+            source.mkdir()
+            (protected / "tests").mkdir(parents=True)
+            (protected / "command-input.json").write_text(json.dumps({
+                "node": {"input_digest": "a" * 64, "deadline": 1000}, "input": {"subject": {}},
+                "profile": {"model_or_tool": {"identity": "baseline"}}}))
+            (protected / "validation-input.json").write_text(json.dumps({"classes": ["acceptance"],
+                "candidate": {"candidate_revision": "revision", "changeset_digest": "b" * 64}, "tests": {}}))
+            feedback = {"acceptance_line": 2, "comparison": "equal", "expected": 1, "actual": 0}
+            policy = {"entrypoints": ["checks.sh"], "explicit_assertion_failure": True,
+                      "require_assertion_feedback": True, "criterion": {}, "environment": {}}
+            cases = [("\n", ""), ("\r\n", ""), ("\n", "  "), ("\r\n", " \t ")]
+            for index, (newline, suffix) in enumerate(cases):
+                stdout = "octacity:assertion: " + json.dumps(feedback) + newline + "octacity:assertion:failed" + suffix + newline
+                program = ("printf '%s' " + shlex.quote(stdout) +
+                           "\nprintf '%s' 'private-test-code-and-stack' >&2\nexit 1\n").encode()
+                (protected / "tests/checks.sh").write_bytes(program)
+                (protected / "test-inventory.json").write_text(json.dumps({"files": [{
+                    "path": "checks.sh", "class": "acceptance", "artifact": {
+                        "encoded_size": len(program), "content_digest": hashlib.sha256(program).hexdigest()}}]}))
+                for mode in ("baseline", "candidate"):
+                    with self.subTest(mode=mode, newline=repr(newline), suffix=repr(suffix)):
+                        output = root / f"{index}-{mode}"
+                        output.mkdir()
+                        result = subprocess.run(["node", str(PREPARER.with_name("delivery-test-command.mjs")),
+                            mode, json.dumps(policy), str(protected), str(source), str(output)],
+                            capture_output=True, text=True, timeout=10)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        report = json.loads((output / ("baseline.json" if mode == "baseline" else "validation.json")).read_text())
+                        if mode == "baseline":
+                            self.assertEqual((report["status"], report["finding"]), ("completed", "matched"))
+                            self.assertEqual(report["test_classes"], [{"class": "acceptance", "outcome": "failed"}])
+                        else:
+                            self.assertEqual(report["classes"], [{"class": "acceptance", "outcome": "failed",
+                                                                  "assertions": [feedback]}])
+                        retained = result.stdout + result.stderr + "".join(path.read_text() for path in output.iterdir())
+                        self.assertNotIn("private-test-code-and-stack", retained)
+
+    def test_repository_browser_fixtures_load_from_a_disposable_working_directory(self):
+        fixtures = PREPARER.parents[2] / "ui/tests/fixtures"
+        with tempfile.TemporaryDirectory() as directory:
+            script = f'''
+import {{ configurationFixture }} from {json.dumps((fixtures / 'factory.ts').as_uri())};
+import {{ integrationFixture }} from {json.dumps((fixtures / 'integrations.ts').as_uri())};
+console.log(JSON.stringify([
+  configurationFixture().configuration.admission_policy.identity,
+  integrationFixture('IntegrationConnectionPublication').intent.draft.name
+]));
+'''
+            result = subprocess.run(["node", "--experimental-strip-types", "--input-type=module", "-e", script],
+                cwd=directory, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), ["manual.medium", "Tracker"])
+
     def test_fractional_measurements_preserve_failed_and_passed_results_with_boolean_or_exact_scale(self):
         import hashlib
         import shlex
@@ -101,9 +160,11 @@ process.exitCode = 1;
                      ({**safe, "actual": 30}, 1, None),
                      ({**safe, "comparison": ["greater"]}, 1, None),
                      (safe, 0, [{"class": "acceptance", "outcome": "passed"}])]
-            for index, (feedback, status, expected) in enumerate(cases):
+            cases = [(*case, " ") for case in cases] + [
+                (safe, 1, [{"class": "acceptance", "outcome": "failed", "assertions": [safe]}], "")]
+            for index, (feedback, status, expected, separator) in enumerate(cases):
                 with self.subTest(index=index):
-                    program = ("echo 'private-stack-and-secret' >&2\necho 'octacity:assertion: " + json.dumps(feedback) +
+                    program = ("echo 'private-stack-and-secret' >&2\necho 'octacity:assertion:" + separator + json.dumps(feedback) +
                                "'\necho octacity:assertion:failed\nexit " + str(status) + "\n").encode()
                     (protected / "tests/checks.sh").write_bytes(program)
                     (protected / "test-inventory.json").write_text(json.dumps({"files": [{"path": "checks.sh",
@@ -232,6 +293,62 @@ if (React.createElement && ISSUE_CONSTRAINTS) document.body.dataset.ready = 'yes
                 self.assertEqual((report["status"], report["finding"]), ("completed", expected), result.stderr)
                 self.assertEqual((source / "ui/hint.html").read_text(), html)
                 self.assertFalse((source / "ui/node_modules").exists())
+
+    @unittest.skipUnless(os.environ.get("OCTACITY_TEST_DELIVERY_UI_IMAGE"), "requires the built Linux UI verification image")
+    def test_isolated_playwright_loads_repository_esm_fixtures_from_temporary_tests(self):
+        import hashlib
+        import sys
+        sys.path.insert(0, str(PREPARER.parents[2] / "tools"))
+        from local_stand_build_inputs import git_revision, stage_octacity_source
+        repository = PREPARER.parents[2]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, protected = root / "source", root / "protected"
+            stage_octacity_source(repository, source, git_revision(repository))
+            (protected / "tests").mkdir(parents=True)
+            # A .ts entry outside the checkout must load the real ESM fixture
+            # graph (including import.meta), just as Tester-generated checks do.
+            program = b'''work=$(mktemp -d /workspace/scratch/check.XXXXXX)
+node - "$1" "$work" <<'JS'
+const {writeFileSync, symlinkSync} = require('node:fs');
+const {createRequire} = require('node:module');
+const {spawnSync} = require('node:child_process');
+const source = process.argv[2], work = process.argv[3];
+const requireUI = createRequire(source + '/ui/package.json');
+symlinkSync(source + '/ui/node_modules', work + '/node_modules');
+writeFileSync(work + '/check.spec.ts', `
+import {test, expect} from '@playwright/test';
+import {FIXTURE_IDS} from '${source}/ui/tests/browser/operatorFixture';
+test('loads the repository fixture graph', () => expect(FIXTURE_IDS.project).toBe('project-accessible'));
+`);
+writeFileSync(work + '/playwright.config.cjs',
+  `module.exports={testDir:${JSON.stringify(work)},testMatch:'check.spec.ts',workers:1,reporter:'line'};`);
+const result = spawnSync(process.execPath, [requireUI.resolve('@playwright/test/cli'),
+  'test', '--config', work + '/playwright.config.cjs'], {cwd:work,encoding:'utf8'});
+if (result.status !== 0) process.exitCode = 2;
+JS
+'''
+            (protected / "tests/checks.sh").write_bytes(program)
+            (protected / "test-inventory.json").write_text(json.dumps({"files": [{
+                "path": "checks.sh", "class": "acceptance", "artifact": {
+                    "encoded_size": len(program), "content_digest": hashlib.sha256(program).hexdigest()}}]}))
+            (protected / "command-input.json").write_text(json.dumps({"node": {"input_digest": "a" * 64},
+                "input": {"subject": {}}, "profile": {"model_or_tool": {"identity": "baseline"}}}))
+            policy = {"ui_environment": "/opt/octacity/ui-verification", "entrypoints": ["checks.sh"],
+                      "explicit_assertion_failure": True, "isolate_checks": True, "criterion": {}, "environment": {}}
+            result = subprocess.run(["docker", "run", "--rm", "--network", "none", "--read-only", "--privileged",
+                "--user", "1000:1000", "--security-opt", "no-new-privileges",
+                "--mount", f"type=bind,source={source},target=/workspace/source,readonly",
+                "--mount", f"type=bind,source={protected},target=/octacity/protected,readonly",
+                "--mount", f"type=bind,source={PREPARER.with_name('delivery-test-command.mjs')},target=/runner.mjs,readonly",
+                "--tmpfs", "/workspace/output:rw,size=64m,mode=1777", "--tmpfs", "/workspace/scratch:rw,size=256m,mode=1777",
+                "--entrypoint", "/bin/sh", os.environ["OCTACITY_TEST_DELIVERY_UI_IMAGE"], "-c",
+                'node /runner.mjs baseline "$1" /octacity/protected /workspace/source /workspace/output && cat /workspace/output/baseline.json',
+                "check", json.dumps(policy)], capture_output=True, text=True, timeout=90)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual((report["status"], report["finding"]), ("completed", "not_matched"), report)
+            self.assertFalse((source / "ui/node_modules").exists())
 
     def test_baseline_reaches_the_assertion_using_installed_ui_dependencies(self):
         import hashlib

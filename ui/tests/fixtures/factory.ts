@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type {
   FactoryConfigurationDetails,
   FactoryApi,
@@ -17,8 +18,8 @@ export function configurationFixture(): Omit<FactoryConfigurationDetails, 'confi
   return JSON.parse(
     readFileSync(
       resolve(
-        '..',
-        'server/api/octacity-server-api-rest/fixtures/v1/factory-configuration-details.json',
+        dirname(fileURLToPath(import.meta.url)),
+        '../../../server/api/octacity-server-api-rest/fixtures/v1/factory-configuration-details.json',
       ),
       'utf8',
     ),

@@ -27,8 +27,18 @@ struct ConfigurationSummaryRow {
   published_at_millis: i64,
 }
 
+/// Narrow observation fragment from the exact verified terminal source. This is
+/// private adapter input; the shared domain projector exposes only typed causes.
+#[derive(serde::Deserialize)]
+struct CompletionProjection {
+  summary: octacity_server_store::FactoryRunCompletionSummary,
+  schema_identity: FactoryKey,
+  observation: serde_json::Value,
+}
+
 #[derive(FromRow)]
 struct RunSummaryRow {
+  completion: Option<sqlx::types::Json<CompletionProjection>>,
   diagnostics: sqlx::types::Json<octacity_server_store::FactoryRunSummaryDiagnostics>,
   id: uuid::Uuid,
   project_id: uuid::Uuid,
@@ -151,12 +161,13 @@ pub(crate) async fn list_runs(pool: &PgPool, request: ListFactoryRuns) -> Result
     "SELECT run.id, run.project_id, run.work_envelope_id AS work_id, \
             run.factory_configuration_id AS configuration_id, \
             run.factory_configuration_version AS configuration_version, \
-            work.source_kind, work.external_identity, run.state, run.version, discovery.diagnostics, \
+            work.source_kind, work.external_identity, run.state, run.version, discovery.diagnostics, completion.source AS completion, \
             FLOOR(EXTRACT(EPOCH FROM run.admitted_at) * 1000)::BIGINT AS admitted_at_millis, \
             FLOOR(EXTRACT(EPOCH FROM run.updated_at) * 1000)::BIGINT AS updated_at_millis \
      FROM factory_runs AS run \
      JOIN factory_work_envelopes AS work ON work.id = run.work_envelope_id \
      JOIN factory_run_discovery discovery ON discovery.id = run.id \
+     LEFT JOIN factory_run_completion_discovery completion ON completion.id = run.id \
      WHERE run.visible AND ($1::uuid IS NULL OR run.project_id = $1) \
        AND ($2 OR run.id = ANY($3::uuid[])) \
        AND ($4::uuid IS NULL OR run.factory_configuration_id = $4) \
@@ -212,12 +223,13 @@ pub(crate) async fn read_run(
     "SELECT run.id, run.project_id, run.work_envelope_id AS work_id, \
             run.factory_configuration_id AS configuration_id, \
             run.factory_configuration_version AS configuration_version, \
-            work.source_kind, work.external_identity, run.state, run.version, discovery.diagnostics, \
+            work.source_kind, work.external_identity, run.state, run.version, discovery.diagnostics, completion.source AS completion, \
             FLOOR(EXTRACT(EPOCH FROM run.admitted_at) * 1000)::BIGINT AS admitted_at_millis, \
             FLOOR(EXTRACT(EPOCH FROM run.updated_at) * 1000)::BIGINT AS updated_at_millis \
      FROM factory_runs AS run \
      JOIN factory_work_envelopes AS work ON work.id = run.work_envelope_id \
      JOIN factory_run_discovery discovery ON discovery.id = run.id \
+     LEFT JOIN factory_run_completion_discovery completion ON completion.id = run.id \
      WHERE run.id = $1 AND run.visible",
   )
   .bind(run_id.as_uuid())
@@ -241,9 +253,16 @@ fn decode_configuration(row: ConfigurationSummaryRow) -> Result<CurrentFactoryCo
 }
 
 fn decode_run(row: RunSummaryRow) -> Result<FactoryRunSummary, StoreError> {
+  let mut diagnostics = row.diagnostics.0;
+  diagnostics.completion = row.completion.map(|row| {
+    row
+      .0
+      .summary
+      .with_observation(&row.0.schema_identity, &row.0.observation)
+  });
   Ok(FactoryRunSummary {
     issue_association: None,
-    diagnostics: row.diagnostics.0,
+    diagnostics,
     id: FactoryRunId::from_uuid(row.id).map_err(|_| StoreError::Unavailable)?,
     project_id: ProjectId::from_uuid(row.project_id).map_err(|_| StoreError::Unavailable)?,
     work_id: WorkEnvelopeId::from_uuid(row.work_id).map_err(|_| StoreError::Unavailable)?,

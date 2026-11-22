@@ -1226,6 +1226,17 @@ an entry was validated under the publication lock, and its exact Run version,
 unselected target and generation are checked before paging. Discovery therefore
 does not reconstruct full histories or acquire worker Run locks.
 
+`factory_run_completion_discovery` reads the exact last completed root cycle
+for a technically completed Run. Its highest-numbered completion is the
+resolved terminal source: every non-terminal completion in a resolved cycle
+has a later successor. This avoids a second implementation of transition and
+repeat-exhaustion semantics in SQL. The adapter selects only status, preparation
+reason and class observations from that verified result; the same Rust
+`FactoryRunCompletionSummary` projection used for snapshots applies the closed
+diagnostic allowlist. Detail and list reads share this bounded projection,
+including historical completed Runs. No private payload or protected test
+source becomes part of the public summary, and discovery creates no execution.
+
 ### Browser console boundary
 
 The standalone application under `ui/` is a separately built and deployed

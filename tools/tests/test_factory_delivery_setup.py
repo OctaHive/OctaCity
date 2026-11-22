@@ -63,6 +63,9 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         self.assertIn("fractional", instructions)
         self.assertIn("Boolean 1/0", instructions)
         self.assertIn("preserves the original comparison", instructions)
+        self.assertIn("Playwright child process", instructions)
+        self.assertIn("cwd to the supplied source directory + '/ui'", instructions)
+        self.assertIn("Test discovery and fixture-loading errors are environment failures", instructions)
 
     @unittest.skipUnless(os.name == "posix", "private profile catalogs require POSIX")
     def test_standard_startup_upgrades_stale_coder_and_reviewer_instructions_with_current_budgets(self):

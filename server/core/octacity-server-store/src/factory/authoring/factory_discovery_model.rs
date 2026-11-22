@@ -278,6 +278,39 @@ pub struct FactoryRunCompletionSummary {
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub preparation_failure: Option<octacity_server_factory::CommandPreparationFailure>,
 }
+impl FactoryRunCompletionSummary {
+  /// Adds only typed, closed diagnostics from an owner-verified observation.
+  /// Shared by snapshot and bounded PostgreSQL discovery; private result data
+  /// and unrecognized status/reason text never enter the public summary.
+  #[must_use]
+  pub fn with_observation(mut self, schema_identity: &FactoryKey, payload: &serde_json::Value) -> Self {
+    let command_status = (schema_identity.as_str() == "factory.command-observation")
+      .then(|| payload.get("status").cloned())
+      .flatten()
+      .and_then(|status| serde_json::from_value(status).ok());
+    let preparation_failure = (command_status == Some(FactoryRunCommandStatus::EnvironmentUnavailable))
+      .then(|| payload.get("preparation_failure").cloned())
+      .flatten()
+      .and_then(|reason| serde_json::from_value(reason).ok())
+      .or_else(|| {
+        // Gate mappings preserve this shared, closed class-result contract.
+        // It is presentation evidence only and grants no acceptance authority.
+        if self.kind != octacity_server_factory::FlowOutcomeKind::Failure {
+          return None;
+        }
+        let classes: Vec<octacity_server_factory::CommandClassResult> =
+          serde_json::from_value(payload.get("classes")?.clone()).ok()?;
+        classes.into_iter().find_map(|item| {
+          (item.outcome == octacity_server_factory::DeterministicGateOutcome::Indeterminate)
+            .then_some(item.preparation_failure)
+            .flatten()
+        })
+      });
+    self.command_status = command_status;
+    self.preparation_failure = preparation_failure;
+    self
+  }
+}
 /// Closed command observation statuses that explain an inconclusive terminal.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -498,37 +531,18 @@ impl FactoryRunSummaryDiagnostics {
           .and_then(|flow| flow.node(record.input().node()))
           .and_then(|node| node.outcome(record.outcome()))
           .ok_or(StoreError::Unavailable)?;
-        let command_status = (outcome.schema().identity().as_str() == "factory.command-observation")
-          .then(|| record.payload().value().get("status").cloned())
-          .flatten()
-          .and_then(|status| serde_json::from_value(status).ok());
-        let preparation_failure = (command_status == Some(FactoryRunCommandStatus::EnvironmentUnavailable))
-          .then(|| record.payload().value().get("preparation_failure").cloned())
-          .flatten()
-          .and_then(|reason| serde_json::from_value(reason).ok())
-          .or_else(|| {
-            // Gate mappings preserve this shared, closed class-result contract.
-            // It is presentation evidence only and grants no acceptance authority.
-            if outcome.kind() != octacity_server_factory::FlowOutcomeKind::Failure {
-              return None;
-            }
-            let classes: Vec<octacity_server_factory::CommandClassResult> =
-              serde_json::from_value(record.payload().value().get("classes")?.clone()).ok()?;
-            classes.into_iter().find_map(|item| {
-              (item.outcome == octacity_server_factory::DeterministicGateOutcome::Indeterminate)
-                .then_some(item.preparation_failure)
-                .flatten()
-            })
-          });
-        Ok(FactoryRunCompletionSummary {
-          terminal,
-          node_attempt_id: record.node_attempt_id(),
-          node: record.input().node().clone(),
-          outcome: record.outcome().clone(),
-          kind: outcome.kind(),
-          command_status,
-          preparation_failure,
-        })
+        Ok(
+          FactoryRunCompletionSummary {
+            terminal,
+            node_attempt_id: record.node_attempt_id(),
+            node: record.input().node().clone(),
+            outcome: record.outcome().clone(),
+            kind: outcome.kind(),
+            command_status: None,
+            preparation_failure: None,
+          }
+          .with_observation(outcome.schema().identity(), record.payload().value()),
+        )
       })
       .transpose()?;
     Ok(Self {
