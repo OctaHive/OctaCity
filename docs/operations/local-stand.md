@@ -699,6 +699,23 @@ that value. Repeated startup detects an older ordinary Job ceiling even if
 the author profile already advertises the longer budget. Token, cost and output
 limits retain their shared stage values.
 
+UI baseline and candidate checks use `ui_verification_process_count` in
+`deployment/local-stand/factory-delivery.json` (256). Linux counts threads as
+processes for this limit: a browser, Playwright and a web server can exhaust the
+64-process ceiling inherited from triage even while memory remains available.
+The UI preset derives its descendant ceiling from the same value and propagates
+both ceilings into the native verifier, Agent policy and installed Delivery
+access declaration. Ordinary checks keep their original process limits; core
+Factory execution still enforces each accepted Job's exact permissions.
+
+Startup detects UI commands with an older process ceiling, including unchanged
+scripts, and installs a separate native generation. Repeated updates reuse it;
+historical commands and admitted Runs keep their original limits. After updating
+the stand, review the new UI commands through **Update pipeline dependencies**,
+publish the Flow and Configuration, and select the current **Delivery** access
+profile version where the old ceiling no longer covers the requested resources.
+An existing blocked Run cannot acquire larger permissions by retrying it.
+
 Standard baseline and candidate verifier generations include their exact test
 author profile pin as well as the test policy. Changing the author budget or
 instructions can select a new producer while leaving the verification worker,

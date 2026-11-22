@@ -39,6 +39,80 @@ def model_installation_fixture():
 
 
 class FactoryDeliverySetupTests(unittest.TestCase):
+    def test_startup_detects_and_additively_upgrades_the_old_ui_process_ceiling(self):
+        import tempfile
+        from unittest import mock
+        import factory_delivery_setup as setup
+        from factory_triage_setup import _reference
+        catalog, project_id, capture, build, toolchain = model_installation_fixture()
+        worker = copy.deepcopy(catalog["codex"][0])
+        worker["project_permissions"]["resources"].update(elapsed_millis=300000, process_count=64)
+        catalog = setup.delivery_models(catalog, project_id, capture, ["tools"],
+            code_build={**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"})
+        project = catalog["projects"][0]
+        selected = project["role_profiles"][setup.TESTER_PREPARE_MODE]["ceiling"]
+        author = next(row for row in catalog["codex"] if row["toolchain"] == selected["toolchain"]
+            and row["build_configuration"] == selected["build_configuration"])
+        def install():
+            for ui in (False, True):
+                setup.install_test_commands(catalog, project, worker, [toolchain["plugin"], _reference("shell")],
+                    capture, None, author=author, ui_environment=ui)
+        policy = json.loads(setup.POLICY.read_text())
+        policy["ui_verification_process_count"] = 64
+        with tempfile.TemporaryDirectory() as directory:
+            previous = Path(directory) / "policy.json"
+            previous.write_text(json.dumps(policy))
+            with mock.patch.object(setup, "POLICY", previous):
+                install()
+                self.assertTrue(setup._standard_verifiers_current(catalog, project_id, author["toolchain"]["model"]))
+        retained = copy.deepcopy(catalog["protected_validation"])
+        logical = {row["identity"] for row in catalog["execution_contracts"]}
+        self.assertFalse(setup._standard_verifiers_current(catalog, project_id, author["toolchain"]["model"]),
+            "unchanged scripts must not hide an obsolete browser process ceiling")
+        install()
+        self.assertEqual(catalog["protected_validation"][:4], retained)
+        self.assertEqual(len(catalog["protected_validation"]), 6)
+        self.assertEqual({row["identity"] for row in catalog["execution_contracts"]}, logical)
+        self.assertTrue(setup._standard_verifiers_current(catalog, project_id, author["toolchain"]["model"]))
+        before = copy.deepcopy(catalog)
+        install()
+        self.assertEqual(catalog, before)
+
+    def test_ui_verifier_process_limit_reaches_agent_and_project_access_without_widening_plain_checks(self):
+        import factory_delivery_setup as setup
+        from factory_triage_setup import _reference
+        catalog, project_id, capture, build, toolchain = model_installation_fixture()
+        original = catalog["codex"][0]
+        original["project_permissions"]["resources"].update(elapsed_millis=300000, process_count=64)
+        original["project_permissions"]["max_descendants"] = 63
+        worker = copy.deepcopy(original)
+        catalog = setup.delivery_models(catalog, project_id, capture, ["tools"],
+            code_build={**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"})
+        project = catalog["projects"][0]
+        selected = project["role_profiles"][setup.TESTER_PREPARE_MODE]["ceiling"]
+        author = next(row for row in catalog["codex"] if row["toolchain"] == selected["toolchain"]
+            and row["build_configuration"] == selected["build_configuration"])
+        for ui in (False, True):
+            setup.install_test_commands(catalog, project, worker, [toolchain["plugin"], _reference("shell")],
+                capture, None, author=author, ui_environment=ui)
+        for row in catalog["protected_validation"][:2]:
+            self.assertEqual(row["profiles"][0]["project_permissions"]["resources"]["process_count"], 64)
+        for row in catalog["protected_validation"][2:]:
+            grants = row["profiles"][0]["project_permissions"]
+            self.assertEqual(grants["resources"]["process_count"], 256)
+            self.assertEqual(grants["max_descendants"], 255)
+            self.assertEqual(grants["secret_profiles"], [])
+            self.assertEqual(grants["network_hosts"], [])
+        policy = {"factory_permissions": {"plugins": [], "tools": [], **copy.deepcopy(original["project_permissions"])},
+            "factory_credential_profiles": {"triage-model": {"path": "/private/login"}}}
+        setup._extend_agent(policy, catalog, project, [])
+        setup.install_access_ceiling(catalog, project)
+        ceiling = next(row["metadata"]["permission_declarations"] for row in reversed(project["references"])
+            if row["kind"] == "permission_ceiling")
+        for grants in (policy["factory_permissions"], ceiling):
+            self.assertEqual(grants["resources"]["process_count"], 256)
+            self.assertEqual(grants["max_descendants"], 255)
+
     def test_author_timeout_upgrade_retains_verifiers_and_installs_the_new_author_binding(self):
         import tempfile
         from unittest import mock

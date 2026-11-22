@@ -554,6 +554,7 @@ def _verification_runner_source() -> str:
 def _standard_verifiers_current(catalog: dict, project_id: str, author_profile: dict) -> bool:
     """Keep old immutable commands usable, while installing the current verifier for new Flows."""
     script = "\n" + _verification_runner_source() + "\nDELIVERY_COMMAND"
+    ui_process_count = json.loads(POLICY.read_text())["ui_verification_process_count"]
     modes = set()
     for validator in catalog.get("protected_validation", []):
         inputs = validator["inputs"]
@@ -570,6 +571,10 @@ def _standard_verifiers_current(catalog: dict, project_id: str, author_profile: 
                 mode = "candidate" if "facts" in validator else "baseline"
                 ui = any('"ui_environment":' in task.get("shell", "").partition(" <<")[0]
                          for task in program.get("tasks", {}).values())
+                grants = profile["project_permissions"]
+                if ui and (grants.get("resources", {}).get("process_count", 0) < ui_process_count
+                           or grants.get("max_descendants", 0) < ui_process_count - 1):
+                    continue
                 modes.add((mode, ui))
     return modes == {(mode, ui) for mode in ("baseline", "candidate") for ui in (False, True)}
 
@@ -624,6 +629,9 @@ def install_test_commands(catalog: dict, project: dict, worker: dict, plugins: l
         config["reproduction"] = ({**checked, "isolate_checks": True,
                                   **{key: reproduction[key] for key in ("environment", "criterion")}},
                                   {"reproduction.report": ("baseline.json", schemas["reproduction"])})
+    ui_process_count = json.loads(POLICY.read_text())["ui_verification_process_count"] if ui_environment else None
+    if ui_process_count is not None:
+        identity = {"suite": identity, "process_count": ui_process_count}
     generation = hashlib.sha256(_json([identity, definition, bundle_bytes])).hexdigest()[:12]
     task = "test"
     commands, logical_identities = {}, {}
@@ -650,6 +658,10 @@ def install_test_commands(catalog: dict, project: dict, worker: dict, plugins: l
             return {"kind": name, "output_kind": kind, "schema": schema, "tool": executor, "plugin": shell}
         outputs = [output(name, "report", schema) for name, (_, schema) in reports.items()]
         grants = copy.deepcopy(worker["project_permissions"])
+        if ui_process_count is not None:
+            # Linux charges browser/native worker threads to the process ceiling.
+            grants["resources"]["process_count"] = max(grants["resources"].get("process_count", 0), ui_process_count)
+            grants["max_descendants"] = max(grants.get("max_descendants", 0), grants["resources"]["process_count"] - 1)
         grants.update(plugins=plugins, executables=[], tools=[], commands=[], secret_profiles=[], network_hosts=[],
                       workload_identity_profiles=[])
         grants["mounts"] = [item for item in grants["mounts"] if item["root"] != "/workspace/source"]
@@ -824,6 +836,12 @@ def _extend_agent(agent_policy: dict, catalog: dict, project: dict, plugins: lis
                  if item["command"]["build_configuration"]["project_id"] == project["project_id"]]
     required += [profile["project_permissions"] for item in catalog.get("protected_validation", [])
                  for profile in item["profiles"] if profile["build_configuration"]["project_id"] == project["project_id"]]
+    for permissions in required:
+        if "process_count" in permissions.get("resources", {}):
+            resources = grants.setdefault("resources", {})
+            resources["process_count"] = max(resources.get("process_count", 0), permissions["resources"]["process_count"])
+        if "max_descendants" in permissions:
+            grants["max_descendants"] = max(grants.get("max_descendants", 0), permissions["max_descendants"])
     grants["outputs"]["kinds"] = sorted(set(grants["outputs"]["kinds"]).union(
         *(item["outputs"]["kinds"] for item in required)))
 

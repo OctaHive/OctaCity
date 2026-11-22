@@ -382,6 +382,8 @@ process.exitCode = 1;
         import sys
         sys.path.insert(0, str(PREPARER.parents[2] / "tools"))
         from local_stand_build_inputs import git_revision, stage_octacity_source
+        from factory_delivery_setup import POLICY
+        process_count = json.loads(POLICY.read_text())["ui_verification_process_count"]
         repository = PREPARER.parents[2]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -425,6 +427,7 @@ if (React.createElement && ISSUE_CONSTRAINTS) document.body.dataset.ready = 'yes
 </script>'''
                 (source / "ui/hint.html").write_text(html)
                 result = subprocess.run(["docker", "run", "--rm", "--network", "none", "--read-only",
+                    "--pids-limit", str(process_count),
                     "--privileged",
                     "--mount", f"type=bind,source={source},target=/workspace/source,readonly",
                     "--mount", f"type=bind,source={protected},target=/octacity/protected,readonly",
