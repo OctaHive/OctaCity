@@ -195,8 +195,16 @@ def _credential_reference(reference: Any) -> bool:
     """Keep existing variable files and explicit native JSON references distinct."""
     if isinstance(reference, str):
         return Path(reference).is_absolute()
-    if not isinstance(reference, dict) or not {"path", "destination"} <= set(reference) or set(reference) - {"path", "destination", "sensitive_fields", "persist_updates"}:
+    if not isinstance(reference, dict) or not {"path", "destination"} <= set(reference) or set(reference) - {"path", "destination", "sensitive_fields", "persist_updates", "access_check"}:
         return False
+    if "access_check" in reference:
+        check = reference["access_check"]
+        if (not isinstance(check, dict) or set(check) != {"program", "arguments", "timeout_seconds"}
+            or not isinstance(check["program"], str) or not Path(check["program"]).is_absolute()
+            or not isinstance(check["arguments"], list) or len(check["arguments"]) > 32
+            or any(not isinstance(value, str) or len(value.encode()) > 4096 or "\0" in value for value in check["arguments"])
+            or type(check["timeout_seconds"]) is not int or not 1 <= check["timeout_seconds"] <= 120):
+            return False
     path, destination = reference["path"], reference["destination"]
     if "persist_updates" in reference and type(reference["persist_updates"]) is not bool:
         return False

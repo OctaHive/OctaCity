@@ -32,7 +32,10 @@ impl UpdateLease {
     let lock = octacity_private_fs::open_regular_file_no_follow(&lock_path)?;
     octacity_private_fs::validate_trusted_owner(&lock_path)?;
     octacity_private_fs::validate_private_access(&lock_path)?;
-    lock.try_lock().map_err(io::Error::other)?;
+    lock.try_lock().map_err(|error| match error {
+      std::fs::TryLockError::WouldBlock => io::Error::from(io::ErrorKind::WouldBlock),
+      std::fs::TryLockError::Error(error) => error,
+    })?;
     let lease = Self {
       path: path.to_owned(),
       expected: Zeroizing::new(expected.to_vec()),
@@ -51,7 +54,9 @@ impl UpdateLease {
       super::MAX_PRIVATE_JSON_BYTES,
     )?);
     if actual != self.expected {
-      return Err(invalid());
+      // A new owner must reload a snapshot rotated before it acquired the
+      // lease. An existing owner's write-back still fails closed on any drift.
+      return Err(io::Error::from(io::ErrorKind::WouldBlock));
     }
     Ok(())
   }

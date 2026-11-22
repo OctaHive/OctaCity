@@ -48,9 +48,10 @@ impl<B: BuildQueryStore, O: FactoryNodeBuildOutputSource, E: JobEventReadStore> 
         self
           .preparation_usage(build, attempt)
           .await
-          .map(|usage| FactoryTerminalBuildUsage {
+          .map(|(usage, credential_check_failed)| FactoryTerminalBuildUsage {
             usage,
             execution_not_started: true,
+            credential_check_failed,
           })
       }
       result => result,
@@ -71,7 +72,7 @@ impl<B: BuildQueryStore, O, E: JobEventReadStore> FactoryPreparationAwareBuildOu
     &self,
     build: BuildId,
     id: AttemptId,
-  ) -> Result<BudgetUsage, OrdinaryBuildApplicationError> {
+  ) -> Result<(BudgetUsage, bool), OrdinaryBuildApplicationError> {
     use OrdinaryBuildApplicationError::{Invalid, Unavailable};
     use octacity_protocol::{AgentLifecycleEvent, AttemptEventKind, JobLifecycleState};
     use octacity_server_job::{JobFailureClass, JobState};
@@ -101,7 +102,7 @@ impl<B: BuildQueryStore, O, E: JobEventReadStore> FactoryPreparationAwareBuildOu
     // no acknowledged Agent events. It survives restart independently of logs.
     if terminal.assignment_not_delivered {
       return if job.event_cursor == 0 {
-        Ok(BudgetUsage::default())
+        Ok((BudgetUsage::default(), false))
       } else {
         Err(Unavailable)
       };
@@ -126,6 +127,7 @@ impl<B: BuildQueryStore, O, E: JobEventReadStore> FactoryPreparationAwareBuildOu
       return Err(Unavailable);
     }
     let mut elapsed = None;
+    let mut credential_check_failed = false;
     let mut cleaning = false;
     for (index, event) in page.events.iter().enumerate() {
       if event.sequence().get() != index as u64 + 1
@@ -142,8 +144,11 @@ impl<B: BuildQueryStore, O, E: JobEventReadStore> FactoryPreparationAwareBuildOu
           },
         } if index == 0 => {}
         AttemptEventKind::Agent {
-          event: AgentLifecycleEvent::ExecutionNotStarted { elapsed_millis },
-        } if index > 0 && elapsed.is_none() && !cleaning => elapsed = Some(elapsed_millis),
+          event: AgentLifecycleEvent::ExecutionNotStarted { elapsed_millis, reason },
+        } if index > 0 && elapsed.is_none() && !cleaning => {
+          elapsed = Some(elapsed_millis);
+          credential_check_failed = reason == octacity_protocol::ExecutionPreparationFailure::CredentialAccess;
+        }
         AttemptEventKind::Agent {
           event:
             AgentLifecycleEvent::StateChanged {
@@ -162,9 +167,12 @@ impl<B: BuildQueryStore, O, E: JobEventReadStore> FactoryPreparationAwareBuildOu
     {
       return Err(Unavailable);
     }
-    Ok(BudgetUsage {
-      elapsed_millis,
-      ..Default::default()
-    })
+    Ok((
+      BudgetUsage {
+        elapsed_millis,
+        ..Default::default()
+      },
+      credential_check_failed,
+    ))
   }
 }

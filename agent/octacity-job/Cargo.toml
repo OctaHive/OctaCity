@@ -17,6 +17,7 @@ octacity-protocol = { path = "../../shared/octacity-protocol" }
 octacity-runner = { path = "../octacity-runner" }
 octacity-source = { path = "../octacity-source" }
 reqwest.workspace = true
+processkit.workspace = true
 sha2.workspace = true
 hex.workspace = true
 thiserror.workspace = true

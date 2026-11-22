@@ -229,8 +229,10 @@ where
       });
     }
     Ok(match self.observe(request).await? {
-      FactoryNodeExecutionStep::Waiting { .. } | FactoryNodeExecutionStep::AwaitingTerminalUsage { .. } => Waiting,
-      FactoryNodeExecutionStep::ExecutionStopped { .. } => Stopped,
+      FactoryNodeExecutionStep::Waiting { .. } => Waiting,
+      FactoryNodeExecutionStep::ExecutionStopped { .. } | FactoryNodeExecutionStep::StoppedWithoutUsage { .. } => {
+        Stopped
+      }
       FactoryNodeExecutionStep::Completed { record, .. } => {
         let value = if record
           .primary_build_output()

@@ -991,6 +991,7 @@ fn ownership_and_frozen_deadlines_are_checked_before_any_ordinary_dispatch() {
       step,
       FactoryNodeExecutionStep::ExecutionStopped {
         execution_not_started: false,
+        credential_check_failed: false,
         rejection: None,
         execution: None,
         usage: BudgetUsage::default()
@@ -1009,18 +1010,23 @@ struct TerminalConsumption {
 
 #[test]
 fn preparation_failure_uses_agent_proof_without_requiring_model_artifacts() {
-  assert_preparation_failure(false);
+  assert_preparation_failure(false, false);
+}
+
+#[test]
+fn credential_check_failure_preserves_its_safe_cause_without_model_artifacts() {
+  assert_preparation_failure(false, true);
 }
 
 #[test]
 fn undelivered_assignment_stops_without_waiting_for_agent_or_model_reports() {
-  assert_preparation_failure(true);
+  assert_preparation_failure(true, false);
 }
 
-fn assert_preparation_failure(server_failure: bool) {
+fn assert_preparation_failure(server_failure: bool, credential_failure: bool) {
   use octacity_server_domain::{AgentId, JobId, PoolId};
   use octacity_server_store::*;
-  struct Events(JobId, bool);
+  struct Events(JobId, bool, bool);
   #[async_trait::async_trait]
   impl JobEventReadStore for Events {
     async fn read_job_events(&self, request: ReadJobEvents) -> Result<JobEventPage, StoreError> {
@@ -1040,7 +1046,8 @@ fn assert_preparation_failure(server_failure: bool) {
               EventSequence::new(2).unwrap(),
               JobEventKind::new("agent").unwrap(),
               time(25),
-              serde_json::json!({"source":"agent","event":{"type":"execution_not_started","elapsed_millis":5}}),
+              serde_json::json!({"source":"agent","event":{"type":"execution_not_started","elapsed_millis":5,
+                "reason": if self.2 { "credential_access" } else { "environment" }}}),
             )
             .unwrap(),
           ]
@@ -1078,7 +1085,7 @@ fn assert_preparation_failure(server_failure: bool) {
         attempt: builds.acceptance.attempt_id,
         available: false,
       }),
-      Arc::new(Events(builds.acceptance.job_ids[0], true)),
+      Arc::new(Events(builds.acceptance.job_ids[0], true, credential_failure)),
     );
     let adapter = FactoryNodeBuildAdapter::new(builds.clone(), Arc::new(outputs));
     let observed = adapter
@@ -1097,6 +1104,7 @@ fn assert_preparation_failure(server_failure: bool) {
     let FactoryNodeExecutionStep::ExecutionStopped {
       usage,
       execution_not_started,
+      credential_check_failed,
       ..
     } = observed
     else {
@@ -1109,6 +1117,7 @@ fn assert_preparation_failure(server_failure: bool) {
       "retain the safe preparation cause for Run details"
     );
     assert_eq!(usage.elapsed_millis, if server_failure { 0 } else { 5 });
+    assert_eq!(credential_check_failed, credential_failure);
     assert_eq!(usage.tokens, 0);
     assert_eq!(usage.cost_micro_units, 0);
     assert_eq!(usage.output_bytes, 0);
@@ -1124,7 +1133,7 @@ fn assert_preparation_failure(server_failure: bool) {
         attempt: builds.acceptance.attempt_id,
         available: false,
       }),
-      Arc::new(Events(builds.acceptance.job_ids[0], false)),
+      Arc::new(Events(builds.acceptance.job_ids[0], false, false)),
     );
     assert_eq!(
       missing
@@ -1141,7 +1150,7 @@ fn assert_preparation_failure(server_failure: bool) {
         attempt: builds.acceptance.attempt_id,
         available: false,
       }),
-      Arc::new(Events(builds.acceptance.job_ids[0], true)),
+      Arc::new(Events(builds.acceptance.job_ids[0], true, false)),
     );
     assert_eq!(
       retry
@@ -1185,7 +1194,7 @@ fn failed_build_executor_requires_measured_consumption_without_provider_results(
           matches!(observed.unwrap(), FactoryNodeExecutionStep::ExecutionStopped { usage, .. } if usage.tokens == 23 && usage.elapsed_millis == 2)
         );
       } else {
-        let FactoryNodeExecutionStep::AwaitingTerminalUsage { execution } = observed.unwrap() else {
+        let FactoryNodeExecutionStep::StoppedWithoutUsage { execution } = observed.unwrap() else {
           panic!("a stopped Build without verified usage must be distinguishable from live execution");
         };
         assert_eq!(execution.build_id(), builds.acceptance.build_id);

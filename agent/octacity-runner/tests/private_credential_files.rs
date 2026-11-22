@@ -1,6 +1,6 @@
 #![cfg(unix)]
 //! Private JSON credentials are scoped to one execution scratch tree, never a public input.
-use octacity_runner::RunnerPrivateJsonFile;
+use octacity_runner::{RunnerPrivateJsonFile, RunnerSupervisionError};
 use std::{fs, os::unix::fs::PermissionsExt as _};
 
 #[test]
@@ -20,7 +20,10 @@ fn native_client_updates_are_retained_for_the_next_serialized_job_only_when_sele
   fs::create_dir(&next_scratch).unwrap();
   fs::set_permissions(&next_scratch, fs::Permissions::from_mode(0o700)).unwrap();
   assert!(
-    file.publish_persistent(&next_scratch).is_err(),
+    matches!(
+      file.publish_persistent(&next_scratch),
+      Err(RunnerSupervisionError::CredentialBusy)
+    ),
     "one credential installation has one active native client"
   );
   let rotated = br#"{"tokens":{"access_token":"renewed-native-token"}}"#;
@@ -34,6 +37,35 @@ fn native_client_updates_are_retained_for_the_next_serialized_job_only_when_sele
   assert!(values.contains(&b"renewed-native-token".as_slice()));
   assert!(!values.contains(&b"seed-native-token".as_slice()));
   next.publish_persistent(&next_scratch).unwrap();
+}
+
+#[test]
+fn a_refresh_between_read_and_lease_requires_a_fresh_credential_snapshot() {
+  let root = tempfile::tempdir().unwrap();
+  fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+  let source = root.path().canonicalize().unwrap().join("auth.json");
+  fs::write(&source, br#"{"tokens":{"access_token":"initial-token"}}"#).unwrap();
+  fs::set_permissions(&source, fs::Permissions::from_mode(0o600)).unwrap();
+  let file = RunnerPrivateJsonFile::load_scoped(&source, "codex/auth.json", &["/tokens".into()]).unwrap();
+  let refreshed = br#"{"tokens":{"access_token":"refreshed-token"}}"#;
+  fs::write(&source, refreshed).unwrap();
+  let scratch = root.path().canonicalize().unwrap().join("scratch");
+  fs::create_dir(&scratch).unwrap();
+  fs::set_permissions(&scratch, fs::Permissions::from_mode(0o700)).unwrap();
+  assert!(matches!(
+    file.publish_persistent(&scratch),
+    Err(RunnerSupervisionError::CredentialBusy)
+  ));
+  assert!(
+    !scratch.join(".credentials").exists(),
+    "stale credentials must never reach a task"
+  );
+  let current = RunnerPrivateJsonFile::load_scoped(&source, "codex/auth.json", &["/tokens".into()]).unwrap();
+  let _guard = current.publish_persistent(&scratch).unwrap();
+  assert_eq!(
+    fs::read(scratch.join(".credentials/codex/auth.json")).unwrap(),
+    refreshed
+  );
 }
 
 #[test]

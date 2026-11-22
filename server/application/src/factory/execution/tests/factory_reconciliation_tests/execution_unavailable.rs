@@ -128,9 +128,8 @@ fn reconciler_retains_missing_execution_for_run_details_without_retrying_or_repl
         .is_none(),
       "restoring the retained implementation clears the current wait without rewriting its history"
     );
-    // The old terminal-usage observation is historical; recovering the implementation
-    // must replace its newer availability wait with that still-current usage wait.
-    for mode in [3, 1, 3] {
+    // Repeated recovery must clear the current blocker without rewriting history.
+    for mode in [1, 2] {
       executor.0.store(mode, Ordering::SeqCst);
       assert_eq!(
         make_worker()
@@ -236,7 +235,7 @@ impl crate::FactoryNodeExecutor for MissingExecution {
       1 => Err(crate::factory::execution::factory_node_build::build_error(
         crate::OrdinaryBuildApplicationError::RetainedExecutionUnavailable,
       )),
-      3 => Ok(crate::FactoryNodeExecutionStep::AwaitingTerminalUsage {
+      3 => Ok(crate::FactoryNodeExecutionStep::StoppedWithoutUsage {
         execution: Box::new(
           octacity_server_factory::FlowBuildExecution::new(request.build.unwrap(), self.1, self.2, vec![self.3])
             .unwrap(),

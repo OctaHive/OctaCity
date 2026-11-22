@@ -51,7 +51,22 @@ pub enum FactoryCredentialProfileConfig {
     /// Leave false for operator-managed files and personal credential caches.
     #[serde(default)]
     persist_updates: bool,
+    /// Trusted operator command which verifies access before a task starts.
+    #[serde(default)]
+    access_check: Option<CredentialAccessCheckConfig>,
   },
+}
+
+/// Local credential-owner check; signed Jobs cannot supply commands or arguments.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CredentialAccessCheckConfig {
+  /// Absolute installed host program.
+  pub program: PathBuf,
+  /// Literal arguments, passed without a shell or task environment.
+  pub arguments: Vec<String>,
+  /// Bounded check duration, also limited by the Job deadline.
+  pub timeout_seconds: u64,
 }
 
 /// Configuration read from the agent's TOML file.
@@ -831,6 +846,20 @@ impl AgentConfig {
         .map_err(|error| ConfigError::Invalid(format!("invalid factory_permissions: {error}")))?;
     }
     for (profile, source) in &mut self.factory_credential_profiles {
+      if let FactoryCredentialProfileConfig::JsonFile {
+        access_check: Some(check),
+        ..
+      } = source
+        && (!check.program.is_absolute()
+          || check.arguments.len() > 32
+          || check
+            .arguments
+            .iter()
+            .any(|value| value.len() > 4096 || value.contains('\0'))
+          || !(1..=120).contains(&check.timeout_seconds))
+      {
+        return invalid("invalid Factory credential access check");
+      }
       if let FactoryCredentialProfileConfig::JsonFile { destination, .. } = source
         && (destination.is_empty()
           || destination.len() > 1024

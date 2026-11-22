@@ -288,6 +288,9 @@ pub enum FactoryRunCommandStatus {
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FactoryRunFailureSummary {
+  /// The Agent rejected credential access before task startup.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub credential_check_failed: bool,
   /// Positive coordinator or Agent evidence of a startup refusal, without raw logs.
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub execution_not_started: bool,
@@ -319,7 +322,7 @@ pub struct FactoryRunNodeSummary {
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FactoryRunBudgetSummary {
-  /// Confirmed cancellation retained unavailable usage; numeric counters are known subtotals.
+  /// Confirmed stopped execution retained unavailable usage; counters are known subtotals.
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub usage_incomplete: bool,
   /// Consumption from the current immutable budget record.
@@ -469,6 +472,7 @@ impl FactoryRunSummaryDiagnostics {
       })
       .max_by_key(|(attempt, stop)| (stop.observed_at(), attempt.id()))
       .map(|(attempt, stop)| FactoryRunFailureSummary {
+        credential_check_failed: stop.credential_check_failed(),
         execution_not_started: stop.execution_not_started(),
         node_attempt_id: attempt.id(),
         node: attempt.node_key().clone(),

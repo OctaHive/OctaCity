@@ -483,6 +483,23 @@ impl RunnerEventPayload {
 }
 
 /// Agent-owned lifecycle information kept separate from Octa runner events.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionPreparationFailure {
+  /// The supervisor could not prepare the execution environment.
+  #[default]
+  Environment,
+  /// The installed credential owner's access check failed before task startup.
+  CredentialAccess,
+}
+impl ExecutionPreparationFailure {
+  /// Omit the ordinary environment reason from existing compact event records.
+  pub fn is_environment(&self) -> bool {
+    *self == Self::Environment
+  }
+}
+
+/// Agent-owned lifecycle information kept separate from Octa runner events.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentLifecycleEvent {
@@ -491,6 +508,9 @@ pub enum AgentLifecycleEvent {
   ExecutionNotStarted {
     /// Measured time spent preparing this Job before its startup refusal.
     elapsed_millis: u64,
+    /// Closed, secret-free preparation cause selected by the Agent.
+    #[serde(default, skip_serializing_if = "ExecutionPreparationFailure::is_environment")]
+    reason: ExecutionPreparationFailure,
   },
   /// The agent durably entered another attempt lifecycle phase.
   StateChanged {

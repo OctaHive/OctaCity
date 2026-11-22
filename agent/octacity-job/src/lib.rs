@@ -403,6 +403,22 @@ pub enum JobError {
   OrphanCleanup(String),
 }
 
+impl JobError {
+  /// Positive local knowledge that no task command was sent; not inferred from missing reports.
+  pub fn preparation_failure(&self) -> Option<octacity_protocol::ExecutionPreparationFailure> {
+    match self {
+      Self::FactoryPreflight(FactoryPreflightError::CredentialAccess) => {
+        Some(octacity_protocol::ExecutionPreparationFailure::CredentialAccess)
+      }
+      Self::Runner(error) if error.task_was_not_started() => {
+        Some(octacity_protocol::ExecutionPreparationFailure::Environment)
+      }
+      Self::OperationAndProtectedInputCleanup { operation, .. } => operation.preparation_failure(),
+      _ => None,
+    }
+  }
+}
+
 /// Immutable dependencies and policy limits used for every job on an agent.
 pub struct JobExecutor {
   runner: RunnerInstallation,
@@ -836,7 +852,11 @@ impl JobExecutor {
         })
         .transpose()?;
       let private_file = match (&managed, &scratch) {
-        (Some(intent), Some(scratch)) => self.materialize_factory_credential_file(intent, scratch)?,
+        (Some(intent), Some(scratch)) => {
+          self
+            .prepare_factory_credential_file(intent, scratch, deadline, &cancellation)
+            .await?
+        }
         _ => None,
       };
       let identity = match spec.runtime.workload_identity_profile() {

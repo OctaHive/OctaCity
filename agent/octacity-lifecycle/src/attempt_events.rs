@@ -107,6 +107,7 @@ impl AttemptEventState {
   pub(super) async fn execution_not_started(
     &self,
     elapsed_millis: u64,
+    reason: octacity_protocol::ExecutionPreparationFailure,
     cancellation: &CancellationToken,
   ) -> Result<(), JobLifecycleError> {
     append(
@@ -114,7 +115,7 @@ impl AttemptEventState {
       &self.work_available,
       &self.progress,
       AttemptEventKind::Agent {
-        event: AgentLifecycleEvent::ExecutionNotStarted { elapsed_millis },
+        event: AgentLifecycleEvent::ExecutionNotStarted { elapsed_millis, reason },
       },
       cancellation,
     )

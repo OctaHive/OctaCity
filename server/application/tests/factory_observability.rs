@@ -387,6 +387,7 @@ impl FactoryNodeExecutor for Failed {
   ) -> Result<FactoryNodeExecutionStep, ApplicationError> {
     Ok(FactoryNodeExecutionStep::ExecutionStopped {
       execution_not_started: false,
+      credential_check_failed: false,
       rejection: None,
       execution: Some(Box::new(
         FlowBuildExecution::new(

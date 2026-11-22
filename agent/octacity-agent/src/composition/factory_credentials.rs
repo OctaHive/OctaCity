@@ -16,13 +16,24 @@ pub(super) fn load(config: &AgentConfig) -> Result<Vec<FactoryCredentialProfile>
         destination,
         sensitive_fields,
         persist_updates,
-      } => FactoryCredentialProfile::from_private_json_file(
-        identity.clone(),
-        path.clone(),
-        destination.clone(),
-        sensitive_fields.clone(),
-        *persist_updates,
-      ),
+        access_check,
+      } => {
+        let profile = FactoryCredentialProfile::from_private_json_file(
+          identity.clone(),
+          path.clone(),
+          destination.clone(),
+          sensitive_fields.clone(),
+          *persist_updates,
+        )?;
+        match access_check {
+          Some(check) => profile.with_access_check(
+            check.program.clone(),
+            check.arguments.clone(),
+            std::time::Duration::from_secs(check.timeout_seconds),
+          ),
+          None => Ok(profile),
+        }
+      }
     })
     .collect()
 }

@@ -57,6 +57,11 @@ class FactoryStandTestDependencyTests(unittest.TestCase):
 
 
 class FactoryLocalStandTests(unittest.TestCase):
+    def setUp(self):
+        auth = patch.object(demo.model_session, "check_access", return_value=["fixture-model"])
+        auth.start()
+        self.addCleanup(auth.stop)
+
     @unittest.skipUnless(os.name == "posix", "private stand setup requires POSIX ownership")
     def test_explicit_update_uses_ordinary_preflight_without_seeding_work(self):
         with tempfile.TemporaryDirectory() as temporary:

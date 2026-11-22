@@ -113,7 +113,13 @@ impl RunnerPrivateJsonFile {
   /// updates must survive the execution. Never select a personal home cache:
   /// bootstrap a separate private installation and reseed only while stopped.
   pub fn publish_persistent(&self, scratch: &Path) -> Result<RunnerPrivateCredentialGuard, RunnerSupervisionError> {
-    let updates = persistence::UpdateLease::acquire(&self.source, &self.bytes).map_err(|_| invalid())?;
+    let updates = persistence::UpdateLease::acquire(&self.source, &self.bytes).map_err(|error| {
+      if error.kind() == std::io::ErrorKind::WouldBlock {
+        RunnerSupervisionError::CredentialBusy
+      } else {
+        invalid()
+      }
+    })?;
     self.publish_with_updates(scratch, Some(updates))
   }
 

@@ -69,6 +69,177 @@ impl ExecutionBackend for LoginFileBackend {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn denied_credential_access_never_starts_the_task_backend() {
+  let (fixture, _installation) =
+    credential_job_with_access_check(b"#!/bin/sh\necho private-check-diagnostic-canary >&2\nexit 2\n").await;
+  let (events, mut receiver) = mpsc::channel(128);
+  let result = fixture
+    .executor
+    .execute(
+      ExecuteJobRequest {
+        spec: fixture.spec.into(),
+        source_credentials: BTreeMap::new(),
+        cache_grant: None,
+        protected_inputs: fixture.inputs,
+      },
+      CancellationToken::new(),
+      &events,
+    )
+    .await;
+  let failure = result.expect_err("a failed credential check must reject execution");
+  assert!(matches!(
+    failure.error(),
+    JobError::FactoryPreflight(FactoryPreflightError::CredentialAccess)
+  ));
+  assert_eq!(
+    failure.error().preparation_failure(),
+    Some(octacity_protocol::ExecutionPreparationFailure::CredentialAccess)
+  );
+  assert_eq!(fixture.starts.load(Ordering::SeqCst), 0);
+  assert!(!format!("{failure:?}").contains("canary"));
+  drop(events);
+  while let Some(event) = receiver.recv().await {
+    assert!(!format!("{event:?}").contains("canary"));
+  }
+  failure.cleanup().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn busy_credential_access_is_retried_without_starting_an_extra_task() {
+  let (fixture, _installation) =
+    credential_job_with_access_check(b"#!/bin/sh\nif [ ! -f \"$1\" ]; then : > \"$1\"; exit 75; fi\nexit 0\n").await;
+  let (events, mut receiver) = mpsc::channel(128);
+  let result = fixture
+    .executor
+    .execute(
+      ExecuteJobRequest {
+        spec: fixture.spec.into(),
+        source_credentials: BTreeMap::new(),
+        cache_grant: None,
+        protected_inputs: fixture.inputs,
+      },
+      CancellationToken::new(),
+      &events,
+    )
+    .await;
+  let completion = result.expect("a busy session must be retried instead of becoming an authorization failure");
+  assert_eq!(fixture.starts.load(Ordering::SeqCst), 1);
+  drop(events);
+  while let Some(event) = receiver.recv().await {
+    assert!(!format!("{event:?}").contains("canary"));
+  }
+  completion.cleanup().await.unwrap();
+  fixture.server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn waiting_for_busy_credentials_obeys_cancellation_and_the_original_deadline() {
+  for deadline_expires in [false, true] {
+    let (mut fixture, installation) = credential_job_with_access_check(b"#!/bin/sh\n: > \"$1\"\nexit 75\n").await;
+    if deadline_expires {
+      fixture.spec.execution_deadline_unix_ms =
+        (SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap() + Duration::from_secs(1)).as_millis() as u64;
+    }
+    let cancellation = CancellationToken::new();
+    let (events, _receiver) = mpsc::channel(128);
+    let execute = fixture.executor.execute(
+      ExecuteJobRequest {
+        spec: fixture.spec.into(),
+        source_credentials: BTreeMap::new(),
+        cache_grant: None,
+        protected_inputs: fixture.inputs,
+      },
+      cancellation.clone(),
+      &events,
+    );
+    let cancel_after_check = async {
+      while !installation.path().join("checked-once").exists() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+      }
+      if !deadline_expires {
+        cancellation.cancel();
+      }
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+      tokio::join!(execute, cancel_after_check)
+    })
+    .await
+    .expect("session contention must remain bounded and cancellable");
+    let failure = result.unwrap_err();
+    if deadline_expires {
+      assert!(matches!(failure.error(), JobError::TimedOut));
+    } else {
+      assert!(matches!(failure.error(), JobError::Cancelled));
+    }
+    assert_eq!(fixture.starts.load(Ordering::SeqCst), 0);
+    failure.cleanup().await.unwrap();
+    fixture.server.abort();
+  }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn another_jobs_session_lease_waits_and_then_uses_its_refreshed_credentials() {
+  let mut fixture =
+    credential_job_fixture_with_document(b"version: 1\ntasks:\n  implement:\n    shell: echo managed\n").await;
+  let installation = tempfile::tempdir().unwrap();
+  fs::set_permissions(installation.path(), fs::Permissions::from_mode(0o700)).unwrap();
+  let source = installation.path().canonicalize().unwrap().join("auth.json");
+  fs::write(&source, br#"{"tokens":{"access_token":"initial-session-token"}}"#).unwrap();
+  fs::set_permissions(&source, fs::Permissions::from_mode(0o600)).unwrap();
+  let owner_scratch = installation.path().canonicalize().unwrap().join("owner-scratch");
+  fs::create_dir(&owner_scratch).unwrap();
+  fs::set_permissions(&owner_scratch, fs::Permissions::from_mode(0o700)).unwrap();
+  let owner = octacity_runner::RunnerPrivateJsonFile::load_scoped(&source, "codex/auth.json", &["/tokens".into()])
+    .unwrap()
+    .publish_persistent(&owner_scratch)
+    .unwrap();
+  let profile = FactoryCredentialProfile::from_private_json_file(
+    "author-private-profile".into(),
+    source,
+    "codex/auth.json".into(),
+    Some(vec!["/tokens".into()]),
+    true,
+  )
+  .unwrap();
+  fixture.executor = fixture.executor.with_factory_credential_profiles([profile]).unwrap();
+  let (events, mut receiver) = mpsc::channel(128);
+  let execution = fixture.executor.execute(
+    ExecuteJobRequest {
+      spec: fixture.spec.into(),
+      source_credentials: BTreeMap::new(),
+      cache_grant: None,
+      protected_inputs: fixture.inputs,
+    },
+    CancellationToken::new(),
+    &events,
+  );
+  tokio::pin!(execution);
+  tokio::select! {
+    result = &mut execution => panic!("a healthy session owned by another Job must wait, not terminate: {result:?}"),
+    _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {}
+  }
+  assert_eq!(fixture.starts.load(Ordering::SeqCst), 0);
+  fs::write(
+    owner_scratch.join(".credentials/codex/auth.json"),
+    br#"{"tokens":{"access_token":"previous-job-refreshed-token"}}"#,
+  )
+  .unwrap();
+  owner.persist_updates().unwrap();
+  drop(owner);
+  let completion = execution.await.expect("the next Job must use the released session");
+  assert_eq!(fixture.starts.load(Ordering::SeqCst), 1);
+  let sensitive = completion.output_sensitive_values().unwrap();
+  assert!(sensitive.values().any(|value| value == b"previous-job-refreshed-token"));
+  while receiver.try_recv().is_ok() {}
+  completion.cleanup().await.unwrap();
+  fixture.server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn selected_native_login_is_private_redacted_and_removed_with_the_job() {
   native_login_case(false).await;
 }
@@ -162,6 +333,35 @@ struct CredentialJobFixture {
   downloads: Arc<AtomicUsize>,
   source_calls: Arc<AtomicUsize>,
   starts: Arc<AtomicUsize>,
+}
+#[cfg(unix)]
+async fn credential_job_with_access_check(script: &[u8]) -> (CredentialJobFixture, tempfile::TempDir) {
+  let mut fixture =
+    credential_job_fixture_with_document(b"version: 1\ntasks:\n  implement:\n    shell: echo managed\n").await;
+  let installation = tempfile::tempdir().unwrap();
+  fs::set_permissions(installation.path(), fs::Permissions::from_mode(0o700)).unwrap();
+  let source = installation.path().canonicalize().unwrap().join("auth.json");
+  fs::write(&source, br#"{"auth_mode":"chatgpt","tokens":{"access_token":"private-access-canary","refresh_token":"private-refresh-canary"}}"#).unwrap();
+  fs::set_permissions(&source, fs::Permissions::from_mode(0o600)).unwrap();
+  let checker = installation.path().join("credential-check");
+  fs::write(&checker, script).unwrap();
+  fs::set_permissions(&checker, fs::Permissions::from_mode(0o700)).unwrap();
+  let profile = FactoryCredentialProfile::from_private_json_file(
+    "author-private-profile".into(),
+    source,
+    "codex/auth.json".into(),
+    Some(vec!["/tokens".into()]),
+    true,
+  )
+  .unwrap()
+  .with_access_check(
+    checker,
+    vec![installation.path().join("checked-once").to_str().unwrap().into()],
+    std::time::Duration::from_secs(2),
+  )
+  .unwrap();
+  fixture.executor = fixture.executor.with_factory_credential_profiles([profile]).unwrap();
+  (fixture, installation)
 }
 async fn credential_job_fixture() -> CredentialJobFixture {
   credential_job_fixture_with_document(b"version: 1\nvars:\n  PRIVATE_AUTH:\n    required: true\n    secret: true\ntasks:\n  implement:\n    shell: echo managed\n").await

@@ -18,43 +18,10 @@ POLICY = Path(__file__).resolve().parents[1] / 'deployment/local-stand/factory-r
 COMPANION_POLICY = POLICY.with_name('factory-runtime-companions.json')
 DISCOVERY_PROGRAM = '/usr/local/bin/octa_plugin_codex'
 
-def _native_login_bytes(path: Path) -> bytes:
-    """Validate selection only; the pinned native client owns the credential format."""
-    try:
-        contents = state.read_regular_file(path, 'native login', max_bytes=65536,
-            modes=frozenset({0o600}))
-        value = json.loads(contents)
-        tokens = value.get('tokens')
-        if (value.get('auth_mode') != 'chatgpt' or value.get('OPENAI_API_KEY') not in (None, '')
-                or not isinstance(tokens, dict)
-                or any(not isinstance(tokens.get(name), str) or not tokens[name]
-                       for name in ('access_token', 'refresh_token'))):
-            raise ValueError('unsupported authentication')
-        return contents
-    except (OSError, UnicodeError, ValueError, AttributeError, state.StateError):
-        raise ValueError('native ChatGPT login installation is invalid') from None
-
-
-def install_native_login(root: Path, *, home: Path | None = None) -> dict:
-    """Seed the existing private credential owner once; never restore stale seeds.
-
-    Native refresh updates this stand-owned file through the Agent installation.
-    Workstation configuration, MCP connections and session history are not copied.
-    """
-    root = root.expanduser().resolve()
-    target = root / 'secrets/factory-model-login/auth.json'
-    if target.exists() or target.is_symlink():
-        _native_login_bytes(target)
-    else:
-        operator = home or Path(os.environ.get('CODEX_HOME', str(Path.home() / '.codex')))
-        contents = _native_login_bytes(operator / 'auth.json')
-        state.ensure_private_directory(root)
-        state.ensure_private_directory(root / 'secrets')
-        state.ensure_private_directory(target.parent)
-        if not state.publish_exclusive_private_file(target, contents):
-            _native_login_bytes(target)
-    return {'path': str(target), 'destination': 'codex/auth.json',
-            'sensitive_fields': ['/tokens'], 'persist_updates': True}
+def install_native_login(root: Path) -> dict:
+    """Select the independently authenticated stand session and its update owner."""
+    from factory_model_session import credential_reference
+    return credential_reference(root)
 
 def _digest(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()

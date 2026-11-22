@@ -222,7 +222,7 @@ impl FactoryNodeExecutor for StoppedWithoutUsage {
     request: FactoryNodeExecutionRequest<'_>,
   ) -> Result<FactoryNodeExecutionStep, ApplicationError> {
     let (build, attempt, job) = self.0;
-    Ok(FactoryNodeExecutionStep::AwaitingTerminalUsage {
+    Ok(FactoryNodeExecutionStep::StoppedWithoutUsage {
       execution: Box::new(FlowBuildExecution::new(request.build.unwrap(), build, attempt, vec![job]).unwrap()),
     })
   }
@@ -243,6 +243,7 @@ impl FactoryNodeExecutor for FailedExecution {
     let execution = FlowBuildExecution::new(request.build.unwrap(), self.ids.0, self.ids.1, vec![self.ids.2]).unwrap();
     Ok(FactoryNodeExecutionStep::ExecutionStopped {
       execution_not_started: false,
+      credential_check_failed: false,
       execution: Some(Box::new(execution)),
       rejection: Some(
         serde_json::from_value(serde_json::json!({
@@ -275,6 +276,7 @@ impl FactoryNodeExecutor for OverBudgetExecution {
   ) -> Result<FactoryNodeExecutionStep, ApplicationError> {
     Ok(FactoryNodeExecutionStep::ExecutionStopped {
       execution_not_started: false,
+      credential_check_failed: false,
       rejection: None,
       execution: None,
       usage: BudgetUsage {
@@ -435,42 +437,6 @@ pub(crate) async fn verify_failed_node_owner<S: FactoryRunStore + 'static>(
   .unwrap();
   assert_eq!(projection["active"], true);
   assert!(projection.get("wait_reason").is_none());
-  let awaiting_usage = FactoryNodeRunner::new(
-    store.clone(),
-    Arc::new(StoppedWithoutUsage(ids)),
-    crate::factory_node_test_support::clock(),
-  );
-  for _ in 0..2 {
-    assert_eq!(
-      awaiting_usage
-        .run_once(run.id(), claim.id, target.clone(), None, at(12))
-        .await
-        .unwrap(),
-      FactoryNodeStep::Waiting
-    );
-  }
-  let waiting = store.factory_run_snapshot(run.id()).await.unwrap();
-  assert_eq!(waiting.run.state(), octacity_server_factory::FactoryRunState::Waiting);
-  assert_eq!(waiting.run.version().get(), running.run.version().get() + 1);
-  assert!(waiting.flow.data.stops.is_empty());
-  assert_eq!(waiting.flow.data.build_executions.len(), 1);
-  assert_eq!(
-    serde_json::to_value(FactoryNodeAttemptProjection::from_snapshot(
-      &waiting.flow.attempts[0],
-      &waiting
-    ))
-    .unwrap()["wait_reason"],
-    "awaiting_terminal_usage"
-  );
-  let current_usage = |snapshot: &octacity_server_store::FactoryRunSnapshot| {
-    snapshot
-      .budgets
-      .iter()
-      .find(|row| row.id == snapshot.current.budget_id)
-      .unwrap()
-      .usage
-  };
-  assert_eq!(current_usage(&waiting), current_usage(&running));
   assert_eq!(
     runner
       .run_once(run.id(), claim.id, target.clone(), None, at(13))
@@ -531,6 +497,89 @@ pub(crate) async fn verify_failed_node_owner<S: FactoryRunStore + 'static>(
     stopped,
     "recovery must read the retained stop without dispatch or double charging"
   );
+}
+
+#[test]
+fn confirmed_failed_execution_stops_with_unknown_usage_instead_of_waiting_forever() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let fixture = octacity_server_store::testing::factory_node_journal_contract_fixture();
+    let store = Arc::new(octacity_server_store::testing::InMemoryFactoryConfigurationStore::new());
+    let audit = octacity_server_store::testing::management_mutation_with_request((), "stopped-without-usage")
+      .audit()
+      .clone();
+    store
+      .seed_factory_run(fixture.admission.clone(), FactoryDigest::from_bytes([1; 32]), &audit)
+      .unwrap();
+    let run = &fixture.admission.run;
+    let claim = FactoryRunClaimRecord::new(run.id(), fixture.attempt.owner().clone(), fixture.attempt.claim());
+    store
+      .claim_factory_run(ClaimFactoryRun {
+        run_id: run.id(),
+        expected_version: run.version(),
+        record: claim.clone(),
+        audit: FactoryAuditFact::new(
+          run.id(),
+          AuditActorKind::Worker,
+          None,
+          FactoryKey::new("factory.claimed").unwrap(),
+          FactoryDigest::from_bytes([1; 32]),
+          FactoryKey::new("accepted").unwrap(),
+          at(10),
+        ),
+      })
+      .await
+      .unwrap();
+    let target = FactoryNodeTarget {
+      flow_run_id: fixture.input.flow_run_id(),
+      cycle_id: fixture.input.cycle_id(),
+      node: fixture.input.node().clone(),
+    };
+    let ids = (
+      octacity_server_domain::BuildId::generate(),
+      octacity_server_domain::AttemptId::generate(),
+      octacity_server_domain::JobId::generate(),
+    );
+    let runner = FactoryNodeRunner::new(
+      store.clone(),
+      Arc::new(StoppedWithoutUsage(ids)),
+      crate::factory_node_test_support::clock(),
+    );
+    assert_eq!(
+      runner
+        .run_once(run.id(), claim.id, target.clone(), Some(fixture.input.clone()), at(11))
+        .await
+        .unwrap(),
+      FactoryNodeStep::Advanced
+    );
+    assert_eq!(
+      runner
+        .run_once(run.id(), claim.id, target.clone(), None, at(12))
+        .await
+        .unwrap(),
+      FactoryNodeStep::ExecutionStopped
+    );
+    let stopped = store.factory_run_snapshot(run.id()).await.unwrap();
+    assert_eq!(stopped.run.state(), octacity_server_factory::FactoryRunState::Stopped);
+    assert_eq!(stopped.flow.runtime().active_node_count(), 0);
+    assert_eq!(stopped.flow.data.stops.len(), 1);
+    assert!(stopped.flow.data.stops[0].usage_incomplete());
+    let summary = octacity_server_store::FactoryRunSummaryDiagnostics::from_snapshot(&stopped).unwrap();
+    assert!(summary.budget.usage_incomplete);
+    assert!(!summary.budget.usage.cost_micro_units.is_known());
+    let resumed = FactoryNodeRunner::new(
+      store.clone(),
+      Arc::new(RecoveredExecution),
+      crate::factory_node_test_support::clock(),
+    );
+    assert_eq!(
+      resumed
+        .run_once(run.id(), claim.id, target, None, at(13))
+        .await
+        .unwrap(),
+      FactoryNodeStep::ExecutionStopped
+    );
+    assert_eq!(store.factory_run_snapshot(run.id()).await.unwrap(), stopped);
+  });
 }
 
 #[test]
@@ -1149,7 +1198,7 @@ fn a_failed_retry_cannot_exceed_the_pinned_node_retry_allowance() {
   assert!(std::future::Future::poll(future.as_mut(), &mut context).is_ready());
 }
 
-struct StartupFailure(ExecutionIds);
+struct StartupFailure(ExecutionIds, bool);
 #[async_trait]
 impl FactoryNodeExecutor for StartupFailure {
   async fn cancel(
@@ -1165,6 +1214,7 @@ impl FactoryNodeExecutor for StartupFailure {
   ) -> Result<FactoryNodeExecutionStep, ApplicationError> {
     Ok(FactoryNodeExecutionStep::ExecutionStopped {
       execution_not_started: true,
+      credential_check_failed: self.1,
       execution: Some(Box::new(
         FlowBuildExecution::new(request.build.unwrap(), self.0.0, self.0.1, vec![self.0.2]).unwrap(),
       )),
@@ -1178,6 +1228,13 @@ impl FactoryNodeExecutor for StartupFailure {
 }
 #[test]
 fn environment_startup_cause_survives_the_owner_journal_and_run_details() {
+  assert_startup_cause(false);
+}
+#[test]
+fn credential_access_cause_survives_the_owner_journal_and_run_details() {
+  assert_startup_cause(true);
+}
+fn assert_startup_cause(credential_check_failed: bool) {
   crate::factory_flow_tests::run_ready(async {
     let fixture = octacity_server_store::testing::factory_node_journal_contract_fixture();
     let store = Arc::new(octacity_server_store::testing::InMemoryFactoryConfigurationStore::new());
@@ -1218,7 +1275,7 @@ fn environment_startup_cause_survives_the_owner_journal_and_run_details() {
     };
     let runner = FactoryNodeRunner::new(
       store.clone(),
-      Arc::new(StartupFailure(ids)),
+      Arc::new(StartupFailure(ids, credential_check_failed)),
       crate::factory_node_test_support::clock(),
     );
     assert_eq!(
@@ -1239,6 +1296,12 @@ fn environment_startup_cause_survives_the_owner_journal_and_run_details() {
       serde_json::to_value(octacity_server_store::FactoryRunSummaryDiagnostics::from_snapshot(&stopped).unwrap())
         .unwrap();
     assert_eq!(summary["execution_failure"]["execution_not_started"], true);
+    assert_eq!(
+      summary["execution_failure"]["credential_check_failed"]
+        .as_bool()
+        .unwrap_or(false),
+      credential_check_failed
+    );
     assert_eq!(summary["execution_failure"]["build_id"], serde_json::json!(ids.0));
     let stop = &stopped.flow.data.stops[0];
     let restored = octacity_server_factory::FlowNodeStop::restore(
@@ -1249,6 +1312,7 @@ fn environment_startup_cause_survives_the_owner_journal_and_run_details() {
     )
     .unwrap();
     assert!(restored.execution_not_started());
+    assert_eq!(restored.credential_check_failed(), credential_check_failed);
     assert_eq!(restored.usage().elapsed_millis, 5);
   });
 }

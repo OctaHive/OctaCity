@@ -27,6 +27,7 @@ from factory_local_runtime import install_runtime_executable
 import factory_triage_setup as triage
 import factory_delivery_setup as delivery
 import factory_stand_flow
+import factory_model_session as model_session
 
 
 def _private_json(path: Path, value: dict) -> None:
@@ -133,6 +134,12 @@ def run_triage_stand(root: Path, source: str | None, revision: str | None, *,
         source = integration._validated_source_repository(source)
     if revision is not None:
         revision = integration._validated_revision(revision)
+    try:
+        model_session.check_access(root)
+    except model_session.ModelSessionBusy as error:
+        # A live Job owns the native refresh lease. Keep the normal owned
+        # update/shutdown path available; every new model Job checks again.
+        print(f"{error}; access will be checked before the next model Job", flush=True)
     initializer.initialize(root)
     initializer.ensure_gateway_peer(root, "host.microsandbox.internal")
     context_file = root / "evidence/factory-triage-installation.json"
@@ -206,6 +213,17 @@ def run_triage_stand(root: Path, source: str | None, revision: str | None, *,
             catalog = inputs["factory_profiles"]
             if catalog is None or inputs["factory_agent_profile"] is None:
                 raise ValueError("the retained triage installation is incomplete")
+            upgraded_session = False
+            if (model_session.session_directory(root) / "session.json").exists():
+                original_agent = launcher.agent_configurator.read_factory_agent_profile(inputs["factory_agent_profile"])
+                updated_agent = model_session.refresh_access_checks(root, original_agent)
+                upgraded_session = updated_agent != original_agent
+                if upgraded_session:
+                    agent_file = Path(temporary) / "model-session-agent.toml"
+                    payload = ("\n".join(f"{key} = {launcher.agent_configurator._toml_value(value)}"
+                        for key, value in updated_agent.items()) + "\n").encode()
+                    state.publish_exclusive_private_file(agent_file, payload)
+                    inputs["factory_agent_profile"] = agent_file
             original_catalog = _read_json(catalog, description="Factory profile catalog",
                 max_bytes=server_config.MAX_FACTORY_PROFILE_BYTES)
             installed_catalog = delivery.current_observation_catalog(original_catalog)
@@ -225,7 +243,7 @@ def run_triage_stand(root: Path, source: str | None, revision: str | None, *,
             arguments.extend(("--vcs-integrations", str(vcs)))
             installed_vcs = inputs["vcs_integrations"]
             upgraded_vcs = installed_vcs is None or installed_vcs.read_bytes() != vcs.read_bytes()
-            if upgraded_vcs or upgraded_catalog:
+            if upgraded_vcs or upgraded_catalog or upgraded_session:
                 arguments.append("--update-factory-installation")
             launcher.up(launcher.parse_arguments(arguments), before_agent=prepare_project)
         install_delivery(retained["project"])

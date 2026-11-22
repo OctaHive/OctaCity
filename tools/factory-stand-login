@@ -1,0 +1,6 @@
+#!/usr/bin/env python3
+"""Create or check the independent native model session used by the stand."""
+from factory_model_session import main
+
+if __name__ == "__main__":
+    raise SystemExit(main())

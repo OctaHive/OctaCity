@@ -1329,6 +1329,7 @@ pub(crate) fn validation_fixture_with_flow(
         expired.observe(expired_request()).await.unwrap(),
         FactoryNodeExecutionStep::ExecutionStopped {
           execution_not_started: false,
+          credential_check_failed: false,
           rejection: None, execution: None, usage
         } if usage == BudgetUsage::default()
       ),

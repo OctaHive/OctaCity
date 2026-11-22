@@ -187,6 +187,9 @@ pub enum RunnerSupervisionError {
   #[error("invalid runner request: {0}")]
   /// The request violates a supervisor invariant.
   Invalid(String),
+  #[error("private credential session is busy")]
+  /// A trusted native client owns the session; retry before starting a task.
+  CredentialBusy,
   #[error("octa-runner violated its protocol: {0}")]
   /// Runner messages arrived with an invalid value or lifecycle order.
   Protocol(String),

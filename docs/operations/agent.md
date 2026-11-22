@@ -92,6 +92,26 @@ enabled installation as daemon startup without contacting a model provider.
 Invalid private-profile references produce a stable diagnostic without disclosing
 the file or parent-directory path, JSON contents, or credential values.
 
+For native JSON-file credentials, an operator may add `access_check` to the
+structured `factory_credential_profiles` reference. It contains an absolute
+`program`, an `arguments` array (at most 32 entries, each at most 4096 bytes), and
+`timeout_seconds` (1–120). The local command runs before the file is materialized
+and before task startup, with no shell, task input or inherited environment;
+stdin/stdout/stderr are closed or discarded. Its deadline is bounded by the Job
+deadline and cancellation terminates its process group. Exit `75` (`EX_TEMPFAIL`)
+means that the credential owner is busy, not unauthorized. The Agent retries
+once per second within the original Job deadline, including contention when
+acquiring the persistent credential lease. Cancellation interrupts the wait;
+exhausting the deadline produces the ordinary timeout. Other nonzero exits or a
+check timeout record `credential_access` preparation failure without exposing command output.
+After success the Agent reads the refreshed private file. A concurrent rotation
+before lease acquisition requires rereading the current credentials; an older
+execution copy still cannot overwrite an operator replacement. The command belongs to
+the operator configuration; signed Jobs can select a logical credential profile
+but cannot provide a host command. The default stand installs this check through
+`factory-stand-login`; `octacity-agent validate` validates configuration without
+running the network check.
+
 Installing a profile grants no Job authority. A signed Factory request must
 select its exact logical name within the local permission ceiling, and the
 immutable protected task must declare the selected variables as required

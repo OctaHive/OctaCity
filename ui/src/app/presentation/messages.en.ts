@@ -2154,6 +2154,10 @@ export const enMessages = {
     'The step result does not match its expected format and was not accepted.',
   'factory.executionEnvironmentNotStarted':
     'The execution environment could not start. The task was not started and no model reports are expected. Restore the installed environment before retrying the step.',
+  'factory.credentialAccessFailed':
+    'Credential access check failed before task startup. Verify provider availability and sign in to the selected executor again if the session was revoked. The task was not started.',
+  'factory.stoppedUsageUnavailable':
+    'Execution stopped after its jobs failed. Aggregate usage is unavailable; recorded values are known subtotals, not zero consumption.',
   'factory.failureUnknown':
     'The step execution failed. Detailed rejection metadata was not retained; open the step to inspect its execution.',
   'factory.failureOpenStep': 'Open failed step',

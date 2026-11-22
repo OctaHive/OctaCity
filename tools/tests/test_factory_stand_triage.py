@@ -253,6 +253,17 @@ class FactoryStandTriageTests(unittest.TestCase):
             auth.chmod(0o600)
             (home / "config.toml").write_text("operator-private-mcp-canary")
             root = base / "stand"
+            # The operator login is deliberately unrelated to the stand session.
+            import factory_model_session as model_session
+            with stand.state.private_umask():
+                model_home = model_session.session_directory(root)
+                model_home.mkdir(parents=True, mode=0o700)
+            model_auth = model_home / "auth.json"
+            model_auth.write_text('{"auth_mode":"chatgpt","tokens":{"access_token":"stand-model-canary","refresh_token":"stand-refresh-canary"}}')
+            model_auth.chmod(0o600)
+            owner = model_home / "session.json"
+            owner.write_text(json.dumps({**model_session.SESSION_OWNER, "executable": str(program)}))
+            owner.chmod(0o600)
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             client = bootstrap.BootstrapClient(stand.BootstrapTransport(server.server_port),
@@ -314,7 +325,8 @@ class FactoryStandTriageTests(unittest.TestCase):
                     "the Agent must admit the existing common V3 command projection without narrowing its declared bounds")
                 login = selected["factory_credential_profiles"]["triage-model"]
                 self.assertTrue(login["persist_updates"])
-                self.assertEqual(Path(login["path"]).read_bytes(), auth.read_bytes())
+                self.assertEqual(Path(login["path"]).read_bytes(), model_auth.read_bytes())
+                self.assertNotEqual(model_auth.read_bytes(), auth.read_bytes())
                 reader = json.loads(Path(result["issue_mcp_readers"]).read_text())["readers"][0]
                 self.assertEqual(reader["project_id"], project)
                 self.assertNotIn("issue_ids", reader)

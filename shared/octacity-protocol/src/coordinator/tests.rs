@@ -1,5 +1,16 @@
 //! Coordinator transport DTO validation and strict-JSON tests.
 
+#[test]
+fn a_preparation_failure_retains_only_its_closed_credential_cause() {
+  let wire = serde_json::json!({"type":"execution_not_started","elapsed_millis":5,"reason":"credential_access"});
+  let event: super::AgentLifecycleEvent = serde_json::from_value(wire.clone())
+    .expect("the Agent must retain the access failure without private provider diagnostics");
+  assert_eq!(serde_json::to_value(event).unwrap(), wire);
+  let mut forged = wire;
+  forged["reason"] = serde_json::json!("private-provider-response");
+  assert!(serde_json::from_value::<super::AgentLifecycleEvent>(forged).is_err());
+}
+
 use std::collections::BTreeMap;
 
 use crate::{

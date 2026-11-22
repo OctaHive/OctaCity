@@ -82,9 +82,9 @@ pub enum FactoryNodeExecutionStep {
     /// Exact ordinary execution to retain, when execution uses a Build.
     execution: Option<Box<FlowBuildExecution>>,
   },
-  /// The ordinary execution has stopped, but its verified consumption is unavailable.
-  AwaitingTerminalUsage {
-    /// Exact stopped execution whose reservation still has to be held.
+  /// The ordinary execution is confirmed stopped without verified consumption.
+  StoppedWithoutUsage {
+    /// Exact stopped execution; unknown accounting must not become a measured zero.
     execution: Box<FlowBuildExecution>,
   },
   /// Bounded independently verified result and measured consumption.
@@ -102,6 +102,8 @@ pub enum FactoryNodeExecutionStep {
   ExecutionStopped {
     /// Positive Agent evidence that the environment failed before task startup.
     execution_not_started: bool,
+    /// Safe, positive credential-access refusal before task startup.
+    credential_check_failed: bool,
     /// Exact stopped ordinary execution, when present.
     execution: Option<Box<FlowBuildExecution>>,
     /// Measured resources across the failed operation; unavailable usage cannot become zero.
@@ -554,35 +556,28 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
           other => other?,
         };
         match step {
-          FactoryNodeExecutionStep::AwaitingTerminalUsage { execution } => {
-            let build = execution.build_id();
-            let ordinary_attempt = execution.attempt_id();
+          FactoryNodeExecutionStep::StoppedWithoutUsage { execution } => {
+            append.flow.data.stops.push(
+              FlowNodeStop::new(
+                attempt,
+                ownership,
+                FlowNodeStopReason::ExecutionFailed,
+                at,
+                BudgetUsage {
+                  cost_micro_units: BudgetCost::unknown(),
+                  ..Default::default()
+                },
+                Some(&execution),
+              )
+              .map_err(invalid)?
+              .with_incomplete_usage(true)
+              .map_err(invalid)?,
+            );
             retain_execution(&snapshot, &mut append, Some(execution));
-            let first_observation = !snapshot.observed_waiting_for_terminal_usage(attempt.id());
-            let implementation_restored = snapshot.execution_unavailable(attempt.id());
-            if first_observation
-              || implementation_restored
-              || snapshot.run.state() != FactoryRunState::Waiting
-              || append.record_count() != 0
-            {
-              let disposition = if first_observation || implementation_restored {
-                GraphDisposition::AwaitingTerminalUsage(attempt.id())
-              } else {
-                GraphDisposition::Waiting
-              };
-              self.commit_progress(&snapshot, append, at, disposition, vec![]).await?;
-            }
-            if first_observation {
-              tracing::warn!(
-                run_id = %run,
-                node = %attempt.node_key(),
-                node_attempt_id = %attempt.id(),
-                build_id = %build,
-                attempt_id = %ordinary_attempt,
-                "Factory execution stopped; waiting for verified terminal usage"
-              );
-            }
-            return Ok(FactoryNodeStep::Waiting);
+            self
+              .commit_progress(&snapshot, append, at, GraphDisposition::Waiting, vec![])
+              .await?;
+            return Ok(FactoryNodeStep::ExecutionStopped);
           }
           FactoryNodeExecutionStep::Waiting { execution } => {
             retain_execution(&snapshot, &mut append, execution);
@@ -603,6 +598,7 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
           }
           FactoryNodeExecutionStep::ExecutionStopped {
             execution_not_started,
+            credential_check_failed,
             execution,
             usage,
             rejection,
@@ -620,6 +616,8 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
               .with_rejection(rejection)
               .map_err(invalid)?
               .with_execution_not_started(execution_not_started)
+              .map_err(invalid)?
+              .with_credential_check_failed(credential_check_failed)
               .map_err(invalid)?,
             );
             retain_execution(&snapshot, &mut append, execution);
@@ -1100,7 +1098,6 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
     checkpoint.progress = match &disposition {
       GraphDisposition::Running
       | GraphDisposition::Waiting
-      | GraphDisposition::AwaitingTerminalUsage(_)
       | GraphDisposition::ExecutionUnavailable(_)
       | GraphDisposition::ExecutionAvailable(_) => FactoryLifecycleProgress::FlowRunning {
         root: snapshot.admitted_flow.root_run().id(),
@@ -1113,10 +1110,7 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
         root: snapshot.admitted_flow.root_run().id(),
       },
     };
-    checkpoint.awaiting_terminal_usage = match &disposition {
-      GraphDisposition::AwaitingTerminalUsage(attempt) => Some(*attempt),
-      _ => None,
-    };
+    checkpoint.awaiting_terminal_usage = None;
     checkpoint.unavailable_executions.retain(|id| {
       !matches!(disposition, GraphDisposition::Cancelled)
         && !append.flow.completions.iter().any(|row| row.node_attempt_id() == *id)
@@ -1129,7 +1123,7 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
           checkpoint.unavailable_executions.sort();
         }
       }
-      GraphDisposition::ExecutionAvailable(attempt) | GraphDisposition::AwaitingTerminalUsage(attempt) => {
+      GraphDisposition::ExecutionAvailable(attempt) => {
         checkpoint.unavailable_executions.retain(|id| id != attempt);
       }
       _ => {}
@@ -1183,7 +1177,6 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
           GraphDisposition::Resolved(_) => FactoryRunState::Completed,
           GraphDisposition::Running
           | GraphDisposition::Waiting
-          | GraphDisposition::AwaitingTerminalUsage(_)
           | GraphDisposition::ExecutionUnavailable(_)
           | GraphDisposition::ExecutionAvailable(_)
             if failed =>
@@ -1192,7 +1185,6 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
           }
           GraphDisposition::Running => FactoryRunState::Running,
           GraphDisposition::Waiting
-          | GraphDisposition::AwaitingTerminalUsage(_)
           | GraphDisposition::ExecutionUnavailable(_)
           | GraphDisposition::ExecutionAvailable(_) => FactoryRunState::Waiting,
           GraphDisposition::Cancelled => FactoryRunState::Cancelled,
@@ -1238,7 +1230,6 @@ fn invalid(_: FactoryError) -> ApplicationError {
 enum GraphDisposition {
   Running,
   Waiting,
-  AwaitingTerminalUsage(octacity_server_factory::NodeAttemptId),
   ExecutionUnavailable(octacity_server_factory::NodeAttemptId),
   ExecutionAvailable(octacity_server_factory::NodeAttemptId),
   Resolved(FactoryKey),

@@ -4404,6 +4404,7 @@ dependencies = [
  "octacity-protocol",
  "octacity-runner",
  "octacity-source",
+ "processkit",
  "rcgen",
  "reqwest",
  "serde_json",

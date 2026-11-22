@@ -118,6 +118,16 @@ Agent completions and empty event streams cannot establish that fact. Factory
 accounting can use it for an initial, single-Job Attempt with only one Lease;
 infrastructure requeues of the same Job also leave earlier usage unknown.
 
+For a delivered Job, Agent `execution_not_started` events record positive local
+knowledge that no task command was sent. The optional `reason` is a closed enum:
+`environment` (default, omitted when serialized) or `credential_access` (the
+operator-installed credential access check failed before task startup). Arbitrary
+provider text is rejected. This event differs from the assignment refusal
+`not_started`; absence of events proves neither fact. A credential failure is
+retained in Factory's stop summary without credential contents or provider logs.
+Confirmed stopped Builds with missing trustworthy usage terminate their Run with
+unknown/incomplete consumption; they do not wait indefinitely or claim zero cost.
+
 Coordinator compensation is independent of the Lease's elapsed time window,
 but retains its identity, registration and ownership fences. If the expiry
 worker already failed the same Lease, compensation records the proof without

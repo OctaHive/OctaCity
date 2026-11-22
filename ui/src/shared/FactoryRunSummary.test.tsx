@@ -9,6 +9,57 @@ import { createManagementApiClient } from '../api/client';
 
 afterEach(cleanup);
 
+it('explains a credential check refusal without presenting it as a pending task', () => {
+  const original = runFixture();
+  const run = {
+    ...original,
+    state: 'stopped' as const,
+    diagnostics: {
+      ...original.diagnostics,
+      execution_failure: {
+        node_attempt_id: 'credential-attempt',
+        node: 'author',
+        build_id: 'failed-build',
+        rejection: null,
+        execution_not_started: true,
+        credential_check_failed: true,
+      },
+    },
+  };
+  render(
+    <RouterProvider
+      router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+    />,
+  );
+  const alert = screen.getByRole('alert');
+  expect(within(alert).getByText(/credential access check failed/i)).toBeTruthy();
+  expect(alert.textContent).toMatch(/sign in/i);
+  expect(alert.textContent).not.toMatch(/waiting/i);
+});
+
+it('explains unavailable accounting after a failed execution without describing it as cancellation', () => {
+  const original = runFixture();
+  const run = {
+    ...original,
+    state: 'stopped' as const,
+    diagnostics: {
+      ...original.diagnostics,
+      budget: { ...original.diagnostics.budget, usage_incomplete: true },
+    },
+  };
+  render(
+    <RouterProvider
+      router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+    />,
+  );
+  const notices = screen
+    .getAllByRole('alert')
+    .map((item) => item.textContent)
+    .join(' ');
+  expect(notices).toMatch(/execution.*stopped.*usage.*unavailable/i);
+  expect(notices).not.toMatch(/cancelled/i);
+});
+
 it('explains a stopped execution instead of presenting it as a pending wait', () => {
   const run = { ...runFixture(), state: 'stopped' as const };
   render(

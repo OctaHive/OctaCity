@@ -64,6 +64,12 @@ pub enum FactoryPreflightError {
   /// Signed secret-profile authority exceeds local grants.
   #[error("Factory secret-profile authority exceeds local grants")]
   SecretProfile,
+  /// The installed credential owner could not establish access before task startup.
+  #[error("credential access check failed; verify the selected account session and provider availability")]
+  CredentialAccess,
+  /// Another trusted native client currently owns the selected session.
+  #[error("credential session is busy; wait for its current operation to finish")]
+  CredentialBusy,
   /// Signed workload-identity authority exceeds local grants.
   #[error("Factory workload-identity authority exceeds local grants")]
   WorkloadIdentityProfile,

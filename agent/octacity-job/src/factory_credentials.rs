@@ -8,7 +8,14 @@ use std::{
   collections::BTreeMap,
   fmt,
   path::{Path, PathBuf},
+  process::Stdio,
+  time::Duration,
 };
+use tokio::{
+  process::Command,
+  time::{Instant, timeout_at},
+};
+use tokio_util::sync::CancellationToken;
 
 /// One immutable local credential installation, independent of provider format.
 /// Values remain zeroing, opaque and absent from Debug and the public JobSpec.
@@ -16,6 +23,13 @@ use std::{
 pub struct FactoryCredentialProfile {
   identity: String,
   source: CredentialSource,
+  access_check: Option<CredentialAccessCheck>,
+}
+#[derive(Clone)]
+struct CredentialAccessCheck {
+  program: PathBuf,
+  arguments: Vec<String>,
+  timeout: Duration,
 }
 #[derive(Clone)]
 enum CredentialSource {
@@ -36,6 +50,7 @@ impl FactoryCredentialProfile {
     Ok(Self {
       identity,
       source: CredentialSource::Values(variables),
+      access_check: None,
     })
   }
   /// Uses the current private-file installation for every newly authorized Job.
@@ -46,6 +61,7 @@ impl FactoryCredentialProfile {
     Ok(Self {
       identity,
       source: CredentialSource::File(path),
+      access_check: None,
     })
   }
   /// Selects one native-client login file without importing its home directory,
@@ -68,7 +84,31 @@ impl FactoryCredentialProfile {
         sensitive_fields,
         persist_updates,
       },
+      access_check: None,
     })
+  }
+  /// Installs a trusted local check. Signed Jobs select its profile, never a host command.
+  /// The check receives no task text, inherited secrets or shell expansion.
+  pub fn with_access_check(
+    mut self,
+    program: PathBuf,
+    arguments: Vec<String>,
+    timeout: Duration,
+  ) -> Result<Self, JobError> {
+    if !program.is_absolute()
+      || arguments.len() > 32
+      || arguments.iter().any(|value| value.len() > 4096 || value.contains('\0'))
+      || timeout.is_zero()
+      || timeout > Duration::from_secs(120)
+    {
+      return Err(invalid());
+    }
+    self.access_check = Some(CredentialAccessCheck {
+      program,
+      arguments,
+      timeout,
+    });
+    Ok(self)
   }
   fn variables(&self) -> Result<Option<RunnerPrivateVariables>, JobError> {
     match &self.source {
@@ -121,6 +161,87 @@ fn invalid() -> JobError {
   JobError::Invalid("Factory credential installation is invalid".to_owned())
 }
 impl JobExecutor {
+  /// Waits for the installed session owner without creating another task attempt or
+  /// classifying contention as failed authorization. The Job deadline still applies.
+  pub(super) async fn prepare_factory_credential_file(
+    &self,
+    intent: &ManagedFactoryExecution,
+    scratch: &Path,
+    deadline: Instant,
+    cancellation: &CancellationToken,
+  ) -> Result<Option<RunnerPrivateCredentialGuard>, JobError> {
+    loop {
+      crate::remaining(deadline)?;
+      let preparation = match self
+        .check_factory_credential_access(intent, deadline, cancellation)
+        .await
+      {
+        Ok(()) => self.materialize_factory_credential_file(intent, scratch),
+        Err(error) => Err(error),
+      };
+      match preparation {
+        Err(JobError::FactoryPreflight(crate::FactoryPreflightError::CredentialBusy)) => {
+          tokio::select! {
+            _ = cancellation.cancelled() => return Err(JobError::Cancelled),
+            _ = tokio::time::sleep_until(deadline.min(Instant::now() + Duration::from_secs(1))) => {}
+          }
+        }
+        result => return result,
+      }
+    }
+  }
+  async fn check_factory_credential_access(
+    &self,
+    intent: &ManagedFactoryExecution,
+    deadline: Instant,
+    cancellation: &CancellationToken,
+  ) -> Result<(), JobError> {
+    let Some(profile) = intent
+      .execution
+      .credential_profile
+      .as_ref()
+      .and_then(|identity| self.factory_credential_profiles.get(identity))
+    else {
+      return Ok(());
+    };
+    let Some(check) = &profile.access_check else {
+      return Ok(());
+    };
+    let error = || JobError::FactoryPreflight(crate::FactoryPreflightError::CredentialAccess);
+    let mut command = Command::new(&check.program);
+    command
+      .args(&check.arguments)
+      .env_clear()
+      .stdin(Stdio::null())
+      .stdout(Stdio::null())
+      .stderr(Stdio::null())
+      .kill_on_drop(true);
+    let group = processkit::ProcessGroup::new().map_err(|_| error())?;
+    let child = group.spawn(command).map_err(|_| error())?;
+    struct CheckProcess {
+      child: tokio::process::Child,
+      group: processkit::ProcessGroup,
+    }
+    impl Drop for CheckProcess {
+      fn drop(&mut self) {
+        let _ = self.group.kill_all();
+      }
+    }
+    let mut process = CheckProcess { child, group };
+    let stop = deadline.min(Instant::now() + check.timeout);
+    let status = tokio::select! {
+      _ = cancellation.cancelled() => return Err(JobError::Cancelled),
+      status = timeout_at(stop, process.child.wait()) => status.map_err(|_| error())?.map_err(|_| error())?,
+    };
+    // EX_TEMPFAIL is the operator check's explicit retryable-contention result.
+    if status.code() == Some(75) {
+      return Err(JobError::FactoryPreflight(crate::FactoryPreflightError::CredentialBusy));
+    }
+    if !status.success() {
+      return Err(error());
+    }
+    Ok(())
+  }
   pub(super) fn resolve_factory_credentials(
     &self,
     intent: &ManagedFactoryExecution,
@@ -154,7 +275,7 @@ impl JobExecutor {
   }
   /// Revalidates the selected native file immediately before runner setup.
   /// Its copy lives only below private Job scratch and shares Job cleanup.
-  pub(super) fn materialize_factory_credential_file(
+  fn materialize_factory_credential_file(
     &self,
     intent: &ManagedFactoryExecution,
     scratch: &Path,
@@ -178,7 +299,12 @@ impl JobExecutor {
           file.publish(scratch)
         }
         .map(Some)
-        .map_err(|_| error())
+        .map_err(|failure| match failure {
+          octacity_runner::RunnerSupervisionError::CredentialBusy => {
+            JobError::FactoryPreflight(crate::FactoryPreflightError::CredentialBusy)
+          }
+          _ => error(),
+        })
       }
       _ => Ok(None),
     }

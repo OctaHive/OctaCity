@@ -13,9 +13,26 @@ import types
 import unittest
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import local_stand_state as state
 
 @unittest.skipUnless(os.name == "posix", "private Runtime installation requires POSIX ownership")
 class FactoryLocalRuntimeTests(unittest.TestCase):
+    def test_personal_login_cannot_seed_the_stand_session(self):
+        import factory_local_runtime as runtime
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            home = base / "operator"
+            home.mkdir(mode=0o700)
+            source = home / "auth.json"
+            source.write_text(json.dumps({"auth_mode": "chatgpt", "tokens": {
+                "access_token": "personal-access-canary", "refresh_token": "personal-refresh-canary"}}))
+            source.chmod(0o600)
+            with patch.dict(os.environ, {"CODEX_HOME": str(home)}):
+                with self.assertRaisesRegex(ValueError, "factory-stand.*login"):
+                    runtime.install_native_login(base / "stand")
+            self.assertFalse((base / "stand/secrets/factory-model-login/auth.json").exists())
+            self.assertIn("personal-access-canary", source.read_text())
+
     def test_runtime_companions_are_pinned_repeatable_and_cannot_replace_retained_bytes(self):
         import factory_local_runtime as runtime
         with tempfile.TemporaryDirectory() as temporary:
@@ -50,7 +67,7 @@ class FactoryLocalRuntimeTests(unittest.TestCase):
                     runtime.install_runtime_companions(selected)
                 self.assertEqual(fetched.call_count, 1, "drift requires repair, not silent replacement")
 
-    def test_native_login_installation_seeds_only_auth_once_and_preserves_native_updates(self):
+    def test_native_login_installation_preserves_the_independent_sessions_updates(self):
         import factory_local_runtime as runtime
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary).resolve()
@@ -62,7 +79,16 @@ class FactoryLocalRuntimeTests(unittest.TestCase):
             source.chmod(0o600)
             (home / "config.toml").write_text("private MCP and local instructions")
             root = base / "stand"
-            reference = runtime.install_native_login(root, home=home)
+            selected = root / "secrets/factory-model-login"
+            with state.private_umask():
+                selected.mkdir(parents=True, mode=0o700)
+            target = selected / "auth.json"
+            target.write_text(json.dumps(seed))
+            target.chmod(0o600)
+            owner = selected / "session.json"
+            owner.write_text(json.dumps({"schema_version": 1, "owner": "stand", "executable": sys.executable}))
+            owner.chmod(0o600)
+            reference = runtime.install_native_login(root)
             target = Path(reference["path"])
             self.assertTrue(target.is_relative_to(root / "secrets"))
             self.assertEqual(reference["destination"], "codex/auth.json")
@@ -72,17 +98,17 @@ class FactoryLocalRuntimeTests(unittest.TestCase):
             self.assertEqual(target.stat().st_mode & 0o777, 0o600)
             self.assertEqual(target.parent.stat().st_mode & 0o777, 0o700)
             self.assertEqual((root / "secrets").stat().st_mode & 0o777, 0o700)
-            self.assertEqual([path.name for path in target.parent.iterdir()], ["auth.json"])
+            self.assertEqual({path.name for path in target.parent.iterdir()}, {"auth.json", "session.json"})
             self.assertNotIn("private-canary", json.dumps(reference))
             updated = copy.deepcopy(seed)
             updated["tokens"]["access_token"] = "refreshed-private-canary"
             target.write_text(json.dumps(updated))
-            again = runtime.install_native_login(root, home=home)
+            again = runtime.install_native_login(root)
             self.assertEqual(again, reference)
             self.assertEqual(json.loads(target.read_text()), updated)
             self.assertEqual(json.loads(source.read_text()), seed)
 
-    def test_native_subscription_login_rejects_an_api_key_cache_without_creating_the_stand(self):
+    def test_native_subscription_login_rejects_a_personal_api_key_without_creating_the_stand(self):
         import factory_local_runtime as runtime
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary).resolve()
@@ -92,8 +118,8 @@ class FactoryLocalRuntimeTests(unittest.TestCase):
             source.write_text('{"auth_mode":"apikey","OPENAI_API_KEY":"private-api-canary"}')
             source.chmod(0o600)
             root = base / "stand"
-            with self.assertRaises(ValueError) as rejected:
-                runtime.install_native_login(root, home=home)
+            with patch.dict(os.environ, {"CODEX_HOME": str(home)}), self.assertRaises(ValueError) as rejected:
+                runtime.install_native_login(root)
             self.assertNotIn("private-api-canary", str(rejected.exception))
             self.assertFalse(root.exists())
 

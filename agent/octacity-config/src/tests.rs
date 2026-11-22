@@ -1114,6 +1114,21 @@ fn example_configuration_stays_parseable() {
 }
 
 #[test]
+fn native_credential_profile_accepts_a_bounded_operator_access_check() {
+  let source: FactoryCredentialProfileConfig = toml::from_str(
+    "path = '/private/stand/auth.json'\ndestination = 'codex/auth.json'\npersist_updates = true\n\
+     [access_check]\nprogram = '/private/stand/check'\narguments = ['--check']\ntimeout_seconds = 40\n",
+  )
+  .expect("an installed credential owner can check access before task execution");
+  let mut fixture = Fixture::new();
+  fixture
+    .config
+    .factory_credential_profiles
+    .insert("model-login".into(), source);
+  fixture.config.validate().unwrap();
+}
+
+#[test]
 fn native_login_profile_is_a_private_file_reference_without_reading_optional_values() {
   let mut fixture = Fixture::new();
   let path = fixture._temp.path().join("native-login.json");
@@ -1133,11 +1148,13 @@ fn native_login_profile_is_a_private_file_reference_without_reading_optional_val
       destination,
       sensitive_fields,
       persist_updates,
+      access_check,
     } => {
       assert_eq!(installed, &path);
       assert_eq!(destination, "codex/auth.json");
       assert_eq!(sensitive_fields.as_deref(), Some(["/tokens".to_owned()].as_slice()));
       assert!(*persist_updates);
+      assert!(access_check.is_none());
     }
     _ => panic!("the native login must not be interpreted as named API-key variables"),
   }
@@ -1162,6 +1179,7 @@ fn native_login_destination_cannot_escape_private_execution_credentials() {
         destination: destination.into(),
         sensitive_fields: None,
         persist_updates: false,
+        access_check: None,
       },
     );
     assert!(

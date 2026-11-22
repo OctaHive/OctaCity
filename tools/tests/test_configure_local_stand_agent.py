@@ -816,7 +816,8 @@ else:
         credential.write_text('{"auth_mode":"chatgpt","tokens":{"access_token":"native-file-canary"}}')
         credential.chmod(0o600)
         (private / "config.toml").write_text("unselected MCP settings")
-        references = {"model-login": {"path": str(credential), "destination": "codex/auth.json", "sensitive_fields": ["/tokens"], "persist_updates": True}}
+        references = {"model-login": {"path": str(credential), "destination": "codex/auth.json", "sensitive_fields": ["/tokens"], "persist_updates": True,
+            "access_check": {"program": sys.executable, "arguments": ["--version"], "timeout_seconds": 40}}}
         policy.write_text(
             f'factory_credential_profiles = {CONFIGURATOR._toml_value(references)}\n' + policy.read_text()
         )

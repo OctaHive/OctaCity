@@ -318,11 +318,11 @@ impl FinishingAttempt<'_> {
       let (_, usage, execution, results, cleanup) = self.finish_success(completion).await;
       return (status, usage, execution, results, cleanup);
     }
-    if matches!(failure.error(), JobError::Runner(error) if error.task_was_not_started()) {
+    if let Some(reason) = failure.error().preparation_failure() {
       let elapsed_millis = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
       if let Err(error) = self
         .events
-        .execution_not_started(elapsed_millis, self.delivery_stop)
+        .execution_not_started(elapsed_millis, reason, self.delivery_stop)
         .await
       {
         self.active.error.get_or_insert(error);

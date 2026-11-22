@@ -81,6 +81,8 @@ pub struct FactoryTerminalBuildUsage {
   pub usage: BudgetUsage,
   /// The Agent confirmed that no task request was sent to the runner.
   pub execution_not_started: bool,
+  /// The Agent rejected the credential-owner access check before task startup.
+  pub credential_check_failed: bool,
 }
 /// Reads ordinary Build outputs and independently verified terminal consumption.
 #[async_trait]
@@ -106,6 +108,7 @@ pub trait FactoryNodeBuildOutputSource: Send + Sync {
       .map(|usage| FactoryTerminalBuildUsage {
         usage,
         execution_not_started: false,
+        credential_check_failed: false,
       })
   }
   /// Enforces the byte ceiling before reading and returns no routing authority.
@@ -989,6 +992,7 @@ where
     {
       FactoryNodeBuildStep::DispatchExpired => Ok(crate::FactoryNodeExecutionStep::ExecutionStopped {
         execution_not_started: false,
+        credential_check_failed: false,
         rejection: None,
         execution: None,
         usage: BudgetUsage::default(),
@@ -1026,6 +1030,7 @@ where
           Some(usage) => FactoryTerminalBuildUsage {
             usage,
             execution_not_started: false,
+            credential_check_failed: false,
           },
           None => match self
             .outputs
@@ -1033,10 +1038,10 @@ where
             .await
           {
             Ok(usage) => usage,
-            // Preserve this execution and its reservation. Unknown consumption
-            // is a local wait, not a failure of the shared reconciliation pass.
+            // All exact Jobs are stopped. Preserve unknown consumption in a stop
+            // receipt instead of waiting forever for reports that may never exist.
             Err(crate::OrdinaryBuildApplicationError::Unavailable) => {
-              return Ok(crate::FactoryNodeExecutionStep::AwaitingTerminalUsage { execution });
+              return Ok(crate::FactoryNodeExecutionStep::StoppedWithoutUsage { execution });
             }
             Err(error) => return Err(build_error(error)),
           },
@@ -1045,6 +1050,7 @@ where
           execution: Some(execution),
           usage: consumption.usage,
           execution_not_started: consumption.execution_not_started,
+          credential_check_failed: consumption.credential_check_failed,
           rejection,
         })
       }

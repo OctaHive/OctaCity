@@ -81,7 +81,11 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
       ) : null}
       {diagnostics.budget.usage_incomplete ? (
         <p role="alert" className={notice.notice}>
-          {t('factory.cancelledUsageUnavailable')}
+          {t(
+            run.state === 'cancelled'
+              ? 'factory.cancelledUsageUnavailable'
+              : 'factory.stoppedUsageUnavailable',
+          )}
         </p>
       ) : null}
       {run.state === 'stopped' ? (
@@ -95,18 +99,20 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
             <p role="status">{t('factory.runStopped')}</p>
             {failure ? <p>{t('factory.failureStep', { node: failure.node })}</p> : null}
             <p className={notice.requestIdentity}>
-              {failure?.execution_not_started
-                ? t('factory.executionEnvironmentNotStarted')
-                : rejection?.kind === 'string_bytes'
-                  ? t('factory.failureStringBytes', {
-                      field: rejection.path,
-                      actual: rejection.actual,
-                      minimum: rejection.minimum,
-                      maximum: rejection.maximum,
-                    })
-                  : rejection?.kind === 'schema'
-                    ? t('factory.failureSchema')
-                    : t('factory.failureUnknown')}
+              {failure?.credential_check_failed
+                ? t('factory.credentialAccessFailed')
+                : failure?.execution_not_started
+                  ? t('factory.executionEnvironmentNotStarted')
+                  : rejection?.kind === 'string_bytes'
+                    ? t('factory.failureStringBytes', {
+                        field: rejection.path,
+                        actual: rejection.actual,
+                        minimum: rejection.minimum,
+                        maximum: rejection.maximum,
+                      })
+                    : rejection?.kind === 'schema'
+                      ? t('factory.failureSchema')
+                      : t('factory.failureUnknown')}
             </p>
             {failure ? (
               <Link

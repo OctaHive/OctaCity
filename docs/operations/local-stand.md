@@ -273,9 +273,11 @@ composition with Octa 0.8.0. It covers authenticated HTTP/stdio, peer-enforced
 read/resource restrictions, revocation, cancellation and retained native records
 after restart. Its finite peers do not certify a particular GitHub/GitLab/Jira
 MCP server; qualify each real server's authentication and read-only resource
-authority independently. If a stopped Job has no trustworthy terminal usage,
-its Run retains the budget reservation until measured usage can settle it;
-this does not block stopping other Runs or create a successful business result.
+authority independently. Once the Build and all its Jobs are confirmed stopped,
+missing trustworthy terminal usage stops the Run with incomplete, unknown
+consumption and releases its execution slot. It never turns missing measurements
+into zero usage or a successful business result. Active executions still need
+their ordinary stop/compensation confirmation.
 
 In Console, open **AI settings → Runtime** under the intended Project. Runtime
 settings prepare shared MCP choices and permission limits. **Choose model and
@@ -463,12 +465,14 @@ The launcher retains installation references only. Intake and Configuration
 start disabled; installation does not invoke a model or create a demonstration
 Build, Work or Run.
 
-On an initialized Apple Silicon host, sign in with the supported Codex CLI
-ChatGPT login first. Put the GitHub PAT in an owner-only regular file outside
-the repository, then use an empty disposable stand root:
+On an initialized Apple Silicon host, create the stand's own ChatGPT session
+with the installed native Codex CLI. Put the GitHub PAT in an owner-only regular
+file outside the repository, then use an empty disposable stand root:
 
 ```shell
 chmod 0600 /absolute/private/github-token
+tools/factory-stand-login --root /absolute/private/triage-stand \
+  --codex /absolute/path/to/codex
 tools/factory-stand --root /absolute/private/triage-stand \
   --github-token-file /absolute/private/github-token
 ```
@@ -481,13 +485,41 @@ owner/repository` and `--source-repository https://github.com/owner/repository`
 explicitly for a different ticket/code repository; `--source-revision` pins a
 code revision independently of completion criteria.
 
-Both stage profiles select `gpt-6.1-sol`. The installer seeds only native
-`auth.json` from `CODEX_HOME` (default `~/.codex`), into a private Agent-owned
-credential installation. Native refreshes are retained there; startup does
-not overwrite them with the old seed. Workstation configuration, other MCP
-connections and session history are not copied. A missing/expired login or
-unavailable model entitlement requires operator remediation through Codex;
-no API-key fallback or custom OAuth client is installed.
+Both stage profiles select `gpt-6.1-sol`. `factory-stand-login` starts native login
+in an empty private home and publishes the resulting session under
+`secrets/factory-model-login`. It retains the selected native CLI path for future
+checks. Use the same `--root` as `factory-stand`; omit it for the default root.
+The personal `CODEX_HOME`, credentials, configuration and history are not copied.
+Existing installations with a copied login need this separate sign-in once.
+
+Startup refreshes the stand session and checks authenticated account/model access
+before building or starting services. If an active Job owns the session lock,
+startup reports that the session is in use and continues through the normal
+owned update/shutdown path. It does not refresh or replace that active session.
+Each new model Job still performs the required bounded check
+before materializing its credentials or starting the task. Native Codex owns token
+refresh; refreshed credentials are persisted under the same private-file lock used
+by running Jobs. A normal stand update adds the check to retained Agent credential
+references without changing pipeline bindings or operator grants.
+
+Run `tools/factory-stand-login --check --root /absolute/private/triage-stand` to
+check access without an interactive login or a model turn. Revocation or provider
+failure produces a bounded failure with a safe explanation; a revoked session
+requires another `factory-stand-login`. No API-key fallback or custom OAuth client
+is installed. The check does not reserve future provider quota or guarantee that
+a later request cannot fail.
+
+Session contention returns exit `75` (`EX_TEMPFAIL`), independently of access
+denial (exit `2`). The check reads native credentials only after acquiring the
+session lock, so an owner's in-progress file update cannot look like invalid
+authentication. The Agent retries a busy check or credential lease once per
+second within the Job's original deadline; cancellation interrupts that wait.
+After the current owner releases its lease, the next Job reads the refreshed
+file and starts its task once. A token rotation between the check and lease
+acquisition triggers a fresh read, never publication of the stale snapshot.
+An expired deadline ends the Job as timed out, not as failed authorization.
+Closing the native client's input pipe also produces a bounded failure: cleanup
+still terminates and reaps that client even if closing the pipe raises an error.
 
 The stand's `factory-triage.json` declares a 150,000-token budget per stage
 and 300,000 per Flow/Configuration. Cached input tokens remain part of measured
@@ -1487,6 +1519,12 @@ and display a stopped Run with its startup explanation. No runner/model
 reports are fabricated. Missing/truncated evidence, a task-start event, or an
 operation with earlier retries remains unknown consumption. Historical failures
 without this evidence cannot be relabelled as zero consumption retroactively.
+Credential access failures carry the closed `credential_access` preparation reason
+and appear in Run details as a model authorization/access check failure with a
+sign-in instruction. Provider response bodies, tokens and file contents are not
+included. If a historical failed Build is independently confirmed stopped but has
+no trustworthy usage, the Run stops with unknown/incomplete consumption instead
+of waiting indefinitely for model reports.
 The supervisor records its actual protocol phase; a partially written task command
 is excluded because the runner may already have consumed it.
 

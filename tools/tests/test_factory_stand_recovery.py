@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import time
 import types
 import unittest
@@ -30,6 +31,9 @@ from test_factory_stand_policies import PolicyManagement
 @unittest.skipUnless(os.name == "posix", "private installation recovery requires POSIX ownership")
 class FactoryStandRecoveryTests(unittest.TestCase):
     def setUp(self):
+        auth = mock.patch.object(stand.model_session, "check_access", return_value=["fixture-model"])
+        auth.start()
+        self.addCleanup(auth.stop)
         self.fixture = fixtures.LocalStandAgentConfigurationTests()
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
@@ -240,6 +244,43 @@ class FactoryStandRecoveryTests(unittest.TestCase):
         archives = [json.loads(path.read_text()) for path in (self.root / "evidence").glob("factory-runtime-catalog-*.json")]
         self.assertTrue(any(item.get("commands") == [legacy] for item in archives))
         self.assertEqual((self.root / "evidence/factory-triage.json").read_bytes(), receipt)
+
+    def test_resume_with_a_busy_model_session_preserves_the_retained_installation(self):
+        before = fixtures.CONFIGURATOR.read_factory_agent_profile(self.policy)["factory_permissions"]
+        with mock.patch.object(stand.model_session, "check_access",
+                side_effect=stand.model_session.ModelSessionBusy("Stand model session is in use")):
+            self._resume()
+        with tempfile.TemporaryDirectory(dir=self.root) as temporary:
+            installed = updates.installed_factory_inputs(self.root, Path(temporary))
+            after = fixtures.CONFIGURATOR.read_factory_agent_profile(installed["factory_agent_profile"])
+        self.assertEqual(after["factory_permissions"], before)
+        self.assertEqual(json.loads((self.root / "evidence/factory-triage.json").read_text()), self.receipt)
+
+    def test_resume_installs_session_access_check_without_changing_retained_grants(self):
+        home = stand.model_session.session_directory(self.root)
+        with stand.state.private_umask():
+            home.mkdir(parents=True, mode=0o700)
+        for name, value in (("auth.json", {"auth_mode":"chatgpt", "tokens": {
+                "access_token":"stand-session", "refresh_token":"stand-refresh"}}),
+                ("session.json", {**stand.model_session.SESSION_OWNER,
+                    "executable":str(Path(self.fixture.temporary.name) / "codex")})):
+            stand._private_json(home / name, value)
+        reference = stand.model_session.credential_reference(self.root)
+        reference.pop("access_check")
+        original = fixtures.CONFIGURATOR.read_factory_agent_profile(self.policy)
+        original["factory_credential_profiles"] = {"selected-model": reference}
+        self.policy.write_text("\n".join(f"{key} = {fixtures.CONFIGURATOR._toml_value(value)}"
+            for key, value in original.items()) + "\n")
+        self._update(self.readers)
+
+        self._resume()
+        with tempfile.TemporaryDirectory(dir=self.root) as temporary:
+            inputs = updates.installed_factory_inputs(self.root, Path(temporary))
+            updated = fixtures.CONFIGURATOR.read_factory_agent_profile(inputs["factory_agent_profile"])
+        self.assertEqual(updated["factory_permissions"], original["factory_permissions"])
+        self.assertEqual(updated["factory_credential_profiles"]["selected-model"],
+            stand.model_session.credential_reference(self.root))
+        self._resume()
         self.assertEqual(self.source_publications, [])
         before = (self.root / "config/server/factory-profiles.json").read_bytes()
         self._resume()

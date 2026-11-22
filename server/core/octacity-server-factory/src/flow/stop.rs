@@ -35,6 +35,8 @@ pub struct FlowNodeStop {
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   execution_not_started: bool,
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  credential_check_failed: bool,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   usage_incomplete: bool,
 }
 impl FlowNodeStop {
@@ -71,6 +73,7 @@ impl FlowNodeStop {
       execution: execution.map(FlowBuildExecution::digest).transpose()?,
       rejection: None,
       execution_not_started: false,
+      credential_check_failed: false,
       usage_incomplete: false,
     })
   }
@@ -96,6 +99,7 @@ impl FlowNodeStop {
     )?
     .with_rejection(wire.rejection)?
     .with_execution_not_started(wire.execution_not_started)?
+    .with_credential_check_failed(wire.credential_check_failed)?
     .with_incomplete_usage(wire.usage_incomplete)?;
     if value != serde_json::to_value(&restored).map_err(|_| invalid())? || restored.digest()? != expected {
       return Err(invalid());
@@ -148,13 +152,24 @@ impl FlowNodeStop {
   pub const fn execution_not_started(&self) -> bool {
     self.execution_not_started
   }
-  /// Records unavailable aggregate accounting only for an accepted cancellation
-  /// of a confirmed stopped Build. Numeric usage remains the known subtotal;
+  /// Retains the Agent's credential-access refusal without provider logs or tokens.
+  pub fn with_credential_check_failed(mut self, failed: bool) -> Result<Self, FactoryError> {
+    if failed && !self.execution_not_started {
+      return Err(invalid());
+    }
+    self.credential_check_failed = failed;
+    Ok(self)
+  }
+  /// Whether installed credential access was rejected before task startup.
+  pub const fn credential_check_failed(&self) -> bool {
+    self.credential_check_failed
+  }
+  /// Records unavailable accounting for a confirmed stopped Build.
+  /// Numeric usage remains the known subtotal;
   /// the original attempt budget remains in history, not a zero-cost receipt.
   pub fn with_incomplete_usage(mut self, incomplete: bool) -> Result<Self, FactoryError> {
     if incomplete
-      && (!matches!(self.reason, FlowNodeStopReason::Cancelled { .. })
-        || self.execution.is_none()
+      && (self.execution.is_none()
         || self.usage.cost_micro_units.is_known()
         || self.usage.tokens != 0
         || self.usage.elapsed_millis != 0
@@ -283,6 +298,44 @@ mod tests {
     assert!(
       receipt.with_rejection(Some(rejection)).is_err(),
       "a positive no-task fact cannot coexist with a rejected task result"
+    );
+  }
+  #[test]
+  fn a_confirmed_failed_build_can_stop_without_claiming_known_consumption() {
+    let (_, admitted, _, input, attempt) = execution_fixture(crate::FlowNodeKind::Reasoning);
+    let intent = crate::FlowBuildIntent::new(input, &admitted, attempt.clone(), BudgetUsage::default(), 7).unwrap();
+    let execution = FlowBuildExecution::new(
+      &intent,
+      octacity_server_domain::BuildId::generate(),
+      octacity_server_domain::AttemptId::generate(),
+      vec![octacity_server_domain::JobId::generate()],
+    )
+    .unwrap();
+    let receipt = FlowNodeStop::new(
+      &attempt,
+      FactoryClaimOwnership::new(attempt.owner().clone(), attempt.claim()),
+      FlowNodeStopReason::ExecutionFailed,
+      time(15),
+      BudgetUsage {
+        cost_micro_units: crate::BudgetCost::unknown(),
+        ..Default::default()
+      },
+      Some(&execution),
+    )
+    .unwrap()
+    .with_incomplete_usage(true)
+    .expect("a stopped Build must not wait forever for absent accounting");
+    assert!(receipt.usage_incomplete());
+    assert!(!receipt.usage().cost_micro_units.is_known());
+    assert_eq!(
+      FlowNodeStop::restore(
+        &serde_json::to_vec(&receipt).unwrap(),
+        &attempt,
+        Some(&execution),
+        receipt.digest().unwrap()
+      )
+      .unwrap(),
+      receipt
     );
   }
   #[test]
