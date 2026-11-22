@@ -93,7 +93,19 @@ pub struct FlowProfileSelectionBinding {
 impl FlowProfileCandidate {
   /// Qualifies this exact profile using the shared installed-capability contract.
   pub fn validate_capabilities(&self, choices: &crate::FactoryConfigurationChoices) -> Result<(), crate::FactoryError> {
-    self.validate_execution_capabilities(choices, &self.build)
+    if self.validate_execution_capabilities(choices, &self.build).is_ok() {
+      return Ok(());
+    }
+    let requirement = self.build.execution_contract.as_ref().ok_or_else(invalid)?;
+    let mut implementations = choices.execution_implementations(requirement);
+    let implementation = implementations.next().ok_or_else(invalid)?;
+    if implementations.next().is_some() {
+      return Err(invalid());
+    }
+    let selected = self
+      .build
+      .with_execution_implementation(implementation.build_configuration.clone(), implementation.tool.clone())?;
+    self.validate_execution_capabilities(choices, &selected)
   }
   /// Reuses the same complete qualification for an admission-resolved implementation.
   pub fn validate_execution_capabilities(

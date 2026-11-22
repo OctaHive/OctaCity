@@ -564,6 +564,13 @@ The normal `tools/factory-stand` command installs the **Coder**, **Tester**,
 Reuse the same `--root` when updating an existing stand to retain its published
 pipelines, tickets, Runs, integrations, and storage volumes.
 
+On upgrade, profile seeding uses the current paginated capability catalog.
+Retained aliases that are available only to historical Runs are not queried or
+republished as new profiles. Existing operator profiles and the retained runtime
+catalog remain unchanged; current replacement capabilities can seed new profiles.
+An unavailable historical alias therefore does not interrupt stand startup with
+`management query returned HTTP 422`.
+
 Delivery is the Flow you build in Console to implement a ticket, verify the
 candidate, and optionally open a draft pull request. Start with an Issue whose
 applied fields and evidence satisfy the consumer, whether prepared manually or

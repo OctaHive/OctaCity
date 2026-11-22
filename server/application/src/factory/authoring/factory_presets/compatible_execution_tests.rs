@@ -102,7 +102,8 @@ fn example_resolution_uses_current_worker_without_republishing_selected_agents()
         scoped_validation: false,
         role_profiles: true,
         requires_task_context: false,
-        capture_write_paths: None,
+        // The Delivery template explicitly writes specification files below openspec.
+        capture_write_paths: Some(vec![FactoryRepositoryPath::new("openspec").unwrap()]),
         task_digest: FactoryDigest::from_bytes([97; 32]),
         result_output: fixture.build.result_output.clone(),
         result_output_kind: fixture.build.result_output_kind,

@@ -383,6 +383,15 @@ fn standalone_flow_publication_uses_the_same_profile_compatibility_validation() 
 
 #[test]
 fn standalone_flow_requires_compatible_verification_and_current_retention() {
+  verification_retention(false);
+}
+
+#[test]
+fn verifier_only_replacement_preserves_protected_supplement_restrictions_without_old_metadata() {
+  verification_retention(true);
+}
+
+fn verification_retention(replace_verifier: bool) {
   #[derive(Clone)]
   struct Input(PublishedProjectInput);
   #[async_trait::async_trait]
@@ -449,7 +458,7 @@ fn standalone_flow_requires_compatible_verification_and_current_retention() {
     verifier.result_output = key("check-result");
     verifier.evidence.clear();
     verifier.result_tool = None;
-    let verifier_contract = FactoryBuildPipelineContract {
+    let mut verifier_contract = FactoryBuildPipelineContract {
       execution_contract: None,
       build_configuration: verifier.build_configuration.clone(),
       tool: verifier.tool.clone(),
@@ -532,6 +541,40 @@ fn standalone_flow_requires_compatible_verification_and_current_retention() {
       },
     )
     .unwrap();
+    let command = verifier_contract.command.as_ref().unwrap();
+    let logical = FactoryExecutionContract::for_implementation(
+      key("test.protected-verifier"),
+      std::num::NonZeroU16::new(1).unwrap(),
+      FactoryExecutionContractDefinition {
+        input: verifier_input.clone(),
+        outputs: command.outputs.clone(),
+        capabilities: vec![],
+        permissions: command.permissions.clone(),
+      },
+      &verifier.tool,
+    )
+    .unwrap();
+    verifier.execution_contract = Some(logical.reference().clone());
+    verifier_contract.execution_contract = Some(logical);
+    if replace_verifier {
+      verifier_contract.tool = ImmutableReference::new(verifier.tool.identity().clone(), key("v2"), digest(91));
+      for output in &mut verifier_contract.command.as_mut().unwrap().outputs {
+        *output = EvidenceRequirement::new(
+          output.kind().clone(),
+          output.output_kind(),
+          output.schema().clone(),
+          verifier_contract.tool.clone(),
+          output.plugin().clone(),
+        );
+      }
+      choices = choices
+        .with_reference_choice(FactoryReferenceChoice {
+          kind: FactoryChoiceKind::NodeCapability,
+          alias: key("current-verifier"),
+          reference: verifier_contract.tool.clone(),
+        })
+        .unwrap();
+    }
     let verifier_step = draft
       .nodes
       .iter_mut()
@@ -554,7 +597,7 @@ fn standalone_flow_requires_compatible_verification_and_current_retention() {
     });
     *verifier_step = serde_json::from_value::<FlowNodeDefinition>(wire)
       .unwrap()
-      .with_build(verifier)
+      .with_build(verifier.clone())
       .unwrap();
     let mut request = crate::ValidateFactoryFlowDefinitionQuery {
       id: FlowDefinitionId::generate(),
@@ -585,7 +628,6 @@ fn standalone_flow_requires_compatible_verification_and_current_retention() {
       let installed = choices
         .clone()
         .with_build_pipeline_contract(FactoryBuildPipelineContract {
-          execution_contract: None,
           protected_tests: Some(FactoryProtectedTestBuildContract::Verifier {
             author_profile: author_profile.clone(),
             inventory: inventory.clone(),
@@ -594,6 +636,12 @@ fn standalone_flow_requires_compatible_verification_and_current_retention() {
           ..verifier_contract.clone()
         })
         .unwrap();
+      if replace_verifier {
+        assert!(
+          installed.build_pipeline_contract(&verifier).is_none(),
+          "the old verifier metadata must be absent"
+        );
+      }
       let store = Arc::new(PublicationChoices::for_validation(installed));
       let policy = Arc::new(TrustedNetworkManagementPolicy);
       let metadata = Input(PublishedProjectInput {

@@ -510,7 +510,9 @@ pub(crate) fn validate_flow_choices(
   prefix: &str,
   validation: FlowChoiceValidation,
 ) -> Result<(), ApplicationError> {
+  use crate::factory::validation::factory_verification_supplement::QualifiedFlowBindings;
   use octacity_server_factory::{FactoryChoiceKind, FlowGateProgram};
+  let mut qualified = QualifiedFlowBindings::new();
   let entries = choices.entries();
   let selectable = |kind, reference: &ImmutableReference| {
     entries
@@ -543,6 +545,36 @@ pub(crate) fn validate_flow_choices(
       ));
     }
     for node in definition.nodes() {
+      // Validate against the same current implementation used at admission.
+      // These temporary coordinates never replace the published Flow or profile.
+      let qualify = |candidate: Option<octacity_server_factory::FactoryKey>,
+                     binding: &octacity_server_factory::FlowBuildBinding| {
+        if binding.execution_contract.is_none() {
+          return Ok(binding.clone());
+        }
+        crate::factory::admission::resolve_execution_binding(
+          &octacity_server_factory::FlowExecutionBinding {
+            definition: definition.reference(),
+            node: node.key().clone(),
+            candidate,
+            binding: binding.clone(),
+          },
+          node,
+          choices,
+        )
+      };
+      let bindings = node
+        .build()
+        .map(|binding| (None, binding))
+        .into_iter()
+        .chain(node.profile_selection().into_iter().flat_map(|selection| {
+          selection
+            .candidates
+            .iter()
+            .map(|(key, candidate)| (Some(key.clone()), &candidate.build))
+        }))
+        .map(|(candidate, binding)| qualify(candidate, binding))
+        .collect::<Result<Vec<_>, _>>()?;
       if !permissions_selectable(node.permissions(), &entries.references) {
         return Err(crate::FactoryValidationDiagnostics::unavailable_binding(
           definition.reference(),
@@ -607,8 +639,8 @@ pub(crate) fn validate_flow_choices(
           "/profile_selection",
         ));
       }
-      if let Some(field) = node
-        .build_bindings()
+      if let Some(field) = bindings
+        .iter()
         .find_map(|build| choices.build_pipeline_contract(build)?.missing_node_prerequisite(node))
       {
         return Err(crate::FactoryValidationDiagnostics::invalid_binding(
@@ -617,10 +649,7 @@ pub(crate) fn validate_flow_choices(
           field,
         ));
       }
-      if node
-        .build_bindings()
-        .any(|build| !choices.supports_build_binding(build))
-      {
+      if bindings.iter().any(|build| !choices.supports_build_binding(build)) {
         return Err(crate::FactoryValidationDiagnostics::unavailable_binding(
           definition.reference(),
           Some(node.key()),
@@ -628,7 +657,7 @@ pub(crate) fn validate_flow_choices(
         ));
       }
       if validation == FlowChoiceValidation::Authoring
-        && node.build_bindings().flat_map(|build| &build.evidence).any(|output| {
+        && bindings.iter().flat_map(|build| &build.evidence).any(|output| {
           output.output_kind() == octacity_server_factory::EvidenceOutputKind::Report
             && !flow
               .data_schemas
@@ -643,7 +672,7 @@ pub(crate) fn validate_flow_choices(
         ));
       }
       if node.kind() == octacity_server_factory::FlowNodeKind::BuildCommand
-        && node.build_bindings().any(|build| {
+        && bindings.iter().any(|build| {
           choices.has_build_pipeline_contract(build)
             && !choices.build_pipeline_contract(build).is_some_and(|installed| {
               node
@@ -658,9 +687,12 @@ pub(crate) fn validate_flow_choices(
           "/build",
         ));
       }
+      qualified.insert((definition.reference(), node.key().clone()), bindings);
     }
   }
-  crate::factory::validation::factory_verification_supplement::validate_verification_capabilities(flow, choices)?;
+  crate::factory::validation::factory_verification_supplement::validate_verification_capabilities(
+    flow, choices, &qualified,
+  )?;
   // Extension parameters are bounded data owned by the exact plugin/policy contract.
   // They never acquire authority from their JSON field names. Typed Build bindings,
   // capabilities and permission ceilings above carry the graph's selectable authority.

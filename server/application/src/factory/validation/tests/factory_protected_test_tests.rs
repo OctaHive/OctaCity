@@ -73,7 +73,22 @@ fn publication_requires_an_installed_scoped_tester_and_protected_verifier() {
     issue_snapshot: None,
   };
   let choices = FactoryConfigurationChoices::try_new(Default::default()).unwrap();
-  let result = super::super::factory_verification_supplement::validate_verification_capabilities(&flow, &choices);
+  // This exact-only fixture has no logical contracts to qualify.
+  let bindings = flow
+    .closure
+    .definitions()
+    .iter()
+    .flat_map(|definition| {
+      definition.nodes().iter().map(move |node| {
+        (
+          (definition.reference(), node.key().clone()),
+          node.build_bindings().cloned().collect(),
+        )
+      })
+    })
+    .collect();
+  let result =
+    super::super::factory_verification_supplement::validate_verification_capabilities(&flow, &choices, &bindings);
   let Err(ApplicationError::FactoryValidation(report)) = result else {
     panic!("the scoped runner would otherwise be dispatched as an ordinary direct step");
   };
@@ -136,7 +151,8 @@ fn publication_requires_an_installed_scoped_tester_and_protected_verifier() {
         .unwrap();
     }
     assert_eq!(
-      super::super::factory_verification_supplement::validate_verification_capabilities(&flow, &installed).is_ok(),
+      super::super::factory_verification_supplement::validate_verification_capabilities(&flow, &installed, &bindings)
+        .is_ok(),
       scoped && protected
     );
   }

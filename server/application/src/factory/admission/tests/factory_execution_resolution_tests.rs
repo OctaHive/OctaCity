@@ -366,5 +366,7 @@ mod profiles;
 #[path = "factory_execution_resolution_tests/consistency.rs"]
 mod consistency;
 
+#[path = "factory_execution_resolution_tests/publication.rs"]
+mod publication;
 #[path = "factory_execution_resolution_tests/qualification.rs"]
 mod qualification;

@@ -208,6 +208,67 @@ class FactoryDeliverySetupTests(unittest.TestCase):
                                 "project", "repository", uuid.uuid4(), native, Client(), [], [])
 
     @unittest.skipUnless(os.name == "posix", "private profile catalogs require POSIX")
+    def test_role_installation_ignores_history_only_capabilities_after_upgrade(self):
+        import tempfile
+        import uuid
+        from urllib.parse import parse_qs, urlsplit
+        from bootstrap_local_stand import HttpStatusError
+        from factory_delivery_setup import publish_roles
+
+        current = "delivery-coder-aaaaaaaaaaaa"
+        historical = {"delivery-coder", "delivery-coder-bbbbbbbbbbbb"}
+        reads, profiles, writes = [], {}, []
+        ceiling = {"execution_binding": "step", "execution": {}, "model": {}, "toolchain": {}, "permissions": {}}
+        class Client:
+            def get(self, path):
+                reads.append(path)
+                url = urlsplit(path)
+                if url.path.endswith("/factory-profile-capabilities"):
+                    if parse_qs(url.query).get("after") == ["page-two"]:
+                        return {"items": [{"alias": current}], "next_cursor": None}
+                    return {"items": [{"alias": "unrelated-runtime"}], "next_cursor": "page-two"}
+                if "/factory-role-profiles/" in path:
+                    identity = path.rsplit("/", 1)[1]
+                    if identity in profiles:
+                        return profiles[identity]
+                    raise HttpStatusError("profile", 404)
+                alias = path.rsplit("/", 1)[1]
+                if alias in historical:
+                    raise HttpStatusError("management query", 422)
+                if alias == current:
+                    return {"definition": ceiling}
+                raise AssertionError(path)
+            def post(self, path, key, body):
+                writes.append((path, copy.deepcopy(body)))
+                if path.endswith("/validate"):
+                    return {"incompatibility": None, "profile": {"definition": body["definition"]}}
+                if body.get("role"):
+                    return {"role": {"reference": {"id": body["role"]["id"], "version": 1}}}
+                for row in body.get("profiles", []):
+                    profiles[row["id"]] = copy.deepcopy(row)
+                return {}
+
+        with tempfile.TemporaryDirectory() as directory:
+            catalog = Path(directory) / "catalog.json"
+            document = {"projects": [{"project_id": "project", "role_profiles": {
+                alias: {} for alias in [*sorted(historical), current]}}]}
+            catalog.write_text(json.dumps(document)); catalog.chmod(0o600)
+            namespace = uuid.uuid4()
+            old_id = str(uuid.uuid5(namespace, "stand-delivery-v1-coder-profile"))
+            profiles[old_id] = {"id": old_id, "definition": {"name": "Operator's retained Coder"}}
+            retained = copy.deepcopy(profiles[old_id])
+            client = Client()
+            publish_roles(client, "project", namespace, catalog)
+            self.assertEqual(len(profiles), 2)
+            self.assertEqual(profiles[old_id], retained)
+            self.assertTrue(any(path.endswith("/factory-runtimes/" + current) for path, _ in writes))
+            self.assertFalse(any(path.rsplit("/", 1)[1] in historical for path in reads))
+            self.assertEqual(json.loads(catalog.read_text()), document)
+            published = copy.deepcopy(writes)
+            publish_roles(client, "project", namespace, catalog)
+            self.assertEqual(writes, published, "restart must preserve already seeded profiles")
+
+    @unittest.skipUnless(os.name == "posix", "private profile catalogs require POSIX")
     def test_test_author_and_verification_modes_publish_one_replayable_tester_profile(self):
         import tempfile
         import uuid
@@ -216,6 +277,8 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         ceiling = {"execution_binding": "step", "execution": {}, "model": {}, "toolchain": {}, "permissions": {}}
         class Client:
             def get(self, path):
+                if "/factory-profile-capabilities?" in path:
+                    return {"items": [{"alias": TESTER_PREPARE_MODE}], "next_cursor": None}
                 if "/factory-role-profiles/" in path:
                     for profile in profiles:
                         if path.endswith("/" + profile["id"]):

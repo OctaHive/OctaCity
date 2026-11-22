@@ -98,7 +98,7 @@ fn supplied_capture_schema_accepts_trusted_cumulative_work_observations() {
 fn configured_validation_classification_requires_exact_proof_and_only_declared_routes() {
   let input = serde_json::json!({
     "request":{"summary":{"work_kind":"defect","size":"small","risk":"low","admission_risk":"low","component":"api","severity":"high","dependencies":[],"recommended_route":"requirements","research_required":false,"research_accepted":false},
-      "candidate_revision":"candidate-42","candidate_digest":"a".repeat(64),"validation_digest":"b".repeat(64),"classes":[{"class":"project.custom","outcome":"failed"}]},
+      "candidate_revision":"candidate-42","candidate_digest":"a".repeat(64),"validation_digest":"b".repeat(64),"classes":[{"class":"project.custom","outcome":"failed","assertions":[{"acceptance_line":1,"comparison":"equal","expected":1,"actual":0}]}]},
     "classification":{"candidate_revision":"candidate-42","candidate_digest":"a".repeat(64),"validation_digest":"b".repeat(64),"input_digest":"c".repeat(64),"classification":"implementation_defect","remediation":"Preserve the public contract"},
     "expected_input":"c".repeat(64),"expected_report":"d".repeat(64),
     "facts":{"accepted":true,"input_digest":"c".repeat(64),"report_digest":"d".repeat(64),"fresh_until":100},
@@ -115,6 +115,12 @@ fn configured_validation_classification_requires_exact_proof_and_only_declared_r
     value["classification"]["classification"] = serde_json::json!(classification);
     assert_eq!(select("validation_classification_gate", value), route);
   }
+  let mut missing_feedback = input.clone();
+  missing_feedback["request"]["classes"][0]
+    .as_object_mut()
+    .unwrap()
+    .remove("assertions");
+  assert_eq!(select("validation_classification_gate", missing_feedback), "escalation");
   for (pointer, value) in [
     ("/classification/candidate_revision", serde_json::json!("another")),
     ("/classification/candidate_digest", serde_json::json!("e".repeat(64))),

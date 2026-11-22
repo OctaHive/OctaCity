@@ -2602,6 +2602,35 @@ while resolving its new physical Build. This focused check does not execute a
 changed AI guest or repeat the live draft-PR journey from task 12.5. Existing
 Run admission/replay tests separately cover freezing the selected Build.
 
+The publication regressions additionally cover:
+
+- An already-current saved Build alongside a second implementation of the same
+  logical contract: publication rejects the ambiguity instead of deferring it to admission.
+- A missing Work task Context before and after physical replacement: both report
+  `/context_binding/work_task`, without unavailable-environment guidance.
+- Scoped caller/runner and protected author publication with only the current
+  implementation metadata installed. Replacing just the scoped runner also passes;
+  the published graph retains its original bindings.
+- Verifier-only replacement with the old verifier metadata absent: the public Flow
+  validation query still rejects an inventory containing additional protected tests
+  when the current verifier does not support them. Plain-author inventories and
+  supplement-capable verifiers remain accepted; expired input retention still blocks.
+- Flow publication, Configuration validation and versioned publication, then
+  admission through the returned Configuration version. The retained Run must
+  reference that exact published Flow, preserve the selected profiles and pin the
+  current implementation. Replaying the admission retains one Work/Run pair.
+
+The in-memory policy fixture supplies the independent policy owner's retained
+contents. The new Configuration version itself is written only by the ordinary
+publication command; it is never inserted by the seed helper.
+
+Run these without starting a stand pipeline:
+
+```sh
+cargo test --locked -p octacity-server-application --lib execution_resolution
+cargo test --locked -p octacity-server-application --lib verifier_only_replacement
+```
+
 ## Cancellation with missing accounting and Issue admission limits
 
 The cancellation regressions exercise the ordinary Build executor and fenced Run

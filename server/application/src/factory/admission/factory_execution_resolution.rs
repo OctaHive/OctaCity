@@ -26,113 +26,125 @@ pub(super) fn resolve(
 ) -> Result<AdmittedFlow, ApplicationError> {
   let mut pins = flow.execution_requirements();
   for pin in &mut pins {
-    let unavailable = || unavailable_slot(pin);
-    let requirement = pin
-      .binding
-      .execution_contract
-      .as_ref()
-      .ok_or_else(ApplicationError::invalid)?;
-    let implementation = {
-      let mut implementations = choices.execution_implementations(requirement);
-      let selected = implementations.next().ok_or_else(unavailable)?;
-      if implementations.next().is_some() {
-        return Err(unavailable());
-      }
-      selected
-    };
-    if implementation.tool.identity() != pin.binding.tool.identity()
-      || implementation.plugin != pin.binding.plugin
-      || implementation.model_or_tool != pin.binding.model_or_tool
-      || implementation.build_configuration.project_id() != pin.binding.build_configuration.project_id()
-    {
-      return Err(unavailable());
-    }
     let node = flow
       .closure()
       .definition(pin.definition)
       .and_then(|definition| definition.node(&pin.node))
-      .ok_or_else(unavailable)?;
-    if implementation.missing_node_prerequisite(node).is_some() {
-      return Err(unavailable());
-    }
-    let schema = node
-      .outcome(&pin.binding.result_outcome)
-      .map(|outcome| outcome.schema())
-      .ok_or_else(unavailable)?;
-    let mut selected = pin
-      .binding
-      .with_execution_implementation(implementation.build_configuration.clone(), implementation.tool.clone())
-      .map_err(|_| unavailable())?;
-    let native_outputs = implementation
-      .command
-      .as_ref()
-      .map(|command| command.outputs.as_slice())
-      .or_else(|| {
-        implementation
-          .compilation
-          .as_ref()
-          .map(|compiler| compiler.evidence.as_slice())
-      })
-      .unwrap_or_default();
-    for (selected, original) in selected.evidence.iter_mut().zip(&pin.binding.evidence) {
-      if native_outputs.contains(original) {
-        *selected = original.clone();
-      }
-    }
-    let mut profile_candidate = None;
-    let task = if let Some(command) = &implementation.command {
-      if pin.candidate.is_some() || !selected.matches_outputs(schema, &command.outputs) {
-        return Err(unavailable());
-      }
-      command.task_digest
-    } else if let Some(compiler) = implementation.legacy_command() {
-      selected.task_digest = compiler.task_digest;
-      if pin.candidate.is_some() || !implementation.matches_command(&selected, schema) {
-        return Err(unavailable());
-      }
-      compiler.task_digest
-    } else {
-      let compiler = implementation.compilation.as_ref().ok_or_else(unavailable)?;
-      let candidate = pin
-        .candidate
-        .as_ref()
-        .and_then(|key| node.profile_selection()?.candidates.get(key))
-        .ok_or_else(unavailable)?;
-      if !compiler.role_profiles
-        || compiler.result_output != pin.binding.result_output
-        || compiler.result_output_kind != pin.binding.result_output_kind
-        || compiler.evidence != selected.evidence
-        || match (&compiler.capture_write_paths, &pin.binding.capture_write_paths) {
-          (None, None) => false,
-          (Some(ceiling), Some(paths)) => paths
-            .iter()
-            .any(|path| !ceiling.iter().any(|parent| path.is_within(parent))),
-          _ => true,
-        }
-      {
-        return Err(unavailable());
-      }
-      // MCP verification is an installed option. Preserve the Flow's explicit
-      // result verifier; ordinary native results do not opt into that mode.
-      if selected.result_tool() != &implementation.tool
-        && compiler.mcp_result_tool.as_ref() != Some(selected.result_tool())
-      {
-        return Err(unavailable());
-      }
-      profile_candidate = Some(candidate);
-      crate::factory_role_task_digest(compiler.task_digest, &candidate.profile)
-    };
-    selected.task_digest = task;
-    if let Some(candidate) = profile_candidate {
-      candidate
-        .validate_execution_capabilities(choices, &selected)
-        .map_err(|_| unavailable())?;
-    } else if !choices.supports_build_binding(&selected) {
-      return Err(unavailable());
-    }
-    pin.binding = selected;
+      .ok_or_else(|| unavailable_slot(pin))?;
+    pin.binding = resolve_binding(pin, node, choices)?;
   }
   flow.with_execution_bindings(pins).map_err(|_| unavailable())
+}
+/// Qualify one logical slot for validation or admission without changing its published definition.
+pub(crate) fn resolve_binding(
+  pin: &octacity_server_factory::FlowExecutionBinding,
+  node: &octacity_server_factory::FlowNodeDefinition,
+  choices: &FactoryConfigurationChoices,
+) -> Result<octacity_server_factory::FlowBuildBinding, ApplicationError> {
+  let unavailable = || unavailable_slot(pin);
+  let requirement = pin
+    .binding
+    .execution_contract
+    .as_ref()
+    .ok_or_else(ApplicationError::invalid)?;
+  let implementation = {
+    let mut implementations = choices.execution_implementations(requirement);
+    let selected = implementations.next().ok_or_else(unavailable)?;
+    if implementations.next().is_some() {
+      return Err(unavailable());
+    }
+    selected
+  };
+  if implementation.tool.identity() != pin.binding.tool.identity()
+    || implementation.plugin != pin.binding.plugin
+    || implementation.model_or_tool != pin.binding.model_or_tool
+    || implementation.build_configuration.project_id() != pin.binding.build_configuration.project_id()
+  {
+    return Err(unavailable());
+  }
+  if let Some(field) = implementation.missing_node_prerequisite(node) {
+    return Err(FactoryValidationDiagnostics::invalid_binding(
+      pin.definition,
+      node.key(),
+      field,
+    ));
+  }
+  let schema = node
+    .outcome(&pin.binding.result_outcome)
+    .map(|outcome| outcome.schema())
+    .ok_or_else(unavailable)?;
+  let mut selected = pin
+    .binding
+    .with_execution_implementation(implementation.build_configuration.clone(), implementation.tool.clone())
+    .map_err(|_| unavailable())?;
+  let native_outputs = implementation
+    .command
+    .as_ref()
+    .map(|command| command.outputs.as_slice())
+    .or_else(|| {
+      implementation
+        .compilation
+        .as_ref()
+        .map(|compiler| compiler.evidence.as_slice())
+    })
+    .unwrap_or_default();
+  for (selected, original) in selected.evidence.iter_mut().zip(&pin.binding.evidence) {
+    if native_outputs.contains(original) {
+      *selected = original.clone();
+    }
+  }
+  let mut profile_candidate = None;
+  let task = if let Some(command) = &implementation.command {
+    if pin.candidate.is_some() || !selected.matches_outputs(schema, &command.outputs) {
+      return Err(unavailable());
+    }
+    command.task_digest
+  } else if let Some(compiler) = implementation.legacy_command() {
+    selected.task_digest = compiler.task_digest;
+    if pin.candidate.is_some() || !implementation.matches_command(&selected, schema) {
+      return Err(unavailable());
+    }
+    compiler.task_digest
+  } else {
+    let compiler = implementation.compilation.as_ref().ok_or_else(unavailable)?;
+    let candidate = pin
+      .candidate
+      .as_ref()
+      .and_then(|key| node.profile_selection()?.candidates.get(key))
+      .ok_or_else(unavailable)?;
+    if !compiler.role_profiles
+      || compiler.result_output != pin.binding.result_output
+      || compiler.result_output_kind != pin.binding.result_output_kind
+      || compiler.evidence != selected.evidence
+      || match (&compiler.capture_write_paths, &pin.binding.capture_write_paths) {
+        (None, None) => false,
+        (Some(ceiling), Some(paths)) => paths
+          .iter()
+          .any(|path| !ceiling.iter().any(|parent| path.is_within(parent))),
+        _ => true,
+      }
+    {
+      return Err(unavailable());
+    }
+    // MCP verification is an installed option. Preserve the Flow's explicit
+    // result verifier; ordinary native results do not opt into that mode.
+    if selected.result_tool() != &implementation.tool
+      && compiler.mcp_result_tool.as_ref() != Some(selected.result_tool())
+    {
+      return Err(unavailable());
+    }
+    profile_candidate = Some(candidate);
+    crate::factory_role_task_digest(compiler.task_digest, &candidate.profile)
+  };
+  selected.task_digest = task;
+  if let Some(candidate) = profile_candidate {
+    candidate
+      .validate_execution_capabilities(choices, &selected)
+      .map_err(|_| unavailable())?;
+  } else if !choices.supports_build_binding(&selected) {
+    return Err(unavailable());
+  }
+  Ok(selected)
 }
 pub(super) fn unavailable() -> ApplicationError {
   FactoryValidationDiagnostics::unavailable_with_code("/execution_contracts", "execution_contract_unavailable")

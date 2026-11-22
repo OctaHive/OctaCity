@@ -2,15 +2,20 @@ use super::*;
 
 #[test]
 fn every_profile_candidate_is_resolved_before_later_selection_without_republishing_its_settings() {
-  assert_profile_resolution(false);
+  assert_profile_resolution(false, false);
 }
 
 #[test]
 fn compatible_profile_admission_preserves_narrowed_capture_paths_without_republishing() {
-  assert_profile_resolution(true);
+  assert_profile_resolution(true, false);
 }
 
-fn assert_profile_resolution(narrow_capture: bool) {
+#[test]
+fn compatible_profile_flow_is_published_in_configuration_and_admitted_without_rebinding() {
+  assert_profile_resolution(false, true);
+}
+
+fn assert_profile_resolution(narrow_capture: bool, validate_publication: bool) {
   run_ready(async {
     let capture_paths = narrow_capture.then(|| {
       ["openspec/changes", "openspec/specs"]
@@ -171,6 +176,16 @@ fn assert_profile_resolution(narrow_capture: bool) {
       )
       .unwrap();
       let mut entries = catalog(std::slice::from_ref(&native)).entries();
+      if validate_publication {
+        entries
+          .references
+          .extend(choices.entries().references.into_iter().filter(|entry| {
+            matches!(
+              entry.kind,
+              FactoryChoiceKind::AdmissionPolicy | FactoryChoiceKind::PermissionCeiling
+            )
+          }));
+      }
       for alias in capabilities.role_profile_capabilities().keys() {
         entries.references.push(FactoryReferenceChoice {
           kind: FactoryChoiceKind::NodeCapability,
@@ -189,12 +204,142 @@ fn assert_profile_resolution(narrow_capture: bool) {
         installed = installed.with_role_profile_capability(alias.clone(), current).unwrap();
       }
       store.enable_project(project, installed.clone()).unwrap();
-      request.configuration_version = configuration.reference().version();
+      let mut expected_published_root = None;
+      let mut admitted_configuration = configuration.reference().clone();
+      if validate_publication {
+        let published_flow_id = FlowDefinitionId::generate();
+        let policy = Arc::new(crate::TrustedNetworkManagementPolicy);
+        let publication_store = Arc::new(
+          crate::factory_node_test_support::publication::PublicationChoices::for_validation(installed.clone()),
+        );
+        let queries = crate::AuthorizedQueryHandler::new(
+          policy.clone(),
+          Arc::new(crate::FactoryFlowDefinitionHandlers::new(publication_store, policy)),
+        );
+        let original = serde_json::to_value(configuration.flow()).unwrap();
+        let mut root = serde_json::to_value(&configuration.flow().closure.definitions()[0]).unwrap();
+        root.as_object_mut().unwrap().remove("reference");
+        let draft: crate::FactoryFlowDefinitionDraft = serde_json::from_value(serde_json::json!({
+          "root": root,
+          "limits": configuration.flow().limits,
+          "data_schemas": configuration.flow().data_schemas,
+          "pools": configuration.flow().pools,
+        }))
+        .unwrap();
+        let result = queries
+          .handle_query(
+            &context(),
+            crate::ValidateFactoryFlowDefinitionQuery {
+              id: published_flow_id,
+              project_id: project,
+              draft: draft.clone(),
+            },
+          )
+          .await;
+        assert!(
+          result.is_ok(),
+          "compatible historical bindings must remain publishable: {result:?}"
+        );
+        assert_eq!(serde_json::to_value(configuration.flow()).unwrap(), original);
+        let publication_store = Arc::new(
+          crate::factory_node_test_support::publication::PublicationChoices::for_publication(installed.clone()),
+        );
+        let commands = crate::AuthorizedCommandHandler::new(
+          Arc::new(crate::TrustedNetworkManagementPolicy),
+          Arc::new(crate::FactoryFlowDefinitionHandlers::new(
+            publication_store,
+            Arc::new(crate::TrustedNetworkManagementPolicy),
+          )),
+        );
+        let published = commands
+          .handle_command(
+            &context(),
+            crate::CreateFactoryFlowDefinitionCommand {
+              id: published_flow_id,
+              project_id: project,
+              draft,
+              idempotency_key: IdempotencyKey::new("publish-compatible-profile-flow").unwrap(),
+              published_at: time(2),
+            },
+          )
+          .await
+          .unwrap();
+        expected_published_root = Some(published.publication.flow.closure.root());
+        assert_eq!(
+          published.publication.flow.closure.definitions()[0].nodes(),
+          configuration.flow().closure.definitions()[0].nodes(),
+          "publication must preserve original profile settings and logical bindings"
+        );
+        let policies = octacity_server_store::testing::factory_project_policies_with_access(
+          project,
+          true,
+          true,
+          published.publication.flow.limits.permissions().clone(),
+        );
+        let config_handlers = Arc::new(crate::FactoryConfigurationHandlers::new(store.clone()));
+        let config_draft = FactoryConfigurationDraft {
+          flow: Some(published.publication.flow),
+          admission_policy: key("admission").into(),
+          permission_ceiling: key("permissions").into(),
+          hard_budget: configuration.hard_budget(),
+          wip_limits: configuration.wip_limits(),
+          enabled: true,
+        };
+        let queries =
+          crate::AuthorizedQueryHandler::new(Arc::new(crate::TrustedNetworkManagementPolicy), config_handlers.clone());
+        queries
+          .handle_query(
+            &context(),
+            crate::ValidateFactoryConfigurationQuery {
+              id: configuration.reference().id(),
+              project_id: project,
+              definition_digest: digest(96),
+              draft: config_draft.clone(),
+            },
+          )
+          .await
+          .expect("a published compatible Flow must remain selectable in Configuration");
+        let published_configuration =
+          crate::AuthorizedCommandHandler::new(Arc::new(crate::TrustedNetworkManagementPolicy), config_handlers)
+            .handle_command(
+              &context(),
+              crate::ReplaceFactoryConfigurationCommand {
+                id: configuration.reference().id(),
+                expected_current_version: configuration.reference().version(),
+                definition_digest: digest(96),
+                draft: config_draft,
+                idempotency_key: IdempotencyKey::new("publish-compatible-configuration").unwrap(),
+                published_at: time(3),
+              },
+            )
+            .await
+            .expect("Configuration publication must retain the compatible Flow");
+        admitted_configuration = published_configuration.configuration.configuration.reference().clone();
+        // The memory admission fixture supplies the independent policy owner's
+        // retained contents; the Configuration itself was published above.
+        store
+          .seed_factory_configuration_policies(&admitted_configuration, policies)
+          .unwrap();
+        request.admitted_at = time(4);
+      }
+      request.configuration_version = admitted_configuration.version();
       let handlers = FactoryAdmissionHandlers::new(store.clone(), Arc::new(RecordingResolver::default()))
         .with_execution_catalog(store.clone());
       let accepted = admit(&handlers, request.clone()).await.unwrap();
       let role = original_profiles[0].role().id;
       let snapshot = store.factory_run_snapshot(accepted.factory_run_id).await.unwrap();
+      if let Some(root) = expected_published_root {
+        assert_eq!(
+          snapshot.admitted_flow.closure().root(),
+          root,
+          "Run must use the newly published Flow"
+        );
+        assert_eq!(snapshot.work.configuration(), &admitted_configuration);
+        let replay = admit(&handlers, request.clone()).await.unwrap();
+        assert_eq!(replay.disposition, MutationDisposition::Replayed);
+        assert_eq!(replay.work_envelope_id, accepted.work_envelope_id);
+        assert_eq!(replay.factory_run_id, accepted.factory_run_id);
+      }
       assert_eq!(snapshot.admitted_flow.execution_bindings().len(), 3);
       for (pin, profile) in snapshot
         .admitted_flow

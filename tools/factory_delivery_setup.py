@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import shlex
 import uuid
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import local_stand_state as state
 
@@ -1009,6 +1009,21 @@ def publish_roles(client, project: str, namespace, catalog_path: Path) -> None:
     entry, = (row for row in catalog["projects"] if row["project_id"] == project)
     runtimes = entry["role_profiles"]
     base = f"/api/v1/projects/{project}"
+    # Retained aliases also serve old Runs. Only discoverable capabilities can
+    # seed profiles for new work; reading a history-only alias is rejected.
+    available, cursor = set(), None
+    for _ in range(100):
+        query = urlencode({"limit": 100, **({"after": cursor} if cursor is not None else {})})
+        page = client.get(f"{base}/factory-profile-capabilities?{query}")
+        available.update(row["alias"] for row in page["items"])
+        following = page.get("next_cursor")
+        if following is None:
+            break
+        if following == cursor:
+            raise ValueError("Delivery capability catalog repeated its cursor")
+        cursor = following
+    else:
+        raise ValueError("Delivery capability catalog exceeded its page limit")
     declarations = (
         ("Coder", "delivery-coder", "Implement the explicitly assigned change within the approved source directories."),
         ("Coder", "delivery-coder-readonly", "Implement the explicitly assigned change within the approved source directories."),
@@ -1018,7 +1033,7 @@ def publish_roles(client, project: str, namespace, catalog_path: Path) -> None:
     )
     for name, kind, runtime, description in (
         (name, kind, alias, description) for name, kind, description in declarations
-        for alias in sorted(runtimes) if alias == kind or
+        for alias in sorted(runtimes.keys() & available) if alias == kind or
         name != "Tester" and alias.startswith(kind + "-") and re.fullmatch(r"[0-9a-f]{12}", alias[len(kind) + 1:])
     ):
         key = f"stand-delivery-v1-{name.lower()}"

@@ -282,9 +282,15 @@ impl VerificationSubmission {
   }
 }
 
+/// Complete validation-local binding view, keyed by exact definition and node.
+/// Cross-step checks must not fall back to the published physical coordinates.
+pub(crate) type QualifiedFlowBindings =
+  BTreeMap<(octacity_server_factory::FlowDefinitionRef, FactoryKey), Vec<octacity_server_factory::FlowBuildBinding>>;
+
 pub(crate) fn validate_verification_capabilities(
   flow: &FactoryFlowConfiguration,
   choices: &octacity_server_factory::FactoryConfigurationChoices,
+  qualified: &QualifiedFlowBindings,
 ) -> Result<(), ApplicationError> {
   use octacity_server_factory::{
     EvidenceOutputKind, FactoryProtectedTestBuildContract::*, FlowInputSource, FlowRecordView, FlowTransitionTarget,
@@ -296,8 +302,14 @@ pub(crate) fn validate_verification_capabilities(
       .iter()
       .flat_map(|definition| definition.nodes().iter().map(move |node| (definition, node)))
   };
+  let bindings = |definition: &FlowDefinition, node: &FlowNodeDefinition| {
+    qualified
+      .get(&(definition.reference(), node.key().clone()))
+      .map(Vec::as_slice)
+      .unwrap_or_default()
+  };
   for (definition, caller) in nodes().filter(|(_, node)| node.scoped_validation_runner().is_some()) {
-    let callers = caller.build_bindings().collect::<Vec<_>>();
+    let callers = bindings(definition, caller);
     let runner = definition
       .nodes()
       .iter()
@@ -309,7 +321,7 @@ pub(crate) fn validate_verification_capabilities(
         })
       })
       && runner
-        .and_then(|runner| runner.build())
+        .and_then(|runner| bindings(definition, runner).first())
         .and_then(|binding| choices.build_pipeline_contract(binding))
         .is_some_and(|contract| matches!(contract.protected_tests, Some(Verifier { .. })));
     if !qualified {
@@ -330,11 +342,11 @@ pub(crate) fn validate_verification_capabilities(
         "/protected_verification",
       )
     };
-    let mut bindings = node.build_bindings().peekable();
-    if bindings.peek().is_none() {
+    let author_bindings = bindings(definition, node);
+    if author_bindings.is_empty() {
       return Err(invalid());
     }
-    for binding in bindings {
+    for binding in author_bindings {
       let Some(Author {
         result_output,
         inventory,
@@ -361,7 +373,7 @@ pub(crate) fn validate_verification_capabilities(
         .input_schema()
         .and_then(|reference| flow.data_schemas.iter().find(|schema| schema.reference() == reference))
         .map(|schema| schema.shape());
-      for binding in node.build_bindings() {
+      for binding in bindings(definition, node) {
         let Some(Verifier {
           author_profile,
           inventory,
@@ -376,7 +388,7 @@ pub(crate) fn validate_verification_capabilities(
         let supplemental_author = |key: &FactoryKey, outcome: &FactoryKey| {
           definition.node(key).is_some_and(|producer| {
             producer.protected_verification().is_some()
-              && producer.build_bindings().any(|build| {
+              && bindings(definition, producer).iter().any(|build| {
                 &build.model_or_tool == author_profile
                   && &build.result_outcome == outcome
                   && build.evidence.contains(inventory)

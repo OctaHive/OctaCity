@@ -9,6 +9,22 @@ Run is required. The graph is a Flow Definition; a separate Factory Configuratio
 selects its exact published version and controls admission. Neither is an ordinary
 CI/CD Pipeline. Definition publication and Work admission are separate commands.
 
+For a logical execution contract, Flow validation/publication and Configuration
+validation qualify saved bindings against the same current compatible implementation
+as Run admission. An old physical Build reference alone does not require reselecting
+the agent profile. Validation preserves the authored graph and profile settings;
+the new Run retains its actual implementation pins. Missing, ambiguous or incompatible
+implementations remain blockers and identify the affected node's execution contract.
+This qualification also applies when the saved physical implementation remains
+available: an exact match does not resolve an ambiguous logical contract.
+Missing Work task Context or unsupported scoped-validation settings retain their
+specific node field instead of being reported as a missing execution environment.
+Cross-step scoped validation and protected-test checks use these same qualified
+bindings, including the runner and inventory-producing author. They do not require
+metadata for a replaced implementation. Replacing only the verifier still enforces
+its current supplement policy: a verifier that does not accept additional protected
+tests cannot consume an inventory produced with such tests.
+
 ## Prepare the installation
 
 The editor uses installed capabilities; it does not install them or copy a
