@@ -584,7 +584,9 @@ def install_test_commands(catalog: dict, project: dict, worker: dict, plugins: l
         author_profile = author["toolchain"]["model"]
         policy = author["protected_tests"]
         logical_policy = execution_contracts.model_settings(author)["protected_tests"]
-        identity = logical_policy
+        # The retained verifier binds an exact producer profile, even when its
+        # test inventory policy and native program are otherwise unchanged.
+        identity = {"tests": logical_policy, "author_profile": author_profile}
         name = "ui-tester-assertions" if ui_environment else "tester-assertions"
         entrypoints = [file["path"] for file in policy["files"]]
         criterion = triage._reference("delivery-tester-acceptance", digest=hashlib.sha256(_json(logical_policy)).hexdigest())

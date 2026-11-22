@@ -699,6 +699,16 @@ that value. Repeated startup detects an older ordinary Job ceiling even if
 the author profile already advertises the longer budget. Token, cost and output
 limits retain their shared stage values.
 
+Standard baseline and candidate verifier generations include their exact test
+author profile pin as well as the test policy. Changing the author budget or
+instructions can select a new producer while leaving the verification worker,
+test files and verification command unchanged. Startup installs a separate
+verifier binding for that producer and retains the previous binding unchanged
+for admitted Runs. The logical command identity stays the same; repeating the
+installation reuses the same new binding, including both standard and UI checks.
+An interrupted upgrade can therefore be retried with the original stand command;
+removing the retained catalog or resetting stand data is unnecessary.
+
 When author and analysis budgets differ, the same Tester role has two clearly
 named seeded profiles: **Tester · Delivery (test author)** and
 **Tester · Delivery (verification)**. Select the former for protected-test

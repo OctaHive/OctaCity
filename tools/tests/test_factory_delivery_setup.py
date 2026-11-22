@@ -39,6 +39,53 @@ def model_installation_fixture():
 
 
 class FactoryDeliverySetupTests(unittest.TestCase):
+    def test_author_timeout_upgrade_retains_verifiers_and_installs_the_new_author_binding(self):
+        import tempfile
+        from unittest import mock
+        import factory_delivery_setup as setup
+        from factory_triage_setup import _reference
+        catalog, project_id, capture, build, toolchain = model_installation_fixture()
+        worker = copy.deepcopy(catalog["codex"][0])
+        worker["project_permissions"]["resources"]["elapsed_millis"] = 300000
+        worker["build_configuration"] = {**build, "id": "verification-worker"}
+        code_build = {**build, "id": "code-worker"}
+        policy = json.loads(setup.POLICY.read_text())
+        policy["test_author_budget"]["max_elapsed_millis"] = 300000
+        with tempfile.TemporaryDirectory() as directory:
+            previous_policy = Path(directory) / "policy.json"
+            previous_policy.write_text(json.dumps(policy))
+            with mock.patch.object(setup, "POLICY", previous_policy):
+                catalog = setup.delivery_models(catalog, project_id, capture, ["tools"],
+                    code_build=code_build, scoped_build=worker["build_configuration"],
+                    author_build={**build, "id": "five-minute-author"})
+        def author():
+            selected = catalog["projects"][0]["role_profiles"][setup.TESTER_PREPARE_MODE]["ceiling"]
+            return next(row for row in catalog["codex"] if row["toolchain"] == selected["toolchain"]
+                and row["build_configuration"] == selected["build_configuration"])
+        plugins = [toolchain["plugin"], _reference("shell")]
+        for ui in (False, True):
+            setup.install_test_commands(catalog, catalog["projects"][0], worker, plugins, capture, None,
+                author=author(), ui_environment=ui)
+        retained = copy.deepcopy(catalog["protected_validation"])
+        logical = {row["identity"] for row in catalog["execution_contracts"]}
+        catalog = setup.delivery_models(catalog, project_id, capture, ["tools"], code_build=code_build,
+            scoped_build=worker["build_configuration"], author_build={**build, "id": "fifteen-minute-author"})
+        selected_author = author()
+        self.assertNotEqual(selected_author["toolchain"]["model"], retained[0]["inputs"]["author_profile"])
+        for ui in (False, True):
+            setup.install_test_commands(catalog, catalog["projects"][0], worker, plugins, capture, None,
+                author=selected_author, ui_environment=ui)
+        self.assertEqual(catalog["protected_validation"][:4], retained)
+        current = catalog["protected_validation"][4:]
+        self.assertEqual(len(current), 4)
+        self.assertTrue(all(row["inputs"]["author_profile"] == selected_author["toolchain"]["model"] for row in current))
+        self.assertEqual({row["identity"] for row in catalog["execution_contracts"]}, logical)
+        before = copy.deepcopy(catalog)
+        for ui in (False, True):
+            setup.install_test_commands(catalog, catalog["projects"][0], worker, plugins, capture, None,
+                author=selected_author, ui_environment=ui)
+        self.assertEqual(catalog, before, "retrying an interrupted installation must be idempotent")
+
     def test_test_author_has_fifteen_minutes_without_widening_other_stage_budgets(self):
         import factory_delivery_setup as setup
         catalog, project_id, capture, build, _ = model_installation_fixture()
