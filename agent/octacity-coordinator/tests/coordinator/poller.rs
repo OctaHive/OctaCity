@@ -177,13 +177,152 @@ async fn source_free_lease_requires_v4_negotiation_and_exact_signed_input_transf
     });
     let mut registration = registration();
     registration.execution_contract_version = version;
+    let state = PrivateDirectoryFixture::new().unwrap();
     let poller = LeasePoller::new(client, registration,
       Arc::new(BTreeMap::from([("primary".to_owned(), signing_key.verifying_key())])),
-      Duration::from_secs(1), Duration::from_secs(10)).unwrap();
+      Duration::from_secs(1), Duration::from_secs(10), state.path()).unwrap();
     let result = poller.next(true, &snapshot(), CancellationToken::new()).await;
     assert_eq!(matches!(result, Ok(LeasePollOutcome::Lease(_))), allowed,
       "negotiated v{version}, omitted input {omit_input}: {:?}", result.err());
   }
+}
+
+#[tokio::test]
+async fn expired_assignment_does_not_stop_polling_or_hide_the_next_verified_job() {
+  let signing_key = SigningKey::from_bytes(&[7; 32]);
+  let client = Arc::new(ScriptedClient {
+    leases: Mutex::new(VecDeque::from([
+      Err(CoordinatorError::Rejected {
+        operation: "acquire lease", status: 409, code: "lease_expired".into(),
+        message: "lease has expired".into(), retryable: false,
+      }),
+      Ok(AcquireLeaseResponse::Lease {
+        protocol_version: 1, request_id: "fresh-poll".into(),
+        lease: Box::new(signed_lease(&signing_key, unix_now())),
+      }),
+      Ok(AcquireLeaseResponse::Drain { protocol_version: 1, request_id: "drain".into() }),
+    ])),
+    heartbeats: Mutex::new(VecDeque::new()),
+  });
+  let registration = registration();
+  let retry_bound = registration.max_retry_delay;
+  let state = PrivateDirectoryFixture::new().unwrap();
+  let poller = LeasePoller::new(client, registration,
+    Arc::new(BTreeMap::from([("primary".to_owned(), signing_key.verifying_key())])),
+    Duration::from_secs(1), Duration::from_secs(10), state.path()).unwrap();
+  assert!(matches!(poller.next(true, &snapshot(), CancellationToken::new()).await.unwrap(),
+    LeasePollOutcome::NoWork { retry_after } if !retry_after.is_zero() && retry_after <= retry_bound));
+  let LeasePollOutcome::Lease(lease) = poller.next(true, &snapshot(), CancellationToken::new()).await.unwrap()
+    else { panic!("the next valid job must remain available"); };
+  assert_eq!(lease.spec.job_id(), "job-1");
+  assert!(matches!(poller.next(true, &snapshot(), CancellationToken::new()).await.unwrap(), LeasePollOutcome::Drain));
+}
+
+#[tokio::test]
+async fn delayed_successful_assignment_is_declined_without_executing_or_stopping_polling() {
+  let key = SigningKey::from_bytes(&[7; 32]);
+  let mut stale = signed_lease(&key, unix_now());
+  stale.expires_at = unix_now() + 1;
+  let server = MockServer::start(vec![
+    Action::Delay(Duration::from_secs(2), Box::new(Action::Acquire(stale))),
+    Action::Complete,
+    Action::Acquire(signed_lease(&key, unix_now())),
+  ]).await;
+  let client = Arc::new(client(&server, 1, Duration::from_secs(3), 4096));
+  let state = PrivateDirectoryFixture::new().unwrap();
+  let poller = LeasePoller::new(client, registration(),
+    Arc::new(BTreeMap::from([("primary".to_owned(), key.verifying_key())])),
+    Duration::from_secs(1), Duration::from_secs(1), state.path()).unwrap();
+  let mut idle = snapshot();
+  idle.active_job = None;
+  assert!(matches!(poller.next(true, &idle, CancellationToken::new()).await.unwrap(),
+    LeasePollOutcome::NoWork { .. }));
+  assert!(matches!(poller.next(true, &idle, CancellationToken::new()).await.unwrap(),
+    LeasePollOutcome::Lease(_)));
+  let records = server.records.lock().unwrap();
+  assert_eq!(records.len(), 3);
+  assert_eq!(records[1].body["status"], "not_started");
+  assert_eq!(records[1].body["last_event_sequence"], 0);
+  assert_ne!(records[0].request_id, records[2].request_id);
+}
+
+#[tokio::test]
+async fn expired_signed_intent_is_declined_only_after_authentication_and_binding_checks() {
+  let key = SigningKey::from_bytes(&[7; 32]);
+  let expired = signed_lease(&key, unix_now() - 301);
+  let server = MockServer::start(vec![Action::Acquire(expired.clone()), Action::Complete]).await;
+  let mut idle = snapshot();
+  idle.active_job = None;
+  let keys = Arc::new(BTreeMap::from([("primary".to_owned(), key.verifying_key())]));
+  let state = PrivateDirectoryFixture::new().unwrap();
+  let poller = LeasePoller::new(Arc::new(client(&server, 1, Duration::from_secs(1), 4096)),
+    registration(), keys.clone(), Duration::from_secs(1), Duration::from_secs(1), state.path()).unwrap();
+  assert!(matches!(poller.next(true, &idle, CancellationToken::new()).await.unwrap(), LeasePollOutcome::NoWork { .. }));
+  assert_eq!(server.records.lock().unwrap()[1].body["status"], "not_started");
+  let mut bad_signature = expired.clone();
+  bad_signature.signed_job_spec.signature = BASE64.encode([0_u8; 64]);
+  let mut wrong_binding = expired;
+  wrong_binding.job_id = "different-job".into();
+  for invalid in [bad_signature, wrong_binding] {
+    let server = MockServer::start(vec![Action::Acquire(invalid)]).await;
+    let state = PrivateDirectoryFixture::new().unwrap();
+    let poller = LeasePoller::new(Arc::new(client(&server, 1, Duration::from_secs(1), 4096)),
+      registration(), keys.clone(), Duration::from_secs(1), Duration::from_secs(1), state.path()).unwrap();
+    assert!(matches!(poller.next(true, &idle, CancellationToken::new()).await,
+      Err(CoordinatorError::JobSpec(_))));
+    assert_eq!(server.records.lock().unwrap().len(), 1);
+  }
+}
+
+#[tokio::test]
+async fn not_started_survives_an_outage_and_process_restart_before_new_acquisition() {
+  let key = SigningKey::from_bytes(&[7; 32]);
+  let server = MockServer::start(vec![
+    Action::Acquire(signed_lease(&key, unix_now() - 301)),
+    Action::Error { status: 503, retryable: true },
+    Action::Error { status: 503, retryable: true },
+    Action::Complete,
+    Action::Acquire(signed_lease(&key, unix_now())),
+  ]).await;
+  let state = PrivateDirectoryFixture::new().unwrap();
+  let keys = Arc::new(BTreeMap::from([("primary".to_owned(), key.verifying_key())]));
+  let mut idle = snapshot(); idle.active_job = None;
+  let poller = LeasePoller::new(Arc::new(client(&server, 1, Duration::from_secs(1), 4096)),
+    registration(), keys.clone(), Duration::from_secs(1), Duration::from_secs(1), state.path()).unwrap();
+  assert!(matches!(poller.next(true, &idle, CancellationToken::new()).await.unwrap(), LeasePollOutcome::NoWork { .. }));
+  assert_eq!(server.records.lock().unwrap().len(), 2);
+  assert!(matches!(poller.next(true, &idle, CancellationToken::new()).await.unwrap(), LeasePollOutcome::NoWork { .. }));
+  assert_eq!(server.records.lock().unwrap().len(), 3);
+  drop(poller);
+  let restarted: Arc<dyn CoordinatorClient> = Arc::new(client(&server, 1, Duration::from_secs(1), 4096));
+  let shutdown = CancellationToken::new(); shutdown.cancel();
+  assert!(matches!(octacity_coordinator::recover_assignment_refusal(restarted.clone(), state.path(), &registration().agent_id, shutdown).await,
+    Err(CoordinatorError::Cancelled)));
+  octacity_coordinator::recover_assignment_refusal(restarted.clone(), state.path(), &registration().agent_id, CancellationToken::new()).await.unwrap();
+  let poller = LeasePoller::new(restarted, registration(), keys,
+    Duration::from_secs(1), Duration::from_secs(1), state.path()).unwrap();
+  assert!(matches!(poller.next(true, &idle, CancellationToken::new()).await.unwrap(), LeasePollOutcome::Lease(_)));
+  let records = server.records.lock().unwrap();
+  assert_eq!(records.len(), 5);
+  assert_eq!(records[1].body, records[2].body, "recovery must retain registration, fence and idempotency identities");
+  assert_eq!(records[1].body, records[3].body);
+  assert!(records[3].path.ends_with("/complete"));
+  assert!(records[4].path.ends_with("/leases:acquire"));
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn refusal_state_does_not_require_changing_an_existing_readable_state_root() {
+  use std::os::unix::fs::PermissionsExt;
+  let state = PrivateDirectoryFixture::new().unwrap();
+  fs::set_permissions(state.path(), fs::Permissions::from_mode(0o755)).unwrap();
+  let key = SigningKey::from_bytes(&[7; 32]);
+  let server = MockServer::start(vec![Action::Acquire(signed_lease(&key, unix_now() - 301)), Action::Complete]).await;
+  let poller = LeasePoller::new(Arc::new(client(&server, 1, Duration::from_secs(1), 4096)), registration(),
+    Arc::new(BTreeMap::from([("primary".to_owned(), key.verifying_key())])),
+    Duration::from_secs(1), Duration::from_secs(1), state.path()).unwrap();
+  let mut idle = snapshot(); idle.active_job = None;
+  assert!(matches!(poller.next(true, &idle, CancellationToken::new()).await.unwrap(), LeasePollOutcome::NoWork { .. }));
 }
 
 #[tokio::test]
@@ -206,13 +345,13 @@ async fn poller_exposes_no_work_then_a_verified_lease() {
     heartbeats: Mutex::new(VecDeque::new()),
   });
   let keys: BTreeMap<String, VerifyingKey> = BTreeMap::from([("primary".to_owned(), signing_key.verifying_key())]);
+  let state = PrivateDirectoryFixture::new().unwrap();
   let poller = LeasePoller::new(
     client,
     registration(),
     Arc::new(keys),
     Duration::from_secs(1),
-    Duration::from_secs(10),
-  )
+    Duration::from_secs(10), state.path())
   .unwrap();
 
   assert!(matches!(
@@ -240,13 +379,13 @@ async fn poller_rejects_a_job_signature_that_does_not_match_the_lease() {
     heartbeats: Mutex::new(VecDeque::new()),
   });
   let keys = BTreeMap::from([("primary".to_owned(), signing_key.verifying_key())]);
+  let state = PrivateDirectoryFixture::new().unwrap();
   let poller = LeasePoller::new(
     client,
     registration(),
     Arc::new(keys),
     Duration::from_secs(1),
-    Duration::from_secs(10),
-  )
+    Duration::from_secs(10), state.path())
   .unwrap();
   assert!(matches!(
     poller.next(true, &snapshot(), CancellationToken::new()).await,
@@ -267,13 +406,13 @@ async fn poller_rejects_a_lease_while_local_admission_is_paused() {
     heartbeats: Mutex::new(VecDeque::new()),
   });
   let keys = BTreeMap::from([("primary".to_owned(), signing_key.verifying_key())]);
+  let state = PrivateDirectoryFixture::new().unwrap();
   let poller = LeasePoller::new(
     client,
     registration(),
     Arc::new(keys),
     Duration::from_secs(1),
-    Duration::from_secs(10),
-  )
+    Duration::from_secs(10), state.path())
   .unwrap();
 
   assert!(matches!(

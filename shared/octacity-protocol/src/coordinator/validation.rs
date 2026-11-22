@@ -326,13 +326,21 @@ impl AcquireLeaseResponse {
     now: u64,
     lease_safety_margin_seconds: u64,
   ) -> Result<(), CoordinatorProtocolError> {
+    self.validate_structure(expected_request_id)?;
+    if let Self::Lease { lease, .. } = self {
+      lease.validate(now, lease_safety_margin_seconds)?;
+    }
+    Ok(())
+  }
+
+  fn validate_structure(&self, expected_request_id: &str) -> Result<(), CoordinatorProtocolError> {
     let (protocol_version, request_id) = match self {
       Self::Lease {
         protocol_version,
         request_id,
         lease,
       } => {
-        lease.validate(now, lease_safety_margin_seconds)?;
+        lease.validate_structure()?;
         (*protocol_version, request_id)
       }
       Self::NoWork {
@@ -357,15 +365,35 @@ impl AcquireLeaseResponse {
 impl LeaseAssignment {
   /// Validates fencing identity and sufficient unexpired lease lifetime.
   pub fn validate(&self, now: u64, safety_margin_seconds: u64) -> Result<(), CoordinatorProtocolError> {
-    LeaseFence::from(self).validate()?;
-    if self.issued_at > now || self.issued_at >= self.expires_at {
+    self.validate_structure()?;
+    if self.issued_at > now {
       return invalid("lease validity interval is invalid");
     }
     let usable_until = now
       .checked_add(safety_margin_seconds)
       .ok_or_else(|| CoordinatorProtocolError::new("lease safety margin overflowed"))?;
-    if usable_until >= self.expires_at {
-      return invalid("lease expires within the configured safety margin");
+    let now_ms = now
+      .checked_mul(1_000)
+      .ok_or_else(|| CoordinatorProtocolError::new("lease time overflowed"))?;
+    if usable_until >= self.expires_at
+      || self
+        .protected_inputs
+        .iter()
+        .any(|transfer| transfer.capability.expires_at_unix_ms <= now_ms)
+    {
+      return Err(CoordinatorProtocolError::AssignmentExpired(
+        "lease or protected input has expired".into(),
+      ));
+    }
+    Ok(())
+  }
+
+  /// Checks identity, bounds and transfer shape without accepting expired data
+  /// for execution. Use `validate` for the final clock check.
+  pub fn validate_structure(&self) -> Result<(), CoordinatorProtocolError> {
+    LeaseFence::from(self).validate()?;
+    if self.issued_at >= self.expires_at {
+      return invalid("lease validity interval is invalid");
     }
     if self.protected_inputs.len() > crate::MAX_PROTECTED_INPUTS {
       return invalid("protected input transfer count exceeds the protocol bound");
@@ -380,9 +408,6 @@ impl LeaseAssignment {
     if !self.protected_inputs.is_empty() {
       manifest.validate().map_err(CoordinatorProtocolError::new)?;
     }
-    let now_ms = now
-      .checked_mul(1_000)
-      .ok_or_else(|| CoordinatorProtocolError::new("lease time overflowed"))?;
     let lease_expiry_ms = self
       .expires_at
       .checked_mul(1_000)
@@ -392,7 +417,7 @@ impl LeaseAssignment {
         .capability
         .validate()
         .map_err(|_| CoordinatorProtocolError::new("protected input transfer capability is invalid"))?;
-      if transfer.capability.expires_at_unix_ms <= now_ms || transfer.capability.expires_at_unix_ms > lease_expiry_ms {
+      if transfer.capability.expires_at_unix_ms > lease_expiry_ms {
         return invalid("protected input transfer capability is outside the lease window");
       }
     }
@@ -617,7 +642,15 @@ impl CompleteLeaseRequest {
     identifier("registration_id", &self.registration_id)?;
     self.lease.validate()?;
     identifier("completion_id", &self.completion_id)?;
-    if self.last_event_sequence == 0 {
+    if self.status == JobCompletionStatus::NotStarted {
+      if self.last_event_sequence != 0
+        || self.final_usage.is_some()
+        || self.execution.is_some()
+        || !self.results.is_empty()
+      {
+        return invalid("not_started requires no events, execution evidence, usage or results");
+      }
+    } else if self.last_event_sequence == 0 {
       return invalid("completion requires at least one acknowledged event");
     }
     if let Some(usage) = &self.final_usage {

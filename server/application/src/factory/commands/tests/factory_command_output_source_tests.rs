@@ -1058,6 +1058,7 @@ async fn finish_prepared_with_primary(
           agent_id: base.agent_id,
         }),
         terminal: Some(JobTerminalRecord {
+          assignment_not_delivered: false,
           state: JobState::Succeeded,
           failure_class: None,
           timed_out: false,
@@ -1155,6 +1156,7 @@ fn command_usage_includes_a_failed_retry_without_needing_a_json_report_from_it()
     previous.jobs[0].updated_at = at(10);
     previous.jobs[0].state = JobState::Failed;
     previous.jobs[0].terminal = Some(JobTerminalRecord {
+      assignment_not_delivered: false,
       state: JobState::Failed,
       failure_class: Some(octacity_server_job::JobFailureClass::Execution),
       timed_out: false,
@@ -2221,6 +2223,7 @@ fn protected_author_completion_resolves_the_actual_signed_job_before_publication
     let mut terminal = f.query.clone();
     terminal.attempt.jobs[0].state = JobState::Succeeded;
     terminal.attempt.jobs[0].terminal = Some(JobTerminalRecord {
+      assignment_not_delivered: false,
       state: JobState::Succeeded,
       failure_class: None,
       timed_out: false,
@@ -2274,6 +2277,7 @@ fn profiled_author_executor_completes_only_the_installed_public_handoff() {
     f.query.attempt.jobs[0].state = JobState::Succeeded;
     f.query.attempt.jobs[0].updated_at = now;
     f.query.attempt.jobs[0].terminal = Some(JobTerminalRecord {
+      assignment_not_delivered: false,
       state: JobState::Succeeded,
       failure_class: None,
       timed_out: false,

@@ -288,7 +288,7 @@ pub enum FactoryRunCommandStatus {
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FactoryRunFailureSummary {
-  /// Positive Agent evidence of an environment startup failure, without raw logs.
+  /// Positive coordinator or Agent evidence of a startup refusal, without raw logs.
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub execution_not_started: bool,
   /// Exact failed attempt for navigation.

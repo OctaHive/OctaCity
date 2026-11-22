@@ -1593,6 +1593,7 @@ async fn finish_prepared_source(input: PreparedSourceInput) -> SourceFixture {
           agent_id: base.agent_id,
         }),
         terminal: Some(JobTerminalRecord {
+          assignment_not_delivered: false,
           state: JobState::Succeeded,
           failure_class: None,
           timed_out: false,

@@ -67,6 +67,9 @@ pub struct JobAssignmentRecord {
 /// Authoritative terminal outcome retained independently of current queue state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct JobTerminalRecord {
+  /// Positive coordinator evidence that the Job's only assignment never executed.
+  /// Ordinary Agent completions and missing events cannot establish this fact.
+  pub assignment_not_delivered: bool,
   /// Terminal state.
   pub state: JobState,
   /// Typed execution or infrastructure failure for failed execution.

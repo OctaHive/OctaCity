@@ -152,6 +152,7 @@ async fn load_job_rows(
             FLOOR(EXTRACT(EPOCH FROM queue.enqueued_at) * 1000)::BIGINT AS enqueued_at_millis, \
             assignment.pool_id AS assigned_pool_id, assignment.agent_id AS assigned_agent_id, \
             completion.kind AS completion_kind, completion.failure_class, \
+            COALESCE(completion.assignment_not_delivered, false) AS assignment_not_delivered, \
             FLOOR(EXTRACT(EPOCH FROM completion.completed_at) * 1000)::BIGINT AS completed_at_millis, \
             COALESCE(event_cursor.sequence, 0)::BIGINT AS event_cursor \
      FROM jobs AS job \
@@ -380,6 +381,7 @@ struct JobRow {
   enqueued_at_millis: Option<i64>,
   assigned_pool_id: Option<Uuid>,
   assigned_agent_id: Option<Uuid>,
+  assignment_not_delivered: bool,
   completion_kind: Option<String>,
   failure_class: Option<String>,
   completed_at_millis: Option<i64>,
@@ -422,6 +424,7 @@ impl JobRow {
       .transpose()?
       .or_else(|| state.is_terminal().then_some(updated_at));
     let terminal = terminal(
+      self.assignment_not_delivered,
       state,
       self.completion_kind.as_deref(),
       self.failure_class.as_deref(),
@@ -455,6 +458,7 @@ impl JobRow {
 }
 
 fn terminal(
+  assignment_not_delivered: bool,
   state: JobState,
   kind: Option<&str>,
   failure: Option<&str>,
@@ -482,6 +486,7 @@ fn terminal(
   };
   valid
     .then_some(Some(JobTerminalRecord {
+      assignment_not_delivered,
       state,
       failure_class,
       timed_out,

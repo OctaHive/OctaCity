@@ -55,6 +55,29 @@ pub use octacity_server_store::AgentResources;
 /// Shared memory ports and fixtures for public transport conformance; excluded from production builds.
 #[cfg(feature = "test-support")]
 pub mod testing {
+  /// Committed grant for transport tests that reject protected input delivery.
+  /// The HTTP error path does not return or verify this fixture's signed payload.
+  pub fn undelivered_lease_fixture(now: i64, inputs: octacity_protocol::ProtectedInputManifestV3) -> crate::LeaseGrant {
+    use octacity_server_domain::{AgentId, AttemptNumber, JobId, LeaseId, PoolId, Timestamp};
+    crate::LeaseGrant {
+      lease_id: LeaseId::generate(),
+      fence: octacity_server_store::LeaseFence::from_bytes([7; 32]),
+      job_id: JobId::generate(),
+      attempt: AttemptNumber::FIRST,
+      agent_id: AgentId::generate(),
+      registration_epoch: crate::RegistrationEpoch::new(1).unwrap(),
+      pool_id: PoolId::generate(),
+      claimed_at: Timestamp::from_unix_millis(now).unwrap(),
+      expires_at: Timestamp::from_unix_millis(now + 60_000).unwrap(),
+      signed_job_spec: octacity_protocol::SignedEnvelope {
+        key_id: "fixture".into(),
+        algorithm: "ed25519".into(),
+        payload: "e30=".into(),
+        signature: "fixture".into(),
+      },
+      protected_inputs: Some(inputs),
+    }
+  }
   pub use crate::factory::execution::factory_test_support::*;
   pub use crate::issue_test_support::*;
   pub use octacity_server_domain::ImmutableRevision;

@@ -21,6 +21,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+octacity-server-application = { path = "../../application", features = ["test-support"] }
 serde_json.workspace = true
 tokio.workspace = true
 tower = { workspace = true, features = ["util"] }

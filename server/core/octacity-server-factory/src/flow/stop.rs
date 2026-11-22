@@ -129,7 +129,7 @@ impl FlowNodeStop {
     self.rejection = rejection;
     Ok(self)
   }
-  /// Retains positive Agent startup evidence without private backend diagnostics.
+  /// Retains positive coordinator or Agent startup evidence without private diagnostics.
   pub fn with_execution_not_started(mut self, value: bool) -> Result<Self, FactoryError> {
     if value
       && (self.reason != FlowNodeStopReason::ExecutionFailed

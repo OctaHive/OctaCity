@@ -80,6 +80,9 @@ async fn execute_with_origin(
     MutationStart::Fresh(transaction) => transaction,
     MutationStart::Replay(outcome) => return replay(outcome),
   };
+  if matches!(origin, CompletionOrigin::AssignmentDelivery) {
+    lease::lock_assignment_registration(&mut transaction, request.lease).await?;
+  }
   let (attempt_id, build_id) = locate_graph(&mut transaction, request.lease.lease_id.as_uuid())
     .await?
     .ok_or(StoreError::Fenced {
@@ -91,9 +94,10 @@ async fn execute_with_origin(
   if lease.attempt_id != attempt_id {
     return Err(StoreError::Unavailable);
   }
+  if matches!(origin, CompletionOrigin::AssignmentDelivery) {
+    lease::require_assignment_registration(&mut transaction, &lease, request.lease, request.completed_at).await?;
+  }
   require_valid_execution_evidence(&mut transaction, &lease, &request).await?;
-  let required = request.final_sequence.map_or(0, EventSequence::get);
-  let required_db = number(required, StoreOperation::CompleteJob)?;
   let kind = completion_kind(request.kind);
 
   let existing: Option<CompletionRow> = sqlx::query_as(
@@ -104,8 +108,33 @@ async fn execute_with_origin(
   .fetch_optional(&mut *transaction)
   .await
   .map_err(unavailable)?;
+  if matches!(origin, CompletionOrigin::AssignmentDelivery)
+    && existing.as_ref().is_some_and(|completion| {
+      completion.lease_id != request.lease.lease_id.as_uuid() || completion.kind == "cancelled"
+    })
+  {
+    return Err(StoreError::Fenced {
+      lease: request.lease.lease_id,
+    });
+  }
+  let required = match origin {
+    CompletionOrigin::Agent => request.final_sequence.map_or(0, EventSequence::get),
+    CompletionOrigin::AssignmentDelivery => {
+      assignment_cursor(&mut transaction, lease.job_id, request.lease.lease_id.as_uuid()).await?
+    }
+  };
+  let required_db = number(required, StoreOperation::CompleteJob)?;
   if let Some(existing) = existing {
-    if existing.matches(&request, required_db, kind) {
+    // The expiry worker may win the race with a rejected delivery. Preserve
+    // its canonical terminal outcome and add only the coordinator's proof.
+    let recovered_assignment = matches!(origin, CompletionOrigin::AssignmentDelivery)
+      && lease.state == "expired"
+      && existing.lease_id == request.lease.lease_id.as_uuid()
+      && existing.final_sequence == required_db
+      && existing.kind == "failed"
+      && existing.failure_class.as_deref() == Some("infrastructure")
+      && existing.execution.is_none();
+    if existing.matches(&request, required_db, kind) || recovered_assignment {
       let ready_jobs = job_ids(existing.ready_job_ids)?;
       let ready_pools = ready_pools(&mut transaction, &ready_jobs).await?;
       let outcome = CompletionDisposition {
@@ -118,6 +147,23 @@ async fn execute_with_origin(
         attempt_state: parse_attempt_state(&existing.attempt_state)?,
         build_state: parse_build_state(&existing.build_state)?,
       };
+      if recovered_assignment {
+        let undelivered = only_assignment(&mut transaction, lease.job_id, existing.lease_id).await?;
+        sqlx::query("UPDATE job_completions SET assignment_not_delivered = $2 WHERE job_id = $1")
+          .bind(lease.job_id)
+          .bind(undelivered)
+          .execute(&mut *transaction)
+          .await
+          .map_err(unavailable)?;
+        crate::mutation::commit(
+          transaction,
+          &identity,
+          facts(&request, &outcome, attention_build_id, origin),
+          encode_outcome(&StoredOutcome::from(&outcome))?,
+        )
+        .await?;
+        return Ok(outcome);
+      }
       // Assignment delivery and Agent completion intentionally use distinct
       // mutation namespaces. If one path already committed this completion,
       // the other path must replay the canonical Job outcome without
@@ -129,7 +175,12 @@ async fn execute_with_origin(
     });
   }
 
-  lease::require_current(&lease, request.lease, request.completed_at)?;
+  match origin {
+    CompletionOrigin::Agent => lease::require_current(&lease, request.lease, request.completed_at)?,
+    CompletionOrigin::AssignmentDelivery => {
+      lease::require_assignment_owner(&lease, request.lease, request.completed_at)?
+    }
+  }
   require_durable_cursor(&mut transaction, lease.job_id, required).await?;
   persist_terminal_state(&mut transaction, &request, lease.job_id, kind).await?;
   let applied = orchestration::reconcile_and_apply(
@@ -140,6 +191,9 @@ async fn execute_with_origin(
     request.completed_at,
   )
   .await?;
+  let assignment_not_delivered = matches!(origin, CompletionOrigin::AssignmentDelivery)
+    && required == 0
+    && only_assignment(&mut transaction, lease.job_id, request.lease.lease_id.as_uuid()).await?;
   persist_completion(
     &mut transaction,
     CompletionWrite {
@@ -151,6 +205,7 @@ async fn execute_with_origin(
       skipped: &applied.skipped_jobs,
       attempt_state: applied.attempt_state,
       build_state: applied.build_state,
+      assignment_not_delivered,
     },
   )
   .await?;
@@ -368,6 +423,7 @@ async fn lock_build_and_attempt(
 }
 
 struct CompletionWrite<'a> {
+  assignment_not_delivered: bool,
   request: &'a JobCompletion,
   job_id: Uuid,
   final_sequence: i64,
@@ -378,6 +434,44 @@ struct CompletionWrite<'a> {
   build_state: BuildState,
 }
 
+// Infrastructure recovery can reissue the same Job without creating another
+// Attempt. Missing events from any earlier Lease leave its usage unknown.
+async fn only_assignment(
+  transaction: &mut Transaction<'_, Postgres>,
+  job_id: Uuid,
+  lease_id: Uuid,
+) -> Result<bool, StoreError> {
+  sqlx::query_scalar("SELECT NOT EXISTS (SELECT 1 FROM leases WHERE job_id = $1 AND id <> $2)")
+    .bind(job_id)
+    .bind(lease_id)
+    .fetch_one(&mut **transaction)
+    .await
+    .map_err(unavailable)
+}
+
+// A declined Lease has no events of its own. Earlier Leases may already have
+// durable events; retain that cursor without attributing their usage to zero.
+async fn assignment_cursor(
+  transaction: &mut Transaction<'_, Postgres>,
+  job_id: Uuid,
+  lease_id: Uuid,
+) -> Result<u64, StoreError> {
+  let (cursor, started): (i64, bool) = sqlx::query_as(
+    "SELECT COALESCE(MAX(sequence), 0), COALESCE(BOOL_OR(lease_id = $2), false) FROM job_events WHERE job_id = $1",
+  )
+  .bind(job_id)
+  .bind(lease_id)
+  .fetch_one(&mut **transaction)
+  .await
+  .map_err(unavailable)?;
+  if started {
+    return Err(StoreError::Conflict {
+      entity: EntityKind::Job,
+    });
+  }
+  u64::try_from(cursor).map_err(|_| StoreError::Unavailable)
+}
+
 async fn persist_completion(
   transaction: &mut Transaction<'_, Postgres>,
   write: CompletionWrite<'_>,
@@ -385,8 +479,8 @@ async fn persist_completion(
   sqlx::query(
     "INSERT INTO job_completions \
        (job_id, completion_id, lease_id, final_sequence, kind, failure_class, execution, ready_job_ids, skipped_job_ids, \
-        attempt_state, build_state, completed_at) \
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, to_timestamp($12::double precision / 1000.0))",
+        attempt_state, build_state, completed_at, assignment_not_delivered) \
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, to_timestamp($12::double precision / 1000.0), $13)",
   )
   .bind(write.job_id)
   .bind(write.request.completion_id.as_str())
@@ -400,6 +494,7 @@ async fn persist_completion(
   .bind(attempt_state(write.attempt_state))
   .bind(build_state(write.build_state))
   .bind(write.request.completed_at.unix_millis())
+  .bind(write.assignment_not_delivered)
   .execute(&mut **transaction)
   .await
   .map_err(|error| classify(error, EntityKind::Job))?;

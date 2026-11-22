@@ -728,9 +728,12 @@ pub enum JobCompletionStatus {
   TimedOut,
   /// Source, runner, backend, protocol, or cleanup infrastructure failed.
   InfrastructureFailed,
+  /// The Agent declined a received assignment before execution or event delivery.
+  NotStarted,
 }
 
-/// Durable terminal result sent only after cleanup and event acknowledgement.
+/// Durable terminal result after cleanup/event acknowledgement, or an explicit
+/// `not_started` refusal before execution and before any events exist.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CompleteLeaseRequest {
@@ -742,7 +745,7 @@ pub struct CompleteLeaseRequest {
   pub registration_id: String,
   /// Lease fencing authorizing terminal completion.
   pub lease: LeaseFence,
-  /// Stable retry-safe identity derived from the fenced attempt.
+  /// Stable identity for retries of this exact fenced completion.
   pub completion_id: String,
   /// Last event sequence that must already be durably acknowledged.
   pub last_event_sequence: u64,
@@ -1080,12 +1083,18 @@ pub enum HeartbeatDirective {
 
 /// Semantic validation failure for coordinator transport values.
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
-#[error("invalid coordinator protocol value: {0}")]
-pub struct CoordinatorProtocolError(String);
+pub enum CoordinatorProtocolError {
+  /// Structurally invalid or uncorrelated protocol data.
+  #[error("invalid coordinator protocol value: {0}")]
+  Invalid(String),
+  /// An otherwise valid assignment no longer has usable execution authority.
+  #[error("expired lease assignment: {0}")]
+  AssignmentExpired(String),
+}
 
 impl CoordinatorProtocolError {
   fn new(message: impl Into<String>) -> Self {
-    Self(message.into())
+    Self::Invalid(message.into())
   }
 }
 

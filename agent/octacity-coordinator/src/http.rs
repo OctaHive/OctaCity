@@ -475,7 +475,16 @@ impl CoordinatorClient for HttpCoordinatorClient {
         &request,
       )
       .await?;
-    response.validate(&request_id, unix_now()?, lease_safety_margin.as_secs())?;
+    if let Err(error) = response.validate(&request_id, unix_now()?, lease_safety_margin.as_secs())
+      && !matches!(
+        &error,
+        octacity_protocol::CoordinatorProtocolError::AssignmentExpired(_)
+      )
+    {
+      return Err(error.into());
+    }
+    // An expired but well-formed response must still reach the signature owner
+    // so it can authenticate the intent and explicitly decline execution.
     Ok(response)
   }
 

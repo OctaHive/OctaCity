@@ -1,4 +1,4 @@
-//! Ordinary terminal accounting for an Agent-confirmed refusal before task startup.
+//! Terminal accounting for a refused assignment or Agent-confirmed startup refusal.
 use crate::{
   FactoryNodeBuildOutputObservation, FactoryNodeBuildOutputSource, FactoryTerminalBuildUsage,
   OrdinaryBuildApplicationError,
@@ -94,9 +94,19 @@ impl<B: BuildQueryStore, O, E: JobEventReadStore> FactoryPreparationAwareBuildOu
       || terminal.failure_class != Some(JobFailureClass::Infrastructure)
       || terminal.timed_out
       || job.assignment.is_none()
-      || job.event_cursor == 0
-      || job.event_cursor > MAX_JOB_EVENT_READ_PAGE_SIZE as u64
     {
+      return Err(Unavailable);
+    }
+    // The coordinator commits this fact only while rejecting delivery, with
+    // no acknowledged Agent events. It survives restart independently of logs.
+    if terminal.assignment_not_delivered {
+      return if job.event_cursor == 0 {
+        Ok(BudgetUsage::default())
+      } else {
+        Err(Unavailable)
+      };
+    }
+    if job.event_cursor == 0 || job.event_cursor > MAX_JOB_EVENT_READ_PAGE_SIZE as u64 {
       return Err(Unavailable);
     }
     let page = self

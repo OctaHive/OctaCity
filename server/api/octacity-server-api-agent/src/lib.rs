@@ -444,24 +444,25 @@ async fn acquire_lease(
         })
         .into_response(),
         Err(error) if error.requires_compensation() => {
-          if state
+          match state
             .leases
             .fail_assignment(FailAgentLeaseAssignmentInput {
               grant: *grant,
               observed_at_unix_ms: assignment_observed_at_unix_ms,
             })
             .await
-            .is_err()
           {
-            protocol_error(
+            Ok(()) => assignment_error(&request_id, error),
+            // Recovery may already have fenced/replaced this undelivered Lease.
+            // A new poll is required; repeating the old request cannot fix it.
+            Err(AgentLeaseError::Fenced) => assignment_error(&request_id, error),
+            Err(_) => protocol_error(
               StatusCode::SERVICE_UNAVAILABLE,
               &request_id,
               "unavailable",
               "lease assignment recovery is temporarily unavailable",
               true,
-            )
-          } else {
-            assignment_error(&request_id, error)
+            ),
           }
         }
         Err(error) => assignment_error(&request_id, error),
@@ -529,6 +530,7 @@ impl AssignmentError {
       Self::InvalidGrant
         | Self::ProtectedInputs(
           AgentArtifactError::InvalidRequest
+            | AgentArtifactError::Expired
             | AgentArtifactError::Integrity
             | AgentArtifactError::Conflict
             | AgentArtifactError::NotFound

@@ -554,7 +554,8 @@ pub struct JobCompletion {
 }
 
 impl JobCompletion {
-  /// Revalidates the restricted coordinator-originated assignment-failure shape.
+  /// Revalidates a server-compensated delivery failure or authenticated
+  /// pre-execution refusal. Neither can carry Agent execution events/evidence.
   pub fn validate_assignment_failure(&self) -> Result<(), StoreError> {
     if self.final_sequence.is_some()
       || self.kind != JobCompletionKind::Failed(JobFailureClass::Infrastructure)

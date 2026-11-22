@@ -69,6 +69,18 @@ pub(crate) async fn run_loaded(
   log_recovered_attempts(&recovered);
 
   let coordinator = components.coordinator.clone();
+  match octacity_coordinator::recover_assignment_refusal(
+    coordinator.clone(),
+    &components.validated.config.state_root,
+    &components.inventory.agent_id,
+    shutdown.clone(),
+  )
+  .await
+  {
+    Ok(()) => {}
+    Err(octacity_coordinator::CoordinatorError::Cancelled) if shutdown.is_cancelled() => return Ok(()),
+    Err(error) => return Err(error.into()),
+  }
   let registration = coordinator.register(&components.inventory, shutdown.clone()).await?;
   info!(registration_id = %registration.registration_id, "registered agent");
   let poller = LeasePoller::new(
@@ -77,6 +89,7 @@ pub(crate) async fn run_loaded(
     Arc::new(components.validated.signing_keys.clone()),
     Duration::from_secs(components.validated.config.poll_timeout_seconds),
     Duration::from_secs(components.validated.config.lease_safety_margin_seconds),
+    &components.validated.config.state_root,
   )?;
   let lifecycle = JobLifecycle::new(
     coordinator,

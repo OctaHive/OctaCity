@@ -65,10 +65,52 @@ pub(crate) fn require_current(row: &LeaseRow, access: LeaseAccess, observed_at: 
   if row.expired || row.state == "expired" || observed_at.unix_millis() >= row.expires_at_millis {
     return Err(StoreError::Expired { lease: access.lease_id });
   }
+  require_assignment_owner(row, access, observed_at)
+}
+
+/// Coordinator compensation may finish an undelivered assignment after its
+/// time window, but must never complete a Lease already replaced or fenced.
+pub(crate) fn require_assignment_owner(
+  row: &LeaseRow,
+  access: LeaseAccess,
+  observed_at: Timestamp,
+) -> Result<(), StoreError> {
   if row.registration_revoked || observed_at.unix_millis() >= row.registration_expires_at_millis {
     return Err(StoreError::Fenced { lease: access.lease_id });
   }
   if !CURRENT_STATES.contains(&row.state.as_str()) {
+    return Err(StoreError::Fenced { lease: access.lease_id });
+  }
+  Ok(())
+}
+
+/// Serializes a fresh assignment-proof mutation with registration revocation.
+pub(crate) async fn lock_assignment_registration(
+  transaction: &mut Transaction<'_, Postgres>,
+  access: LeaseAccess,
+) -> Result<(), StoreError> {
+  let registration: Option<Uuid> = sqlx::query_scalar(
+    "SELECT registration.id FROM agent_registrations registration JOIN leases lease ON lease.registration_id = registration.id \
+     WHERE lease.id = $1 FOR UPDATE OF registration",
+  ).bind(access.lease_id.as_uuid()).fetch_optional(&mut **transaction).await.map_err(unavailable)?;
+  registration
+    .ok_or(StoreError::Fenced { lease: access.lease_id })
+    .map(|_| ())
+}
+
+/// Lease expiry is allowed for a refusal; registration expiry is not. Read live
+/// time after the graph locks, since waiting can consume registration validity.
+pub(crate) async fn require_assignment_registration(
+  transaction: &mut Transaction<'_, Postgres>,
+  row: &LeaseRow,
+  access: LeaseAccess,
+  observed_at: Timestamp,
+) -> Result<(), StoreError> {
+  let now: i64 = sqlx::query_scalar("SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT")
+    .fetch_one(&mut **transaction)
+    .await
+    .map_err(unavailable)?;
+  if row.registration_revoked || now.max(observed_at.unix_millis()) >= row.registration_expires_at_millis {
     return Err(StoreError::Fenced { lease: access.lease_id });
   }
   Ok(())

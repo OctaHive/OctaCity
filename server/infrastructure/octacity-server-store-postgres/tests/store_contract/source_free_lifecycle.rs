@@ -342,11 +342,17 @@ async fn additive_source_free_upgrade_preserves_mixed_legacy_and_new_build_histo
   let store = PostgresAuthoritativeStore::new(database.pool.clone(), support::test_signer());
   store.accept_trigger(legacy.request.clone()).await.unwrap();
   let old_build = store.build(legacy.request.build.id).await.unwrap();
-  let old_attempt = store.latest_attempt(legacy.request.build.id).await.unwrap();
-  let old_bytes = serde_json::to_vec(&old_attempt.jobs[0].job.job_spec_template).unwrap();
+  let old_bytes = serde_json::to_vec(&legacy.request.jobs[0].job_spec_template).unwrap();
   for _ in 0..2 {
     octacity_server_store_postgres::migrate(&database.pool).await.unwrap();
   }
+  // Current readers require the current schema; retained JobSpec bytes must
+  // still match the immutable request accepted before the upgrade.
+  let old_attempt = store.latest_attempt(legacy.request.build.id).await.unwrap();
+  assert_eq!(
+    serde_json::to_vec(&old_attempt.jobs[0].job.job_spec_template).unwrap(),
+    old_bytes
+  );
   // Add immutable versions on the existing owners; never modify the retained v1 rows.
   sqlx::query("INSERT INTO pipeline_versions (pipeline_id,version,dag_snapshot,published_at) SELECT pipeline_id,2,dag_snapshot,published_at FROM pipeline_versions WHERE pipeline_id=$1 AND version=1")
     .bind(legacy.request.build.pipeline_id.as_uuid()).execute(&database.pool).await.unwrap();

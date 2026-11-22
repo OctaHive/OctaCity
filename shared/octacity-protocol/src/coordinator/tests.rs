@@ -10,6 +10,37 @@ use crate::{
 use super::*;
 
 #[test]
+fn not_started_refusal_cannot_carry_execution_events_usage_or_results() {
+  let original: serde_json::Value = serde_json::from_str(include_str!(
+    "../../../protocol-fixtures/coordinator/complete-request-v1.json"
+  ))
+  .unwrap();
+  let mut refusal = original.clone();
+  refusal["status"] = serde_json::json!("not_started");
+  refusal["last_event_sequence"] = serde_json::json!(0);
+  refusal["final_usage"] = serde_json::Value::Null;
+  serde_json::from_value::<CompleteLeaseRequest>(refusal.clone())
+    .unwrap()
+    .validate()
+    .unwrap();
+  for (field, value) in [
+    ("last_event_sequence", serde_json::json!(1)),
+    ("final_usage", original["final_usage"].clone()),
+    ("results", serde_json::json!([{"status":"success"}])),
+  ] {
+    let mut invalid = refusal.clone();
+    invalid[field] = value;
+    assert!(
+      serde_json::from_value::<CompleteLeaseRequest>(invalid)
+        .unwrap()
+        .validate()
+        .is_err(),
+      "{field}"
+    );
+  }
+}
+
+#[test]
 fn scoped_validation_request_accepts_only_an_action_and_the_current_lease() {
   let mut wire = serde_json::json!({
     "protocol_version": COORDINATOR_PROTOCOL_VERSION,

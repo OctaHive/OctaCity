@@ -43,6 +43,7 @@ pub struct LeasePoller {
   signing_keys: Arc<BTreeMap<String, VerifyingKey>>,
   poll_timeout: Duration,
   lease_safety_margin: Duration,
+  refusals: crate::refusal::RefusalDelivery,
 }
 
 impl LeasePoller {
@@ -53,6 +54,7 @@ impl LeasePoller {
     signing_keys: Arc<BTreeMap<String, VerifyingKey>>,
     poll_timeout: Duration,
     lease_safety_margin: Duration,
+    state_root: &std::path::Path,
   ) -> Result<Self, CoordinatorError> {
     registration.validate()?;
     if signing_keys.is_empty() || poll_timeout.as_secs() == 0 || lease_safety_margin.is_zero() {
@@ -64,6 +66,7 @@ impl LeasePoller {
       signing_keys,
       poll_timeout,
       lease_safety_margin,
+      refusals: crate::refusal::RefusalDelivery::new(state_root)?,
     })
   }
 
@@ -77,7 +80,14 @@ impl LeasePoller {
     snapshot: &octacity_protocol::HostSnapshot,
     cancellation: CancellationToken,
   ) -> Result<LeasePollOutcome, CoordinatorError> {
-    let response = self
+    if let Some(retry_after) = self
+      .refusals
+      .deliver(&self.client, &self.registration.agent_id, cancellation.clone())
+      .await?
+    {
+      return Ok(LeasePollOutcome::NoWork { retry_after });
+    }
+    let response = match self
       .client
       .acquire_lease(
         &self.registration,
@@ -85,9 +95,21 @@ impl LeasePoller {
         self.lease_safety_margin,
         accept_jobs,
         snapshot,
-        cancellation,
+        cancellation.clone(),
       )
-      .await?;
+      .await
+    {
+      Ok(response) => response,
+      Err(error) if error.lease_loss() == Some(LeaseMonitorOutcome::Expired) => {
+        // This poll did not deliver an executable assignment. Resample local
+        // admission and use a fresh request; do not retry the expired lease.
+        warn!("lease assignment expired before delivery; polling will continue");
+        return Ok(LeasePollOutcome::NoWork {
+          retry_after: self.registration.max_retry_delay,
+        });
+      }
+      Err(error) => return Err(error),
+    };
     match response {
       AcquireLeaseResponse::Lease { lease, .. } => {
         if !accept_jobs {
@@ -95,13 +117,46 @@ impl LeasePoller {
             "coordinator assigned a lease while the agent was not accepting jobs",
           ));
         }
-        let lease = verify_assignment(
-          *lease,
+        let assignment = *lease;
+        let lease = match verify_assignment(
+          assignment.clone(),
           &self.signing_keys,
           unix_now()?,
           self.lease_safety_margin,
           self.registration.execution_contract_version,
-        )?;
+        ) {
+          Ok(lease) => lease,
+          Err(error) if error.lease_loss() == Some(LeaseMonitorOutcome::Expired) => {
+            // The server already delivered a payload. Explicitly decline it
+            // before repolling so ordinary recovery need not infer non-execution.
+            let request_id = uuid::Uuid::new_v4().to_string();
+            let completion = octacity_protocol::CompleteLeaseRequest {
+              protocol_version: octacity_protocol::COORDINATOR_PROTOCOL_VERSION,
+              request_id: request_id.clone(),
+              registration_id: self.registration.registration_id.clone(),
+              lease: (&assignment).into(),
+              completion_id: request_id,
+              last_event_sequence: 0,
+              status: octacity_protocol::JobCompletionStatus::NotStarted,
+              final_usage: None,
+              execution: None,
+              results: Vec::new(),
+            };
+            self.refusals.save(crate::refusal::PendingRefusal {
+              registration: self.registration.clone(),
+              assignment,
+              completion,
+            })?;
+            self
+              .refusals
+              .deliver(&self.client, &self.registration.agent_id, cancellation)
+              .await?;
+            return Ok(LeasePollOutcome::NoWork {
+              retry_after: self.registration.max_retry_delay,
+            });
+          }
+          Err(error) => return Err(error),
+        };
         info!(job_id = %lease.lease.job_id, attempt = lease.lease.attempt, lease_id = %lease.lease.lease_id, "acquired verified lease");
         Ok(LeasePollOutcome::Lease(Box::new(lease)))
       }

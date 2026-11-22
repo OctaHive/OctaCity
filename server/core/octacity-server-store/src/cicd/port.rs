@@ -84,8 +84,9 @@ pub trait JobExecutionStore: Send + Sync {
   /// cursor is already durable for the current Lease.
   async fn complete_job(&self, request: JobCompletion) -> Result<CompletionDisposition, StoreError>;
 
-  /// Fences a committed Lease whose permanent assignment payload could not be
-  /// delivered, and records an infrastructure failure without Agent evidence.
+  /// Compensates a committed Lease whose assignment was undeliverable or was
+  /// explicitly declined by the authenticated Agent before execution. Expiry does not grant an Agent
+  /// ordinary completion authority, and an obsolete Lease cannot replace a later one.
   async fn fail_lease_assignment(&self, request: JobCompletion) -> Result<CompletionDisposition, StoreError>;
 }
 

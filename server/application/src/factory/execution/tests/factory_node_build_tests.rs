@@ -1009,6 +1009,15 @@ struct TerminalConsumption {
 
 #[test]
 fn preparation_failure_uses_agent_proof_without_requiring_model_artifacts() {
+  assert_preparation_failure(false);
+}
+
+#[test]
+fn undelivered_assignment_stops_without_waiting_for_agent_or_model_reports() {
+  assert_preparation_failure(true);
+}
+
+fn assert_preparation_failure(server_failure: bool) {
   use octacity_server_domain::{AgentId, JobId, PoolId};
   use octacity_server_store::*;
   struct Events(JobId, bool);
@@ -1049,12 +1058,13 @@ fn preparation_failure_uses_agent_proof_without_requiring_model_artifacts() {
     *builds.state.lock().unwrap() = octacity_server_orchestrator::BuildState::Failed;
     let mut attempt = builds.latest_attempt(builds.acceptance.build_id).await.unwrap();
     let job = &mut attempt.jobs[0];
-    job.event_cursor = 2;
+    job.event_cursor = if server_failure { 0 } else { 2 };
     job.assignment = Some(JobAssignmentRecord {
       pool_id: PoolId::generate(),
       agent_id: AgentId::generate(),
     });
     job.terminal = Some(JobTerminalRecord {
+      assignment_not_delivered: server_failure,
       state: octacity_server_job::JobState::Failed,
       failure_class: Some(octacity_server_job::JobFailureClass::Infrastructure),
       timed_out: false,
@@ -1098,10 +1108,13 @@ fn preparation_failure_uses_agent_proof_without_requiring_model_artifacts() {
       execution_not_started,
       "retain the safe preparation cause for Run details"
     );
-    assert_eq!(usage.elapsed_millis, 5);
+    assert_eq!(usage.elapsed_millis, if server_failure { 0 } else { 5 });
     assert_eq!(usage.tokens, 0);
     assert_eq!(usage.cost_micro_units, 0);
     assert_eq!(usage.output_bytes, 0);
+    if server_failure {
+      return;
+    }
     // A missing event page is not positive proof; retries may have already
     // consumed tokens even when the latest environment never started.
     let missing = FactoryPreparationAwareBuildOutputs::new(

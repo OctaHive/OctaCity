@@ -23,7 +23,9 @@ use tokio_util::sync::CancellationToken;
 
 mod http;
 mod lease;
+mod refusal;
 mod retry;
+pub use refusal::recover_assignment_refusal;
 
 pub use http::{HttpCoordinatorClient, HttpCoordinatorConfig, load_additional_root_certificates};
 pub use lease::{LeaseMonitor, LeaseMonitorOutcome, LeaseMonitorPolicy, LeasePollOutcome, LeasePoller, VerifiedLease};
@@ -33,7 +35,8 @@ pub use retry::RetryPolicy;
 pub const MAX_ADDITIONAL_CA_CERTIFICATE_BYTES: u64 = 1024 * 1024;
 
 /// Successful registration epoch and server retry policy.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Registration {
   /// Stable agent identity used in endpoint paths.
   pub agent_id: String,
@@ -74,6 +77,14 @@ impl Registration {
 /// Coordinator operation failure independent of the HTTP implementation.
 #[derive(Debug, Error)]
 pub enum CoordinatorError {
+  /// Private assignment-refusal state could not be read or durably updated.
+  #[error("assignment refusal state '{path}' is unavailable: {source}")]
+  RefusalState {
+    /// Operator-owned private state path.
+    path: PathBuf,
+    /// Filesystem failure; the pending refusal is never discarded on this error.
+    source: std::io::Error,
+  },
   /// Local client configuration is invalid.
   #[error("invalid coordinator client configuration: {0}")]
   Invalid(String),
@@ -191,6 +202,10 @@ impl CoordinatorError {
     match self {
       Self::Rejected { code, .. } if code == "lease_fenced" => Some(LeaseMonitorOutcome::Fenced),
       Self::Rejected { code, .. } if code == "lease_expired" => Some(LeaseMonitorOutcome::Expired),
+      Self::Protocol(octacity_protocol::CoordinatorProtocolError::AssignmentExpired(_)) => {
+        Some(LeaseMonitorOutcome::Expired)
+      }
+      Self::JobSpec(error) if matches!(error.as_ref(), JobSpecError::Expired(_)) => Some(LeaseMonitorOutcome::Expired),
       Self::RetriesExhausted { last, .. } => last.lease_loss(),
       _ => None,
     }
@@ -348,8 +363,8 @@ pub(crate) fn verify_assignment(
   safety_margin: Duration,
   negotiated_execution_contract: u16,
 ) -> Result<VerifiedLease, CoordinatorError> {
-  lease.validate(now, safety_margin.as_secs())?;
-  let spec = octacity_protocol::verify_compatible_job_spec(
+  lease.validate_structure()?;
+  let spec = octacity_protocol::verify_job_spec_intent(
     &lease.signed_job_spec,
     keys,
     octacity_protocol::JobBinding {
@@ -390,6 +405,10 @@ pub(crate) fn verify_assignment(
     }
     None => {}
   }
+  spec
+    .validate_freshness(now)
+    .map_err(|error| CoordinatorError::JobSpec(Box::new(error)))?;
+  lease.validate(now, safety_margin.as_secs())?;
   Ok(VerifiedLease { lease, spec })
 }
 

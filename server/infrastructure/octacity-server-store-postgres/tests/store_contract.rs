@@ -311,6 +311,398 @@ async fn postgres_satisfies_the_authoritative_store_contract() {
 
 #[tokio::test]
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn undelivered_assignment_proof_survives_restart_and_cannot_be_inferred_from_empty_events() {
+  for coordinator_failure in [false, true] {
+    let database = TestDatabase::migrated().await;
+    let fixture = authoritative_store_contract_fixture();
+    seed_authoritative_prerequisites(&database.pool, &fixture)
+      .await
+      .unwrap();
+    let store = PostgresAuthoritativeStore::new(database.pool.clone(), support::test_signer());
+    store.accept_trigger(fixture.request.clone()).await.unwrap();
+    let claim = JobClaim::new(
+      octacity_server_domain::LeaseId::generate(),
+      LeaseFence::from_bytes([8; 32]),
+      fixture.agent_id,
+      fixture.registration_epoch,
+      fixture.allowed_pool,
+      compatible_snapshot(),
+      LeaseWindow::new(time(1_000), time(253_402_300_799_000)).unwrap(),
+    )
+    .unwrap();
+    let JobClaimOutcome::Claimed(grant) = store.claim_ready_job(claim).await.unwrap() else {
+      panic!("ready root");
+    };
+    let completion = JobCompletion {
+      completion_id: IdempotencyKey::new(format!("assignment-proof-{coordinator_failure}")).unwrap(),
+      lease: LeaseAccess {
+        lease_id: grant.lease_id,
+        fence: grant.fence,
+        agent_id: grant.agent_id,
+        registration_epoch: grant.registration_epoch,
+      },
+      final_sequence: None,
+      kind: JobCompletionKind::Failed(JobFailureClass::Infrastructure),
+      execution: None,
+      completed_at: time(2_000),
+    };
+    if coordinator_failure {
+      store.fail_lease_assignment(completion.clone()).await.unwrap();
+    } else {
+      store.complete_job(completion.clone()).await.unwrap();
+    }
+    let restarted = PostgresAuthoritativeStore::new(database.pool.clone(), support::test_signer());
+    let job = restarted.job(grant.job_id).await.unwrap();
+    assert_eq!(job.state, JobState::Failed);
+    assert_eq!(job.event_cursor, 0);
+    assert_eq!(
+      job.terminal.unwrap().assignment_not_delivered,
+      coordinator_failure,
+      "only explicit coordinator compensation proves that execution was not delivered"
+    );
+    if coordinator_failure {
+      let invalid = sqlx::query("UPDATE job_completions SET failure_class = NULL WHERE job_id = $1")
+        .bind(grant.job_id.as_uuid())
+        .execute(&database.pool)
+        .await;
+      assert!(invalid.is_err(), "undelivered proof requires an infrastructure failure");
+      store.fail_lease_assignment(completion).await.unwrap();
+      assert!(
+        restarted
+          .job(grant.job_id)
+          .await
+          .unwrap()
+          .terminal
+          .unwrap()
+          .assignment_not_delivered
+      );
+    }
+    database.cleanup().await;
+  }
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn expired_undelivered_assignment_is_compensated_even_after_expiry_recovery() {
+  use octacity_server_store::{ClaimExpiredLeases, LeaseRecoveryStore as _, RecoverExpiredLease, WorkerOwner};
+  #[derive(Clone, Copy)]
+  enum RegistrationChange {
+    Unchanged,
+    Revoke,
+    Expire,
+  }
+  for (recovered_first, cancelled, change) in [
+    (false, false, RegistrationChange::Unchanged),
+    (true, false, RegistrationChange::Unchanged),
+    (true, true, RegistrationChange::Unchanged),
+    (true, false, RegistrationChange::Revoke),
+    (true, false, RegistrationChange::Expire),
+  ] {
+    let database = TestDatabase::migrated().await;
+    let fixture = authoritative_store_contract_fixture();
+    seed_authoritative_prerequisites(&database.pool, &fixture)
+      .await
+      .unwrap();
+    sqlx::query("UPDATE build_configuration_versions SET retries_infrastructure = false")
+      .execute(&database.pool)
+      .await
+      .unwrap();
+    let store = PostgresAuthoritativeStore::new(database.pool.clone(), support::test_signer());
+    store.accept_trigger(fixture.request.clone()).await.unwrap();
+    let JobClaimOutcome::Claimed(grant) = store
+      .claim_ready_job(
+        JobClaim::new(
+          octacity_server_domain::LeaseId::generate(),
+          LeaseFence::from_bytes([8; 32]),
+          fixture.agent_id,
+          fixture.registration_epoch,
+          fixture.allowed_pool,
+          compatible_snapshot(),
+          LeaseWindow::new(time(1_000), time(2_000)).unwrap(),
+        )
+        .unwrap(),
+      )
+      .await
+      .unwrap()
+    else {
+      panic!("ready root");
+    };
+    let completion = JobCompletion {
+      completion_id: IdempotencyKey::new("expired-delivery").unwrap(),
+      lease: LeaseAccess {
+        lease_id: grant.lease_id,
+        fence: grant.fence,
+        agent_id: grant.agent_id,
+        registration_epoch: grant.registration_epoch,
+      },
+      final_sequence: None,
+      kind: JobCompletionKind::Failed(JobFailureClass::Infrastructure),
+      execution: None,
+      completed_at: time(3_000),
+    };
+    assert!(
+      matches!(
+        store.complete_job(completion.clone()).await,
+        Err(StoreError::Expired { .. })
+      ),
+      "an expired Agent must not gain completion authority"
+    );
+    if cancelled {
+      store
+        .cancel_build(management_mutation(octacity_server_store::CancelBuild {
+          build_id: fixture.request.build.id,
+          idempotency_key: IdempotencyKey::new("cancel-expired-delivery").unwrap(),
+          requested_at: time(2_100),
+        }))
+        .await
+        .unwrap();
+    }
+    if recovered_first {
+      let claims = store
+        .claim_expired_leases(
+          ClaimExpiredLeases::new(WorkerOwner::new("expiry-first").unwrap(), time(2_500), time(4_000), 1).unwrap(),
+        )
+        .await
+        .unwrap();
+      assert_eq!(claims.len(), 1);
+      store
+        .recover_expired_lease(RecoverExpiredLease {
+          claim: claims[0].clone(),
+          recovered_at: time(2_501),
+        })
+        .await
+        .unwrap();
+    }
+    let registration_fenced = !matches!(change, RegistrationChange::Unchanged);
+    let compensated = if registration_fenced {
+      let mut revocation = database.pool.begin().await.unwrap();
+      sqlx::query("SELECT id FROM agent_registrations WHERE agent_id = $1 FOR UPDATE")
+        .bind(fixture.agent_id.as_uuid())
+        .execute(&mut *revocation)
+        .await
+        .unwrap();
+      let writer = PostgresAuthoritativeStore::new(database.pool.clone(), support::test_signer());
+      let request = completion.clone();
+      let write = tokio::spawn(async move { writer.fail_lease_assignment(request).await });
+      tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+          let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0)")
+            .fetch_one(&database.pool).await.unwrap();
+          if waiting { break; }
+          tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+      }).await.expect("proof must serialize with the held registration fence");
+      let update = match change {
+        RegistrationChange::Revoke => "UPDATE agent_registrations SET revoked_at = now() WHERE agent_id = $1",
+        RegistrationChange::Expire => {
+          "UPDATE agent_registrations SET expires_at = now() - interval '1 second' WHERE agent_id = $1"
+        }
+        RegistrationChange::Unchanged => unreachable!(),
+      };
+      sqlx::query(update)
+        .bind(fixture.agent_id.as_uuid())
+        .execute(&mut *revocation)
+        .await
+        .unwrap();
+      revocation.commit().await.unwrap();
+      write.await.unwrap()
+    } else {
+      store.fail_lease_assignment(completion.clone()).await
+    };
+    if cancelled || registration_fenced {
+      assert!(
+        matches!(compensated, Err(StoreError::Fenced { .. })),
+        "a fresh proof must respect cancellation and registration fencing"
+      );
+    } else {
+      compensated.expect("coordinator compensation must survive lease expiry");
+    }
+    let restarted = PostgresAuthoritativeStore::new(database.pool.clone(), support::test_signer());
+    let job = restarted.job(grant.job_id).await.unwrap();
+    assert_eq!(
+      job.state,
+      if cancelled {
+        JobState::Cancelled
+      } else {
+        JobState::Failed
+      }
+    );
+    assert_eq!(
+      job.terminal.unwrap().assignment_not_delivered,
+      !cancelled && !registration_fenced
+    );
+    if !cancelled && !registration_fenced {
+      assert_eq!(
+        store.fail_lease_assignment(completion).await.unwrap().disposition,
+        MutationDisposition::Replayed
+      );
+    }
+    database.cleanup().await;
+  }
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn undelivered_reissued_job_does_not_erase_the_previous_leases_unknown_usage() {
+  use octacity_server_store::{
+    ClaimExpiredLeases, LeaseRecoveryAction, LeaseRecoveryStore as _, RecoverExpiredLease, WorkerOwner,
+  };
+  for durable_events in [false, true] {
+    let database = TestDatabase::migrated().await;
+    let fixture = authoritative_store_contract_fixture();
+    seed_authoritative_prerequisites(&database.pool, &fixture)
+      .await
+      .unwrap();
+    sqlx::query("UPDATE build_configuration_versions SET retries_infrastructure = true, retry_max_attempts = 2")
+      .execute(&database.pool)
+      .await
+      .unwrap();
+    let store = PostgresAuthoritativeStore::new(database.pool.clone(), support::test_signer());
+    store.accept_trigger(fixture.request.clone()).await.unwrap();
+    let base = i64::try_from(
+      std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis(),
+    )
+    .unwrap();
+    let claim = |start, end| {
+      JobClaim::new(
+        octacity_server_domain::LeaseId::generate(),
+        LeaseFence::from_bytes([8; 32]),
+        fixture.agent_id,
+        fixture.registration_epoch,
+        fixture.allowed_pool,
+        compatible_snapshot(),
+        LeaseWindow::new(time(start), time(end)).unwrap(),
+      )
+      .unwrap()
+    };
+    let JobClaimOutcome::Claimed(first) = store.claim_ready_job(claim(base, base + 60_000)).await.unwrap() else {
+      panic!("ready root");
+    };
+    let first_access = LeaseAccess {
+      lease_id: first.lease_id,
+      fence: first.fence,
+      agent_id: first.agent_id,
+      registration_epoch: first.registration_epoch,
+    };
+    if durable_events {
+      store
+        .append_job_events(
+          AppendJobEvents::new(
+            first_access,
+            vec![
+              DurableJobEvent::new(
+                EventSequence::new(1).unwrap(),
+                JobEventKind::new("agent").unwrap(),
+                time(base + 1),
+                json!({"state":"running"}),
+              )
+              .unwrap(),
+            ],
+            time(base + 2),
+          )
+          .unwrap(),
+        )
+        .await
+        .unwrap();
+      assert!(
+        matches!(
+          store
+            .fail_lease_assignment(JobCompletion {
+              completion_id: IdempotencyKey::new("cannot-decline-started-assignment").unwrap(),
+              lease: first_access,
+              final_sequence: None,
+              kind: JobCompletionKind::Failed(JobFailureClass::Infrastructure),
+              execution: None,
+              completed_at: time(base + 3),
+            })
+            .await,
+          Err(StoreError::Conflict { .. })
+        ),
+        "an assignment with its own events cannot be declared unstarted"
+      );
+    }
+    // Execution may have started while its events were still in the Agent spool.
+    let claims = store
+      .claim_expired_leases(
+        ClaimExpiredLeases::new(
+          WorkerOwner::new("requeue").unwrap(),
+          time(base + 61_000),
+          time(base + 70_000),
+          1,
+        )
+        .unwrap(),
+      )
+      .await
+      .unwrap();
+    let recovered = store
+      .recover_expired_lease(RecoverExpiredLease {
+        claim: claims[0].clone(),
+        recovered_at: time(base + 61_001),
+      })
+      .await
+      .unwrap();
+    assert_eq!(recovered.action, LeaseRecoveryAction::Requeued);
+    let JobClaimOutcome::Claimed(second) = store
+      .claim_ready_job(claim(base + 62_000, 253_402_300_799_000))
+      .await
+      .unwrap()
+    else {
+      panic!("reissued root");
+    };
+    assert_eq!(first.job_id, second.job_id);
+    assert_eq!(second.attempt.get(), 1);
+    let completion = JobCompletion {
+      completion_id: IdempotencyKey::new("second-delivery-failed").unwrap(),
+      lease: LeaseAccess {
+        lease_id: second.lease_id,
+        fence: second.fence,
+        agent_id: second.agent_id,
+        registration_epoch: second.registration_epoch,
+      },
+      final_sequence: None,
+      kind: JobCompletionKind::Failed(JobFailureClass::Infrastructure),
+      execution: None,
+      completed_at: time(base + 63_000),
+    };
+    store.fail_lease_assignment(completion).await.unwrap();
+    let restarted = PostgresAuthoritativeStore::new(database.pool.clone(), support::test_signer());
+    let job = restarted.job(second.job_id).await.unwrap();
+    assert_eq!(job.state, JobState::Failed);
+    assert_eq!(job.event_cursor, if durable_events { 1 } else { 0 });
+    assert!(
+      !job.terminal.unwrap().assignment_not_delivered,
+      "non-delivery of the last Lease cannot prove zero usage of earlier Leases of this Job"
+    );
+    let obsolete = JobCompletion {
+      completion_id: IdempotencyKey::new("obsolete-first-delivery").unwrap(),
+      lease: LeaseAccess {
+        lease_id: first.lease_id,
+        fence: first.fence,
+        agent_id: first.agent_id,
+        registration_epoch: first.registration_epoch,
+      },
+      final_sequence: None,
+      kind: JobCompletionKind::Failed(JobFailureClass::Infrastructure),
+      execution: None,
+      completed_at: time(base + 64_000),
+    };
+    assert!(
+      matches!(
+        store.fail_lease_assignment(obsolete).await,
+        Err(StoreError::Fenced { .. })
+      ),
+      "an obsolete assignment is fenced rather than treated as a retryable outage"
+    );
+    assert_eq!(restarted.job(second.job_id).await.unwrap(), job);
+    database.cleanup().await;
+  }
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn active_lease_prevents_postgres_agent_pool_reassignment() {
   let database = TestDatabase::migrated().await;
   let fixture = authoritative_store_contract_fixture();

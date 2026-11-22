@@ -448,6 +448,122 @@ async fn shared_lease_request_reaches_the_application_and_returns_no_work() {
   ));
 }
 
+struct UndeliveredPlacement {
+  grant: octacity_server_application::LeaseGrant,
+  compensated: AtomicBool,
+  replaced: bool,
+}
+#[async_trait]
+impl AgentLeaseUseCases for UndeliveredPlacement {
+  async fn acquire(&self, _: AcquireAgentLeaseInput) -> Result<AgentLeaseOutcome, AgentLeaseError> {
+    Ok(AgentLeaseOutcome::Lease(Box::new(self.grant.clone())))
+  }
+  async fn fail_assignment(&self, input: FailAgentLeaseAssignmentInput) -> Result<(), AgentLeaseError> {
+    assert_eq!(input.grant, self.grant);
+    self.compensated.store(true, Ordering::SeqCst);
+    if self.replaced {
+      Err(AgentLeaseError::Fenced)
+    } else {
+      Ok(())
+    }
+  }
+}
+struct ExpiredProtectedInputs;
+#[async_trait]
+impl AgentArtifactTransferUseCases for ExpiredProtectedInputs {
+  async fn authorize_protected_inputs(
+    &self,
+    _: octacity_server_application::AuthorizeProtectedInputsInput,
+  ) -> Result<Vec<octacity_protocol::ProtectedInputTransferV3>, AgentArtifactError> {
+    Err(AgentArtifactError::Expired)
+  }
+  async fn begin_upload(
+    &self,
+    _: BeginAgentArtifactUploadInput,
+  ) -> Result<BeginOutputUploadResponse, AgentArtifactError> {
+    unreachable!("expired assignment must not begin uploads")
+  }
+  async fn complete_upload(
+    &self,
+    _: CompleteAgentArtifactUploadInput,
+  ) -> Result<CompleteOutputUploadResponse, AgentArtifactError> {
+    unreachable!("expired assignment must not complete uploads")
+  }
+}
+#[tokio::test]
+async fn expired_protected_input_assignment_is_compensated_before_the_agent_repolls() {
+  assert_expired_assignment(false).await;
+}
+
+#[tokio::test]
+async fn expired_assignment_already_replaced_is_not_reported_as_an_outage() {
+  assert_expired_assignment(true).await;
+}
+
+async fn assert_expired_assignment(replaced: bool) {
+  let now = std::time::SystemTime::now()
+    .duration_since(std::time::UNIX_EPOCH)
+    .unwrap()
+    .as_millis() as i64;
+  let fixture: serde_json::Value = serde_json::from_str(include_str!(
+    "../../../../shared/protocol-fixtures/job-spec/job-spec-v3.json"
+  ))
+  .unwrap();
+  let placement = Arc::new(UndeliveredPlacement {
+    grant: octacity_server_application::testing::undelivered_lease_fixture(
+      now,
+      serde_json::from_value(fixture["protected_inputs"].clone()).unwrap(),
+    ),
+    compensated: AtomicBool::new(false),
+    replaced,
+  });
+  let app = Arc::new(RecordingApplication {
+    called: AtomicBool::new(false),
+    lease_called: AtomicBool::new(false),
+    heartbeat_called: AtomicBool::new(false),
+  });
+  let router = build_agent_router(
+    AgentRouterDependencies::new(
+      app.clone(),
+      placement.clone(),
+      app.clone(),
+      AgentTelemetryIngress::new(
+        Arc::new(TelemetryApplication),
+        Arc::new(AcceptingTelemetryExporter),
+        AgentTelemetryPolicy::new(4, Duration::from_secs(1)).unwrap(),
+      ),
+      app,
+      Arc::new(ExpiredProtectedInputs),
+      Arc::new(CacheApplication),
+    ),
+    AgentApiConfig::new(5_000).unwrap(),
+  );
+  let request = AcquireLeaseRequest {
+    protocol_version: 1,
+    request_id: "expired-assignment".into(),
+    registration_id: "00000000-0000-0000-0000-000000000001".into(),
+    wait_seconds: 1,
+    accept_jobs: true,
+    snapshot: idle_snapshot(),
+  };
+  let response = router
+    .oneshot(agent_request(
+      "/api/v1/agents/linux-builder-01/leases:acquire",
+      &request.request_id,
+      &serde_json::to_value(&request).unwrap(),
+    ))
+    .await
+    .unwrap();
+  assert_eq!(response.status(), StatusCode::CONFLICT);
+  let error: CoordinatorErrorResponse =
+    serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+  assert_eq!(error.code, "lease_expired");
+  assert!(
+    placement.compensated.load(Ordering::SeqCst),
+    "the undelivered Job must not remain leased until expiry recovery"
+  );
+}
+
 #[tokio::test]
 async fn failed_placement_commit_cannot_be_serialized_as_an_assignment() {
   let registrations = Arc::new(RecordingApplication {

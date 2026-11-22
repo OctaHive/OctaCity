@@ -109,15 +109,46 @@ audit, and outbox evidence. The raw fence is returned only in the committed
 assignment and is never written to audit or outbox payloads. A failed commit
 therefore leaves the Job ready and produces no assignment response.
 
+If protected-input authorization rejects a committed assignment as expired,
+the server compensates that undelivered assignment before returning
+`lease_expired`. This is a terminal infrastructure failure for that Job, with a
+`assignment_not_delivered` fact retained in ordinary completion storage. It
+proves that the Job's only assignment was not accepted for execution. Ordinary
+Agent completions and empty event streams cannot establish that fact. Factory
+accounting can use it for an initial, single-Job Attempt with only one Lease;
+infrastructure requeues of the same Job also leave earlier usage unknown.
+
+Coordinator compensation is independent of the Lease's elapsed time window,
+but retains its identity, registration and ownership fences. If the expiry
+worker already failed the same Lease, compensation records the proof without
+repeating DAG progression or replacing that terminal outcome. An obsolete Lease
+cannot change a later assignment; acquisition returns the original expiry
+instead of reporting a temporary recovery outage.
+Fresh proof mutations lock the registration before graph/Lease locks and
+check revocation and live registration expiry after waiting. A completed expiry
+worker does not bypass that fence. Replaying an already committed mutation
+remains distinct from adding a new proof.
+
+During acquisition, `lease_expired` invalidates only that poll. The daemon waits
+the bounded registration retry delay, resamples local admission and makes a fresh
+request. It neither executes the rejected assignment nor retries its old request
+identity. A delayed `200` is authenticated and structurally checked before time
+limits are classified. If its Lease, protected-input capability or signed
+execution deadline has expired, the Agent declines it through the existing
+completion endpoint with `not_started`, then continues polling. The refusal is
+fenced and idempotent, including after Lease expiry/recovery. Authentication,
+registration fencing and malformed signature/protocol failures retain their
+existing handling; error messages are not parsed to classify expiry.
+
 A lease contains `lease_id`, `job_id`, positive `attempt`, opaque
 `fencing_token`, `issued_at`, `expires_at`, and `signed_job_spec`. Before a
 lease reaches job orchestration the agent:
 
-1. checks all fencing identities and the validity interval;
-2. requires usable lifetime beyond its configured safety margin;
-3. verifies the JobSpec Ed25519 signature;
-4. binds the signed `job_id` and `attempt` to the lease;
-5. validates the authenticated JobSpec fields and timestamps.
+1. checks response correlation, fencing identities and structural bounds;
+2. verifies the JobSpec Ed25519 signature and authenticated field structure;
+3. binds the signed `job_id`, `attempt`, negotiated contract and input transfers;
+4. requires current signed deadlines, usable Lease lifetime beyond its safety
+   margin and unexpired protected-input capabilities.
 
 An invalid, expired, or incorrectly bound assignment is never executed.
 
@@ -214,11 +245,32 @@ POST /api/v1/leases/{lease_id}/complete
 Completion repeats the lease fence and registration epoch and carries a stable
 `completion_id`, the last acknowledged event sequence, terminal status,
 runner results, and the final cumulative resource snapshot when available.
-The agent persists this exact document before sending it. The server must
+For an accepted execution the agent persists this exact document before sending it. The server must
 validate current fencing and treat repeated `completion_id` values
 idempotently.
 
-The operation starts only after every event is acknowledged and local cleanup
+`not_started` is a pre-execution refusal retained by the assignment owner
+before a workspace or event stream exists. It requires `last_event_sequence: 0`,
+no execution evidence, no usage and no results. The server authenticates the
+registration and exact Lease fence and compensates only that assignment, even
+after its time window; any earlier Lease prevents a zero-usage proof. Ordinary
+completion statuses still require acknowledged events and a live Lease.
+If earlier Leases of the same Job have durable events, compensation preserves
+their cursor. Events from the declined Lease itself reject `not_started`;
+neither case can fabricate a zero-usage proof.
+
+Before sending, the owner atomically saves the exact refusal, original
+registration and assignment in the private `state_root/assignment-refusals`
+directory. Transient HTTP failures retain the document and use the existing
+registration retry delay; the Agent acquires no new work until acknowledgement
+or authoritative fencing. Request/completion identities are reused unchanged.
+Shutdown leaves the refusal intact. Startup restores delivery **before** a new
+registration can rotate the old epoch/credential, and ordinary attempt cleanup
+does not remove it. A fencing response retires the refusal without establishing
+zero usage. Invalid or inaccessible local state is retained and reported;
+neither a temporary outage nor a restart silently discards nonexecution proof.
+
+For an accepted execution the operation starts only after every event is acknowledged and local cleanup
 has succeeded. On restart the agent does not resume execution: it first asks
 all configured backends to destroy orphans, then removes only state directories
 whose valid journal proves agent ownership. Unknown files are left untouched.

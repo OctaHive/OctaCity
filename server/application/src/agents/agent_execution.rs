@@ -237,15 +237,21 @@ where
         .map_err(AgentExecutionError::from)?;
         let completed_at = context.observed_at;
         let lease = context.lease;
-        let final_sequence =
-          EventSequence::new(input.request.last_event_sequence).map_err(|_| AgentExecutionError::InvalidRequest)?;
+        let not_started = input.request.status == JobCompletionStatus::NotStarted;
+        let final_sequence = if not_started {
+          None
+        } else {
+          Some(EventSequence::new(input.request.last_event_sequence).map_err(|_| AgentExecutionError::InvalidRequest)?)
+        };
         let completion_id =
           IdempotencyKey::new(input.request.completion_id).map_err(|_| AgentExecutionError::InvalidRequest)?;
         let kind = match input.request.status {
           JobCompletionStatus::Succeeded => JobCompletionKind::Succeeded,
           JobCompletionStatus::Failed => JobCompletionKind::Failed(JobFailureClass::Execution),
           JobCompletionStatus::TimedOut => JobCompletionKind::TimedOut,
-          JobCompletionStatus::InfrastructureFailed => JobCompletionKind::Failed(JobFailureClass::Infrastructure),
+          JobCompletionStatus::InfrastructureFailed | JobCompletionStatus::NotStarted => {
+            JobCompletionKind::Failed(JobFailureClass::Infrastructure)
+          }
           JobCompletionStatus::Cancelled => JobCompletionKind::Cancelled,
         };
         if input.request.status == JobCompletionStatus::Succeeded
@@ -260,17 +266,19 @@ where
             })
             .await?;
         }
-        self
-          .store
-          .complete_job(JobCompletion {
-            completion_id,
-            lease: lease.access,
-            final_sequence: Some(final_sequence),
-            kind,
-            execution: input.request.execution,
-            completed_at,
-          })
-          .await?;
+        let completion = JobCompletion {
+          completion_id,
+          lease: lease.access,
+          final_sequence,
+          kind,
+          execution: input.request.execution,
+          completed_at,
+        };
+        if not_started {
+          self.store.fail_lease_assignment(completion).await?;
+        } else {
+          self.store.complete_job(completion).await?;
+        }
         Ok(())
       },
       |error| match error {
@@ -448,6 +456,7 @@ mod tests {
     completions: Mutex<Vec<JobCompletion>>,
     staged_orphans: Mutex<Vec<StageOrphanLogChunk>>,
     fail_append: AtomicBool,
+    rejected_assignment: AtomicBool,
   }
 
   #[async_trait]
@@ -503,8 +512,10 @@ mod tests {
       })
     }
 
-    async fn fail_lease_assignment(&self, _request: JobCompletion) -> Result<CompletionDisposition, StoreError> {
-      unreachable!("Agent execution routes do not deliver Lease assignments")
+    async fn fail_lease_assignment(&self, request: JobCompletion) -> Result<CompletionDisposition, StoreError> {
+      request.validate_assignment_failure()?;
+      self.rejected_assignment.store(true, Ordering::Release);
+      self.complete_job(request).await
     }
   }
 
@@ -761,6 +772,32 @@ mod tests {
     assert_eq!(calls[0].lease.agent_id, AgentId::from_uuid(Uuid::from_u128(1)).unwrap());
     assert_eq!(calls[0].lease.registration_epoch.get(), 7);
     assert_eq!(calls[0].observed_at.unix_millis(), 2_000);
+  }
+
+  #[test]
+  fn rejected_assignment_without_events_uses_fenced_assignment_compensation() {
+    let registrations = Arc::new(RegistrationStub {
+      operations: Mutex::new(Vec::new()),
+    });
+    let store = Arc::new(RecordingStore::default());
+    let service = AgentExecutionService::new(registrations.clone(), store.clone());
+    let mut input = completion_input();
+    input.request.status = serde_json::from_value(serde_json::json!("not_started")).unwrap();
+    input.request.last_event_sequence = 0;
+    input.request.execution = None;
+    assert_eq!(run_ready(service.complete_lease(input)), Ok(()));
+    assert!(store.rejected_assignment.load(Ordering::Acquire));
+    let completions = store.completions.lock().unwrap();
+    assert_eq!(completions.len(), 1);
+    assert_eq!(
+      completions[0].kind,
+      JobCompletionKind::Failed(JobFailureClass::Infrastructure)
+    );
+    assert_eq!(completions[0].final_sequence, None);
+    assert_eq!(
+      registrations.operations.lock().unwrap().as_slice(),
+      &[AgentOperation::Complete]
+    );
   }
 
   #[test]

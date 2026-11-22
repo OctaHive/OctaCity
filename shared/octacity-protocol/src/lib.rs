@@ -584,6 +584,9 @@ pub struct JobBinding<'a> {
 /// Authentication, decoding, or validation failure for a signed JobSpec.
 #[derive(Debug, Error)]
 pub enum JobSpecError {
+  /// Authenticated and structurally valid intent has passed its execution deadline.
+  #[error("{0}")]
+  Expired(String),
   /// Envelope selected an unsupported signature algorithm.
   #[error("unsupported signature algorithm '{0}'")]
   Algorithm(String),
@@ -636,6 +639,20 @@ pub fn verify_compatible_job_spec(
   keys: &BTreeMap<String, VerifyingKey>,
   binding: JobBinding<'_>,
 ) -> Result<VerifiedJobSpec, JobSpecError> {
+  let now = binding.now;
+  let spec = verify_job_spec_intent(envelope, keys, binding)?;
+  spec.validate_freshness(now)?;
+  Ok(spec)
+}
+
+/// Authenticates and validates intent without granting execution authority.
+/// An assignment owner must still validate freshness after checking negotiation
+/// and transfer bindings, even when it only intends to decline stale work.
+pub fn verify_job_spec_intent(
+  envelope: &SignedEnvelope,
+  keys: &BTreeMap<String, VerifyingKey>,
+  binding: JobBinding<'_>,
+) -> Result<VerifiedJobSpec, JobSpecError> {
   let payload = verify_envelope_payload(envelope, keys)?;
   #[derive(Deserialize)]
   struct VersionProbe {
@@ -645,27 +662,48 @@ pub fn verify_compatible_job_spec(
   match version.protocol_version {
     EXECUTION_CONTRACT_V1 => {
       let spec: JobSpecV1 = serde_json::from_slice(&payload).map_err(JobSpecError::Json)?;
-      spec.validate(&binding).map_err(JobSpecError::Validation)?;
+      spec.validate_intent(&binding).map_err(JobSpecError::Validation)?;
       Ok(VerifiedJobSpec::V1(spec))
     }
     EXECUTION_CONTRACT_V2 => {
       let spec: JobSpecV2 = serde_json::from_slice(&payload).map_err(JobSpecError::Json)?;
-      spec.validate(&binding).map_err(JobSpecError::Validation)?;
+      spec.validate_intent(&binding).map_err(JobSpecError::Validation)?;
       Ok(VerifiedJobSpec::V2(spec))
     }
     EXECUTION_CONTRACT_V3 => {
       let spec: JobSpecV3 = serde_json::from_slice(&payload).map_err(JobSpecError::Json)?;
-      spec.validate(&binding).map_err(JobSpecError::Validation)?;
+      spec.validate_intent(&binding).map_err(JobSpecError::Validation)?;
       Ok(VerifiedJobSpec::V3(Box::new(spec)))
     }
     EXECUTION_CONTRACT_V4 => {
       let spec: JobSpecV4 = serde_json::from_slice(&payload).map_err(JobSpecError::Json)?;
-      spec.validate(&binding).map_err(JobSpecError::Validation)?;
+      spec.validate_intent(&binding).map_err(JobSpecError::Validation)?;
       Ok(VerifiedJobSpec::V4(Box::new(spec)))
     }
     version => Err(JobSpecError::Validation(format!(
       "unsupported protocol version {version}"
     ))),
+  }
+}
+
+impl VerifiedJobSpec {
+  /// Checks signed time limits before an authenticated intent may execute.
+  pub fn validate_freshness(&self, now: u64) -> Result<(), JobSpecError> {
+    let (issued_at, expires_at, deadline) = match self {
+      VerifiedJobSpec::V1(value) => (value.issued_at, value.expires_at, None),
+      VerifiedJobSpec::V2(value) => (value.issued_at, value.expires_at, None),
+      VerifiedJobSpec::V3(value) => (
+        value.issued_at,
+        value.expires_at,
+        Some(value.execution_deadline_unix_ms),
+      ),
+      VerifiedJobSpec::V4(value) => (
+        value.issued_at,
+        value.expires_at,
+        Some(value.execution_deadline_unix_ms),
+      ),
+    };
+    validate_job_freshness(issued_at, expires_at, deadline, now)
   }
 }
 
@@ -707,6 +745,11 @@ fn verify_envelope_payload(
 impl JobSpecV1 {
   /// Validates the authenticated job against its lease identity and current time.
   pub fn validate(&self, binding: &JobBinding<'_>) -> Result<(), String> {
+    self.validate_intent(binding)?;
+    validate_job_freshness(self.issued_at, self.expires_at, None, binding.now).map_err(validity_message)
+  }
+
+  fn validate_intent(&self, binding: &JobBinding<'_>) -> Result<(), String> {
     validate_job_identity(
       self.protocol_version,
       EXECUTION_CONTRACT_V1,
@@ -725,6 +768,11 @@ impl JobSpecV1 {
 impl JobSpecV2 {
   /// Validates provider-neutral intent against its lease identity and current time.
   pub fn validate(&self, binding: &JobBinding<'_>) -> Result<(), String> {
+    self.validate_intent(binding)?;
+    validate_job_freshness(self.issued_at, self.expires_at, None, binding.now).map_err(validity_message)
+  }
+
+  fn validate_intent(&self, binding: &JobBinding<'_>) -> Result<(), String> {
     validate_job_identity(
       self.protocol_version,
       EXECUTION_CONTRACT_V2,
@@ -743,12 +791,32 @@ impl JobSpecV2 {
 impl JobSpecV3 {
   /// Validates historical protected managed intent without changing its source semantics.
   pub fn validate(&self, binding: &JobBinding<'_>) -> Result<(), String> {
+    self.validate_intent(binding)?;
+    validate_job_freshness(
+      self.issued_at,
+      self.expires_at,
+      Some(self.execution_deadline_unix_ms),
+      binding.now,
+    )
+    .map_err(validity_message)
+  }
+  fn validate_intent(&self, binding: &JobBinding<'_>) -> Result<(), String> {
     validate_managed_job(self, binding, EXECUTION_CONTRACT_V3, Some(&self.source))
   }
 }
 impl JobSpecV4 {
   /// Validates explicit source absence before transfer, materialization or execution.
   pub fn validate(&self, binding: &JobBinding<'_>) -> Result<(), String> {
+    self.validate_intent(binding)?;
+    validate_job_freshness(
+      self.issued_at,
+      self.expires_at,
+      Some(self.execution_deadline_unix_ms),
+      binding.now,
+    )
+    .map_err(validity_message)
+  }
+  fn validate_intent(&self, binding: &JobBinding<'_>) -> Result<(), String> {
     if self
       .permissions
       .mounts
@@ -775,10 +843,6 @@ fn validate_managed_job<S>(
     specification.expires_at,
     binding,
   )?;
-  let now_millis = binding.now.checked_mul(1_000).ok_or("current time is out of range")?;
-  if specification.execution_deadline_unix_ms <= now_millis {
-    return Err("managed execution deadline has expired".to_owned());
-  }
   specification.runtime.validate()?;
   if let Some(source) = source {
     source.validate()?;
@@ -852,10 +916,41 @@ fn validate_job_identity(
   if issued_at >= expires_at {
     return Err("expires_at must be later than issued_at".to_owned());
   }
-  if binding.now < issued_at || binding.now >= expires_at {
-    return Err("JobSpec is not valid at the current time".to_owned());
+  Ok(())
+}
+
+// Signature and every structural/identity invariant are checked before expiry
+// can be treated as a recoverable refusal instead of a malformed assignment.
+fn validate_job_freshness(
+  issued_at: u64,
+  expires_at: u64,
+  deadline: Option<u64>,
+  now: u64,
+) -> Result<(), JobSpecError> {
+  if now < issued_at {
+    return Err(JobSpecError::Validation(
+      "JobSpec is not valid at the current time".into(),
+    ));
+  }
+  if now >= expires_at {
+    return Err(JobSpecError::Expired("JobSpec is not valid at the current time".into()));
+  }
+  if let Some(deadline) = deadline {
+    let now_millis = now
+      .checked_mul(1_000)
+      .ok_or_else(|| JobSpecError::Validation("current time is out of range".into()))?;
+    if deadline <= now_millis {
+      return Err(JobSpecError::Expired("managed execution deadline has expired".into()));
+    }
   }
   Ok(())
+}
+
+fn validity_message(error: JobSpecError) -> String {
+  match error {
+    JobSpecError::Validation(message) | JobSpecError::Expired(message) => message,
+    other => other.to_string(),
+  }
 }
 
 impl SourceSpec {
