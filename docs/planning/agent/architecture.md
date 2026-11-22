@@ -666,6 +666,15 @@ and fencing create a new attempt. Raw event payloads and server-controlled job
 text are never copied into that recovery diagnostic.
 There is no duplicate execution recovery path in v1.
 
+Within a live Completing phase, the persisted completion is replayed unchanged
+after retryable coordinator failures, including exhaustion of a bounded HTTP
+retry cycle. Delivery uses the existing event retry delay and remains under the
+independent heartbeat monitor, so lease loss and shutdown stop retries. A fenced
+completion endpoint reports attempt-scoped lease loss rather than terminating
+the Agent daemon. Acknowledgement permits local state removal; it never starts
+another execution. This is delivery recovery in the current registration, not
+execution recovery after a process restart.
+
 ## Source acquisition plugins
 
 The canonical source-plugin v1 process specification, message examples, and

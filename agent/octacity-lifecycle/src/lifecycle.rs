@@ -435,7 +435,7 @@ pub struct JobLifecycleConfig {
   pub state_root: PathBuf,
   /// Bounded runner-to-lifecycle event channel capacity.
   pub event_channel_capacity: usize,
-  /// Delay before replaying an append after a coordinator failure.
+  /// Delay before replaying events or terminal completion after a coordinator failure.
   pub event_retry_delay: Duration,
   /// Persistent event spool and append-batch limits.
   pub spool: SpoolLimits,

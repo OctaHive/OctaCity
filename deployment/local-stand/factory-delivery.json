@@ -1,4 +1,7 @@
 {
+  "test_author_budget": {
+    "max_elapsed_millis": 900000
+  },
   "stage_budget": {
     "max_attempts": 1,
     "max_elapsed_millis": 300000,

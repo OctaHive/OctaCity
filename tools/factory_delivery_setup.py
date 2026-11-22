@@ -305,15 +305,22 @@ def current_runtime_catalog(catalog: dict, plugins: list[dict]) -> dict:
     return active
 
 
+def _delivery_budget(policy: dict, role: str) -> dict:
+    """The test author may have its own watchdog; other stage limits stay shared."""
+    overrides = policy.get("test_author_budget", {}) if role in (TEST_AUTHOR_RUNTIME, TESTER_PREPARE_MODE) else {}
+    return {**policy["stage_budget"], **overrides}
+
+
 def delivery_models(catalog: dict, project_id: str, capture_tool: dict, write_directories: list[str], *,
-                    code_build: dict, scoped_build: dict | None = None, plugin: dict | None = None) -> dict:
+                    code_build: dict, scoped_build: dict | None = None, author_build: dict | None = None,
+                    plugin: dict | None = None) -> dict:
     """Install reusable runtimes and keep any previously approved Coder scope."""
     catalog = copy.deepcopy(catalog)
     project, = (entry for entry in catalog["projects"] if entry["project_id"] == project_id)
     runtimes = project["role_profiles"]
     original = runtimes["triage-runtime"]
     ceiling = original["ceiling"]
-    budget = json.loads(POLICY.read_text())["stage_budget"]
+    policy = json.loads(POLICY.read_text())
     observer, = (entry for entry in catalog["codex"] if entry["toolchain"] == ceiling["toolchain"]
                  and entry["build_configuration"] == ceiling["build_configuration"]
                  and entry["credential_purpose"] == "evaluator")
@@ -344,8 +351,11 @@ def delivery_models(catalog: dict, project_id: str, capture_tool: dict, write_di
                   (TEST_VERIFIER_RUNTIME, "Tester", "model", None)))
     tester_modes = []
     for alias, role, purpose, source_mode in roles:
+        budget = _delivery_budget(policy, alias)
         runtime_alias = alias
         selected_build = (scoped_build or observer["build_configuration"]) if alias == TEST_VERIFIER_RUNTIME else code_build
+        if alias == TEST_AUTHOR_RUNTIME:
+            selected_build = author_build or code_build
         plugin_changed = alias in runtimes and runtimes[alias]["ceiling"]["toolchain"]["plugin"] != selected_plugin
         budget_changed = alias in runtimes and runtimes[alias]["ceiling"].get("budget") != budget
         cpu_changed = alias == TEST_VERIFIER_RUNTIME and alias in runtimes and (
@@ -375,9 +385,11 @@ def delivery_models(catalog: dict, project_id: str, capture_tool: dict, write_di
         if instructions is not None:
             entry["instructions"] = instructions
         if source_mode:
-            entry.update(build_configuration=code_build, candidate_capture_tool=capture_tool)
+            entry.update(build_configuration=selected_build, candidate_capture_tool=capture_tool)
             _choice(project, "delivery-capture-" + capture_tool["digest"][:12], capture_tool)
         if alias == TEST_AUTHOR_RUNTIME:
+            resources = grants.setdefault("resources", {})
+            resources["elapsed_millis"] = max(resources.get("elapsed_millis", 0), budget["max_elapsed_millis"])
             entry["instructions"] = TEST_AUTHOR_INSTRUCTIONS
             entry["protected_tests"] = {
                 "policy": {"classes": ["acceptance"], "max_files": 1, "reserved_inputs": 8,
@@ -697,12 +709,14 @@ def install_test_commands(catalog: dict, project: dict, worker: dict, plugins: l
 
 
 def install_worker(client, project: dict, worker: dict, image: str, namespace, *, repository_id: str | None = None,
-                   pool_id: str | None = None, cpu_millis: int | None = None) -> dict:
+                   pool_id: str | None = None, cpu_millis: int | None = None, timeout_millis: int | None = None) -> dict:
     """Create an ordinary Build bound to either no code or the selected Repository."""
     source = worker["build_configuration"]
     current = client.get(f"/api/v1/build-configurations/{source['id']}/versions/{source['version']}")
     definition = copy.deepcopy(current["definition"])
     definition["runtime"]["immutable_image"] = image
+    if timeout_millis is not None:
+        definition["runtime"]["timeout_seconds"] = (timeout_millis + 999) // 1000
     if cpu_millis is not None:
         definition["runtime"]["cpu_millis"] = cpu_millis
     if pool_id is not None:
@@ -792,13 +806,14 @@ def _extend_agent(agent_policy: dict, catalog: dict, project: dict, plugins: lis
     grants["plugins"].sort(key=lambda item: item["identity"])
     required = [runtime["ceiling"]["permissions"] for alias, runtime in runtimes.items()
                 if alias in ("delivery-coder", "delivery-coder-readonly", "delivery-reviewer", "delivery-devops",
-                             TEST_AUTHOR_RUNTIME, TEST_VERIFIER_RUNTIME)
+                             TEST_AUTHOR_RUNTIME, TEST_VERIFIER_RUNTIME, TESTER_PREPARE_MODE, TESTER_ANALYZE_MODE)
                 or alias.startswith(TEST_VERIFIER_RUNTIME + "-")]
     for permissions in required:
         if "resources" in permissions:
             resources = grants.setdefault("resources", {})
-            resources["cpu_millis"] = max(resources.get("cpu_millis", 0),
-                                         permissions["resources"].get("cpu_millis", 0))
+            for key in ("cpu_millis", "elapsed_millis"):
+                if key in permissions["resources"]:
+                    resources[key] = max(resources.get(key, 0), permissions["resources"][key])
         for tool in permissions.get("tools", []):
             item = {"identity": tool["identity"], "version": tool["version"], "sha256": tool["digest"]}
             _add(grants.setdefault("tools", []), lambda entry: entry["identity"], item)
@@ -908,7 +923,7 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
         max_bytes=server.MAX_FACTORY_PROFILE_BYTES, modes=frozenset({0o600})), "Factory profile catalog")
     project, = (row for row in catalog["projects"] if row["project_id"] == project_id)
     runtimes = project["role_profiles"]
-    budget = json.loads(POLICY.read_text())["stage_budget"]
+    policy = json.loads(POLICY.read_text())
     budget_roles = ("delivery-coder" if "delivery-coder" in runtimes else "delivery-coder-readonly",
                     "delivery-reviewer", "delivery-devops", TESTER_PREPARE_MODE, TESTER_ANALYZE_MODE)
     image = triage.prepare_guest_image(root, native, delivery=True)
@@ -917,8 +932,10 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
     current_authors = [row for row in catalog["codex"] if row.get("protected_tests")
         and row["toolchain"].get("plugin") == installed_plugin
         and row["build_configuration"]["project_id"] == project_id
-        and client.get(f"/api/v1/build-configurations/{row['build_configuration']['id']}/versions/"
-                       f"{row['build_configuration']['version']}")["definition"]["runtime"]["immutable_image"] == image]
+        and (selected_runtime := client.get(
+            f"/api/v1/build-configurations/{row['build_configuration']['id']}/versions/"
+            f"{row['build_configuration']['version']}")["definition"]["runtime"])["immutable_image"] == image
+        and selected_runtime.get("timeout_seconds", 0) * 1000 >= _delivery_budget(policy, TESTER_PREPARE_MODE)["max_elapsed_millis"]]
     source_free = runtimes["triage-runtime"]["ceiling"]["build_configuration"] if source_free_image else None
     source_free_current = source_free is None or client.get(
         f"/api/v1/build-configurations/{source_free['id']}/versions/{source_free['version']}")["definition"]["runtime"]["immutable_image"] == source_free_image
@@ -929,7 +946,7 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
             and any(row["kind"] == "permission_ceiling" and row["alias"].startswith("delivery-ceiling-")
                     for row in project["references"])
             and (root / "agent-validation/worker.json").is_file()
-            and all(any(row.get("ceiling", {}).get("budget") == budget
+            and all(any(row.get("ceiling", {}).get("budget") == _delivery_budget(policy, kind)
                         and _runtime_instructions_current(catalog, row, kind) and
                         (alias == kind or re.fullmatch(re.escape(kind) + r"-[0-9a-f]{12}", alias))
                         for alias, row in runtimes.items()) for kind in budget_roles)
@@ -967,16 +984,19 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
     verification_pool = factory_delivery_worker.prepare(root, client, project_id, repository_id, original_definition, namespace)
     plugins = [triage._reference(name, octa["version"], digest) for name, digest in sorted(octa["plugin_digests"].items())]
     worker = install_worker(client, project, template, image, namespace, repository_id=repository_id)
+    test_author_worker = install_worker(client, project, template, image, namespace, repository_id=repository_id,
+        timeout_millis=_delivery_budget(policy, TESTER_PREPARE_MODE)["max_elapsed_millis"])
     verification_worker = install_worker(client, project, template, image, namespace,
                                         repository_id=repository_id, pool_id=verification_pool)
     if packs:
         author = install_worker(client, project, template, image, namespace)
     scoped_worker = install_worker(client, project, template, image, namespace, cpu_millis=SCOPED_TESTER_CPU_MILLIS)
     catalog = delivery_models(catalog, project_id, capture, write_directories, code_build=worker["build_configuration"],
-                              scoped_build=scoped_worker["build_configuration"], plugin=installed_plugin)
+                              scoped_build=scoped_worker["build_configuration"],
+                              author_build=test_author_worker["build_configuration"], plugin=installed_plugin)
     project, = (row for row in catalog["projects"] if row["project_id"] == project_id)
     tester, = (row for row in catalog["codex"] if row.get("protected_tests")
-               and row["build_configuration"] == worker["build_configuration"]
+               and row["build_configuration"] == test_author_worker["build_configuration"]
                and row["toolchain"] == project["role_profiles"][TESTER_PREPARE_MODE]["ceiling"]["toolchain"])
     for ui_environment in (False, True):
         install_test_commands(catalog, project, verification_worker, plugins, capture, None,
@@ -1041,13 +1061,21 @@ def publish_roles(client, project: str, namespace, catalog_path: Path) -> None:
         cursor = following
     else:
         raise ValueError("Delivery capability catalog exceeded its page limit")
-    declarations = (
+    tester_description = "Explain selected test evidence and distinguish setup errors from confirmed failures."
+    declarations = [
         ("Coder", "delivery-coder", "Implement the explicitly assigned change within the approved source directories."),
         ("Coder", "delivery-coder-readonly", "Implement the explicitly assigned change within the approved source directories."),
-        ("Tester", TESTER_PREPARE_MODE, "Explain selected test evidence and distinguish setup errors from confirmed failures."),
+        ("Tester", TESTER_PREPARE_MODE, tester_description),
         ("Reviewer", "delivery-reviewer", "Review the selected candidate against the accepted requirements and record findings."),
         ("DevOps", "delivery-devops", "Prepare a short review title and summary from the selected accepted evidence."),
-    )
+    ]
+    # One Role can share AI settings while its step modes retain different
+    # watchdogs. The longer author profile cannot fit the analyzer's smaller ceiling.
+    separate_tester_budgets = (
+        runtimes.get(TESTER_PREPARE_MODE, {}).get("ceiling", {}).get("budget") !=
+        runtimes.get(TESTER_ANALYZE_MODE, {}).get("ceiling", {}).get("budget"))
+    if separate_tester_budgets:
+        declarations.append(("Tester", TESTER_ANALYZE_MODE, tester_description))
     for name, kind, runtime, description in (
         (name, kind, alias, description) for name, kind, description in declarations
         for alias in sorted(runtimes.keys() & available) if alias == kind or
@@ -1084,6 +1112,8 @@ def publish_roles(client, project: str, namespace, catalog_path: Path) -> None:
                 "instructions": ["Follow the reviewed step assignment. Use only the selected inputs and granted access."]}},
             "profiles": []})["role"]["reference"]
         suffix = {"delivery-coder-readonly": " (read-only)", TEST_AUTHOR_RUNTIME: " (test author v2)", TEST_VERIFIER_RUNTIME: " (verification)"}.get(kind, "")
+        if separate_tester_budgets and name == "Tester":
+            suffix = " (test author)" if kind == TESTER_PREPARE_MODE else " (verification)"
         if runtime != kind:
             suffix += " · " + runtime[len(kind) + 1:]
         definition = {**ceiling, "name": f"{name} · Delivery{suffix}"}

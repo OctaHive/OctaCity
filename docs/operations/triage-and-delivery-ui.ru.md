@@ -330,7 +330,7 @@ reasoning**, а для `classification` — **Systems analyst / Systems analysis
    | Назначение                                           | Обычный выбор на стенде                                       |
    | ---------------------------------------------------- | ------------------------------------------------------------- |
    | Реализация, подготовка спецификаций с записью файлов | Coder / Coder · Delivery с нужным доступом                    |
-   | Подготовка защищённых тестов                         | Tester / Tester · Delivery, режим **Prepare protected tests** |
+   | Подготовка защищённых тестов                         | Tester / Tester · Delivery (test author), режим **Prepare protected tests** |
    | Независимая проверка                                 | Reviewer / Reviewer · Delivery                                |
    | Подготовка PR-метаданных                             | DevOps / DevOps · Delivery                                    |
 

@@ -14,7 +14,7 @@ use octacity_protocol::{
 };
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
-use tracing::info;
+use tracing::{info, warn};
 use uuid::Uuid;
 
 use super::{
@@ -136,25 +136,48 @@ impl TerminalAttempt<'_> {
   }
 
   async fn send_completion(&mut self, completion: &CompleteLeaseRequest) -> Result<(), JobLifecycleError> {
-    let complete = self.lifecycle.coordinator.complete_lease(
-      &self.lifecycle.registration,
-      &self.lease,
-      completion,
-      self.delivery_stop.clone(),
-    );
+    let lifecycle = self.lifecycle;
+    let lease = &self.lease;
+    let stop = &self.delivery_stop;
+    let complete = async {
+      loop {
+        match lifecycle
+          .coordinator
+          .complete_lease(&lifecycle.registration, lease, completion, stop.clone())
+          .await
+        {
+          Ok(()) => return Ok(()),
+          Err(error) if error.is_retryable() => {
+            // Reuse the persisted terminal document after the HTTP adapter's
+            // bounded retry cycle; the lease monitor still fences this wait.
+            warn!(%error, "terminal completion delivery failed; retaining document for replay");
+            tokio::select! {
+              () = stop.cancelled() => return Err(CoordinatorError::Cancelled.into()),
+              () = tokio::time::sleep(lifecycle.config.event_retry_delay) => {},
+            }
+          }
+          Err(error) => {
+            return Err(match error.lease_loss() {
+              Some(outcome) => JobLifecycleError::LeaseLost(outcome),
+              None => error.into(),
+            });
+          }
+        }
+      }
+    };
     tokio::pin!(complete);
     if self.lease_outcome.is_some() {
-      return complete.await.map_err(JobLifecycleError::from);
+      return complete.await;
     }
     tokio::select! {
-      result = &mut complete => result.map_err(JobLifecycleError::from),
+      result = &mut complete => result,
       outcome = &mut self.monitor => {
         let outcome = outcome.map_err(JobLifecycleError::Join)??;
         if fatal_lease(&outcome) {
           Err(JobLifecycleError::LeaseLost(outcome))
         } else {
           self.lease_outcome = Some(outcome);
-          complete.await.map_err(JobLifecycleError::from)
+          complete.await
         }
       }
     }

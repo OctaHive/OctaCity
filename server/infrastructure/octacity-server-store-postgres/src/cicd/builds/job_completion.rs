@@ -182,7 +182,7 @@ async fn execute_with_origin(
     }
   }
   require_durable_cursor(&mut transaction, lease.job_id, required).await?;
-  persist_terminal_state(&mut transaction, &request, lease.job_id, kind).await?;
+  persist_terminal_state(&mut transaction, &request, lease.job_id).await?;
   let applied = orchestration::reconcile_and_apply(
     &mut transaction,
     signer,
@@ -352,7 +352,6 @@ async fn persist_terminal_state(
   transaction: &mut Transaction<'_, Postgres>,
   request: &JobCompletion,
   job_id: Uuid,
-  kind: &str,
 ) -> Result<(), StoreError> {
   let current: String = sqlx::query_scalar("SELECT state FROM jobs WHERE id = $1 FOR UPDATE")
     .bind(job_id)
@@ -360,9 +359,8 @@ async fn persist_terminal_state(
     .await
     .map_err(unavailable)?;
   let terminal = complete_job_state(parse_job_state(&current)?, request.kind)?;
-  if job_state(terminal) != kind {
-    return Err(StoreError::Unavailable);
-  }
+  // Completion reasons and Job states have different vocabularies: TimedOut
+  // is retained in the receipt while the domain transition fails the Job.
   sqlx::query(
     "UPDATE leases SET state = 'completed', version = version + 1, \
        completed_at = to_timestamp($1::double precision / 1000.0) WHERE id = $2",

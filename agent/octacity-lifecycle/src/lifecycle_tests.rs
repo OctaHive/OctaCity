@@ -202,6 +202,8 @@ struct LifecycleCoordinator {
   orphan_cleanup_observed: Arc<AtomicBool>,
   events: StdMutex<Vec<octacity_protocol::AttemptEventEnvelope>>,
   completions: StdMutex<Vec<CompleteLeaseRequest>>,
+  completion_failures: usize,
+  completion_lease_loss: Option<&'static str>,
   heartbeat_snapshots: StdMutex<Vec<HostSnapshot>>,
   cache_begins: StdMutex<Vec<BeginCacheSessionRequest>>,
   cache_revocations: StdMutex<Vec<RevokeCacheSessionRequest>>,
@@ -222,6 +224,8 @@ impl Default for LifecycleCoordinator {
       orphan_cleanup_observed: Arc::new(AtomicBool::new(false)),
       events: StdMutex::new(Vec::new()),
       completions: StdMutex::new(Vec::new()),
+      completion_failures: 0,
+      completion_lease_loss: None,
       heartbeat_snapshots: StdMutex::new(Vec::new()),
       cache_begins: StdMutex::new(Vec::new()),
       cache_revocations: StdMutex::new(Vec::new()),
@@ -319,7 +323,29 @@ impl CoordinatorClient for LifecycleCoordinator {
     completion: &CompleteLeaseRequest,
     _cancellation: CancellationToken,
   ) -> Result<(), CoordinatorError> {
-    self.completions.lock().unwrap().push(completion.clone());
+    let completion_number = {
+      let mut requests = self.completions.lock().unwrap();
+      requests.push(completion.clone());
+      requests.len()
+    };
+    if completion_number <= self.completion_failures {
+      return Err(CoordinatorError::Rejected {
+        operation: "complete lease",
+        status: 503,
+        code: "unavailable".to_owned(),
+        message: "temporary completion failure".to_owned(),
+        retryable: true,
+      });
+    }
+    if let Some(code) = self.completion_lease_loss {
+      return Err(CoordinatorError::Rejected {
+        operation: "complete lease",
+        status: 409,
+        code: code.to_owned(),
+        message: "completion no longer owns the lease".to_owned(),
+        retryable: false,
+      });
+    }
     Ok(())
   }
 }

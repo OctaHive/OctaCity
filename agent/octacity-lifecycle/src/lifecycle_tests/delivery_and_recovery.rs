@@ -114,6 +114,60 @@ fn recovery_removes_only_recognized_attempt_state() {
 }
 
 #[tokio::test]
+async fn timeout_completion_replays_the_same_document_after_retryable_service_failures() {
+  let state_root = tempfile::tempdir().unwrap();
+  let work_root = tempfile::tempdir().unwrap();
+  let coordinator = Arc::new(LifecycleCoordinator {
+    completion_failures: 2,
+    ..LifecycleCoordinator::default()
+  });
+  let (_cache_root, lifecycle, mut lease, snapshot) = lifecycle_fixture(
+    coordinator.clone(), Arc::new(NoopOutputPublisher), state_root.path(), work_root.path(), true,
+  );
+  let octacity_protocol::VerifiedJobSpec::V1(spec) = &mut lease.spec else {
+    panic!("fixture must use the legacy JobSpec");
+  };
+  spec.runtime.timeout_seconds = 1;
+  let result = tokio::time::timeout(Duration::from_secs(30),
+    lifecycle.run(lease, snapshot, CancellationToken::new())).await.unwrap();
+  assert!(result.is_ok(), "retryable completion failure must not abandon the timeout: {result:?}");
+  assert_eq!(result.unwrap().status, JobCompletionStatus::TimedOut);
+  let requests = coordinator.completions.lock().unwrap();
+  assert_eq!(requests.len(), 3);
+  for request in requests.iter() {
+    assert_eq!(request.status, JobCompletionStatus::TimedOut);
+    assert_eq!(serde_json::to_value(request).unwrap(), serde_json::to_value(&requests[0]).unwrap(),
+      "delivery retries must reuse the saved request, fence and completion identity");
+  }
+  assert_eq!(lifecycle_states(&coordinator.events.lock().unwrap()).iter()
+    .filter(|state| **state == JobLifecycleState::Running).count(), 1);
+  assert!(fs::read_dir(work_root.path()).unwrap().next().is_none());
+  assert!(fs::read_dir(state_root.path().join("jobs")).unwrap().next().is_none());
+}
+
+#[tokio::test]
+async fn completion_replay_stops_at_authoritative_lease_loss_after_service_failure() {
+  for (code, expected) in [("lease_fenced", LeaseMonitorOutcome::Fenced), ("lease_expired", LeaseMonitorOutcome::Expired)] {
+    let state_root = tempfile::tempdir().unwrap();
+    let work_root = tempfile::tempdir().unwrap();
+    let coordinator = Arc::new(LifecycleCoordinator {
+      completion_failures: 1, completion_lease_loss: Some(code), ..LifecycleCoordinator::default()
+    });
+    let (_cache_root, lifecycle, lease, snapshot) = lifecycle_fixture(
+      coordinator.clone(), Arc::new(NoopOutputPublisher), state_root.path(), work_root.path(), false,
+    );
+    let error = tokio::time::timeout(Duration::from_secs(30),
+      lifecycle.run(lease, snapshot, CancellationToken::new())).await.unwrap().unwrap_err();
+    assert!(matches!(error, JobLifecycleError::LeaseLost(actual) if actual == expected),
+      "completion fencing must remain an attempt-scoped loss: {error:?}");
+    assert_eq!(coordinator.completions.lock().unwrap().len(), 2);
+    assert!(fs::read_dir(work_root.path()).unwrap().next().is_none());
+    let attempt = fs::read_dir(state_root.path().join("jobs")).unwrap().next().unwrap().unwrap().path();
+    assert!(attempt.join("completion.json").is_file());
+  }
+}
+
+#[tokio::test]
 async fn backend_start_failure_retains_proof_that_no_task_was_started() {
   for exit_before_hello in [false, true] {
     let state_root = tempfile::tempdir().unwrap();

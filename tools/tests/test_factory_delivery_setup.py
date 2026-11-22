@@ -39,6 +39,25 @@ def model_installation_fixture():
 
 
 class FactoryDeliverySetupTests(unittest.TestCase):
+    def test_test_author_has_fifteen_minutes_without_widening_other_stage_budgets(self):
+        import factory_delivery_setup as setup
+        catalog, project_id, capture, build, _ = model_installation_fixture()
+        author_build = {**build, "id": "c0d4c92f-57dc-4be4-aa5d-22b2d3866278"}
+        installed = setup.delivery_models(catalog, project_id, capture, ["tools"],
+            code_build={**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"}, author_build=author_build)
+        profiles = installed["projects"][0]["role_profiles"]
+        author = profiles[setup.TESTER_PREPARE_MODE]["ceiling"]
+        self.assertEqual(author["budget"]["max_elapsed_millis"], 900000)
+        self.assertGreaterEqual(author["permissions"]["resources"]["elapsed_millis"], 900000)
+        self.assertEqual(author["build_configuration"], author_build)
+        for alias in ("delivery-coder", "delivery-reviewer", "delivery-devops", setup.TESTER_ANALYZE_MODE):
+            self.assertEqual(profiles[alias]["ceiling"]["budget"]["max_elapsed_millis"], 300000, alias)
+        grants = {**copy.deepcopy(catalog["codex"][0]["project_permissions"]), "plugins": [], "tools": []}
+        agent_policy = {"factory_permissions": grants,
+            "factory_credential_profiles": {"triage-model": {"path": "/private/login"}}}
+        setup._extend_agent(agent_policy, installed, installed["projects"][0], [])
+        self.assertGreaterEqual(agent_policy["factory_permissions"]["resources"]["elapsed_millis"], 900000)
+
     def setUp(self):
         from unittest import mock
         from factory_triage_setup import _reference
@@ -97,6 +116,8 @@ class FactoryDeliverySetupTests(unittest.TestCase):
                 build = {"project_id": "project", "id": alias, "version": 1}
                 runtimes[alias] = {"ceiling": {"budget": budget, "toolchain": toolchain,
                                                "build_configuration": build}}
+                if alias in (setup.TEST_AUTHOR_RUNTIME, setup.TESTER_PREPARE_MODE):
+                    runtimes[alias]["ceiling"]["budget"] = {**budget, "max_elapsed_millis": 900000}
                 compilers.append({"toolchain": toolchain, "build_configuration": build,
                                   "instructions": instructions.get(alias),
                                   "project_permissions": {"resources": {"cpu_millis": 2000}}})
@@ -106,9 +127,11 @@ class FactoryDeliverySetupTests(unittest.TestCase):
                 {"kind": "permission_ceiling", "alias": "delivery-ceiling-existing"}]}], "codex": compilers}
             path = root / "catalog.json"
             path.write_text(json.dumps(catalog)); path.chmod(0o600)
+            author_timeout_seconds = 900
             class Client:
                 def get(self, path):
-                    return {"definition": {"runtime": {"immutable_image": "qualified-guest", "cpu_millis": 2000}}}
+                    return {"definition": {"runtime": {"immutable_image": "qualified-guest", "cpu_millis": 2000,
+                        "timeout_seconds": author_timeout_seconds}}}
             def stage():
                 return setup.stage(root, root, {"factory_profiles": path, "factory_agent_profile": root / "agent.toml"},
                                    "project", "repository", None, native, Client(), [], [])
@@ -117,6 +140,10 @@ class FactoryDeliverySetupTests(unittest.TestCase):
                     mock.patch("configure_local_stand_agent.read_factory_agent_profile", return_value={}), \
                     mock.patch.object(setup, "install_controller", side_effect=RuntimeError("instruction upgrade selected")):
                 self.assertEqual(stage(), {}, "an unchanged installation must remain a no-op")
+                author_timeout_seconds = 300
+                with self.assertRaisesRegex(RuntimeError, "instruction upgrade selected"):
+                    stage()
+                author_timeout_seconds = 900
                 for index in (0, 1):
                     for stale in (None, "earlier retained instructions"):
                         with self.subTest(role=compilers[index]["build_configuration"]["id"], stale=stale):
@@ -275,6 +302,52 @@ class FactoryDeliverySetupTests(unittest.TestCase):
             published = copy.deepcopy(writes)
             publish_roles(client, "project", namespace, catalog)
             self.assertEqual(writes, published, "restart must preserve already seeded profiles")
+
+    @unittest.skipUnless(os.name == "posix", "private profile catalogs require POSIX")
+    def test_distinct_tester_timeouts_publish_clear_compatible_profiles_without_replacing_existing_ones(self):
+        import tempfile
+        import uuid
+        import factory_delivery_setup as setup
+        from bootstrap_local_stand import HttpStatusError
+        catalog, project_id, capture, build, _ = model_installation_fixture()
+        catalog = setup.delivery_models(catalog, project_id, capture, ["tools"],
+            code_build={**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"})
+        caps = {alias: catalog["projects"][0]["role_profiles"][alias]["ceiling"]
+                for alias in (setup.TESTER_PREPARE_MODE, setup.TESTER_ANALYZE_MODE)}
+        published, requests = {}, {}
+        class Client:
+            def get(self, path):
+                if "/factory-profile-capabilities?" in path:
+                    return {"items": [{"alias": alias} for alias in caps], "next_cursor": None}
+                if "/factory-profile-capabilities/" in path:
+                    return {"definition": caps[path.rsplit("/", 1)[1]]}
+                identity = path.rsplit("/", 1)[1]
+                if identity not in published:
+                    raise HttpStatusError("profile", 404)
+                return published[identity]
+            def post(self, path, key, body):
+                self_body = requests.setdefault((path, key), copy.deepcopy(body))
+                if self_body != body:
+                    raise AssertionError("existing publications must remain immutable")
+                if path.endswith("/validate"):
+                    return {"incompatibility": None, "profile": {"definition": body["definition"]}}
+                if body.get("role"):
+                    return {"role": {"reference": {"id": body["role"]["id"], "version": 1}}}
+                for profile in body.get("profiles", []):
+                    published[profile["id"]] = profile
+                return {}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "catalog.json"
+            path.write_text(json.dumps(catalog)); path.chmod(0o600)
+            namespace = uuid.uuid4()
+            setup.publish_roles(Client(), project_id, namespace, path)
+            self.assertEqual({row["definition"]["name"]: row["definition"]["budget"]["max_elapsed_millis"]
+                for row in published.values()}, {
+                    "Tester · Delivery (test author)": 900000,
+                    "Tester · Delivery (verification)": 300000})
+            before = copy.deepcopy((published, requests))
+            setup.publish_roles(Client(), project_id, namespace, path)
+            self.assertEqual((published, requests), before)
 
     @unittest.skipUnless(os.name == "posix", "private profile catalogs require POSIX")
     def test_test_author_and_verification_modes_publish_one_replayable_tester_profile(self):
@@ -928,6 +1001,11 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         self.assertEqual(original["runtime"]["cpu_millis"], 1000)
         updated = install_worker(Client(), project, worker, "updated-image", "namespace", repository_id=repository_id)
         self.assertNotEqual(updated["build_configuration"], code["build_configuration"])
+        author = install_worker(Client(), project, worker, "new-image", "namespace",
+            repository_id=repository_id, timeout_millis=900000)
+        self.assertEqual(definitions[-1]["runtime"]["timeout_seconds"], 900)
+        self.assertNotEqual(author["build_configuration"], code["build_configuration"])
+        self.assertNotIn("timeout_seconds", original["runtime"])
 
     @unittest.skipUnless(os.name == "posix", "private test packs require POSIX ownership")
     def test_a_reviewed_pack_is_frozen_and_cannot_read_a_script_outside_its_directory(self):

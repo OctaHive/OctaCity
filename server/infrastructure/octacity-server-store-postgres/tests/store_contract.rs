@@ -269,6 +269,64 @@ async fn postgres_preserves_management_trigger_actor_operation_and_target() {
 
 #[tokio::test]
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn timeout_completion_fails_the_graph_and_replays_after_restart() {
+  let database = TestDatabase::migrated().await;
+  let fixture = authoritative_store_contract_fixture();
+  seed_authoritative_prerequisites(&database.pool, &fixture)
+    .await
+    .unwrap();
+  let store = PostgresAuthoritativeStore::new(database.pool.clone(), support::test_signer());
+  store.accept_trigger(fixture.request.clone()).await.unwrap();
+  let claim = JobClaim::new(
+    id(980),
+    LeaseFence::from_bytes([9; 32]),
+    fixture.agent_id,
+    fixture.registration_epoch,
+    fixture.allowed_pool,
+    compatible_snapshot(),
+    LeaseWindow::new(time(1_000), time(253_402_300_799_000)).unwrap(),
+  )
+  .unwrap();
+  let JobClaimOutcome::Claimed(grant) = store.claim_ready_job(claim).await.unwrap() else {
+    panic!("ready root Job must be claimable");
+  };
+  let access = LeaseAccess {
+    lease_id: grant.lease_id,
+    fence: grant.fence,
+    agent_id: grant.agent_id,
+    registration_epoch: grant.registration_epoch,
+  };
+  store.append_job_events(one_event(access)).await.unwrap();
+  let completion = JobCompletion {
+    completion_id: IdempotencyKey::new("timeout-completion").unwrap(),
+    lease: access,
+    final_sequence: Some(EventSequence::new(1).unwrap()),
+    kind: JobCompletionKind::TimedOut,
+    execution: None,
+    completed_at: time(2_000),
+  };
+  let result = store.complete_job(completion.clone()).await;
+  assert!(result.is_ok(), "a timeout must persist its terminal result: {result:?}");
+  let completed = result.unwrap();
+  assert_eq!(completed.failure_class, Some(JobFailureClass::Execution));
+  assert_eq!(completed.build_state, BuildState::Failed);
+  assert_eq!(completed.attempt_state, AttemptState::Failed);
+  assert!(completed.ready_jobs.is_empty());
+  assert_eq!(completed.skipped_jobs.len(), 1);
+  assert_eq!(store.job(grant.job_id).await.unwrap().state, JobState::Failed);
+  let recovered = PostgresAuthoritativeStore::new(database.pool.clone(), support::test_signer());
+  let replay = recovered.complete_job(completion).await.unwrap();
+  assert_eq!(replay.disposition, MutationDisposition::Replayed);
+  assert_eq!(replay.build_state, BuildState::Failed);
+  assert_eq!(replay.skipped_jobs, completed.skipped_jobs);
+  let retained = recovered.job(grant.job_id).await.unwrap().terminal.unwrap();
+  assert!(retained.timed_out);
+  assert_eq!(retained.failure_class, Some(JobFailureClass::Execution));
+  database.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn postgres_satisfies_the_authoritative_store_contract() {
   let database = TestDatabase::migrated().await;
   let fixture = authoritative_store_contract_fixture();

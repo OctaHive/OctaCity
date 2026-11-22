@@ -661,6 +661,35 @@ has no delivered pull request. A confirmed failed candidate assertion follows
 the configured bounded rework route with numeric feedback and no protected test
 source; an unavailable environment must never masquerade as such an assertion.
 
+The authoring step's deadline covers project inspection, generation and its own
+preflight, not only test execution. Reaching that deadline is retained as the
+ordinary Job's `timed_out` reason and fails its Build. A retryable HTTP 503 while
+delivering completion keeps the same persisted terminal request and lease
+heartbeats active until acknowledgement or lease loss. It does not rerun test
+generation. If final consumption is unavailable, the Factory owner records its
+existing blocked diagnostic after confirming the Jobs stopped. Apply database
+migration `0127_job_timeout_completion.sql` through the ordinary server upgrade;
+both the server and Agent fixes are required. This changes terminal delivery,
+not the published Flow contract or its frozen step budgets.
+
+The standard Delivery test author has a fifteen-minute watchdog. Its single
+configuration source is `test_author_budget.max_elapsed_millis` in
+`deployment/local-stand/factory-delivery.json` (900000 ms); other stages inherit
+the five-minute `stage_budget`. The installer derives the author capability,
+its ordinary Job timeout and the Agent's elapsed-time permission ceiling from
+that value. Repeated startup detects an older ordinary Job ceiling even if
+the author profile already advertises the longer budget. Token, cost and output
+limits retain their shared stage values.
+
+When author and analysis budgets differ, the same Tester role has two clearly
+named seeded profiles: **Tester · Delivery (test author)** and
+**Tester · Delivery (verification)**. Select the former for protected-test
+generation and the latter for optional verification analysis. Equal budgets
+can still use the shared profile. Installation is additive and does not rewrite
+published operator profiles or admitted Runs. Adopt changed budgets through
+the dependency preview, Flow validation/publication and the Configuration's
+new root Flow selection; ordinary permission checks remain mandatory.
+
 Tester may preflight a fresh copy with:
 
 ```sh

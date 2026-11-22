@@ -433,6 +433,27 @@ Start-Service $ServiceName
 
 ## Restart, recovery, and removal
 
+While a Job is completing, the Agent keeps the exact terminal request in its
+private attempt state and continues lease heartbeats until acknowledgement.
+Retryable transport failures, including HTTP 503 after the HTTP adapter exhausts
+its per-request attempts, replay that same document after the configured
+`retry_initial_delay_milliseconds`. They do not rerun the task, change its status,
+or discard its completion identity. Lease fencing, expiry or shutdown interrupts
+the wait; an authoritative `lease_fenced` or `lease_expired` completion response
+is handled as loss of that attempt, allowing the worker to keep polling.
+Permanent authentication and protocol errors still require operator action.
+
+A Job deadline is recorded as completion reason `timed_out`, with execution
+failure class. Its Job, Attempt and Build use their ordinary `failed` states.
+The server persists those facts and downstream dependency changes atomically;
+duplicate completion requests return the same retained result. A Factory Run
+then observes the terminal Build and applies its configured failure policy. If
+resource consumption is unavailable, it retains the existing explicit blocked
+diagnostic rather than inventing zero consumption or continuing to wait for a
+running Build. Recovery after an Agent process restart remains the interrupted
+attempt cleanup described below; it does not resume execution or republish an
+old completion under a new registration.
+
 Restart an unchanged installation with the native service manager:
 
 ```shell
