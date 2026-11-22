@@ -243,6 +243,10 @@ pub fn validate_factory_transition(
     return Err(invalid());
   }
   canonical_lifecycle.unavailable_executions = unavailable.clone();
+  if !valid_input_rejection(baseline, request, history) {
+    return Err(invalid());
+  }
+  canonical_lifecycle.input_rejection = request.lifecycle_checkpoint.input_rejection.clone();
   let canonical_audit = FactoryAuditFact::new(
     request.audit.run_id,
     request.audit.actor_kind,
@@ -399,8 +403,12 @@ fn lifecycle_transition_is_valid(
     return !baseline.run.state().is_terminal()
       && *root == baseline.admitted_flow.root_run().id()
       && match request.next_run.state() {
-        FactoryRunState::Running => history.failed_node_attempts().next().is_none(),
-        FactoryRunState::Stopped => history.failed_node_attempts().next().is_some(),
+        FactoryRunState::Running => {
+          history.failed_node_attempts().next().is_none() && request.lifecycle_checkpoint.input_rejection.is_none()
+        }
+        FactoryRunState::Stopped => {
+          history.failed_node_attempts().next().is_some() || request.lifecycle_checkpoint.input_rejection.is_some()
+        }
         // A technical stop can await operator disposition. A stop without
         // verified usage can also wait while retaining its reservation.
         FactoryRunState::Waiting => {
@@ -779,4 +787,75 @@ pub fn factory_profile_selection_roles(
         })
     })
     .collect()
+}
+
+/// Prove an initial rejection under the aggregate lock; retain its exact coordinates
+/// while verified cancellation receipts drain existing effects. A blocker grants
+/// no authority to append an input, attempt, result or new external effect.
+fn valid_input_rejection(
+  baseline: &FactoryTransitionBaseline<'_>,
+  request: &CommitFactoryRunTransition,
+  history: FlowRuntimeHistory<'_>,
+) -> bool {
+  use octacity_server_factory::{FactoryRunState, FlowInputPreparation, FlowInterpreter, FlowNodeInput};
+  let Some(reason) = &request.lifecycle_checkpoint.input_rejection else {
+    return baseline.lifecycle.input_rejection.is_none() || request.next_run.state() == FactoryRunState::Cancelled;
+  };
+  if request.next_run.state() != FactoryRunState::Stopped || !request.outbox.is_empty() {
+    return false;
+  }
+  if let Some(previous) = &baseline.lifecycle.input_rejection {
+    // Existing cancellation validation restricts appends to independently verified
+    // stop/execution receipts. They must retain this exact reason until final cancellation.
+    return previous == reason
+      && (baseline.lifecycle.cancellation_requested
+        || (request.append.record_count() == 0 && request.budget.usage == baseline.budget.usage));
+  }
+  if request.append.record_count() != 0 || request.budget.usage != baseline.budget.usage {
+    return false;
+  }
+  let Some(flow) = baseline.flow_runs.get(&reason.flow_run_id) else {
+    return false;
+  };
+  let Some(cycle) = baseline.workflow_cycles.get(&reason.cycle_id) else {
+    return false;
+  };
+  let Some(definition) = baseline.admitted_flow.closure().definition(flow.definition()) else {
+    return false;
+  };
+  let Some(schema) = definition
+    .node(&reason.node)
+    .and_then(|node| node.input_schema())
+    .filter(|schema| *schema == &reason.schema)
+    .and_then(|schema| baseline.admitted_flow.data_schema(schema))
+  else {
+    return false;
+  };
+  let Ok(validated) = baseline.admitted_flow.validated() else {
+    return false;
+  };
+  if !history.is_current_cycle(cycle.id())
+    || cycle.flow_run_id() != flow.id()
+    || history.active_nodes().any(|node| {
+      node.flow_run_id() == flow.id() && node.workflow_cycle_id() == cycle.id() && node.node_key() == &reason.node
+    })
+    || !FlowInterpreter::new(&validated)
+      .ready_nodes(flow, cycle, history)
+      .is_ok_and(|nodes| nodes.contains(&reason.node))
+  {
+    return false;
+  }
+  FlowNodeInput::prepare(FlowInputPreparation {
+    work: baseline.work,
+    admitted: baseline.admitted_flow,
+    flow,
+    cycle,
+    node: reason.node.clone(),
+    schema,
+    history,
+    records: &baseline.data.records,
+    inputs: &baseline.data.inputs,
+    incoming: baseline.data.incoming.first(),
+  })
+  .is_err()
 }

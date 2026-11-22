@@ -195,6 +195,7 @@ pub(super) async fn insert_lifecycle(
     progress: lifecycle.progress.clone(),
     awaiting_terminal_usage: lifecycle.awaiting_terminal_usage,
     unavailable_executions: lifecycle.unavailable_executions.clone(),
+    input_rejection: lifecycle.input_rejection.clone(),
   }))
   .bind(lifecycle.cancellation_requested)
   .bind(lifecycle.recorded_at.unix_millis())

@@ -325,21 +325,21 @@ test('admits reviewed dependency transitions within measured aggregate ceilings'
   assert.deepEqual(await verifyArchitecture(root, { distDirectory: 'dist' }), []);
   assert.deepEqual(policy.bundleBudgets, {
     entryJavaScriptBytes: 460_800,
-    totalJavaScriptBytes: 1_663_488,
+    totalJavaScriptBytes: 1_670_656,
     totalCssBytes: 91_136,
-    totalStaticBytes: 1_752_064,
+    totalStaticBytes: 1_759_232,
     assetCount: 59,
   });
   // Exercise both ceilings independently of the measured bundle's headroom:
-  // Includes 1536 bytes for the measured verification-failure explanations.
-  // 1,662,976 JS bytes and 1,751,552 total bytes fit; one more KiB exceeds both.
+  // Includes 7 KiB for compatibility choices, reviewed schema repair and EN/RU blockers.
+  // 1,670,144 JS bytes and 1,758,720 total bytes fit; one more KiB exceeds both.
   await write(
     root,
     'dist/index.html',
     '<script type="module" src="./assets/index.js"></script>'.padEnd(622, ' '),
   );
   await write(root, 'dist/assets/styles.css', 'x'.repeat(87_954));
-  await write(root, 'dist/assets/features.js', 'x'.repeat(1_357_406));
+  await write(root, 'dist/assets/features.js', 'x'.repeat(1_364_574));
   assert.deepEqual(await verifyArchitecture(root, { distDirectory: 'dist' }), []);
   await write(root, 'dist/assets/unplanned.js', 'x'.repeat(1_024));
   const rejected = await verifyArchitecture(root, { distDirectory: 'dist' });

@@ -1,4 +1,10 @@
 export const enMessages = {
+  'factory.profileIdentity': 'ID: {id}',
+  'factory.profileChecking': 'Checking compatibility…',
+  'factory.profileCompatible': 'Compatible with the selected contract',
+  'factory.profileIncompatible': 'Incompatible',
+  'factory.profileCheckFailed': 'Compatibility could not be checked',
+  'factory.dependencyConnectedSchemas': 'Connected schema changes',
   'factory.dependencyLimits': 'Pipeline limits',
   'factory.dependencyDraftPending':
     'Finish or cancel the open step and input forms before reviewing dependencies.',
@@ -655,6 +661,8 @@ export const enMessages = {
     'No compatible execution environment is installed. Install a compatible implementation or explicitly adopt the new contract.',
   'factory.retainedExecutionUnavailable':
     'The execution environment saved for this Run is unavailable. Restore that exact implementation; retry will not select a replacement.',
+  'factory.inputContractRejected':
+    'Selected step data does not match its frozen input schema. Cancel this Run. Update pipeline dependencies, review and publish the corrected configuration, then start a new Run. This Run has stopped before dispatching the step.',
   'factory.executionBlocked': 'Execution blocked',
   'factory.executionStep': 'Step “{step}”',
   'factory.verificationRetentionUnavailable':

@@ -2407,8 +2407,23 @@ reads and concurrent edits preserve the original draft and start no publication
 or execution. Profile and command labels expose logical contracts rather than
 physical worker coordinates.
 
+The profile-adoption regression includes two equally named published versions:
+the server accepts only one. Red offered both without qualification; Green shows
+each exact ID and server compatibility, disables the rejected option and retains
+explicit selection and draft application. Picker regressions cover EN/RU pending
+and failed reads with retry, an unavailable executor, a late response after a
+target change, and a successful response carrying a different contract. These
+checks use the existing side-effect-free binding-resolution endpoint; they do not
+publish a Profile, change Configuration or launch a pipeline.
+The measured profile-check controls add 1,784 JavaScript bytes over the prior
+controls with the same EN/RU catalogs. The final bundle measured 1,665,305
+JavaScript bytes and 1,753,922 total bytes. Its reviewed allowance adds only
+2 KiB to the aggregate JavaScript/static ceilings (1,665,536 / 1,754,112);
+entry, CSS, asset-count and dependency limits are unchanged. The synthetic
+boundary regression still rejects an additional KiB beyond those ceilings.
+
 ```sh
-pnpm --dir ui exec vitest run src/features/factory/PipelineDependencies.test.tsx src/features/factory/CommandStep.test.tsx
+pnpm --dir ui exec vitest run src/features/factory/PipelineDependencies.test.tsx src/features/factory/ProfileCandidatePicker.test.tsx src/features/factory/CommandStep.test.tsx
 pnpm --dir ui exec playwright test tests/browser/factory-setup.spec.ts
 pnpm --dir ui test:unit
 pnpm --dir ui typecheck
@@ -2826,3 +2841,157 @@ CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo t
 
 The 29 Project text intake regressions also passed. The owned disposable database
 service was removed after verification; the operator stand was left unchanged.
+
+
+### Schema adoption and retained input blockers
+
+Dependency-editor regression: update a command report schema through the public
+**Update pipeline dependencies → Apply to draft** path. Its whole-result routing
+gate, copied output and terminal must follow the new schema. The gate predicate,
+mapping, independent consumer and code capture settings remain unchanged. Omitted
+record view means payload, just as in the server contract. Existing Run graphs
+are never rewritten by dependency adoption.
+
+The application regression drives the real reconciler, a retained HumanGate
+report with an optional `preparation_failure`, and a consumer pinned to the older
+strict object schema. It checks worker → checkpoint → public Run details, no new
+input/attempt/Build/result/usage, restart without repeated diagnostics, rejection
+of a forged blocker and preservation through cancellation intent until confirmed
+cancellation. The PostgreSQL adapter regression commits a rejected-input checkpoint
+and verifies restart/public discovery using an explicitly disposable database.
+Only coordinates and the expected schema reference are retained; protected data
+and arbitrary exception text are excluded. Old checkpoint JSON defaults to no
+input blocker. The Run overview regression checks **blocked**, exact step and
+repair instructions without an invented attempt link or a generic retry prompt.
+
+Observed TDD boundaries: dependency schema adoption and omitted payload view each
+failed before the schema propagation fix; rejected input failed with a reconciler
+error before checkpoint retention; the Run overview failed before blocked rendering.
+Targeted commands: `pnpm --dir ui exec vitest run
+src/features/factory/PipelineDependencies.test.tsx src/shared/FactoryRunSummary.test.tsx`;
+`cargo test --locked -p octacity-server-application --lib factory_reconciliation_tests`;
+`cargo test --locked -p octacity-server-store-postgres --test factory_discovery
+rejected_input_survives_postgres -- --ignored` with `OCTACITY_POSTGRES_URL` pointing
+at the disposable service. No pipeline on the ordinary stand is launched by these
+checks. Documentation-only edits have no executable TDD behavior.
+
+
+The PostgreSQL regression first exposed a missing public read projection even
+though checkpoint persistence already worked. Migration
+`0125_factory_run_input_rejection.sql` adds the optional safe field to the existing
+Run discovery view; normal stand startup applies it. It creates no new table or
+history owner. The regression now checks both the authoritative checkpoint and
+public discovery after restart.
+
+Measured frontend output for the combined compatibility choices, schema adoption
+and input-blocker display is 1,667,720 JavaScript bytes and 1,756,337 static bytes.
+The aggregate ceilings are 1,668,608 and 1,757,184 bytes (5 KiB above the preceding
+baseline; entry, CSS and asset-count ceilings are unchanged). The production-build
+check passes, and the near-ceiling fixture still rejects one additional KiB.
+
+
+Verification after the fix: 14 reconciler, 77 Flow, 21 memory journal, 53 disposable
+PostgreSQL discovery and 2 REST contract tests passed. The affected frontend
+Factory/Run suite passed 580 tests; after adding the expected-schema and cancellation
+instructions, all 24 Run overview tests passed again. Those two visible details
+also had observed Red/Green cycles. TypeScript, ESLint, production build/bundle,
+26 architecture-script tests, Rust formatting, repository architecture and
+whitespace checks passed. The disposable PostgreSQL container was removed; the
+ordinary stand pipeline was not launched or altered.
+
+
+### Review regressions: schema repair, preview and blocked cancellation
+
+The dependency-editor regression now covers a shared default output, an explicit
+mapping per outcome without a default, mixed copied/custom outcomes, and an
+already-upgraded producer with an older consumer in the same named schema
+revision. The partial case starts with current producer/input schemas and older
+copied outputs/terminal, including a second transparent gate stored before its
+producer. It checks output-only propagation through that chain without changing
+the current executor or independent consumer. All cases check the visible
+**Connected schema changes** table before Apply,
+including gate inputs/outputs, projections and terminals. The already-current
+contract case offers schema-only repair; Cancel/reopen leaves the original draft
+unchanged, then Apply changes the ordinary draft atomically. Custom mappings and
+independent inputs remain unchanged. Different named schema revisions and
+nonunanimous producers are deliberately not guessed into a common contract.
+
+`blocked_run_cancellation_drains_an_active_build_before_clearing_the_reason`
+starts a fan-out and an effectful Build sibling, retains a separately proven
+input rejection through the public store transition, and accepts cancellation
+through management commands. A waiting cancellation retains the blocker; the
+verified stop commits its receipt and seven measured tokens, and only the next
+pass finishes cancellation. The test checks the same attempts/Build identity,
+one stop, retained reason during draining and no reason after final cancellation.
+It first failed at the verified stop commit, then passed after the transition
+validator allowed ordinary fenced cancellation receipts and the execution owner
+kept the Run stopped during draining. Shared cancellation validation still forbids
+new dispatches, inputs, attempts, results and outbox effects.
+
+`blocked_run_cancellation_recovers_an_unavailable_executor_without_losing_either_reason`
+adds a retained-executor outage during cancellation. Public Run details retain
+both the input rejection and exact active attempt wait, repeated observation adds
+no duplicate facts, recovery clears only the executor wait, and final cancellation
+clears both current reasons. The same Build/attempt identities, one stop receipt
+and seven measured tokens remain unchanged. The UI HTTP-response regression renders
+these three public states and checks both notices and the exact diagnostic link.
+
+The `narrowed` dependency-editor case models an editable draft whose node still
+requests `operator-request.example` after the operator removed it from both Flow
+execution and admission requests. With the executor already current, schema-only
+review/apply repairs the connected schema references while preserving every node
+request and both enclosing requests exactly. Cancel/reopen still preserves the
+original draft. This case first failed because the hidden normalization added the
+host back to the Flow request; it passed after normalizing access only for actual
+executor updates. Existing executor-upgrade regressions still verify necessary
+grant changes and preservation of independent grants.
+
+Red/Green command: `pnpm --dir ui exec vitest run
+src/features/factory/PipelineDependencies.test.tsx -t 'narrowed mappings'`.
+Documentation-only edits have no executable TDD behavior.
+
+The earlier cancellation regression selects checkpoints using
+`current.lifecycle_checkpoint_id`, matching the public projection. Digest sort
+order is not chronological; `.last()` caused a reproduced intermittent failure
+and is no longer used to identify the current checkpoint.
+
+Observed Red/Green commands:
+
+- `pnpm --dir ui exec vitest run src/features/factory/PipelineDependencies.test.tsx
+  -t 'reviews a schema revision'`: explicit/mixed outcomes failed before their
+  per-outcome fix; schema-only repair and the connected preview failed before
+  their implementation; the partial input-current/output-old case also failed
+  before independent output repair. All six cases now pass.
+- `pnpm --dir ui exec vitest run src/shared/FactoryRunSummary.test.tsx
+  -t 'both retained blockers'`: failed to render the persisted executor wait in a
+  stopped Run, then passed for combined notices, recovery and final cancellation.
+- `cargo test --locked -p octacity-server-application --lib
+  blocked_run_cancellation`: both the normal drain and unavailable-executor
+  recovery journeys pass through stored diagnostics and public Run details.
+- `cargo test --locked -p octacity-server-application --lib
+  blocked_run_cancellation_drains`: failed at cancellation stop publication,
+  then passed with the same existing Build and retained reason.
+- `cargo test --locked -p octacity-server-application --lib
+  reconciler_retains_rejected_input`: the current-checkpoint correction passes
+  after the review reproduced a `.last()` failure.
+
+The measured connected-schema review and repair added about 2 KiB to the Console.
+Only aggregate JavaScript/static ceilings increased by another 2 KiB (7 KiB above
+the original baseline); entry, CSS and asset-count limits remain unchanged. The
+budget regression failed before the policy change and passes afterwards while
+still rejecting an extra KiB. No ordinary stand pipeline is launched by these tests.
+
+
+Final review-fix verification: 586 Factory/Run UI tests passed after partial
+schema repair, combined-reason display and access-preserving schema-only repair.
+The unchanged reconciler suite previously passed 16 tests. Before these fixes,
+the partial UI case failed to offer a connected-schema repair, and the combined
+Run overview case failed to show the unavailable executor. Both observed Red/Green
+cycles used the existing public editor and HTTP-response seams. Earlier unchanged
+backend coverage also passed: 77 Flow, 21 shared memory journal and 53 disposable
+PostgreSQL discovery tests and 26 architecture-script tests. TypeScript, full
+ESLint, frontend bundle and repository architecture checks, Rust/Prettier formatting and whitespace
+checks passed. Current measured output is 1,669,806 JavaScript bytes and 1,758,423
+static bytes against ceilings 1,670,656 / 1,759,232. The PostgreSQL container was
+removed after testing; the ordinary stand pipeline was neither launched nor
+modified. Documentation-only edits have no executable TDD behavior.

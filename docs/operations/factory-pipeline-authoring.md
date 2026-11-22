@@ -25,6 +25,63 @@ metadata for a replaced implementation. Replacing only the verifier still enforc
 its current supplement policy: a verifier that does not accept additional protected
 tests cannot consume an inventory produced with such tests.
 
+When an incompatible transition requires a replacement Profile, **Update pipeline
+dependencies** checks each listed exact published Profile against the selected
+target on the server. Each option shows its ID, compatibility and any rejection
+reason; identical names or version numbers do not imply compatibility. Pending,
+incompatible and failed checks cannot be selected. A failed check offers retry
+without labelling the Profile incompatible. A new target is checked separately;
+late results for the previous target cannot enable an option. Selection remains
+explicit, and Apply revalidates the proposal before changing the draft. After
+publishing the Flow, explicitly publish a Configuration selecting that Flow version
+before launching new Issue work; Flow publication does not move an existing
+Configuration's pinned root.
+
+Dependency adoption also follows whole-result connections: when every original
+producer agreed with a consumer's saved input schema, its new schema follows the
+replacement. Transparent gates and fan-out steps propagate that schema through
+their copied outputs and matching terminals, including chains of such steps.
+Predicates, output mappings and independently authored schemas are preserved.
+Each gate outcome follows its effective mapping: an explicit outcome mapping
+overrides the shared default, and fallback handling also respects the precondition
+failure mapping. A complete set of outcome mappings works without `default_output`;
+custom result mappings keep their independent schemas.
+
+The same preview can repair an already-saved mismatch when the whole-result
+consumer and its unanimous producers name the same schema identity and version,
+but have different digests. This repair remains available when executor contracts
+are already current. Inputs and copied outcomes are checked independently: an
+already-updated gate input does not prevent repair of its older copied outputs
+and downstream terminals. Output-only changes propagate through transparent
+chains, regardless of node storage order. **Connected schema changes** lists changed node inputs,
+outcomes, projections and terminals with before/after references. Cancel leaves
+the draft untouched; Apply rechecks the installation and captured draft. Different
+schema identities/versions, custom projections and divergent producers still need
+explicit authoring; the editor does not infer a replacement from field names.
+Schema-only repair preserves the exact node, Flow execution and admission access
+requests, including manually narrowed draft ceilings. Existing access validation
+errors remain for explicit review in the ordinary access editor. Executor
+replacement continues to review and apply its required access changes separately.
+
+If an already-admitted Run rejects selected data against its frozen input schema,
+it stops before dispatching the affected step. Run details show **blocked**, the
+step and a repair instruction instead of an endless running/waiting state. The
+retained diagnostic includes only Flow/cycle/node coordinates and the expected
+schema reference, never payloads or protected test code. It survives restart,
+repeated reconciliation and accepted cancellation until cancellation is confirmed.
+The initial blocker creates no synthetic attempt, Build, result or usage. If a
+sibling Build was already active, cancellation keeps the input reason while
+retaining its verified stop receipt and measured usage exactly once. Final
+cancellation clears the current blocker only after all existing effects stop.
+If the active Build's retained executor is unavailable during cancellation, the
+Run overview shows both the input rejection and the unavailable execution, with
+a link to that active attempt's diagnostics. Restoring the executor clears only
+its wait; the input reason stays until cancellation finishes.
+Cancel the blocked Run
+to release its admission reservation. Publish the corrected
+Flow and a Configuration selecting it, then start a new Run yourself; updating
+dependencies does not rewrite an existing Run's frozen graph.
+
 ## Prepare the installation
 
 The editor uses installed capabilities; it does not install them or copy a

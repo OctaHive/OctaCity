@@ -249,6 +249,9 @@ pub struct FactoryRunSummaryDiagnostics {
   /// All affected attempts also expose their wait reason through node diagnostics.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub execution_unavailable: Option<FactoryRunNodeSummary>,
+  /// Frozen input contract rejected the selected data before a node attempt was created.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub input_rejection: Option<crate::FactoryFlowInputRejection>,
   /// Exact resolved root terminal; technical completion does not imply a successful outcome.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub completion: Option<FactoryRunCompletionSummary>,
@@ -530,6 +533,11 @@ impl FactoryRunSummaryDiagnostics {
       .transpose()?;
     Ok(Self {
       execution_failure,
+      input_rejection: snapshot
+        .lifecycle_checkpoints
+        .iter()
+        .find(|row| row.id == snapshot.current.lifecycle_checkpoint_id)
+        .and_then(|row| row.input_rejection.clone()),
       execution_unavailable,
       completion,
       base_revision: snapshot

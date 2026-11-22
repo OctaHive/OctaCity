@@ -69,6 +69,7 @@ pub(crate) async fn read_snapshot_in_transaction(
       progress: document.progress,
       awaiting_terminal_usage: document.awaiting_terminal_usage,
       unavailable_executions: document.unavailable_executions,
+      input_rejection: document.input_rejection,
       cancellation_requested,
       recorded_at: timestamp(recorded_at)?,
     })

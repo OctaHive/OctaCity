@@ -314,6 +314,9 @@ impl<S: FactoryRunStore + FactoryPhasePoolStore, E: FactoryNodeExecutor, I: Fact
         FactoryFlowStep::Waiting
       });
     }
+    if checkpoint.input_rejection.is_some() {
+      return Ok(FactoryFlowStep::Waiting);
+    }
     // Older servers retained confirmed failures as waiting. Reconcile their
     // existing journal without re-running a Build or charging its usage again.
     if snapshot.run.state() != FactoryRunState::Stopped
@@ -358,101 +361,140 @@ impl<S: FactoryRunStore + FactoryPhasePoolStore, E: FactoryNodeExecutor, I: Fact
         return Ok(FactoryFlowStep::Advanced);
       }
     };
-    let definition = snapshot
-      .flow
-      .runs
-      .iter()
-      .find(|flow| flow.id() == target.flow_run_id)
-      .and_then(|flow| snapshot.admitted_flow.closure().definition(flow.definition()))
-      .ok_or_else(ApplicationError::invalid)?;
-    let node = definition.node(&target.node).ok_or_else(ApplicationError::invalid)?;
-    let retry_input =
-      crate::factory::execution::factory_node::pending_node_retry(&snapshot, &target)?.map(|(_, input)| input);
-    let pending = retry_input.is_none()
-      && snapshot.flow.attempts.iter().any(|attempt| {
-        attempt.flow_run_id() == target.flow_run_id
-          && attempt.workflow_cycle_id() == target.cycle_id
-          && attempt.node_key() == &target.node
-          && !snapshot
-            .flow
-            .completions
-            .iter()
-            .any(|row| row.node_attempt_id() == attempt.id())
-      });
-    let mut input = None;
-    if !pending {
-      if retry_input.is_none() && node.profile_selection().is_some() {
-        input = Some(
-          match crate::factory::profiles::factory_profile_selection::frozen_input(&snapshot, &target)? {
-            Some(frozen) => frozen.clone(),
-            None => match retry_input.clone() {
+    let result = async {
+      let definition = snapshot
+        .flow
+        .runs
+        .iter()
+        .find(|flow| flow.id() == target.flow_run_id)
+        .and_then(|flow| snapshot.admitted_flow.closure().definition(flow.definition()))
+        .ok_or_else(ApplicationError::invalid)?;
+      let node = definition.node(&target.node).ok_or_else(ApplicationError::invalid)?;
+      let retry_input =
+        crate::factory::execution::factory_node::pending_node_retry(&snapshot, &target)?.map(|(_, input)| input);
+      let pending = retry_input.is_none()
+        && snapshot.flow.attempts.iter().any(|attempt| {
+          attempt.flow_run_id() == target.flow_run_id
+            && attempt.workflow_cycle_id() == target.cycle_id
+            && attempt.node_key() == &target.node
+            && !snapshot
+              .flow
+              .completions
+              .iter()
+              .any(|row| row.node_attempt_id() == attempt.id())
+        });
+      let mut input = None;
+      if !pending {
+        if retry_input.is_none() && node.profile_selection().is_some() {
+          input = Some(
+            match crate::factory::profiles::factory_profile_selection::frozen_input(&snapshot, &target)? {
+              Some(frozen) => frozen.clone(),
+              None => match retry_input.clone() {
+                Some(input) => input,
+                None => self.inputs.prepare(&snapshot, &target).await?,
+              },
+            },
+          );
+        }
+        if node.profile_selection().is_some()
+          && input
+            .as_ref()
+            .is_some_and(|input| !factory_profile_wait_is_open(&snapshot, input, at))
+        {
+          return Err(ApplicationError::invalid());
+        }
+        let selection_pending = retry_input.is_none()
+          && node.profile_selection().is_some()
+          && input.as_ref().is_none_or(|input| {
+            input
+              .digest()
+              .ok()
+              .and_then(|digest| snapshot.flow.data.current_profile_selection(digest))
+              .is_none_or(|selection| selection.candidate().is_none())
+          });
+        if !selection_pending && let Some(pool) = node.phase_pool() {
+          let frozen = crate::factory::profiles::factory_profile_selection::frozen_input(&snapshot, &target)?;
+          let Some(frozen) = frozen else {
+            let input = match retry_input {
               Some(input) => input,
               None => self.inputs.prepare(&snapshot, &target).await?,
-            },
-          },
-        );
-      }
-      if node.profile_selection().is_some()
-        && input
-          .as_ref()
-          .is_some_and(|input| !factory_profile_wait_is_open(&snapshot, input, at))
-      {
-        return Err(ApplicationError::invalid());
-      }
-      let selection_pending = retry_input.is_none()
-        && node.profile_selection().is_some()
-        && input.as_ref().is_none_or(|input| {
-          input
-            .digest()
-            .ok()
-            .and_then(|digest| snapshot.flow.data.current_profile_selection(digest))
-            .is_none_or(|selection| selection.candidate().is_none())
-        });
-      if !selection_pending && let Some(pool) = node.phase_pool() {
-        let frozen = crate::factory::profiles::factory_profile_selection::frozen_input(&snapshot, &target)?;
-        let Some(frozen) = frozen else {
-          let input = match retry_input {
+            };
+            let mut append = FactoryRunHistoryAppend::default();
+            append.flow.data.inputs.push(input);
+            self.nodes.commit(&snapshot, append, at).await?;
+            return Ok(FactoryFlowStep::Advanced);
+          };
+          let selected = self.store.phase_pool_selection_for_claim(run, claim).await?;
+          let input_digest = frozen.digest().map_err(invalid)?;
+          let generation = frozen.generation();
+          if selected.as_ref().is_none_or(|selection| {
+            selection.entry.input.flow_run_id != target.flow_run_id
+              || selection.entry.input.cycle_id != target.cycle_id
+              || selection.entry.input.node != target.node
+              || selection.entry.input.phase_input_digest != input_digest
+              || selection.entry.input.generation != generation
+          }) {
+            let settings = snapshot
+              .admitted_flow
+              .pool_settings()
+              .get(pool)
+              .ok_or_else(ApplicationError::invalid)?;
+            let entry = self
+              .store
+              .publish_phase_ready(settings.policy.clone(), configured_phase_pool_input(&snapshot, frozen)?)
+              .await?;
+            return Ok(FactoryFlowStep::Ready(Box::new(entry)));
+          }
+          input = Some(frozen.clone());
+        } else if input.is_none() && node.kind() != FlowNodeKind::DeterministicGate {
+          input = Some(match retry_input {
             Some(input) => input,
             None => self.inputs.prepare(&snapshot, &target).await?,
-          };
-          let mut append = FactoryRunHistoryAppend::default();
-          append.flow.data.inputs.push(input);
-          self.nodes.commit(&snapshot, append, at).await?;
-          return Ok(FactoryFlowStep::Advanced);
-        };
-        let selected = self.store.phase_pool_selection_for_claim(run, claim).await?;
-        let input_digest = frozen.digest().map_err(invalid)?;
-        let generation = frozen.generation();
-        if selected.as_ref().is_none_or(|selection| {
-          selection.entry.input.flow_run_id != target.flow_run_id
-            || selection.entry.input.cycle_id != target.cycle_id
-            || selection.entry.input.node != target.node
-            || selection.entry.input.phase_input_digest != input_digest
-            || selection.entry.input.generation != generation
-        }) {
-          let settings = snapshot
-            .admitted_flow
-            .pool_settings()
-            .get(pool)
-            .ok_or_else(ApplicationError::invalid)?;
-          let entry = self
-            .store
-            .publish_phase_ready(settings.policy.clone(), configured_phase_pool_input(&snapshot, frozen)?)
-            .await?;
-          return Ok(FactoryFlowStep::Ready(Box::new(entry)));
+          });
         }
-        input = Some(frozen.clone());
-      } else if input.is_none() && node.kind() != FlowNodeKind::DeterministicGate {
-        input = Some(match retry_input {
-          Some(input) => input,
-          None => self.inputs.prepare(&snapshot, &target).await?,
-        });
       }
+      Ok(
+        match self.nodes.run_once(run, claim, target.clone(), input, at).await? {
+          FactoryNodeStep::Advanced | FactoryNodeStep::Completed(_) => FactoryFlowStep::Advanced,
+          FactoryNodeStep::Waiting | FactoryNodeStep::ExecutionStopped => FactoryFlowStep::Waiting,
+        },
+      )
     }
-    Ok(match self.nodes.run_once(run, claim, target, input, at).await? {
-      FactoryNodeStep::Advanced | FactoryNodeStep::Completed(_) => FactoryFlowStep::Advanced,
-      FactoryNodeStep::Waiting | FactoryNodeStep::ExecutionStopped => FactoryFlowStep::Waiting,
-    })
+    .await;
+    match result {
+      Err(ApplicationError::FactoryValidation(report))
+        if report
+          .errors
+          .iter()
+          .any(|issue| issue.field == "/input_binding" && issue.node.as_ref() == Some(&target.node)) =>
+      {
+        let schema = snapshot
+          .flow
+          .runs
+          .iter()
+          .find(|flow| flow.id() == target.flow_run_id)
+          .and_then(|flow| snapshot.admitted_flow.closure().definition(flow.definition()))
+          .and_then(|definition| definition.node(&target.node))
+          .and_then(|node| node.input_schema())
+          .cloned()
+          .ok_or_else(ApplicationError::invalid)?;
+        self
+          .nodes
+          .reject_input(
+            &snapshot,
+            FactoryFlowInputRejection {
+              flow_run_id: target.flow_run_id,
+              cycle_id: target.cycle_id,
+              node: target.node,
+              schema,
+            },
+            at,
+          )
+          .await?;
+        Ok(FactoryFlowStep::Advanced)
+      }
+      other => other,
+    }
   }
 }
 enum Next {

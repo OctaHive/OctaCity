@@ -1,5 +1,8 @@
 mod support;
 
+#[path = "factory_discovery/input_rejection.rs"]
+mod input_rejection;
+
 #[path = "factory_discovery/code_pins.rs"]
 mod code_pins;
 

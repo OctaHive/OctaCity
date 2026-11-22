@@ -2,6 +2,7 @@ import type { components } from '../../../.generated/api/schema';
 import { usePresentation } from '../../app/presentation/PresentationProvider';
 import type { DependencyUse } from './dependencyUpdates';
 import layout from './Factory.module.css';
+import { flowSchemaChanges } from './flowSchemas';
 import { budgetKeys } from './flowRequirements';
 import { PermissionEditor, BUDGET_LABELS } from './ResourceEditors';
 
@@ -213,5 +214,50 @@ export function DependencyLimits({ before, after }: { before: Draft; after: Draf
         ))}
       </fieldset>
     </details>
+  );
+}
+
+/** Review every changed graph contract, including nodes without an upgraded executor. */
+export function DependencySchemaChanges({ before, after }: { before: Draft; after: Draft }) {
+  const { t } = usePresentation();
+  const changes = flowSchemaChanges(before.root, after.root);
+  if (!changes.length) return null;
+  const labels = {
+    input: 'factory.inputSchema',
+    output: 'factory.outcomeSchema',
+    projection: 'factory.projections',
+    terminal: 'factory.terminalSchema',
+  } as const;
+  const reference = (value: S['FactoryImmutableReferenceResource'] | null) =>
+    value ? `${value.identity} · ${value.version} · ${value.digest.slice(0, 12)}` : '—';
+  return (
+    <section aria-label={t('factory.dependencyConnectedSchemas')}>
+      <h4>{t('factory.dependencyConnectedSchemas')}</h4>
+      <table>
+        <thead>
+          <tr>
+            <th>{t('factory.schemaName')}</th>
+            <th>{t('factory.dependencyBefore')}</th>
+            <th>{t('factory.dependencyAfter')}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {changes.map((item) => (
+            <tr key={JSON.stringify([item.owner, item.field, item.slot])}>
+              <th scope="row">
+                {item.owner} · {t(labels[item.field])}
+                {item.slot ? ` · ${item.slot}` : ''}
+              </th>
+              <td>
+                <code title={item.before?.digest}>{reference(item.before)}</code>
+              </td>
+              <td>
+                <code title={item.schema?.digest}>{reference(item.schema)}</code>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
   );
 }

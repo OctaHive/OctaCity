@@ -322,3 +322,106 @@ it('keeps cancelled accounting explicitly incomplete instead of claiming zero co
   expect(within(tokens).getByText('Unknown')).toBeTruthy();
   expect(tokens.textContent).not.toMatch(/0 \/ /);
 });
+
+it('shows a rejected frozen input as blocked with the exact step and a repair action, without an invented attempt', () => {
+  const original = runFixture();
+  const run = {
+    ...original,
+    state: 'stopped' as const,
+    diagnostics: {
+      ...original.diagnostics,
+      execution_failure: null,
+      input_rejection: {
+        flow_run_id: 'blocked-flow',
+        cycle_id: 'blocked-cycle',
+        node: 'baseline_result',
+        schema: { identity: 'command-observation', version: 'v1', digest: 'a'.repeat(64) },
+      },
+    },
+  };
+  render(
+    <RouterProvider
+      router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+    />,
+  );
+  const alert = screen.getByRole('alert');
+  expect(within(alert).getByText('Execution blocked')).toBeTruthy();
+  expect(alert.textContent).toContain('baseline_result');
+  expect(alert.textContent).toContain('Input schema: command-observation · v1');
+  expect(alert.textContent).toMatch(/input.*schema/i);
+  expect(alert.textContent).toMatch(/cancel this run/i);
+  expect(alert.textContent).toMatch(/update.*dependencies.*publish.*new run/i);
+  expect(within(alert).queryByRole('link')).toBeNull();
+  expect(alert.textContent).not.toMatch(/retry|unknown|completed/i);
+  expect(screen.getByText(/blocked · v/)).toBeTruthy();
+});
+
+it('shows both retained blockers during cancellation and clears only the recovered reason', async () => {
+  const fixture = runFixture();
+  const missing = {
+    ...fixture,
+    state: 'stopped',
+    diagnostics: {
+      ...fixture.diagnostics,
+      input_rejection: {
+        flow_run_id: 'flow',
+        cycle_id: 'cycle',
+        node: 'verifier',
+        schema: { identity: 'report', version: 'v1', digest: 'a'.repeat(64) },
+      },
+      execution_unavailable: {
+        id: 'tester-attempt',
+        flow_run_id: 'flow',
+        cycle_id: 'cycle',
+        node: 'tester',
+        attempt: 1,
+      },
+    },
+  };
+  const states = [
+    missing,
+    { ...missing, diagnostics: { ...missing.diagnostics, execution_unavailable: null } },
+    {
+      ...missing,
+      state: 'cancelled',
+      diagnostics: { ...missing.diagnostics, input_rejection: null, execution_unavailable: null },
+    },
+  ];
+  let read = 0;
+  const api = createManagementApiClient(
+    async () =>
+      new Response(JSON.stringify(states[read++]), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+  );
+  const next = async () => {
+    const { data: run } = await api.GET('/api/v1/factory-runs/{factory_run_id}', {
+      params: { path: { factory_run_id: fixture.id } },
+    });
+    if (!run) throw new Error('Run details must be returned');
+    return (
+      <RouterProvider
+        router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+      />
+    );
+  };
+  const view = render(await next());
+  expect(
+    screen.getByText(/selected step data does not match its frozen input schema/i),
+  ).toBeTruthy();
+  expect(screen.getByText(/execution environment saved for this Run is unavailable/i)).toBeTruthy();
+  expect(
+    screen.getByRole('link', { name: 'Open step diagnostics' }).getAttribute('href'),
+  ).toContain('node_attempt_id=tester-attempt');
+  expect(screen.getByText(/step: tester/i)).toBeTruthy();
+  expect(screen.getByText(/blocked · v/)).toBeTruthy();
+  view.rerender(await next());
+  expect(screen.queryByText(/execution environment saved for this Run is unavailable/i)).toBeNull();
+  expect(
+    screen.getByText(/selected step data does not match its frozen input schema/i),
+  ).toBeTruthy();
+  view.rerender(await next());
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByText(/cancelled · v/)).toBeTruthy();
+});

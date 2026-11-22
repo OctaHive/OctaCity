@@ -7,13 +7,16 @@ import { QueryFailureNotice } from '../../shared/QueryStateNotice';
 import { catalogLabels } from './catalogLabels';
 import type { RoleServices } from './StageProfiles';
 import type { components } from '../../../.generated/api/schema';
+import { ProfileExecutionOption, type ProfileExecutionTarget } from './ProfileExecutionOption';
 /** Reads authorized exact versions, without evaluating or qualifying a candidate locally. */
 export function ProfileCandidatePicker({
   services: { api, projectId },
   onSelect,
   requiredRole,
+  executionTarget,
 }: {
   requiredRole?: components['schemas']['FactoryRoleReference'];
+  executionTarget?: ProfileExecutionTarget | undefined;
   services: RoleServices;
   onSelect: (profile: components['schemas']['FactoryRoleProfile']) => void;
 }) {
@@ -58,6 +61,7 @@ export function ProfileCandidatePicker({
           role={role}
           disabled={busy}
           requiredRole={requiredRole}
+          executionTarget={executionTarget}
           onSelect={async (reference) => {
             setBusy(true);
             setError(null);
@@ -94,8 +98,10 @@ function CandidateProfiles({
   onSelect,
   disabled,
   requiredRole,
+  executionTarget,
 }: {
   requiredRole?: components['schemas']['FactoryRoleReference'] | undefined;
+  executionTarget?: ProfileExecutionTarget | undefined;
   api: RoleServices['api'];
   project: string;
   role: string;
@@ -122,9 +128,24 @@ function CandidateProfiles({
             .filter((item) => !requiredRole || sameExecutorReference(item.role, requiredRole))
             .map((item) => (
               <li key={item.id}>
-                <button type="button" disabled={disabled} onClick={() => onSelect(item.reference)}>
-                  {item.name} · v{item.reference.version}
-                </button>
+                {executionTarget ? (
+                  <ProfileExecutionOption
+                    services={{ api, projectId: project }}
+                    reference={item.reference}
+                    name={item.name}
+                    target={executionTarget}
+                    disabled={disabled}
+                    onSelect={() => onSelect(item.reference)}
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => onSelect(item.reference)}
+                  >
+                    {item.name} · v{item.reference.version}
+                  </button>
+                )}
               </li>
             ))}
         </ul>

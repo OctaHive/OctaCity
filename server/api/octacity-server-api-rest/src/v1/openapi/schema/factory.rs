@@ -346,6 +346,18 @@ pub(super) fn insert_factory_schemas(schemas: &mut Map<String, Value>) {
           ),
         ),
         ("execution_unavailable", nullable(node_summary)),
+        (
+          "input_rejection",
+          nullable(object(
+            [
+              ("flow_run_id", non_empty_string()),
+              ("cycle_id", non_empty_string()),
+              ("node", key()),
+              ("schema", schema_ref("FactoryImmutableReferenceResource")),
+            ],
+            &["flow_run_id", "cycle_id", "node", "schema"],
+          )),
+        ),
         ("active_node_count", non_negative_integer()),
         (
           "completion",

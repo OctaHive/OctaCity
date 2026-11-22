@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -300,7 +300,7 @@ it('updates every profile candidate through discovery and resolution while prese
   expect(roles.listCapabilities.mock.calls.some((call) => call[1] === 'next')).toBe(true);
 });
 
-it('requires explicit published profile adoption when unchanged settings cannot satisfy a new contract', async () => {
+it('distinguishes equally named replacement profiles by server compatibility before explicit adoption', async () => {
   const { profile, choice } = factoryRoleFixture();
   const flow = factoryProfileConfigurationFixture().configuration.flow;
   const { reference: _reference, ...root } = structuredClone(flow.closure.definitions[0]!);
@@ -318,6 +318,14 @@ it('requires explicit published profile adoption when unchanged settings cannot 
       permissions: { ...profile.definition.permissions, network_hosts: ['new-api.example'] },
     },
   };
+  const incompatible = {
+    ...replacement,
+    reference: {
+      ...replacement.reference,
+      id: '62000000-0000-4000-8000-000000000002',
+      digest: 'd'.repeat(64),
+    },
+  };
   const draft: S['FactoryFlowDefinitionDraft'] = {
     root,
     limits: flow.limits,
@@ -328,16 +336,14 @@ it('requires explicit published profile adoption when unchanged settings cannot 
     ...factoryRolesApi,
     listRoles: vi.fn(async () => ({ items: [], total: 0, next_cursor: null })),
     listProfiles: vi.fn(async () => ({
-      items: [
-        {
-          reference: replacement.reference,
-          role: replacement.role,
-          name: replacement.definition.name,
-          toolchain: replacement.definition.toolchain,
-          template: null,
-        },
-      ],
-      total: 1,
+      items: [incompatible, replacement].map((item) => ({
+        reference: item.reference,
+        role: item.role,
+        name: item.definition.name,
+        toolchain: item.definition.toolchain,
+        template: null,
+      })),
+      total: 2,
       next_cursor: null,
     })),
     listCapabilities: vi.fn(async () => ({
@@ -351,7 +357,7 @@ it('requires explicit published profile adoption when unchanged settings cannot 
         _project: string,
         request: S['ResolveFactoryExecutionBindingRequest'],
       ): Promise<S['FactoryExecutionBindingResolution']> =>
-        request.profile.version === 1
+        request.profile.version === 1 || request.profile.id === incompatible.reference.id
           ? { build: null, incompatibility: 'profile_incompatible' }
           : {
               build: { ...binding, execution_contract: current, task_digest: 'c'.repeat(64) },
@@ -385,7 +391,17 @@ it('requires explicit published profile adoption when unchanged settings cannot 
     'disabled',
     true,
   );
-  await user.click(await within(dialog).findByRole('button', { name: 'Next settings · v2' }));
+  const options = await within(dialog).findAllByRole('button', { name: 'Next settings · v2' });
+  expect(options).toHaveLength(2);
+  expect(await within(dialog).findByText('Compatible with the selected contract')).toBeTruthy();
+  expect(within(options[0]!.closest('li')!).getByText('Incompatible')).toBeTruthy();
+  expect(options[0]).toHaveProperty('disabled', true);
+  expect(options[1]).toHaveProperty('disabled', false);
+  expect(
+    within(options[0]!.closest('li')!).getByText('ID: 62000000-0000-4000-8000-000000000002'),
+  ).toBeTruthy();
+  expect(observed).toBe(draft);
+  await user.click(options[1]!);
   expect(await within(dialog).findByText(/Review the new protocol\./)).toBeTruthy();
   expect(observed).toBe(draft);
   await user.click(within(dialog).getByRole('button', { name: 'Apply to draft' }));
@@ -395,83 +411,206 @@ it('requires explicit published profile adoption when unchanged settings cannot 
   expect(observed.root.nodes[0]!.permissions.network_hosts).toContain('new-api.example');
 });
 
-it('reviews a schema revision and updates producer connections while retaining independent inputs and capture settings', async () => {
-  const { draft, command, old } = commandFixture();
-  const prior = draft.data_schemas[0]!.reference;
-  const report: S['FactoryFlowDataSchema'] = {
-    reference: { identity: 'new.observation', version: 'v2', digest: 'f'.repeat(64) },
-    shape: {
-      type: 'object',
-      fields: {
-        verdict: { required: true, value: { type: 'enum', values: ['passed', 'failed'] } },
+it.each(['default', 'outcomes', 'mixed', 'stale', 'partial', 'narrowed'] as const)(
+  'reviews a schema revision with %s mappings and retains independent inputs and capture settings',
+  async (outputs) => {
+    const { draft, command, old } = commandFixture();
+    const currentExecutor = outputs === 'stale' || outputs === 'partial' || outputs === 'narrowed';
+    const prior = draft.data_schemas[0]!.reference;
+    const report: S['FactoryFlowDataSchema'] = {
+      reference: { ...prior, digest: 'f'.repeat(64) },
+      shape: {
+        type: 'object',
+        fields: {
+          verdict: { required: true, value: { type: 'enum', values: ['passed', 'failed'] } },
+        },
       },
-    },
-  };
-  command.execution.execution_contract = { ...old, digest: 'b'.repeat(64) };
-  command.output_definition = report;
-  const verifier = { identity: 'independent-verifier', version: 'v2', digest: 'e'.repeat(64) };
-  command.evidence = [
-    {
-      kind: 'verification',
-      output_kind: 'report',
-      schema: report.reference,
-      tool: verifier,
-      plugin: verifier,
-    },
-  ];
-  draft.root.nodes[0]!.build!.capture_write_paths = ['tools'];
-  const consumer = {
-    ...structuredClone(draft.root.nodes[0]!),
-    key: 'consumer',
-    kind: 'join' as const,
-    build: null,
-    input_schema: prior,
-  };
-  draft.root.nodes.push(consumer);
-  draft.root.terminals.push({ key: 'independent', schema: prior });
-  draft.root.data_projections = [
-    { predecessor: 'verify', outcome: 'checked', successor: 'consumer', schema: prior },
-  ];
-  let observed = draft;
-  const api = {
-    ...factoryApi,
-    getAuthoringCapabilities: vi.fn(async () => ({
-      ...factoryIssueFieldsFixture(),
-      commands: [command],
-    })),
-  };
-  render(
-    <QueryClientProvider client={createConsoleQueryClient()}>
-      <FlowGraphEditor
-        value={draft}
-        choices={[]}
-        subflows={[]}
-        authoring={{ api, projectId: 'project' }}
-        onChange={(next) => {
-          observed = next;
-        }}
-      />
-    </QueryClientProvider>,
-  );
-  const user = userEvent.setup();
-  await user.click(screen.getByRole('button', { name: 'Update pipeline dependencies' }));
-  const dialog = await screen.findByRole('dialog', { name: 'Update pipeline dependencies' });
-  await within(dialog).findByText('repository-checks · v1 → v1');
-  await user.click(within(dialog).getByText('Input, result and evidence contracts'));
-  expect(within(dialog).getByText(/new\.observation/)).toBeTruthy();
-  expect(observed).toBe(draft);
-  await user.click(within(dialog).getByRole('button', { name: 'Apply to draft' }));
-  expect(observed.root.nodes[0]!.outcomes[0]!.schema).toEqual(report.reference);
-  expect(observed.root.nodes[0]!.build!.evidence).toEqual(command.evidence);
-  expect(observed.root.nodes[0]!.build!.capture_write_paths).toEqual(['tools']);
-  expect(observed.root.data_projections[0]!.schema).toEqual(report.reference);
-  expect(observed.root.terminals).toEqual([
-    { key: 'finished', schema: report.reference },
-    { key: 'independent', schema: prior },
-  ]);
-  expect(observed.root.nodes[1]).toEqual(consumer);
-  expect(observed.data_schemas).toContainEqual(report);
-});
+    };
+    command.execution.execution_contract = currentExecutor
+      ? old
+      : { ...old, digest: 'b'.repeat(64) };
+    command.output_definition = report;
+    if (currentExecutor) {
+      draft.root.nodes[0]!.outcomes[0]!.schema = report.reference;
+      draft.data_schemas.push(report);
+    }
+    const verifier = { identity: 'independent-verifier', version: 'v2', digest: 'e'.repeat(64) };
+    command.evidence = [
+      {
+        kind: 'verification',
+        output_kind: 'report',
+        schema: report.reference,
+        tool: verifier,
+        plugin: verifier,
+      },
+    ];
+    draft.root.nodes[0]!.build!.capture_write_paths = ['tools'];
+    const consumer = {
+      ...structuredClone(draft.root.nodes[0]!),
+      key: 'consumer',
+      kind: 'join' as const,
+      build: null,
+      input_schema: prior,
+    };
+    draft.root.nodes.push(consumer);
+    const routingGate: S['FactoryFlowNodeDefinition'] = {
+      ...structuredClone(consumer),
+      key: 'route-report',
+      kind: 'deterministic_gate',
+      outcomes: [{ ...consumer.outcomes[0]!, schema: prior }],
+      input_binding: {
+        sources: { report: { source: 'predecessor', view: 'payload', path: '' } },
+        mapping: { value: { mapping: 'pointer', path: '/report' } },
+      },
+      gate: {
+        policy: command.execution.plugin,
+        parameters: {
+          rules:
+            outputs === 'mixed'
+              ? [
+                  {
+                    outcome: 'independent',
+                    when: { operation: 'exists', operand: { source: 'literal', value: true } },
+                  },
+                ]
+              : [],
+          fallback: 'checked',
+          ...(outputs === 'outcomes'
+            ? { outputs: { checked: { value: { mapping: 'pointer', path: '' } } } }
+            : {
+                default_output: { value: { mapping: 'pointer', path: '' } },
+                ...(outputs === 'mixed'
+                  ? { outputs: { independent: { value: { mapping: 'constant', value: {} } } } }
+                  : {}),
+              }),
+        },
+      },
+    };
+    if (outputs === 'mixed')
+      routingGate.outcomes.push({ ...routingGate.outcomes[0]!, key: 'independent', schema: prior });
+    draft.root.nodes.push(routingGate);
+    draft.root.transitions[0]!.target = { kind: 'node', key: routingGate.key };
+    draft.root.transitions.push({
+      ...draft.root.transitions[0]!,
+      predecessor: routingGate.key,
+      target: { kind: 'terminal', key: 'finished' },
+    });
+    draft.root.terminals.push({ key: 'independent', schema: prior });
+    draft.root.data_projections = [
+      { predecessor: 'verify', outcome: 'checked', successor: 'consumer', schema: prior },
+    ];
+    if (outputs === 'partial') {
+      // An earlier update saved the new input but left copied outputs old.
+      routingGate.input_schema = report.reference;
+      const last = { ...structuredClone(routingGate), key: 'route-last', input_schema: prior };
+      // Reverse storage order proves that an output-only repair propagates to the next gate.
+      draft.root.nodes.splice(2, 0, last);
+      draft.root.transitions[1]!.target = { kind: 'node', key: last.key };
+      draft.root.transitions.push({
+        ...draft.root.transitions[1]!,
+        predecessor: last.key,
+        target: { kind: 'terminal', key: 'finished' },
+      });
+      draft.root.data_projections[0]!.schema = report.reference;
+    }
+    if (outputs === 'narrowed') {
+      // A valid editor state before validation: the node still requests access
+      // that the operator has deliberately removed from both enclosing requests.
+      draft.root.nodes[0]!.permissions.network_hosts = ['operator-request.example'];
+      draft.root.execution.permissions.network_hosts = [];
+      draft.limits.permissions.network_hosts = [];
+    }
+    const original = structuredClone(draft);
+    let observed = draft;
+    const api = {
+      ...factoryApi,
+      getAuthoringCapabilities: vi.fn(async () => ({
+        ...factoryIssueFieldsFixture(),
+        commands: [command],
+      })),
+    };
+    render(
+      <QueryClientProvider client={createConsoleQueryClient()}>
+        <FlowGraphEditor
+          value={draft}
+          choices={[]}
+          subflows={[]}
+          authoring={{ api, projectId: 'project' }}
+          onChange={(next) => {
+            observed = next;
+          }}
+        />
+      </QueryClientProvider>,
+    );
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Update pipeline dependencies' }));
+    let dialog = await screen.findByRole('dialog', { name: 'Update pipeline dependencies' });
+    if (!currentExecutor) {
+      await within(dialog).findByText('repository-checks · v1 → v1');
+      await user.click(within(dialog).getByText('Input, result and evidence contracts'));
+      expect(within(dialog).getAllByText(/ffffffff/).length).toBeGreaterThan(0);
+    }
+    const connected = await within(dialog).findByRole('region', {
+      name: 'Connected schema changes',
+    });
+    expect(connected.textContent).toContain('route-report');
+    expect(connected.textContent).toContain('finished');
+    if (outputs === 'partial') expect(connected.textContent).not.toContain('consumer');
+    else expect(connected.textContent).toContain('consumer');
+    expect(connected.textContent).not.toContain('independent');
+    expect(
+      within(connected)
+        .getAllByRole('columnheader')
+        .map((item) => item.textContent),
+    ).toContain('Before');
+    await waitFor(() =>
+      expect(within(dialog).getByRole('button', { name: 'Apply to draft' })).toHaveProperty(
+        'disabled',
+        false,
+      ),
+    );
+    expect(observed).toBe(draft);
+    expect(draft).toEqual(original);
+    if (currentExecutor) {
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(draft).toEqual(original);
+      await user.click(screen.getByRole('button', { name: 'Update pipeline dependencies' }));
+      dialog = await screen.findByRole('dialog', { name: 'Update pipeline dependencies' });
+      await within(dialog).findByRole('region', { name: 'Connected schema changes' });
+    }
+    await user.click(within(dialog).getByRole('button', { name: 'Apply to draft' }));
+    if (currentExecutor) {
+      expect(observed.root.execution.permissions).toEqual(original.root.execution.permissions);
+      expect(observed.limits.permissions).toEqual(original.limits.permissions);
+      expect(observed.root.nodes.map((node) => node.permissions)).toEqual(
+        original.root.nodes.map((node) => node.permissions),
+      );
+    }
+    expect(observed.root.nodes[0]!.outcomes[0]!.schema).toEqual(report.reference);
+    if (!currentExecutor) expect(observed.root.nodes[0]!.build!.evidence).toEqual(command.evidence);
+    expect(observed.root.nodes[0]!.build!.capture_write_paths).toEqual(['tools']);
+    expect(observed.root.data_projections[0]!.schema).toEqual(report.reference);
+    expect(observed.root.terminals).toEqual([
+      { key: 'finished', schema: report.reference },
+      { key: 'independent', schema: prior },
+    ]);
+    expect(observed.root.nodes[1]).toEqual(consumer);
+    const repaired = observed.root.nodes.find((node) => node.key === routingGate.key)!;
+    expect(repaired.input_schema).toEqual(report.reference);
+    expect(repaired.outcomes[0]!.schema).toEqual(report.reference);
+    expect(repaired.input_binding).toEqual(routingGate.input_binding);
+    expect(repaired.gate).toEqual(routingGate.gate);
+    if (outputs === 'mixed') expect(repaired.outcomes[1]!.schema).toEqual(prior);
+    if (outputs === 'partial') {
+      const last = observed.root.nodes.find((node) => node.key === 'route-last')!;
+      expect(last.input_schema).toEqual(report.reference);
+      expect(last.outcomes[0]!.schema).toEqual(report.reference);
+      expect(observed.root.nodes[0]!.build).toEqual(original.root.nodes[0]!.build);
+    }
+    expect(observed.data_schemas).toContainEqual(report);
+  },
+);
 
 it.each([false, true])(
   'replaces obsolete executor grants and retains independently used grants (shared=%s)',

@@ -36,6 +36,7 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
   const association = run.issue_association;
   const failure = diagnostics.execution_failure;
   const rejection = failure?.rejection;
+  const inputRejection = diagnostics.input_rejection;
   const completion = run.state === 'completed' ? diagnostics.completion : null;
   const selection = association
     ? new URLSearchParams({
@@ -49,7 +50,8 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
     <section className={styles.panel} aria-label={t('factory.runOverview')}>
       <h2>{t('factory.runOverview')}</h2>
       <p className={styles.supportingText}>{t('factory.authoritativeRun')}</p>
-      {(run.state === 'waiting' || run.state === 'running') && diagnostics.execution_unavailable ? (
+      {(run.state === 'waiting' || run.state === 'running' || run.state === 'stopped') &&
+      diagnostics.execution_unavailable ? (
         <div role="alert" className={`${notice.notice} ${notice.failure}`}>
           <div className={notice.content}>
             <strong>{t('factory.executionBlocked')}</strong>
@@ -94,7 +96,19 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
           )}
         </p>
       ) : null}
-      {run.state === 'stopped' ? (
+      {run.state === 'stopped' && inputRejection ? (
+        <div role="alert" className={`${notice.notice} ${notice.failure}`}>
+          <div className={notice.content}>
+            <strong>{t('factory.executionBlocked')}</strong>
+            <p>{t('factory.failureStep', { node: inputRejection.node })}</p>
+            <p>{t('factory.inputContractRejected')}</p>
+            <p>
+              {t('factory.inputSchema')}: {inputRejection.schema.identity} ·{' '}
+              {inputRejection.schema.version}
+            </p>
+          </div>
+        </div>
+      ) : run.state === 'stopped' ? (
         <div
           role="alert"
           aria-label={t('factory.failureHeading')}
@@ -143,11 +157,13 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
         <div>
           <dt>{t('factory.state')}</dt>
           <dd>
-            {completion
-              ? completion.outcome
-              : run.state === 'stopped'
-                ? t('factory.executionFailed')
-                : run.state}{' '}
+            {inputRejection && run.state === 'stopped'
+              ? 'blocked'
+              : completion
+                ? completion.outcome
+                : run.state === 'stopped'
+                  ? t('factory.executionFailed')
+                  : run.state}{' '}
             · v{run.version}
           </dd>
         </div>

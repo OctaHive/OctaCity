@@ -2364,3 +2364,21 @@ fn run_details_contract_carries_the_persisted_execution_blocker_without_private_
   assert_eq!(wire["execution_unavailable"], diagnostic);
   assert_json_matches_component(&openapi_document(), "FactoryRunSummaryDiagnostics", &wire);
 }
+
+#[test]
+fn run_details_contract_carries_input_rejection_without_a_synthetic_attempt() {
+  let mut resource = factory_run_summary_fixture();
+  let diagnostic = serde_json::json!({
+    "flow_run_id":"88888888-8888-4888-8888-888888888888",
+    "cycle_id":"99999999-9999-4999-8999-999999999999",
+    "node":"baseline_result",
+    "schema":{"identity":"command.observation","version":"v1","digest":"ab".repeat(32)}
+  });
+  let mut diagnostics = serde_json::to_value(&resource.diagnostics).unwrap();
+  diagnostics["input_rejection"] = diagnostic.clone();
+  resource.diagnostics = serde_json::from_value(diagnostics).unwrap();
+  let wire = serde_json::to_value(resource.diagnostics).unwrap();
+  assert_eq!(wire["input_rejection"], diagnostic);
+  assert!(wire["input_rejection"].get("node_attempt_id").is_none());
+  assert_json_matches_component(&openapi_document(), "FactoryRunSummaryDiagnostics", &wire);
+}

@@ -221,7 +221,7 @@ pub fn prepare_factory_flow_input(
     inputs: &snapshot.flow.data.inputs,
     incoming: snapshot.flow.data.incoming.first(),
   })
-  .map_err(invalid)
+  .map_err(|_| crate::FactoryValidationDiagnostics::invalid_binding(flow.definition(), &target.node, "/input_binding"))
 }
 
 /// Common owner for any configured node. Ordinary execution appends one fenced step;
@@ -846,6 +846,23 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
       .commit_progress(snapshot, append, at, GraphDisposition::Running, vec![])
       .await
   }
+  /// Stops before dispatch when immutable selected data fails the frozen input contract.
+  pub(crate) async fn reject_input(
+    &self,
+    snapshot: &FactoryRunSnapshot,
+    rejection: FactoryFlowInputRejection,
+    at: Timestamp,
+  ) -> Result<(), ApplicationError> {
+    self
+      .commit_progress(
+        snapshot,
+        FactoryRunHistoryAppend::default(),
+        at,
+        GraphDisposition::InputRejected(rejection),
+        vec![],
+      )
+      .await
+  }
   /// Completes only the root Flow; the store independently verifies its terminal proof.
   pub(crate) async fn resolve(
     &self,
@@ -1097,6 +1114,7 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
     let mut checkpoint = previous.advance(version, at);
     checkpoint.progress = match &disposition {
       GraphDisposition::Running
+      | GraphDisposition::InputRejected(_)
       | GraphDisposition::Waiting
       | GraphDisposition::ExecutionUnavailable(_)
       | GraphDisposition::ExecutionAvailable(_) => FactoryLifecycleProgress::FlowRunning {
@@ -1110,6 +1128,11 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
         root: snapshot.admitted_flow.root_run().id(),
       },
     };
+    match &disposition {
+      GraphDisposition::InputRejected(reason) => checkpoint.input_rejection = Some(reason.clone()),
+      GraphDisposition::Cancelled => checkpoint.input_rejection = None,
+      _ => {}
+    }
     checkpoint.awaiting_terminal_usage = None;
     checkpoint.unavailable_executions.retain(|id| {
       !matches!(disposition, GraphDisposition::Cancelled)
@@ -1175,11 +1198,12 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
         snapshot.run.subject().clone(),
         match disposition {
           GraphDisposition::Resolved(_) => FactoryRunState::Completed,
+          GraphDisposition::InputRejected(_) => FactoryRunState::Stopped,
           GraphDisposition::Running
           | GraphDisposition::Waiting
           | GraphDisposition::ExecutionUnavailable(_)
           | GraphDisposition::ExecutionAvailable(_)
-            if failed =>
+            if failed || checkpoint.input_rejection.is_some() =>
           {
             FactoryRunState::Stopped
           }
@@ -1229,6 +1253,7 @@ fn invalid(_: FactoryError) -> ApplicationError {
 
 enum GraphDisposition {
   Running,
+  InputRejected(FactoryFlowInputRejection),
   Waiting,
   ExecutionUnavailable(octacity_server_factory::NodeAttemptId),
   ExecutionAvailable(octacity_server_factory::NodeAttemptId),

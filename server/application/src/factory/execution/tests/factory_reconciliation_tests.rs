@@ -19,6 +19,8 @@ use octacity_server_store::{
   testing::InMemoryFactoryConfigurationStore,
 };
 
+mod input_rejection;
+
 pub(crate) fn key(value: &str) -> FactoryKey {
   FactoryKey::new(value).expect("fixture key is valid")
 }

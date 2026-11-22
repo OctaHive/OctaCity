@@ -7,7 +7,8 @@ import type { FlowAuthoringServices } from './FlowPrimitives';
 import type { RoleServices } from './StageProfiles';
 import { ProfileCandidatePicker } from './ProfileCandidatePicker';
 import type { components } from '../../../.generated/api/schema';
-import { DependencyChanges, DependencyLimits } from './DependencyChanges';
+import { flowSchemaChanges } from './flowSchemas';
+import { DependencySchemaChanges, DependencyChanges, DependencyLimits } from './DependencyChanges';
 import {
   dependencyGroups,
   groupKey,
@@ -235,6 +236,9 @@ export function PipelineDependencies({
       if (!controller.signal.aborted) setBusy(false);
     }
   }
+  const schemaChanges = review?.proposal
+    ? flowSchemaChanges(review.draft.root, review.proposal.root)
+    : [];
   const stale = review?.baseline !== JSON.stringify(value);
   return (
     <>
@@ -315,32 +319,49 @@ export function PipelineDependencies({
                 </section>
               );
             })}
+            {review.proposal ? (
+              <DependencySchemaChanges before={review.draft} after={review.proposal} />
+            ) : null}
             {review.proposal && review.groups.length ? (
               <DependencyLimits before={review.draft} after={review.proposal} />
             ) : null}
-            {review.problems.map((use) => (
-              <section key={dependencyUseKey(use)}>
-                <p role="alert">
-                  {dependencyLabel(use)} · {t('factory.executorProfileIncompatible')}
-                </p>
-                {roles && use.profile ? (
-                  <fieldset disabled={busy}>
-                    <legend>
-                      {t('factory.dependencyProfileChoice', {
-                        name: dependencyLabel(use),
-                      })}
-                    </legend>
-                    <p>{t('factory.dependencyProfileHelp')}</p>
-                    <ProfileCandidatePicker
-                      services={roles}
-                      requiredRole={use.profile.role}
-                      onSelect={(profile) => void chooseProfile(use, profile)}
-                    />
-                  </fieldset>
-                ) : null}
-              </section>
-            ))}
-            {!busy && !error && !review.groups.length ? (
+            {review.problems.map((use) => {
+              const target = updates(review).find(({ group }) =>
+                group.uses.some((item) => dependencyUseKey(item) === dependencyUseKey(use)),
+              )?.target;
+              return (
+                <section key={dependencyUseKey(use)}>
+                  <p role="alert">
+                    {dependencyLabel(use)} · {t('factory.executorProfileIncompatible')}
+                  </p>
+                  {roles && use.profile ? (
+                    <fieldset disabled={busy}>
+                      <legend>
+                        {t('factory.dependencyProfileChoice', {
+                          name: dependencyLabel(use),
+                        })}
+                      </legend>
+                      <p>{t('factory.dependencyProfileHelp')}</p>
+                      <ProfileCandidatePicker
+                        services={roles}
+                        requiredRole={use.profile.role}
+                        executionTarget={
+                          target?.kind === 'profile'
+                            ? {
+                                capability: target.capability.alias,
+                                contract: targetContract(target),
+                                resultOutcome: use.build.result_outcome,
+                              }
+                            : undefined
+                        }
+                        onSelect={(profile) => void chooseProfile(use, profile)}
+                      />
+                    </fieldset>
+                  ) : null}
+                </section>
+              );
+            })}
+            {!busy && !error && !review.groups.length && !schemaChanges.length ? (
               <p>{t('factory.dependenciesCurrent')}</p>
             ) : null}
             {installationChanged ? (
@@ -359,7 +380,7 @@ export function PipelineDependencies({
                   !!error ||
                   installationChanged ||
                   stale ||
-                  !review.groups.length ||
+                  (!review.groups.length && !schemaChanges.length) ||
                   !review.proposal ||
                   review.problems.length > 0 ||
                   updates(review).length !== review.groups.length

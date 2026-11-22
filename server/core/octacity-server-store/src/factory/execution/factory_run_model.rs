@@ -100,6 +100,21 @@ impl FactoryBudgetRecord {
   }
 }
 
+/// Safe coordinates of a ready node whose frozen input contract rejected retained data.
+/// Contains no input payload, protected test code or provider error text.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FactoryFlowInputRejection {
+  /// Owning Flow instance.
+  pub flow_run_id: octacity_server_factory::FlowRunId,
+  /// Exact current cycle.
+  pub cycle_id: octacity_server_factory::WorkflowCycleId,
+  /// Node that could not accept its selected data.
+  pub node: FactoryKey,
+  /// Frozen expected input schema.
+  pub schema: octacity_server_factory::ImmutableReference,
+}
+
 /// Immutable lifecycle checkpoint published for one aggregate version.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FactoryLifecycleCheckpoint {
@@ -116,6 +131,8 @@ pub struct FactoryLifecycleCheckpoint {
   /// Active attempts whose exact retained implementation could not be resolved.
   /// This is availability metadata, never terminal usage or retry authority.
   pub unavailable_executions: Vec<NodeAttemptId>,
+  /// Deterministic input rejection, retained until the Run is cancelled.
+  pub input_rejection: Option<FactoryFlowInputRejection>,
   /// Whether durable cancellation intent has been accepted.
   pub cancellation_requested: bool,
   /// Authoritative commit time.
@@ -140,6 +157,7 @@ impl FactoryLifecycleCheckpoint {
       progress,
       awaiting_terminal_usage: None,
       unavailable_executions: vec![],
+      input_rejection: None,
       cancellation_requested,
       recorded_at,
     }

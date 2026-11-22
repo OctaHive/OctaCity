@@ -2,7 +2,12 @@ import type { components } from '../../../.generated/api/schema';
 import { sourceReferenceKey } from '../../shared/sourceReferences';
 import { commandBuild } from './CommandStep';
 import { flowBudget, mergePermissions, profileBudget } from './flowRequirements';
-import { registerFlowSchemas, sameInputSchema, followCompletionSchemas } from './flowSchemas';
+import {
+  registerFlowSchemas,
+  sameInputSchema,
+  followCompletionSchemas,
+  followInputSchemas,
+} from './flowSchemas';
 import type { RoleServices } from './StageProfiles';
 
 type S = components['schemas'];
@@ -265,13 +270,20 @@ export async function prepareDependencies(
     retained,
   );
   next.limits.permissions = retireGrants(next.limits.permissions, obsolete, retained);
-  next.root = followCompletionSchemas(draft.root, next.root);
-  const permissions = next.root.nodes.reduce(
-    (all, node) => mergePermissions(all, node.permissions),
-    next.root.execution.permissions,
+  next.root = followCompletionSchemas(
+    draft.root,
+    followInputSchemas(draft.root, next.root, true),
+    true,
   );
-  next.root.execution.permissions = permissions;
-  next.limits.permissions = mergePermissions(next.limits.permissions, permissions);
+  // Schema-only repair preserves manually narrowed requests until the author reviews them.
+  if (updates.length) {
+    const permissions = next.root.nodes.reduce(
+      (all, node) => mergePermissions(all, node.permissions),
+      next.root.execution.permissions,
+    );
+    next.root.execution.permissions = permissions;
+    next.limits.permissions = mergePermissions(next.limits.permissions, permissions);
+  }
   if (
     next.root.nodes.some(
       (node, index) =>

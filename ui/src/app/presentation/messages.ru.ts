@@ -1,6 +1,12 @@
 import type { MessageCatalog } from './messages.en';
 
 export const ruMessages = {
+  'factory.profileIdentity': 'ID: {id}',
+  'factory.profileChecking': 'Проверяется совместимость…',
+  'factory.profileCompatible': 'Совместим с выбранным контрактом',
+  'factory.profileIncompatible': 'Несовместим',
+  'factory.profileCheckFailed': 'Не удалось проверить совместимость',
+  'factory.dependencyConnectedSchemas': 'Изменения связанных схем',
   'factory.dependencyLimits': 'Лимиты pipeline',
   'factory.dependencyDraftPending':
     'Сохраните или отмените открытые формы шагов и входных данных перед просмотром зависимостей.',
@@ -664,6 +670,8 @@ export const ruMessages = {
     'Совместимое окружение выполнения не установлено. Установите совместимую реализацию или явно примите новый контракт.',
   'factory.retainedExecutionUnavailable':
     'Окружение выполнения, сохранённое для этого Run, недоступно. Восстановите именно эту реализацию: повтор не выберет ей замену.',
+  'factory.inputContractRejected':
+    'Выбранные данные шага не соответствуют закреплённой входной схеме. Отмените этот Run. Обновите зависимости pipeline, проверьте и опубликуйте исправленную конфигурацию, затем создайте новый Run. Этот Run остановлен до запуска шага.',
   'factory.executionBlocked': 'Выполнение заблокировано',
   'factory.executionStep': 'Шаг «{step}»',
   'factory.verificationRetentionUnavailable':
