@@ -1475,6 +1475,30 @@ Use a new receipt filename for another verification Build. The receipt contains
 resource identities and the artifact digest, not credentials, but it remains a
 private mode-`0600` file below the stand root.
 
+## Automatic cleanup of test image caches
+
+`tools/local-stand up` and `tools/factory-stand` reclaim abandoned Microsandbox
+test image caches before preparing native installations or building images.
+There is no background service or timer. The packaged triage qualification
+records its disposable SDK home before configuration or image import, and stops
+its whole process group before releasing that home on success, failure or timeout.
+A missing setup receipt does not prevent cleanup of a marked test cache.
+
+Startup only considers private, invoking-user-owned `ocm-<uid>-<identity>` homes
+with a matching `test-environment.json` ownership record. It checks the entire
+recorded process group, so a surviving child protects the cache even after its
+leader exits. A live group, busy cleanup lock, unsafe path, malformed ownership
+record or failed process inspection leaves the cache untouched. Concurrent
+cleanup passes lock the same ownership record.
+
+The startup fallback removes only `microsandbox/cache` from an inactive marked
+test home. It retains job state, pending assignment refusals, database records
+and evidence. Working stand homes and old unmarked directories are deliberately
+excluded: an old modification time alone is not proof that an environment is
+disposable. Retained guest archives, Docker volumes and Cargo build output are
+not part of this cleanup. Startup reports the number of reclaimed test caches;
+unsafe candidates produce a warning without preventing startup.
+
 ## Destructive reset
 
 Ordinary `down` preserves data. To preview the exact host directory and named

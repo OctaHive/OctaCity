@@ -21,6 +21,7 @@ def run_packaged_triage(command, *, cwd, env, state_receipt, timeout):
     from tools.tests.test_factory_mcp_credentials import REPOSITORY
     sys.path.insert(0, str(REPOSITORY / "tools"))
     import configure_local_stand_agent as agent
+    import local_stand_test_environments as environments
     import local_stand_supervisor as supervisor
     with subprocess.Popen(command, cwd=cwd, env=env, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True, start_new_session=True) as process:
@@ -39,10 +40,78 @@ def run_packaged_triage(command, *, cwd, env, state_receipt, timeout):
             if state_receipt.is_file():
                 installation = Path(json.loads(state_receipt.read_text())["root"])
                 shutil.rmtree(agent.microsandbox_state_root(installation), ignore_errors=True)
+            environments.reclaim_test_caches()
 
 
 @unittest.skipUnless(os.name == "posix", "native qualification owns a POSIX process group")
 class TriageFixtureProcessTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("openssl"), "packaged installation requires OpenSSL")
+    def test_packaged_setup_registers_state_before_configuration_failure(self):
+        from tools.tests.test_factory_mcp_credentials import REPOSITORY
+        sys.path.insert(0, str(REPOSITORY / "tools"))
+        import configure_local_stand_agent as agent
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            root = base / "stand"
+            sdk = agent.microsandbox_state_root(root)
+            self.addCleanup(shutil.rmtree, sdk, True)
+            source = base / "input"
+            source.mkdir()
+            receipt = base / "state.json"
+            request = base / "request.json"
+            request.write_text(json.dumps({"root": str(root), "native": str(base / "native"),
+                "agent": str(source), "octa": str(source), "microsandbox": str(source),
+                "policy_helper": shutil.which("true"), "state_receipt": str(receipt),
+                "agent_policy": {}, "catalog": str(source)}))
+            script = """
+import sys
+from pathlib import Path
+sys.path.insert(0, 'tools')
+import configure_local_stand_agent as agent
+import configure_local_stand_server as server
+from tools.tests.test_factory_mcp_credentials import compose_packaged_installation
+def fail_configuration(root, *args, **kwargs):
+    cache = agent.microsandbox_state_root(root) / 'microsandbox/cache'
+    cache.mkdir(parents=True)
+    (cache / 'partial-layer').write_bytes(b'partial setup')
+    raise RuntimeError('configuration fixture failed')
+agent.generate_agent_configuration = fail_configuration
+server.generate_server_configuration = lambda *args, **kwargs: {}
+compose_packaged_installation(sys.argv[1])
+"""
+            result = run_packaged_triage([sys.executable, "-c", script, str(request)],
+                cwd=REPOSITORY, env=os.environ.copy(), state_receipt=receipt, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("configuration fixture failed", result.stderr)
+            self.assertFalse(sdk.exists(), "setup ownership must precede configuration and image import")
+
+    def test_setup_failure_reclaims_marked_cache_even_without_a_receipt(self):
+        from tools.tests.test_factory_mcp_credentials import REPOSITORY
+        sys.path.insert(0, str(REPOSITORY / "tools"))
+        import configure_local_stand_agent as agent
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sdk = agent.microsandbox_state_root(root)
+            self.addCleanup(shutil.rmtree, sdk, True)
+            script = """
+import sys
+from pathlib import Path
+sys.path.insert(0, 'tools')
+import configure_local_stand_agent as agent
+import local_stand_test_environments as environments
+root = Path(sys.argv[1])
+environments.register_test_environment(root)
+cache = agent.microsandbox_state_root(root) / 'microsandbox/cache/layers'
+cache.mkdir(parents=True)
+(cache / 'image').write_bytes(b'partially imported test image')
+sys.exit(3)
+"""
+            result = run_packaged_triage([sys.executable, "-c", script, str(root)],
+                cwd=REPOSITORY, env=os.environ.copy(), state_receipt=root / "missing.json", timeout=5)
+            self.assertEqual(result.returncode, 3, result.stderr)
+            self.assertFalse((sdk / "microsandbox/cache").exists(),
+                "an interrupted setup must not leak images before publishing its receipt")
+
     def test_failed_setup_releases_its_registered_sdk_state_before_source_is_ready(self):
         from tools.tests.test_factory_mcp_credentials import REPOSITORY
         sys.path.insert(0, str(REPOSITORY / "tools"))

@@ -48,6 +48,10 @@ def compose_packaged_installation(request_path):
     request = json.loads(Path(request_path).read_text())
     root, native = Path(request["root"]), Path(request["native"])
     initializer.initialize(root)
+    if "state_receipt" in request:
+        import local_stand_test_environments as environments
+        environments.register_test_environment(root)
+        state.publish_exclusive_private_file(Path(request["state_receipt"]), json.dumps({"root": str(root)}).encode())
     native.mkdir(mode=0o700)
     for name in ("agent", "octa", "microsandbox"):
         shutil.copytree(request[name], native / name)
@@ -80,7 +84,6 @@ def compose_packaged_installation(request_path):
         # Consume the normal generated state path, with the exact prequalified
         # image loaded through MSB's public archive contract before Agent start.
         image_environment = {**os.environ, "MSB_HOME": str(Path(configuration["state_root"]) / "microsandbox")}
-        state.publish_exclusive_private_file(Path(request["state_receipt"]), json.dumps({"root":str(root)}).encode())
         msb = native / "microsandbox/bin/msb"
         subprocess.run([str(msb), "image", "load", "--input", request["image_archive"], "--tag", request["image"]],
             check=True, capture_output=True, text=True, timeout=60, env=image_environment)
