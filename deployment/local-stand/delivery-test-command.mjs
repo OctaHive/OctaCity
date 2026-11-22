@@ -207,13 +207,6 @@ function runChecks(checks, source, deadline, testsRoot, output, octaRunner, poli
     let assertions = [];
     try {
       if (files) stageFiles(files, scratch);
-      if (policy.ui_environment && !files) {
-        // Tester creates temporary TypeScript checks outside the ESM checkout.
-        // Preserve its module mode there too, so Playwright does not compile
-        // the imported repository fixture graph (including import.meta) as CJS.
-        // Imported test packs keep their own explicit package configuration.
-        writeFileSync(join(scratch, 'package.json'), '{"type":"module"}', { flag: 'wx', mode: 0o400 });
-      }
       const prepared = policy.ui_environment ? join(scratch, 'source') : null;
       let available = true;
       if (prepared) {
@@ -254,15 +247,41 @@ function runChecks(checks, source, deadline, testsRoot, output, octaRunner, poli
         } else {
           const root = fixtureRoot ?? testsRoot;
           const requireSignal = policy.explicit_assertion_failure === true && program;
-          const result = execute('/bin/sh', script ? [script, checkedSource] : ['-s', '--', checkedSource], {
-            ...options, input: program, env: root ? { ...env, OCTACITY_TESTS_ROOT: root } : env,
-          }, scratch, prepared);
-          if (!result.error && !result.signal &&
+          const invoke = (phase) => {
+            const timeout = Math.floor(deadline - performance.now());
+            if (timeout <= 0) return null;
+            // Each full script invocation owns its temporary files. The prepared
+            // read-only source is shared, but loading cannot contaminate verification.
+            const workspace = phase ? mkdtempSync(join(scratchRoot, '.verification-phase-')) : scratch;
+            try {
+              return execute('/bin/sh', script ? [script, checkedSource] : ['-s', '--', checkedSource], {
+                ...options, timeout, input: program, env: { ...env,
+                  ...(root ? { OCTACITY_TESTS_ROOT: root } : {}),
+                  ...(phase ? { OCTACITY_TEST_PHASE: phase } : {}),
+                  ...(phase && !policy.isolate_checks ? { HOME: workspace, TMPDIR: workspace } : {}) },
+              }, workspace, prepared);
+            } finally {
+              if (phase) rmSync(workspace, { recursive: true, force: true });
+            }
+          };
+          // The authored script selects its project's compiler/test framework.
+          // Collection is separately confirmed, never interpreted as an assertion.
+          const preflight = policy.preflight_required === true && program;
+          if (preflight) {
+            const loaded = invoke('preflight');
+            if (!loaded || loaded.error || loaded.signal || loaded.status !== 0 ||
+                loaded.stdout.trimEnd().split('\n').at(-1) !== 'octacity:preflight:ready') {
+              classFailure = checkFailure(loaded);
+              process.stderr.write(`Verification loading preflight failed: ${classFailure}.\n`);
+            }
+          }
+          const result = classFailure ? null : invoke(preflight ? 'verify' : null);
+          if (result && !result.error && !result.signal &&
               (!requireSignal || result.status !== 1 ||
                 result.stdout.trimEnd().split('\n').at(-1) === 'octacity:assertion:failed')) {
             status = result.status;
           }
-          if (status !== 0 && status !== 1) classFailure = checkFailure(result, requireSignal);
+          if (status !== 0 && status !== 1) classFailure ??= checkFailure(result, requireSignal);
           if (status === 1) {
             assertions = assertionFeedback(result.stdout) ?? [];
             if (policy.require_assertion_feedback && assertions.length === 0) {

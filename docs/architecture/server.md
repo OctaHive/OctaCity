@@ -1116,6 +1116,12 @@ implemented through generic node contracts and installed capabilities. Protected
 test authoring, isolated implementation inputs and exact candidate/test validation
 are implemented as technical capabilities. Bounded validation classification,
 rework/correction routes and independent code-review gates are configuration.
+The engine does not prescribe a target project's language, dependencies, test
+framework, module format or commands. Agents choose those from project inputs
+within the selected capability's access and result contracts. The local stand's
+generated-test loading preflight is part of its installed author/verifier shell
+protocol, not a Factory lifecycle rule; its optional UI toolchain does not apply
+to unrelated steps or projects.
 Immutable applicable deliverable policies are verified before dispatch, by trusted
 capture and against exact protected validation inputs.
 Policies can be selected by explicit local template references and are resolved

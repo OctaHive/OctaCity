@@ -64,7 +64,12 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         self.assertIn("Boolean 1/0", instructions)
         self.assertIn("preserves the original comparison", instructions)
         self.assertIn("Playwright child process", instructions)
-        self.assertIn("cwd to the supplied source directory + '/ui'", instructions)
+        self.assertIn("project's dependency manifests", instructions)
+        self.assertIn("OCTACITY_TEST_PHASE=preflight", instructions)
+        self.assertIn("octacity:preflight:ready", instructions)
+        self.assertIn("fresh temporary workspace", instructions)
+        self.assertIn("createRequire", instructions)
+        self.assertNotIn("cwd to the supplied source directory + '/ui'", instructions)
         self.assertIn("Test discovery and fixture-loading errors are environment failures", instructions)
 
     @unittest.skipUnless(os.name == "posix", "private profile catalogs require POSIX")
@@ -563,6 +568,7 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         for row in current["protected_validation"]:
             command = json.loads(row["profiles"][0]["program"]["octafile"])["tasks"]["test"]["shell"]
             self.assertIn('"require_assertion_feedback":true', command.partition(" <<")[0])
+            self.assertIn('"preflight_required":true', command.partition(" <<")[0])
         self.assertIn("acceptance_line", setup.TEST_AUTHOR_INSTRUCTIONS)
         coder = project["role_profiles"]["delivery-coder"]["ceiling"]
         selected_coder = next(row for row in current["codex"] if row["toolchain"] == coder["toolchain"]
@@ -1361,7 +1367,10 @@ test ! -e /tmp/shared.env
                 with tempfile.TemporaryDirectory() as directory:
                     source, protected, output = (Path(directory) / name for name in ("source", "protected", "output"))
                     source.mkdir(); output.mkdir(); (protected / "tests").mkdir(parents=True)
-                    check = (b"echo 'octacity:assertion: "
+                    check = (b'if [ "$OCTACITY_TEST_PHASE" = preflight ]; then\n'
+                             b'  command -v sh >/dev/null || exit 2\n'
+                             b'  echo octacity:preflight:ready\n  exit 0\nfi\n'
+                             b"echo 'octacity:assertion: "
                              b'{"acceptance_line":2,"comparison":"equal","expected":1,"actual":0}'
                              b"'\necho octacity:assertion:failed\nexit 1\n")
                     (protected / "tests/checks.sh").write_bytes(check)

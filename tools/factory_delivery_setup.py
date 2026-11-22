@@ -64,7 +64,20 @@ TEST_VERIFIER_INSTRUCTIONS = (
 )
 TEST_AUTHOR_INSTRUCTIONS = (
     "Author a POSIX shell check for the accepted behavior. The candidate source directory is the first "
-    "argument. Exit 0 for a verified pass. After a completed failing assertion, print the exact line "
+    "argument. Inspect the project's dependency manifests, build configuration and existing test commands "
+    "before choosing a language, framework, working directory or module format. Do not assume a particular "
+    "repository layout. For Node projects, respect CommonJS versus ESM: use explicit .cjs/.cts or .mjs/.mts "
+    "extensions for temporary files outside the project package. In ESM use imports; if require.resolve or "
+    "require is needed, declare it with createRequire(import.meta.url) from node:module. "
+    "The script must support OCTACITY_TEST_PHASE=preflight: collect, load or compile the generated tests "
+    "with the project's selected framework without executing acceptance assertions. Only after successful "
+    "loading, print the exact final line octacity:preflight:ready and exit 0. Exit 2 on loading or setup errors. "
+    "For OCTACITY_TEST_PHASE=verify run the actual assertions. Each phase receives a fresh temporary workspace; "
+    "create its test files and dependency links independently, without relying on files left by another phase. "
+    "Before submitting test bytes, run your complete "
+    "script with OCTACITY_TEST_PHASE=preflight against the prepared source. Inspect private errors and correct "
+    "the test until this preflight succeeds within the assigned budget; do not hand a broken test to the developer. "
+    "Exit 0 for a verified pass. After a completed failing assertion, print the exact line "
     "octacity:assertion:failed to stdout as the final line and exit 1. Exit 2 if the harness or "
     "environment is unavailable. The isolated verifier runs the check. "
     "Before the final failure marker, emit one stdout line per failed assertion with the prefix "
@@ -88,8 +101,7 @@ TEST_AUTHOR_INSTRUCTIONS = (
     "reports and tool caches under /workspace/scratch. For Vite use createServer with configLoader: runner "
     "and an explicit cacheDir under /workspace/scratch (or configFile: false with a self-contained config); "
     "the default config bundler and node_modules/.vite cache require writes. For the Playwright child process, "
-    "set cwd to the supplied source directory + '/ui', keeping testDir and all outputs in scratch. Older "
-    "repository fixtures resolve their files from that working directory even when imported by absolute path. "
+    "select cwd from the project's package and fixture configuration, keeping testDir and all outputs in scratch. "
     "Test discovery and fixture-loading errors are environment failures: exit 2, never report them as "
     "failed product assertions. Preflight the complete shell entrypoint before submitting its bytes. Keep infrastructure failures "
     "distinct from failing assertions."
@@ -578,6 +590,7 @@ def install_test_commands(catalog: dict, project: dict, worker: dict, plugins: l
     if pack is None:
         definition["explicit_assertion_failure"] = True
         definition["require_assertion_feedback"] = True
+        definition["preflight_required"] = True
         if ui_environment:
             definition["ui_environment"] = "/opt/octacity/ui-verification"
     config = {

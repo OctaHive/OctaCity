@@ -679,16 +679,44 @@ the default config bundler and dependency cache write under `node_modules`.
 This environment supports the repository's UI checks;
 it is not a package resolver for arbitrary repositories or changed lockfiles.
 
-For generated UI checks, the installed verifier marks each private scratch root
-as an ESM package. Playwright can then load temporary `.ts` specs and the
-repository's `import.meta` fixture graph without interpreting it as CommonJS.
-Imported test packs retain their own package configuration. Run the Playwright
-child with `cwd` set to the supplied source's `ui` directory while keeping
-`testDir`, reports and caches in scratch: historical repository fixtures may
-resolve server fixture files relative to that working directory. Current shared
-fixtures resolve them from their module URL and also work from temporary paths.
-Test discovery and fixture-loading errors are environment failures (exit 2),
-not failed product assertions. Preflight the entire authored shell entrypoint.
+The agent selects the test language, framework, working directory and module
+format from the target project's manifests, build configuration and existing
+tests. Factory does not choose them for a step. The installed verifier does not
+create an ESM package or provide a global `require`. For temporary Node tests
+outside a project package, declare the format explicitly (`.cjs`/`.cts` or
+`.mjs`/`.mts`). ESM scripts needing `require` or `require.resolve` must declare it
+with `createRequire(import.meta.url)` from `node:module`. Select the test child's
+working directory from the project's configuration and fixture requirements;
+keep test files, reports and caches in scratch.
+
+The stand's selected generated-test author/verifier pair uses a two-phase shell
+contract. Before submitting test bytes, the author must run its complete script
+with `OCTACITY_TEST_PHASE=preflight` against the prepared source and correct
+loading errors within its budget. The script chooses a project-native
+collection, loading or compilation command without executing acceptance
+assertions. It confirms successful loading with exit 0 and the exact final stdout
+line `octacity:preflight:ready`; setup errors use exit 2. The isolated verifier
+independently runs that same preflight before invoking the immutable script with
+`OCTACITY_TEST_PHASE=verify` for the actual assertions. Both invocations share
+the existing deadline, selected source, installed dependencies and access
+restrictions. Each phase receives a fresh private temporary workspace; in the
+isolated executor it is mounted at `/workspace/scratch`, while the source remains
+read-only. Files, caches and dependency symlinks created during preflight are not
+carried into verification. The complete script must prepare its temporary files
+in each invocation; it can use the same fixed scratch paths without collisions.
+The executor removes each phase workspace on success, failure or timeout. A failed
+or unconfirmed preflight cannot count as a failed product assertion or supply
+developer feedback. Only
+the existing bounded environment-failure code is retained; private stdout,
+stderr and protected test source are not passed to the developer. This gate
+does not itself add a Flow transition back to the test author.
+
+This protocol belongs to the explicitly installed verification capability, not
+the Factory engine or other steps. Imported test packs retain their own protocol
+and package configuration. Earlier published verifiers retain their original
+behavior; adopting this changed author/verifier contract requires the explicit
+pipeline dependency update and publication. New Runs then use that published
+selection; already admitted Runs keep their frozen dependencies.
 
 The post-review verifier's **Verification analysis** selects **Without AI
 analysis** or a separate **Tester · Delivery (verification)** step. Factory
