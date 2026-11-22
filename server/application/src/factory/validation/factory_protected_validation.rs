@@ -255,10 +255,7 @@ impl FactoryProtectedValidationMaterialization {
     &self,
     report: &FactoryProtectedValidationReport,
   ) -> Result<DeterministicGateOutcome, ApplicationError> {
-    if report
-      .classes
-      .iter()
-      .any(|item| item.preparation_failure.is_some() && item.outcome != DeterministicGateOutcome::Indeterminate)
+    if report.classes.iter().any(|item| !item.diagnostics_are_valid())
       || report.changeset_id != self.candidate.id()
       || report.candidate != *self.candidate.subject()
       || report.tests != *self.tests.artifact()

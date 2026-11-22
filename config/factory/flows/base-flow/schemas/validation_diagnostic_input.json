@@ -40,45 +40,8 @@
           "classes": {
             "required": true,
             "value": {
-              "type": "array",
-              "item": {
-                "type": "object",
-                "fields": {
-                  "class": {
-                    "required": true,
-                    "value": {
-                      "type": "string",
-                      "min_bytes": 1,
-                      "max_bytes": 96
-                    }
-                  },
-                  "outcome": {
-                    "required": true,
-                    "value": {
-                      "type": "enum",
-                      "values": [
-                        "passed",
-                        "failed",
-                        "indeterminate"
-                      ]
-                    }
-                  },
-                  "preparation_failure": {
-                    "required": false,
-                    "value": {
-                      "type": "enum",
-                      "values": [
-                        "dependency_mismatch",
-                        "generated_contract_mismatch",
-                        "toolchain_unavailable",
-                        "preparation_timed_out"
-                      ]
-                    }
-                  }
-                }
-              },
-              "min_items": 1,
-              "max_items": 64
+              "type": "reference",
+              "schema": "validation_class_results"
             }
           }
         }

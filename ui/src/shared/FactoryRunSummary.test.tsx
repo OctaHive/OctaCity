@@ -164,6 +164,15 @@ it.each([
   ['generated_contract_mismatch', /API generators differ.*update the verification environment/i],
   ['toolchain_unavailable', /installed verification tools are missing or damaged/i],
   ['preparation_timed_out', /preparing the verification environment exceeded its time limit/i],
+  ['check_execution_failed', /verification could not produce a trustworthy test result/i],
+  ['check_timed_out', /running the verification exceeded its time limit/i],
+  ['check_output_limit_exceeded', /verification output exceeded its size limit/i],
+  ['check_dependency_unavailable', /verification reported a missing or unavailable module/i],
+  ['check_browser_unavailable', /verification reported a missing browser executable/i],
+  [
+    'assertion_result_missing',
+    /verification exited without a confirmed assertion result or usable failure data/i,
+  ],
 ] as const)('explains the safe preparation failure %s', (reason, explanation) => {
   const original = runFixture();
   const run = {

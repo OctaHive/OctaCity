@@ -13,6 +13,12 @@ const preparationMessages = {
   generated_contract_mismatch: 'factory.preparationContractMismatch',
   toolchain_unavailable: 'factory.preparationToolchainUnavailable',
   preparation_timed_out: 'factory.preparationTimedOut',
+  check_execution_failed: 'factory.checkExecutionFailed',
+  check_timed_out: 'factory.checkTimedOut',
+  check_output_limit_exceeded: 'factory.checkOutputLimitExceeded',
+  check_dependency_unavailable: 'factory.checkDependencyUnavailable',
+  check_browser_unavailable: 'factory.checkBrowserUnavailable',
+  assertion_result_missing: 'factory.assertionResultMissing',
 } as const;
 
 const metrics = [

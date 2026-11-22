@@ -516,6 +516,7 @@ async fn file_installs_a_protected_observation_on_the_work_base() {
   let mut profile = crate::runtime::factory::factory_command_runtime_tests::command_profile(project);
   let author = crate::runtime::factory::factory_command_runtime_tests::author_profile(project);
   let observation = octacity_server_application::FactoryCommandObservationContract {
+    report_version: Default::default(),
     environment: reference("installed-baseline-environment"),
     criterion: reference("expected-baseline-failure"),
     observations: FlowDataSchema::new(

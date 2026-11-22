@@ -49,6 +49,21 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         resolver.start()
         self.addCleanup(resolver.stop)
 
+    def test_installed_tester_instructions_preserve_fractional_comparisons(self):
+        import factory_delivery_setup as setup
+        catalog, project_id, capture, build, _ = model_installation_fixture()
+        installed = setup.delivery_models(catalog, project_id, capture, ["tools"],
+            code_build={**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"})
+        selected = installed["projects"][0]["role_profiles"][setup.TESTER_PREPARE_MODE]["ceiling"]
+        author = next(row for row in installed["codex"] if row.get("protected_tests")
+                      and row["toolchain"] == selected["toolchain"]
+                      and row["build_configuration"] == selected["build_configuration"])
+        instructions = author["instructions"]
+        self.assertNotIn("round measurements", instructions)
+        self.assertIn("fractional", instructions)
+        self.assertIn("Boolean 1/0", instructions)
+        self.assertIn("preserves the original comparison", instructions)
+
     @unittest.skipUnless(os.name == "posix", "private profile catalogs require POSIX")
     def test_standard_startup_upgrades_stale_coder_and_reviewer_instructions_with_current_budgets(self):
         import tempfile
@@ -478,6 +493,16 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         selected = project["role_profiles"][setup.TESTER_PREPARE_MODE]["ceiling"]["toolchain"]
         author = next(row for row in current["codex"] if row.get("protected_tests") and row["toolchain"] == selected)
         setup.install_test_commands(current, project, worker, [toolchain["plugin"], _reference("shell")], capture, None, author=author)
+        self.assertEqual(current["protected_validation"][0]["profiles"][0]["observation_contract"].get("report_version"), "v2")
+        for row in current["protected_validation"]:
+            command = json.loads(row["profiles"][0]["program"]["octafile"])["tasks"]["test"]["shell"]
+            self.assertIn('"require_assertion_feedback":true', command.partition(" <<")[0])
+        self.assertIn("acceptance_line", setup.TEST_AUTHOR_INSTRUCTIONS)
+        coder = project["role_profiles"]["delivery-coder"]["ceiling"]
+        selected_coder = next(row for row in current["codex"] if row["toolchain"] == coder["toolchain"]
+                              and row["build_configuration"] == coder["build_configuration"])
+        self.assertIn("validation_feedback", selected_coder["instructions"])
+        self.assertIn("acceptance_line", selected_coder["instructions"])
         previous = copy.deepcopy(current["protected_validation"])
         declarations = copy.deepcopy(current["execution_contracts"])
         runner = setup._verification_runner_source()
@@ -1270,7 +1295,9 @@ test ! -e /tmp/shared.env
                 with tempfile.TemporaryDirectory() as directory:
                     source, protected, output = (Path(directory) / name for name in ("source", "protected", "output"))
                     source.mkdir(); output.mkdir(); (protected / "tests").mkdir(parents=True)
-                    check = b"echo octacity:assertion:failed\nexit 1\n"
+                    check = (b"echo 'octacity:assertion: "
+                             b'{"acceptance_line":2,"comparison":"equal","expected":1,"actual":0}'
+                             b"'\necho octacity:assertion:failed\nexit 1\n")
                     (protected / "tests/checks.sh").write_bytes(check)
                     (protected / "test-inventory.json").write_text(json.dumps({"files": [{"path": "checks.sh",
                         "class": "acceptance", "artifact": {"content_digest": hashlib.sha256(check).hexdigest(),

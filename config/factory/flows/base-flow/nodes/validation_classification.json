@@ -30,6 +30,10 @@
           "task": {
             "source": "work",
             "path": "/artifacts/task"
+          },
+          "acceptance": {
+            "source": "work",
+            "path": "/artifacts/acceptance"
           }
         },
         "mapping": {
@@ -43,6 +47,10 @@
               "task": {
                 "mapping": "pointer",
                 "path": "/task"
+              },
+              "acceptance": {
+                "mapping": "pointer",
+                "path": "/acceptance"
               }
             }
           }
@@ -63,6 +71,24 @@
                   "value": {
                     "mapping": "pointer",
                     "path": "/task"
+                  }
+                }
+              }
+            }
+          },
+          "acceptance": {
+            "source_kind": "task",
+            "source": {
+              "value": {
+                "mapping": "object",
+                "fields": {
+                  "kind": {
+                    "mapping": "constant",
+                    "value": "artifact"
+                  },
+                  "value": {
+                    "mapping": "pointer",
+                    "path": "/acceptance"
                   }
                 }
               }

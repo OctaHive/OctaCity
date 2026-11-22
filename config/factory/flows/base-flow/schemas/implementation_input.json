@@ -92,6 +92,13 @@
               "type": "reference",
               "schema": "artifact_reference"
             }
+          },
+          "validation_feedback": {
+            "required": false,
+            "value": {
+              "type": "reference",
+              "schema": "validation_feedback"
+            }
           }
         }
       }

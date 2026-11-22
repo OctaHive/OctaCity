@@ -788,6 +788,12 @@ fn candidate_preparation_reasons_are_closed_and_cannot_turn_into_passed_assertio
     "generated_contract_mismatch",
     "toolchain_unavailable",
     "preparation_timed_out",
+    "check_execution_failed",
+    "check_timed_out",
+    "check_output_limit_exceeded",
+    "check_dependency_unavailable",
+    "check_browser_unavailable",
+    "assertion_result_missing",
   ] {
     value["classes"][0]["preparation_failure"] = serde_json::json!(reason);
     let report: FactoryProtectedValidationReport = serde_json::from_value(value.clone()).unwrap();
@@ -803,6 +809,44 @@ fn candidate_preparation_reasons_are_closed_and_cannot_turn_into_passed_assertio
   }
   value["classes"][0]["preparation_failure"] = serde_json::json!("private-process-error");
   assert!(serde_json::from_value::<FactoryProtectedValidationReport>(value).is_err());
+}
+
+#[test]
+fn candidate_assertion_feedback_is_numeric_closed_bounded_and_only_describes_failed_assertions() {
+  let fixture = verify_validation_materialization(false);
+  let mut value: serde_json::Value = serde_json::from_slice(&fixture.document.bytes).unwrap();
+  value["classes"][0]["outcome"] = serde_json::json!("failed");
+  let assertion = serde_json::json!({"acceptance_line":2,"comparison":"greater","expected":20,"actual":10});
+  value["classes"][0]["assertions"] = serde_json::json!([assertion.clone()]);
+  let report: FactoryProtectedValidationReport = serde_json::from_value(value.clone()).unwrap();
+  assert_eq!(
+    fixture.materialized.verify_report(&report).unwrap(),
+    DeterministicGateOutcome::Failed
+  );
+  for (field, private) in [
+    ("source", serde_json::json!("private-test-code")),
+    ("actual", serde_json::json!("private-stack")),
+  ] {
+    let mut forged = value.clone();
+    forged["classes"][0]["assertions"][0][field] = private;
+    assert!(serde_json::from_value::<FactoryProtectedValidationReport>(forged).is_err());
+  }
+  for invalid in [
+    serde_json::json!({"acceptance_line":0,"comparison":"greater","expected":20,"actual":10}),
+    serde_json::json!({"acceptance_line":2,"comparison":"greater","expected":20,"actual":30}),
+  ] {
+    let mut forged = value.clone();
+    forged["classes"][0]["assertions"] = serde_json::json!([invalid]);
+    let report = serde_json::from_value(forged).unwrap();
+    assert!(fixture.materialized.verify_report(&report).is_err());
+  }
+  value["classes"][0]["assertions"] = serde_json::json!(vec![assertion; 33]);
+  assert!(
+    fixture
+      .materialized
+      .verify_report(&serde_json::from_value(value).unwrap())
+      .is_err()
+  );
 }
 
 #[test]
@@ -1125,6 +1169,7 @@ pub(crate) fn validation_fixture_with_flow(
     input_digest: materialized.input_digest().unwrap(),
     classes: vec![FactoryProtectedValidationClassResult {
       preparation_failure: None,
+      assertions: vec![],
       class: key("project.custom"),
       outcome: DeterministicGateOutcome::Passed,
     }],

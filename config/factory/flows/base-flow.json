@@ -37,6 +37,10 @@
     "max_active_nodes": 4
   },
   "parts": [
+    "base-flow/schemas/assertion_failure.json",
+    "base-flow/schemas/validation_class_result.json",
+    "base-flow/schemas/validation_class_results.json",
+    "base-flow/schemas/validation_feedback.json",
     "base-flow/policies/public-deliverables.json",
     "base-flow/schemas/candidate_receipt.json",
     "base-flow/schemas/candidate_publication_input.json",

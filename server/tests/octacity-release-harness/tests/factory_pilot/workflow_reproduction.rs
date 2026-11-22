@@ -48,6 +48,7 @@ impl Reproduction {
     })).unwrap()
     };
     let contract = FactoryCommandObservationContract {
+      report_version: Default::default(),
       environment: pin("released-pilot-repository", models::CANDIDATE_FILE.as_bytes()),
       criterion: pin("corrupted-facts-marker", b"corrupted"),
       observations,

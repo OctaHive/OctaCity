@@ -491,6 +491,32 @@ still be `blocked`. The Run lists and overview show the exact resolved outcome,
 its source step and a link to that attempt's diagnostics. A closed
 `preparation_failure` explains dependency drift, API generator drift, unavailable
 tools or a preparation timeout, with the corresponding recovery action.
+It also distinguishes verification execution failure, execution timeout, bounded
+output overflow, reported module/browser unavailability and a missing assertion
+failure marker. Raw stdout/stderr, stack traces and protected test source never
+become diagnostics or developer feedback. Confirmed candidate assertion failures
+follow the configured classification/rework route; an implementation defect
+returns the accepted candidate plus diagnostic remediation to development and
+requires verification of the corrected candidate. Environment failures do not
+establish implementation defects or bypass the bounded retry policy.
+The updated Delivery graph also forwards `validation_feedback`: closed class
+results with failed numeric observations tied to lines of the original public
+acceptance document. The diagnostic agent receives that acceptance artifact;
+the developer receives the same safe observations plus remediation, without
+private test artifacts. Standard commands require this feedback for a conclusive
+assertion failure. Command-only dependency updates do not add data mappings to a
+custom existing Flow; explicitly adopt the updated graph bindings as well.
+Fractional measurements must preserve the original predicate: prefer Boolean
+1/0, or use the same positive scale for both operands after checking safe integer
+representation and unchanged comparison truth. Independent rounding can erase
+a real failure and must not be used.
+Report envelope versions remain immutable: missing `report_version` preserves
+historical v1 serialization and schema, while current installations select v2.
+New enum values cannot silently invalidate observation of an accepted old Build.
+The rework gate independently requires determinate classes, at least one failed
+class and structured observations for every failed class. A diagnostic model's
+`implementation_defect` recommendation alone cannot trigger blind rework; missing
+feedback routes to escalation, including for a legacy imported test pack.
 Candidate verification carries the same finite reason on its indeterminate class,
 which the configured verification gate preserves in its typed failure result.
 The summary consumes this shared class-result contract without interpreting step

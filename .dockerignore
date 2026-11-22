@@ -193,6 +193,10 @@ config/factory/flows/base-flow/policies/*
 !config/factory/flows/base-flow/schemas/protected_validation_gate_input.json
 !config/factory/flows/base-flow/schemas/protected_validation_input.json
 !config/factory/flows/base-flow/schemas/protected_validation_report.json
+!config/factory/flows/base-flow/schemas/assertion_failure.json
+!config/factory/flows/base-flow/schemas/validation_class_result.json
+!config/factory/flows/base-flow/schemas/validation_class_results.json
+!config/factory/flows/base-flow/schemas/validation_feedback.json
 !config/factory/flows/base-flow/schemas/spec_author_input.json
 !config/factory/flows/base-flow/schemas/spec_facts.json
 !config/factory/flows/base-flow/schemas/spec_gate_input.json

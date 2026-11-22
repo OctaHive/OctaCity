@@ -11,6 +11,31 @@ fn key(value: &str) -> FactoryKey {
 fn reference(name: &str) -> ImmutableReference {
   ImmutableReference::new(key(name), key("v1"), FactoryDigest::from_bytes([91; 32]))
 }
+
+#[test]
+fn historical_observation_contract_rejects_new_reasons_without_changing_its_wire() {
+  let mut wire = serde_json::to_value(contract()).unwrap();
+  wire.as_object_mut().unwrap().remove("report_version");
+  let historical: FactoryCommandObservationContract = serde_json::from_value(wire.clone()).unwrap();
+  assert_eq!(serde_json::to_value(&historical).unwrap(), wire);
+  assert_ne!(
+    historical.report_schema().unwrap().reference(),
+    contract().report_schema().unwrap().reference()
+  );
+  let (intent, _, _) = crate::factory::commands::tests::factory_command_tests::command_fixture();
+  let mut value = report(&intent, &historical);
+  value["status"] = json!("environment_unavailable");
+  value["finding"] = json!("indeterminate");
+  value.as_object_mut().unwrap().remove("observations");
+  value["preparation_failure"] = json!("check_timed_out");
+  assert!(verify_factory_command_observation(&historical, &intent, &value).is_err());
+  assert_eq!(
+    verify_factory_command_observation(&contract(), &intent, &value).unwrap(),
+    FactoryCommandFinding::Indeterminate
+  );
+  wire["report_version"] = json!("v999");
+  assert!(serde_json::from_value::<FactoryCommandObservationContract>(wire).is_err());
+}
 pub(crate) fn report(intent: &FlowBuildIntent, contract: &FactoryCommandObservationContract) -> serde_json::Value {
   json!({"input_digest":intent.input().digest().unwrap(), "subject":intent.input().subject(),
     "command":intent.profile().model_or_tool,"environment":contract.environment,"criterion":contract.criterion,
@@ -83,6 +108,12 @@ fn unavailable_command_conditions_preserve_an_indeterminate_finding_without_fabr
         "generated_contract_mismatch",
         "toolchain_unavailable",
         "preparation_timed_out",
+        "check_execution_failed",
+        "check_timed_out",
+        "check_output_limit_exceeded",
+        "check_dependency_unavailable",
+        "check_browser_unavailable",
+        "assertion_result_missing",
       ] {
         value["preparation_failure"] = reason.into();
         assert_eq!(

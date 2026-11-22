@@ -629,6 +629,13 @@ candidate-controlled package installation. A mismatch remains
 `environment_unavailable / indeterminate`, never an assertion failure. The retained
 baseline report preserves a closed `preparation_failure` code: dependency mismatch,
 generated-contract mismatch, missing/damaged toolchain or preparation timeout.
+The same field covers failures after preparation: `check_execution_failed`,
+`check_timed_out`, `check_output_limit_exceeded`, `check_dependency_unavailable`,
+`check_browser_unavailable` and `assertion_result_missing`. Shell stdout/stderr
+are privately bounded to 64 KiB per stream (512 KiB for the Octa protocol);
+only finite categories cross the process boundary. Module/browser categories
+describe reported errors, not a verified diagnosis of the repository. Exit 1
+without the required assertion marker remains indeterminate, never a product defect.
 Candidate reports preserve it on the affected indeterminate class. The verification
 gate copies the typed class results into its failure diagnostic; the Run overview
 explains the cause and corrective action in either phase, with a link to its exact
@@ -847,6 +854,39 @@ Shell scripts receive the source directory as argument 1 and the fixture
 root in `OCTACITY_TESTS_ROOT`. For a Tester-authored script, emit the final
 stdout line `octacity:assertion:failed` and exit 1 only after an assertion
 actually fails. Exit 0 for a pass and use another code for setup failures.
+New standard commands require safe feedback before that final marker:
+
+```text
+octacity:assertion: {"acceptance_line":2,"comparison":"equal","expected":1,"actual":0}
+octacity:assertion:failed
+```
+
+`acceptance_line` is a one-based line of the original public Work acceptance
+document (1–65535). Comparisons are `equal`, `greater` and `less_or_equal`, with
+actual on the left and expected on the right. Both values are signed safe JSON
+integers. For fractional measurements, prefer Boolean 1/0 computed from the
+original predicate (`comparison: equal`, `expected: 1`, `actual: 0` for a failure).
+Alternatively multiply both operands by the same positive scale only when the
+results are safe integers and the original comparison's truth value is unchanged.
+Do not round the operands independently: failed `20.4 <= 20.2` would become true
+as `20 <= 20`. Scale 10 instead retains the failure as `204 <= 202`; when no safe
+scale is guaranteed, use the original Boolean predicate. At most
+32 failed observations per class survive. Unknown fields, strings, satisfied
+comparisons or missing usable feedback cannot establish an implementation defect.
+No test names, source, expressions, paths, messages or stacks enter this protocol.
+The candidate report retains this data on failed classes; the classifier receives
+the public acceptance artifact and rework forwards the class results as
+`validation_feedback` alongside remediation. Baseline coverage keeps its original
+class/outcome-only shape.
+
+Observation contracts pin `report_version`: an absent field is the historical
+`v1` (four preparation reasons), serialized without adding a field or changing
+the old task digest. New installations select `v2` (ten finite reasons). Both
+vocabularies are frozen independently of the server's current enum. Offline
+catalog qualification and accepted Build observation therefore preserve a valid
+v1 compiler; genuinely unsupported schemas are still rejected. Replacing the
+published Flow cannot rewrite an already accepted Run. Adopt the new Flow data
+bindings explicitly to enable structured feedback in a pre-existing graph.
 Operator-supplied shell checks use exit 1 for a completed failed assertion.
 Octafile tasks get the source and fixture paths as `OCTACITY_TEST_SOURCE` and
 `OCTACITY_TESTS_ROOT`. A skipped task or a runner failure leaves verification

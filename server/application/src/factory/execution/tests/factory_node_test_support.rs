@@ -26,6 +26,7 @@ pub(crate) fn probe_observation_contract() -> crate::FactoryCommandObservationCo
   use std::collections::BTreeMap;
   let reference = |name| ImmutableReference::new(key(name), key("v1"), FactoryDigest::from_bytes([91; 32]));
   crate::FactoryCommandObservationContract {
+    report_version: crate::FactoryCommandObservationReportVersion::V2,
     requires_protected_tests: false,
     stop_on_indeterminate: false,
     environment: reference("reviewed-probe-environment"),

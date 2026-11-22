@@ -1637,6 +1637,170 @@ architecture and whitespace checks pass. Four translated recovery explanations
 add 1204 measured production bytes; each aggregate allowance grows by 1536 bytes,
 with no new runtime dependency or per-asset allowance change.
 
+## Safe UI check execution diagnostics (2026-11-22)
+
+The public CLI regression
+`test_check_failure_retains_only_a_safe_reason_in_baseline_and_candidate_reports`
+was Red because failures after environment preparation retained no cause. Green
+retains only closed codes for a harness error, timeout, bounded output overflow,
+reported missing module/browser and exit 1 without the assertion marker. Both
+report modes exclude source, path, stdout/stderr and secret canaries. Existing
+assertion regressions still reach a conclusive failed/passed result.
+
+The report → published verification gate → Run completion test was Red because
+its typed contract rejected the new vocabulary. Green accepts these reasons only
+on indeterminate classes and preserves each one through the real Flow runner.
+The observation verifier still rejects arbitrary process text and fabricated
+matched findings. Six Console cases were Red without the corresponding messages;
+Green renders a corrective explanation for every safe code.
+
+`validation_rework_retains_the_exact_candidate_and_closed_context_after_restart`
+now also checks the exact remediation, failed class data passed to diagnosis,
+verification of both candidate revisions, and absence of protected inventory
+Artifact grants in developer Context. This characterizes the existing bounded
+rework path; production routing did not need changing. The stored input rows have
+no chronological ordering, so candidate identity, not vector position, selects
+the corresponding verification. The developer receives diagnostic remediation,
+not private test source or raw logs.
+
+Focused commands:
+
+```sh
+python3 -m unittest tools.tests.test_delivery_ui_environment
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test -p octacity-server-application --all-features --lib candidate_preparation_
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test -p octacity-server-application --all-features --lib factory_command_observation_tests
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test -p octacity-server-application --all-features --lib validation_rework_retains_the_exact_candidate_and_closed_context_after_restart
+pnpm --dir ui exec vitest run src/shared/FactoryRunSummary.test.tsx
+```
+
+The new vocabulary changes report schema identities; published old contracts are
+not silently rewritten. Use the dependency-update preview for explicit adoption.
+No stand pipeline was launched for these regressions. The optional native Linux
+browser test is separate and requires `OCTACITY_TEST_DELIVERY_UI_IMAGE`; a skip is
+not an end-to-end browser qualification. Documentation-only edits have no
+executable TDD boundary. The six translated explanations add 1227 JavaScript
+bytes / 1268 total production bytes; both aggregate budgets increase by 1536
+bytes, with independent overflow regressions and unchanged dependency/CSS/asset
+count ceilings.
+
+Final checks for this change: the repository tools suite passed **763 tests**
+(**48** environment-dependent skips); focused all-features application tests
+passed **13** cases (observation contracts, candidate cause validation/summary and
+restartable rework); Console summary/dependency preview suites passed **40** and
+bundle architecture **26**. API generation, TypeScript/Vite build, ESLint,
+Prettier, all-features library Clippy with warnings denied, Cargo formatting,
+workspace architecture and whitespace checks passed.
+
+## Retained observation contracts and safe rework observations (2026-11-22)
+
+Two review regressions were Red before their fixes:
+
+- `accepted_observation_with_the_original_report_schema_recovers_after_vocabulary_upgrade`
+  failed compilation/observation with the manually frozen historical four-reason
+  output schema. Green observes the accepted ordinary Build through the retained
+  output source. Missing `report_version` now selects v1 and serializes without a
+  new field, preserving the historical native task contract. Explicit v2 selects
+  ten frozen reasons. A separate Red/Green guard rejects v2 reasons under v1 and
+  unknown future versions; schema generation no longer depends on global `ALL`.
+- `test_candidate_passes_only_bounded_numeric_assertion_feedback_and_rejects_private_text`
+  lost a failed numeric observation. Green retains acceptance line, comparison,
+  expected and actual, and rejects strings, private source fields, satisfied
+  comparisons and missing usable data. Only 1–65535 public acceptance line
+  coordinates, signed safe integers and three finite comparisons are allowed.
+  The runner bounds feedback to 32 observations per class; the independent Rust
+  report verifier checks the same outcome and data constraints. Its regression
+  was Red on the unknown `assertions` field before the typed contract was added.
+
+The real restartable rework regression was Red at the published report boundary.
+Green proves report class observations → diagnostic input with public acceptance
+Context → developer `validation_feedback` alongside remediation → corrected
+candidate verification. Its fixture deliberately keeps the classifier's generic
+recommendation: the separate assertion data, not inferred prose, must survive.
+Private inventory grants remain excluded. Code review rework uses an empty
+feedback list; historical report JSON omits the new empty assertion list.
+`implementation_defect_without_safe_test_feedback_escalates_without_a_blind_rework`
+was Red because an uninformative legacy failure still caused a second developer
+attempt. Green independently fences that recommendation in the graph: all class
+outcomes must be determinate, a failed class must exist, and every failed class
+needs safe observations. Otherwise escalation retains one implementation attempt.
+The CLI regression also rejects an array masquerading as a comparison string;
+it was Red before the explicit type guard, rather than emitting a report that
+the Rust reader would later reject.
+
+Installer regressions were Red until current native declarations selected v2,
+required feedback for standard Tester checks, and supplied author/Coder protocol
+instructions. Imported legacy packs keep their own policy. Shared class schemas
+are explicitly bundled in the base/Delivery manifests and Docker context;
+release-manifest and context regressions exposed the missing allowlist entries
+before correction. UI text now distinguishes absent assertion proof from absent
+usable failure data. Adopting new data bindings is an explicit Flow version change;
+accepted historical Runs are never rewritten or automatically rerun.
+
+Focused commands (Cargo commands use `CARGO_PROFILE_DEV_DEBUG=0
+CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0`):
+
+```sh
+cargo test -p octacity-server-application --all-features --lib accepted_observation_with_the_original_report_schema_recovers_after_vocabulary_upgrade
+cargo test -p octacity-server-application --all-features --lib historical_observation_contract_rejects_new_reasons_without_changing_its_wire
+cargo test -p octacity-server-application --all-features --lib candidate_assertion_feedback_is_numeric_closed_bounded_and_only_describes_failed_assertions
+cargo test -p octacity-server-application --all-features --lib validation_rework_retains_the_exact_candidate_and_closed_context_after_restart
+cargo test -p octacity-server-application --all-features --lib implementation_defect_without_safe_test_feedback_escalates_without_a_blind_rework
+cargo test -p octacity-server --test factory_observation_schemas
+python3 -m unittest tools.tests.test_delivery_ui_environment
+PYTHONPATH=tools python3 -m unittest tools.tests.test_factory_delivery_setup
+python3 -m unittest discover -s tools/tests -p test_verify_local_stand_context.py
+pnpm --dir ui exec vitest run src/shared/FactoryRunSummary.test.tsx
+```
+
+Verification: tools **764 tests**, **46** environment-dependent skips; final
+runner/installer subset **41**; application command contracts **62**, protected
+validation **10**, preset contracts **33**, plus restartable rework, missing-data
+escalation, bounded classification routes and Run-summary causes. Offline packaged
+schema tests **2** passed. A direct current Rust resolver check kept both historical
+v1 and explicit v2 profiles with distinct pins and unchanged catalog input. Console
+summary/dependency suites (**40**, including the updated **23** summary cases),
+production build/budgets, lint/format, strict all-features library Clippy, Cargo
+formatting, workspace architecture and whitespace checks passed. Follow-up messages
+fit the existing bundle allowances.
+
+No live stand pipeline was launched, resumed or cancelled. Optional Linux guest
+checks remain separate; portable fixtures exercise the actual Node runner without
+claiming native browser qualification. Documentation-only changes require no
+executable TDD cycle.
+
+## Fractional UI measurements without lossy rounding (2026-11-22)
+
+The installed-instruction regression
+`test_installed_tester_instructions_preserve_fractional_comparisons` was Red:
+the selected Tester compiler still instructed authors to round measurements.
+Green replaces that guidance with Boolean 1/0 from the original predicate, or
+one positive scale whose safe integer results preserve the original comparison's
+truth value. If scaling cannot be guaranteed, the Boolean representation is used.
+
+`test_fractional_measurements_preserve_failed_and_passed_results_with_boolean_or_exact_scale`
+executes the actual candidate runner with real JavaScript fractional comparisons.
+A failed `20.4 <= 20.2` survives as `equal(expected=1, actual=0)` or as
+`less_or_equal(expected=202, actual=204)` with scale 10. Both reports retain
+`failed` plus the safe observation, rather than `indeterminate`; the reciprocal
+passing comparison remains `passed` in both modes. The fixture also checks that
+independent rounding would erase the failing predicate. Expected retained values
+are specified literals. The runtime already supports these integer encodings;
+its decoder and wire schema did not require modification or relaxed validation.
+
+```sh
+PYTHONPATH=tools python3 -m unittest tools.tests.test_factory_delivery_setup.FactoryDeliverySetupTests.test_installed_tester_instructions_preserve_fractional_comparisons tools.tests.test_delivery_ui_environment.DeliveryUIEnvironmentTests.test_fractional_measurements_preserve_failed_and_passed_results_with_boolean_or_exact_scale
+PYTHONPATH=tools python3 -m unittest tools.tests.test_factory_delivery_setup tools.tests.test_delivery_ui_environment
+python3 tools/check_architecture.py
+git diff --check
+```
+
+The focused modules passed **43 tests**, with **2** optional environment skips;
+workspace architecture and whitespace checks passed. Documentation-only edits
+have no executable TDD boundary. No live stand pipeline was launched or resumed.
+
 ## Catalog schema transition and candidate preparation causes (2026-11-17)
 
 The Delivery guest CA regression builds the actual derivative Dockerfile through

@@ -11,10 +11,51 @@ use std::collections::BTreeMap;
 /// Schema family reserved for reports backed by an installed observation criterion.
 pub(super) const OBSERVATION_SCHEMA_ID: &str = "factory.command-observation";
 
+/// Immutable envelope vocabulary. Missing versions preserve the original wire
+/// and task digest; adding reasons requires a new explicitly selected version.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FactoryCommandObservationReportVersion {
+  /// Original envelope with four preparation reasons; omitted in historical wires.
+  #[default]
+  V1,
+  /// Envelope with separate environment and check-execution reasons.
+  V2,
+}
+impl FactoryCommandObservationReportVersion {
+  fn is_legacy(&self) -> bool {
+    *self == Self::V1
+  }
+  fn preparation_reasons(self) -> Vec<CommandPreparationFailure> {
+    use CommandPreparationFailure::*;
+    // These lists are frozen protocol versions, deliberately independent of ALL.
+    let mut reasons = vec![
+      DependencyMismatch,
+      GeneratedContractMismatch,
+      ToolchainUnavailable,
+      PreparationTimedOut,
+    ];
+    if self == Self::V2 {
+      reasons.extend([
+        CheckExecutionFailed,
+        CheckTimedOut,
+        CheckOutputLimitExceeded,
+        CheckDependencyUnavailable,
+        CheckBrowserUnavailable,
+        AssertionResultMissing,
+      ]);
+    }
+    reasons
+  }
+}
+
 /// Operator-selected observation vocabulary and criterion, frozen with the command installation.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FactoryCommandObservationContract {
+  /// Pins the report vocabulary independently of the current server release.
+  #[serde(default, skip_serializing_if = "FactoryCommandObservationReportVersion::is_legacy")]
+  pub report_version: FactoryCommandObservationReportVersion,
   /// Expected environment contract; the qualified command preflight observes readiness.
   pub environment: ImmutableReference,
   /// Exact reviewed criterion, independently of any model-authored claim.
@@ -86,7 +127,9 @@ impl FactoryCommandObservationContract {
     fields.insert(
       FactoryKey::new("preparation_failure").map_err(|_| invalid())?,
       FlowFieldSchema::optional(FlowValueSchema::Enum {
-        values: CommandPreparationFailure::ALL
+        values: self
+          .report_version
+          .preparation_reasons()
           .into_iter()
           .map(|reason| serde_json::json!(reason))
           .collect(),
@@ -256,6 +299,9 @@ pub(super) fn verify_command_observation(
     || report.command != intent.profile().model_or_tool
     || report.environment != contract.environment
     || report.criterion != contract.criterion
+    || report
+      .preparation_failure
+      .is_some_and(|reason| !contract.report_version.preparation_reasons().contains(&reason))
     || (report.preparation_failure.is_some()
       && !matches!(report.status, CommandObservationStatus::EnvironmentUnavailable))
   {

@@ -1,7 +1,7 @@
 use crate::{FactoryDigest, FactoryKey, FlowDefinitionRef, ImmutableReference};
 use serde::{Deserialize, Serialize};
 
-/// Safe, bounded reasons why an installed verification environment could not be prepared.
+/// Safe, bounded reasons why verification could not produce trustworthy assertion results.
 /// Carries no process output or repository-controlled error text.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -14,15 +14,33 @@ pub enum CommandPreparationFailure {
   ToolchainUnavailable,
   /// Environment preparation exhausted its execution deadline.
   PreparationTimedOut,
+  /// The check failed before a trustworthy assertion result was obtained.
+  CheckExecutionFailed,
+  /// Executing the check exhausted its deadline.
+  CheckTimedOut,
+  /// Captured process output exceeded the bounded private buffer.
+  CheckOutputLimitExceeded,
+  /// The check reported an unavailable module; no module path or text is retained.
+  CheckDependencyUnavailable,
+  /// The UI check reported an unavailable browser executable.
+  CheckBrowserUnavailable,
+  /// Exit 1 lacks the assertion marker or required safe failure observations.
+  AssertionResultMissing,
 }
 
 impl CommandPreparationFailure {
   /// The finite report vocabulary, reused by schema publishers.
-  pub const ALL: [Self; 4] = [
+  pub const ALL: [Self; 10] = [
     Self::DependencyMismatch,
     Self::GeneratedContractMismatch,
     Self::ToolchainUnavailable,
     Self::PreparationTimedOut,
+    Self::CheckExecutionFailed,
+    Self::CheckTimedOut,
+    Self::CheckOutputLimitExceeded,
+    Self::CheckDependencyUnavailable,
+    Self::CheckBrowserUnavailable,
+    Self::AssertionResultMissing,
   ];
 }
 
@@ -32,11 +50,65 @@ impl CommandPreparationFailure {
 pub struct CommandClassResult {
   /// Class declared by the pinned test plan.
   pub class: FactoryKey,
-  /// Deterministic result; a preparation failure never means a passed assertion.
+  /// Deterministic result; an environment or harness failure never proves an assertion outcome.
   pub outcome: crate::DeterministicGateOutcome,
-  /// Closed preparation cause, valid only for an indeterminate result.
+  /// Closed environment/harness cause, valid only for an indeterminate result.
+  /// The serialized name is retained for existing report readers.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub preparation_failure: Option<CommandPreparationFailure>,
+  /// Public acceptance coordinates and numeric observations, never test text.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub assertions: Vec<AssertionFailure>,
+}
+
+/// Maximum independent failed observations retained for one test class.
+pub const MAX_ASSERTIONS_PER_CLASS: usize = 32;
+/// Exact signed integers shared by JSON/JavaScript and Rust report readers.
+pub const MAX_ASSERTION_INTEGER: i64 = 9_007_199_254_740_991;
+
+/// Closed numeric comparison, independent of protected test expressions.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssertionComparison {
+  /// The observed number must equal the expected number; Boolean checks use 1/0.
+  Equal,
+  /// The observed number must exceed the expected threshold.
+  Greater,
+  /// The observed number must not exceed the expected threshold.
+  LessOrEqual,
+}
+
+/// Failed assertion linked to a line of the original public acceptance document.
+/// No free text, test identity, path, expression or source is allowed.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssertionFailure {
+  /// One-based line in the immutable Work acceptance text.
+  pub acceptance_line: u16,
+  /// Predicate that the observed number failed.
+  pub comparison: AssertionComparison,
+  /// Expected number or threshold.
+  pub expected: i64,
+  /// Measured number; it cannot contain a private string or code snippet.
+  pub actual: i64,
+}
+impl CommandClassResult {
+  /// Rejects contradictory outcomes, unbounded feedback and nonfailed comparisons.
+  pub fn diagnostics_are_valid(&self) -> bool {
+    (self.preparation_failure.is_none() || self.outcome == crate::DeterministicGateOutcome::Indeterminate)
+      && self.assertions.len() <= MAX_ASSERTIONS_PER_CLASS
+      && (self.assertions.is_empty() || self.outcome == crate::DeterministicGateOutcome::Failed)
+      && self.assertions.iter().all(|item| {
+        item.acceptance_line > 0
+          && (-MAX_ASSERTION_INTEGER..=MAX_ASSERTION_INTEGER).contains(&item.expected)
+          && (-MAX_ASSERTION_INTEGER..=MAX_ASSERTION_INTEGER).contains(&item.actual)
+          && !match item.comparison {
+            AssertionComparison::Equal => item.actual == item.expected,
+            AssertionComparison::Greater => item.actual > item.expected,
+            AssertionComparison::LessOrEqual => item.actual <= item.expected,
+          }
+      })
+  }
 }
 
 /// Immutable execution selection embedded in a node before its definition is hashed.

@@ -104,7 +104,9 @@
                   },
                   "otherwise": {
                     "mapping": "constant",
-                    "value": ["Address the violated code-review criteria"]
+                    "value": [
+                      "Address the violated code-review criteria"
+                    ]
                   }
                 },
                 "otherwise": {
@@ -128,6 +130,18 @@
               "original_acceptance": {
                 "mapping": "pointer",
                 "path": "/acceptance"
+              },
+              "validation_feedback": {
+                "mapping": "if_present",
+                "path": "/failure/request/classes",
+                "then": {
+                  "mapping": "pointer",
+                  "path": "/failure/request/classes"
+                },
+                "otherwise": {
+                  "mapping": "constant",
+                  "value": []
+                }
               }
             }
           }

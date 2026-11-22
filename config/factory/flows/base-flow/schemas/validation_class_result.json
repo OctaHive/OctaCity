@@ -1,0 +1,62 @@
+{
+  "schemas": {
+    "validation_class_result": {
+      "identity": "factory.base.validation_class_result",
+      "version": "v1",
+      "shape": {
+        "type": "object",
+        "fields": {
+          "class": {
+            "required": true,
+            "value": {
+              "type": "string",
+              "min_bytes": 1,
+              "max_bytes": 96
+            }
+          },
+          "outcome": {
+            "required": true,
+            "value": {
+              "type": "enum",
+              "values": [
+                "passed",
+                "failed",
+                "indeterminate"
+              ]
+            }
+          },
+          "preparation_failure": {
+            "required": false,
+            "value": {
+              "type": "enum",
+              "values": [
+                "dependency_mismatch",
+                "generated_contract_mismatch",
+                "toolchain_unavailable",
+                "preparation_timed_out",
+                "check_execution_failed",
+                "check_timed_out",
+                "check_output_limit_exceeded",
+                "check_dependency_unavailable",
+                "check_browser_unavailable",
+                "assertion_result_missing"
+              ]
+            }
+          },
+          "assertions": {
+            "required": false,
+            "value": {
+              "type": "array",
+              "item": {
+                "type": "reference",
+                "schema": "assertion_failure"
+              },
+              "min_items": 1,
+              "max_items": 32
+            }
+          }
+        }
+      }
+    }
+  }
+}

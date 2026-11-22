@@ -35,7 +35,11 @@ CODER_INSTRUCTIONS = (
     "manifest and candidate facts from those edits. Complete the source changes and public checks, "
     "then return the required structured result. Do not fabricate revisions or create the capture artifacts. "
     "The isolated source can omit .git metadata; its absence and the pending capture are expected "
-    "and do not indicate missing task requirements. Report only actual requirement defects."
+    "and do not indicate missing task requirements. Report only actual requirement defects. "
+    "On rework, use validation_feedback together with remediation and the original acceptance document. "
+    "Each acceptance_line identifies a 1-based public acceptance line; comparison evaluates actual "
+    "against expected (equal, greater or less_or_equal), with 1/0 for Boolean checks. "
+    "Fix the reported behavior and rerun public checks. Do not request or reconstruct private test source."
 )
 REVIEWER_INSTRUCTIONS = (
     "Review the selected read-only candidate snapshot under /workspace/source against the accepted task. "
@@ -63,6 +67,17 @@ TEST_AUTHOR_INSTRUCTIONS = (
     "argument. Exit 0 for a verified pass. After a completed failing assertion, print the exact line "
     "octacity:assertion:failed to stdout as the final line and exit 1. Exit 2 if the harness or "
     "environment is unavailable. The isolated verifier runs the check. "
+    "Before the final failure marker, emit one stdout line per failed assertion with the prefix "
+    "octacity:assertion: followed by a JSON object containing only acceptance_line (the 1-based line "
+    "in the original public acceptance document), comparison (equal, greater or less_or_equal), "
+    "expected and actual (safe signed integers). For fractional measurements, prefer Boolean 1/0 "
+    "computed from the original comparison: use equal, expected 1 and actual Number(originalPredicate). "
+    "Alternatively use the same positive scale for both operands that preserves the original comparison; "
+    "verify that both scaled values are safe integers and the predicate's truth value is unchanged. "
+    "Never round operands independently. If safe scaling cannot be guaranteed, use Boolean 1/0. "
+    "For example: {\"acceptance_line\":2,\"comparison\":\"equal\",\"expected\":1,\"actual\":0}. "
+    "Report only comparisons that actually failed, at most 32 per class. Never include messages, "
+    "expressions, source, paths, stack traces or secrets in this feedback. "
     "When the operator selects the UI verification commands, the verifier supplies an offline UI workspace "
     "with locked node_modules, generated API files and "
     "Chromium. Do not assume these exist in the original read-only source checkout. For an authoring "
@@ -477,7 +492,7 @@ def read_test_pack(path: Path, *, client=None, project: str | None = None) -> Te
 def _observation(criterion: dict, *, protected: bool) -> dict:
     shape = {"type": "object", "fields": {"failed": {"required": True, "value": {"type": "boolean"}}}}
     identity, version = "delivery-test-observation", "v1"
-    contract = {"environment": triage._reference("delivery-guest"),
+    contract = {"report_version": "v2", "environment": triage._reference("delivery-guest"),
         "criterion": criterion,
         "observations": {"reference": _schema_pin(identity, version, shape), "shape": shape},
         "completion": {"operation": "exists", "operand": {"source": "path", "path": "/failed"}},
@@ -558,6 +573,7 @@ def install_test_commands(catalog: dict, project: dict, worker: dict, plugins: l
     definition = {"entrypoints": entrypoints, "timeout": timeout, "isolate_checks": True}
     if pack is None:
         definition["explicit_assertion_failure"] = True
+        definition["require_assertion_feedback"] = True
         if ui_environment:
             definition["ui_environment"] = "/opt/octacity/ui-verification"
     config = {

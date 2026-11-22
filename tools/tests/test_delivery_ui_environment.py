@@ -36,6 +36,140 @@ def stage_fixture(source, tools):
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("node"), "requires Node and POSIX symlinks")
 class DeliveryUIEnvironmentTests(unittest.TestCase):
+    def test_fractional_measurements_preserve_failed_and_passed_results_with_boolean_or_exact_scale(self):
+        import hashlib
+        import shlex
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, protected = root / "source", root / "protected"
+            source.mkdir()
+            (protected / "tests").mkdir(parents=True)
+            (protected / "command-input.json").write_text(json.dumps({"node": {"input_digest": "a" * 64, "deadline": 1000}}))
+            (protected / "validation-input.json").write_text(json.dumps({"classes": ["acceptance"],
+                "candidate": {"candidate_revision": "revision", "changeset_digest": "b" * 64}, "tests": {}}))
+            for encoding in ("boolean", "scaled"):
+                for actual, expected, outcome in ((20.4, 20.2, "failed"), (20.2, 20.4, "passed")):
+                    with self.subTest(encoding=encoding, outcome=outcome):
+                        # Real fractional comparison precedes integer encoding. Rounding
+                        # the failing measurements individually would instead make it pass.
+                        script = f"const actual = {actual}, expected = {expected};\n" + '''
+const passed = actual <= expected;
+if (passed) process.exit(0);
+if (!(Math.round(actual) <= Math.round(expected))) throw new Error('fixture must expose lossy rounding');
+''' + ('''const feedback = {acceptance_line:2, comparison:'equal', expected:1, actual:Number(passed)};
+''' if encoding == "boolean" else '''
+const scaledActual = actual * 10, scaledExpected = expected * 10;
+if (!Number.isSafeInteger(scaledActual) || !Number.isSafeInteger(scaledExpected) ||
+    (scaledActual <= scaledExpected) !== passed) throw new Error('scale must preserve the predicate');
+const feedback = {acceptance_line:2, comparison:'less_or_equal', expected:scaledExpected, actual:scaledActual};
+''') + '''console.log('octacity:assertion: ' + JSON.stringify(feedback));
+console.log('octacity:assertion:failed');
+process.exitCode = 1;
+'''
+                        program = (shlex.quote(shutil.which("node")) + " - <<'NODE'\n" + script + "NODE\n").encode()
+                        (protected / "tests/checks.sh").write_bytes(program)
+                        (protected / "test-inventory.json").write_text(json.dumps({"files": [{"path": "checks.sh",
+                            "class": "acceptance", "artifact": {"encoded_size": len(program),
+                            "content_digest": hashlib.sha256(program).hexdigest()}}]}))
+                        output = root / f"{encoding}-{outcome}"
+                        output.mkdir()
+                        policy = {"entrypoints": ["checks.sh"], "explicit_assertion_failure": True, "require_assertion_feedback": True}
+                        result = subprocess.run(["node", str(PREPARER.with_name("delivery-test-command.mjs")), "candidate",
+                            json.dumps(policy), str(protected), str(source), str(output)], capture_output=True, text=True, timeout=10)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        report = json.loads((output / "validation.json").read_text())
+                        expected_class = {"class": "acceptance", "outcome": outcome}
+                        if outcome == "failed":
+                            expected_class["assertions"] = [{"acceptance_line": 2, "comparison": "equal", "expected": 1, "actual": 0}
+                                if encoding == "boolean" else {"acceptance_line": 2, "comparison": "less_or_equal", "expected": 202, "actual": 204}]
+                        self.assertEqual(report["classes"], [expected_class])
+
+    def test_candidate_passes_only_bounded_numeric_assertion_feedback_and_rejects_private_text(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, protected = root / "source", root / "protected"
+            source.mkdir()
+            (protected / "tests").mkdir(parents=True)
+            (protected / "command-input.json").write_text(json.dumps({"node": {"input_digest": "a" * 64, "deadline": 1000}}))
+            (protected / "validation-input.json").write_text(json.dumps({"classes": ["acceptance"],
+                "candidate": {"candidate_revision": "revision", "changeset_digest": "b" * 64}, "tests": {}}))
+            safe = {"acceptance_line": 2, "comparison": "greater", "expected": 20, "actual": 10}
+            cases = [(safe, 1, [{"class": "acceptance", "outcome": "failed", "assertions": [safe]}]),
+                     ({**safe, "source": "private-test-code"}, 1, None),
+                     ({**safe, "actual": "private-test-code"}, 1, None),
+                     ({**safe, "actual": 30}, 1, None),
+                     ({**safe, "comparison": ["greater"]}, 1, None),
+                     (safe, 0, [{"class": "acceptance", "outcome": "passed"}])]
+            for index, (feedback, status, expected) in enumerate(cases):
+                with self.subTest(index=index):
+                    program = ("echo 'private-stack-and-secret' >&2\necho 'octacity:assertion: " + json.dumps(feedback) +
+                               "'\necho octacity:assertion:failed\nexit " + str(status) + "\n").encode()
+                    (protected / "tests/checks.sh").write_bytes(program)
+                    (protected / "test-inventory.json").write_text(json.dumps({"files": [{"path": "checks.sh",
+                        "class": "acceptance", "artifact": {"encoded_size": len(program),
+                        "content_digest": hashlib.sha256(program).hexdigest()}}]}))
+                    output = root / str(index)
+                    output.mkdir()
+                    policy = {"entrypoints": ["checks.sh"], "explicit_assertion_failure": True, "require_assertion_feedback": True}
+                    result = subprocess.run(["node", str(PREPARER.with_name("delivery-test-command.mjs")), "candidate",
+                        json.dumps(policy), str(protected), str(source), str(output)], capture_output=True, text=True, timeout=10)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    report = json.loads((output / "validation.json").read_text())
+                    self.assertEqual(report["classes"], expected or [{"class": "acceptance", "outcome": "indeterminate",
+                                                                    "preparation_failure": "assertion_result_missing"}])
+                    retained = result.stdout + result.stderr + "".join(path.read_text() for path in output.iterdir())
+                    self.assertNotIn("private-test-code", retained)
+                    self.assertNotIn("private-stack-and-secret", retained)
+
+    def test_check_failure_retains_only_a_safe_reason_in_baseline_and_candidate_reports(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, protected = root / "source", root / "protected"
+            source.mkdir()
+            (protected / "tests").mkdir(parents=True)
+            (protected / "command-input.json").write_text(json.dumps({
+                "node": {"input_digest": "a" * 64, "deadline": 1000}, "input": {"subject": {}},
+                "profile": {"model_or_tool": {"identity": "baseline"}}}))
+            (protected / "validation-input.json").write_text(json.dumps({"classes": ["acceptance"],
+                "candidate": {"candidate_revision": "revision", "changeset_digest": "b" * 64}, "tests": {}}))
+            policy = {"entrypoints": ["checks.sh"], "explicit_assertion_failure": True,
+                      "criterion": {}, "environment": {}}
+            cases = [
+                (b"exit 2\n", "check_execution_failed"),
+                (b"echo \"code: 'ERR_MODULE_NOT_FOUND'\" >&2\nexit 2\n", "check_dependency_unavailable"),
+                (b"echo 'browserType.launch: Executable does not exist at /private/browser' >&2\nexit 2\n",
+                 "check_browser_unavailable"),
+                (b"exit 1\n", "assertion_result_missing"),
+                (b"exec /bin/sleep 5\n", "check_timed_out"),
+                (b"exec /usr/bin/yes private-output-canary\n", "check_output_limit_exceeded"),
+            ]
+            for body, reason in cases:
+                program = b"echo 'private-test-source secret-canary /protected/tests/check.mjs' >&2\n" + body
+                (protected / "tests/checks.sh").write_bytes(program)
+                (protected / "test-inventory.json").write_text(json.dumps({"files": [{
+                    "path": "checks.sh", "class": "acceptance", "artifact": {
+                        "encoded_size": len(program), "content_digest": hashlib.sha256(program).hexdigest()}}]}))
+                for mode in ("baseline", "candidate"):
+                    with self.subTest(mode=mode, reason=reason):
+                        output = root / f"{mode}-{reason}"
+                        output.mkdir()
+                        result = subprocess.run(["node", str(PREPARER.with_name("delivery-test-command.mjs")),
+                            mode, json.dumps({**policy, "timeout": 1000}), str(protected), str(source), str(output)],
+                            capture_output=True, text=True, timeout=10)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        report = json.loads((output / ("baseline.json" if mode == "baseline" else "validation.json")).read_text())
+                        if mode == "baseline":
+                            self.assertEqual((report["status"], report["finding"]), ("environment_unavailable", "indeterminate"))
+                            self.assertEqual(report.get("preparation_failure"), reason)
+                        else:
+                            self.assertEqual(report["classes"], [{"class": "acceptance", "outcome": "indeterminate",
+                                                                  "preparation_failure": reason}])
+                        retained = result.stdout + result.stderr + "".join(path.read_text() for path in output.iterdir())
+                        for private in ("private-test-source", "secret-canary", "/protected/tests/check.mjs", "private-output-canary"):
+                            self.assertNotIn(private, retained)
+
     @unittest.skipUnless(os.environ.get("OCTACITY_TEST_DELIVERY_UI_IMAGE"), "requires the built Linux UI verification image")
     def test_native_browser_checks_run_offline_with_readonly_prepared_sources(self):
         import hashlib

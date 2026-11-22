@@ -19,6 +19,13 @@
               "type": "reference",
               "schema": "artifact_reference"
             }
+          },
+          "acceptance": {
+            "required": true,
+            "value": {
+              "type": "reference",
+              "schema": "artifact_reference"
+            }
           }
         }
       }

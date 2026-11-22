@@ -74,7 +74,7 @@ impl QualifiedOutputs {
         "passed"
       };
       json!({"changeset_id":ChangeSetId::generate(),"candidate":c.context.subject().candidate().unwrap(),"tests":input["protected_inventory"],
-        "input_digest":c.input_digest,"classes":[{"class":"project.custom","outcome":outcome}]})
+        "input_digest":c.input_digest,"classes":if outcome=="failed" && case.safe_feedback {json!([{"class":"project.custom","outcome":"failed", "assertions":[{"acceptance_line":2,"comparison":"greater","expected":20,"actual":10}]}])} else {json!([{"class":"project.custom","outcome":outcome}])}})
     } else if let Some(case) = self
       .validation
       .as_ref()
@@ -928,6 +928,7 @@ fn implementation_and_verification_defects_rerun_requirements_without_reusing_pr
 pub(crate) struct ValidationCase {
   classification: &'static str,
   exhaust: bool,
+  safe_feedback: bool,
   candidates: Mutex<Vec<Value>>,
 }
 
@@ -991,11 +992,36 @@ async fn validation_case_snapshot(
 }
 
 #[test]
+fn implementation_defect_without_safe_test_feedback_escalates_without_a_blind_rework() {
+  crate::factory_flow_tests::run_ready(async {
+    let case = Arc::new(ValidationCase {
+      classification: "implementation_defect",
+      exhaust: false,
+      safe_feedback: false,
+      candidates: Mutex::new(vec![]),
+    });
+    let (snapshot, terminal) = validation_case_snapshot("defect", "small", case).await;
+    assert_eq!(terminal, key("validation_classification_escalation"));
+    assert_eq!(
+      snapshot
+        .flow
+        .data
+        .inputs
+        .iter()
+        .filter(|input| input.node() == &key("implementation"))
+        .count(),
+      1
+    );
+  });
+}
+
+#[test]
 fn validation_rework_retains_the_exact_candidate_and_closed_context_after_restart() {
   crate::factory_flow_tests::run_ready(async {
     let case = Arc::new(ValidationCase {
       classification: "implementation_defect",
       exhaust: false,
+      safe_feedback: true,
       candidates: Mutex::new(vec![]),
     });
     let (snapshot, terminal) = validation_case_snapshot("defect", "small", case.clone()).await;
@@ -1018,7 +1044,49 @@ fn validation_rework_retains_the_exact_candidate_and_closed_context_after_restar
       .unwrap();
     let candidates = case.candidates.lock().unwrap();
     assert_eq!(candidates.len(), 2);
+    assert_eq!(
+      rework.payload().value()["validation_feedback"],
+      json!([{"class":"project.custom","outcome":"failed",
+      "assertions":[{"acceptance_line":2,"comparison":"greater","expected":20,"actual":10}]}])
+    );
     assert_eq!(rework.payload().value()["parent"]["candidate_revision"], candidates[0]);
+    assert_eq!(
+      rework.payload().value()["remediation"],
+      json!(["Preserve the public contract"])
+    );
+    let checks = snapshot
+      .flow
+      .data
+      .inputs
+      .iter()
+      .filter(|row| row.node() == &key("protected_validation"))
+      .collect::<Vec<_>>();
+    assert_eq!(
+      checks.len(),
+      2,
+      "the corrected candidate must run through verification again"
+    );
+    for candidate in candidates.iter() {
+      assert!(
+        checks
+          .iter()
+          .any(|check| &check.payload().value()["candidate_revision"] == candidate)
+      );
+    }
+    let private_inventory = checks[0].payload().value()["protected_inventory"].clone();
+    assert!(private_inventory.is_object());
+    for implementation in &implementations {
+      for entry in implementation.context().unwrap().entries() {
+        if let FactoryContextReference::Artifact(artifact) = entry.source() {
+          assert_ne!(
+            serde_json::to_value(artifact).unwrap(),
+            private_inventory,
+            "the failed test inventory must never become a developer grant"
+          );
+        }
+      }
+    }
+
     assert_eq!(
       initial.payload().value()["accepted_contract"],
       rework.payload().value()["accepted_contract"]
@@ -1043,7 +1111,12 @@ fn validation_rework_retains_the_exact_candidate_and_closed_context_after_restar
       .iter()
       .find(|input| input.node() == &key("validation_classification"))
       .unwrap();
-    assert_eq!(classifier.context().unwrap().entries().len(), 1);
+    assert_eq!(classifier.context().unwrap().entries().len(), 2);
+    assert_eq!(
+      classifier.payload().value()["request"]["classes"],
+      json!([{"class":"project.custom","outcome":"failed","assertions":[{"acceptance_line":2,"comparison":"greater","expected":20,"actual":10}]}])
+    );
+
     assert_eq!(
       classifier
         .payload()
@@ -1053,7 +1126,7 @@ fn validation_rework_retains_the_exact_candidate_and_closed_context_after_restar
         .keys()
         .map(String::as_str)
         .collect::<Vec<_>>(),
-      vec!["request", "task"]
+      vec!["acceptance", "request", "task"]
     );
     assert!(
       classifier.payload().value()["request"]
@@ -1100,6 +1173,7 @@ fn validation_classification_owner_routes_are_finite_bounded_and_restartable() {
       let case = Arc::new(ValidationCase {
         classification,
         exhaust,
+        safe_feedback: true,
         candidates: Mutex::new(vec![]),
       });
       let (snapshot, terminal) = validation_case_snapshot("defect", "small", case).await;
@@ -1190,6 +1264,7 @@ fn classified_requirements_correction_restarts_every_accepted_gate_in_a_fresh_cy
     let case = Arc::new(ValidationCase {
       classification: "requirements_defect",
       exhaust: false,
+      safe_feedback: true,
       candidates: Mutex::new(vec![]),
     });
     let (snapshot, terminal) = validation_case_snapshot("feature_request", "large", case).await;

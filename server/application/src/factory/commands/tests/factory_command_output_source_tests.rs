@@ -136,6 +136,78 @@ async fn observed_command_fixture(primary: PrimaryReport) -> Fixture {
   observed_command_fixture_with_contract(crate::factory_node_test_support::probe_observation_contract(), primary).await
 }
 
+#[test]
+fn accepted_observation_with_the_original_report_schema_recovers_after_vocabulary_upgrade() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let mut wire = serde_json::to_value(crate::factory_node_test_support::probe_observation_contract()).unwrap();
+    wire.as_object_mut().unwrap().remove("report_version");
+    let contract: FactoryCommandObservationContract = serde_json::from_value(wire.clone()).unwrap();
+    let current = contract.report_schema().unwrap();
+    let FlowValueSchema::Object { mut fields } = current.shape().clone() else {
+      unreachable!()
+    };
+    fields.insert(
+      fixtures::key("preparation_failure"),
+      FlowFieldSchema::optional(FlowValueSchema::Enum {
+        values: [
+          "dependency_mismatch",
+          "generated_contract_mismatch",
+          "toolchain_unavailable",
+          "preparation_timed_out",
+        ]
+        .into_iter()
+        .map(serde_json::Value::from)
+        .collect(),
+      }),
+    );
+    let historical = FlowDataSchema::new(
+      current.reference().identity().clone(),
+      current.reference().version().clone(),
+      FlowValueSchema::Object { fields },
+    )
+    .unwrap();
+    let (_, _, mut profile) = crate::factory::commands::tests::factory_command_tests::command_fixture();
+    let original = &profile.outputs[0];
+    profile.outputs[0] = EvidenceRequirement::new(
+      original.kind().clone(),
+      original.output_kind(),
+      historical.reference().clone(),
+      original.tool().clone(),
+      original.plugin().clone(),
+    );
+    profile.observation_contract = Some(contract);
+    let fixture = prepared_with_report(
+      profile,
+      "application/json",
+      Some(historical.clone()),
+      |intent, profile| {
+        Some(
+          crate::factory::commands::tests::factory_command_observation_tests::report(
+            intent,
+            profile.observation_contract.as_ref().unwrap(),
+          ),
+        )
+      },
+      |_| {},
+    )
+    .await;
+    let observed = fixture
+      .source(fixture.query.clone())
+      .published_outputs(fixture.query.build.build.id, fixture.query.attempt.id, 4000)
+      .await
+      .unwrap();
+    let FactoryNodeBuildOutputObservation::Verified(outputs) = observed else {
+      panic!("the already accepted historical Build must remain observable");
+    };
+    assert_eq!(outputs.documents[0].schema, *historical.reference());
+    assert_eq!(
+      serde_json::to_value(fixture.profile.observation_contract.as_ref().unwrap()).unwrap(),
+      wire,
+      "defaulting the version must not change a historical task digest"
+    );
+  });
+}
+
 async fn observed_command_fixture_with_contract(
   contract: FactoryCommandObservationContract,
   primary: PrimaryReport,

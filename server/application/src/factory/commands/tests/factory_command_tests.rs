@@ -252,6 +252,7 @@ fn validation_command_documents_include_the_independently_derived_report_contrac
         .into_iter()
         .map(|class| FactoryProtectedValidationClassResult {
           preparation_failure: None,
+          assertions: vec![],
           class,
           outcome: DeterministicGateOutcome::Passed,
         })

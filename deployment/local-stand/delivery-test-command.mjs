@@ -142,6 +142,42 @@ exec /usr/bin/unshare --map-root-user -- /bin/sh -c '
 ' check "$@"
 `;
 
+// Process text can contain protected tests or credentials. Inspect it only here;
+// retain a closed reason, never the text, paths or stack trace.
+function checkFailure(result, requireSignal = false) {
+  if (!result || result.error?.code === 'ETIMEDOUT') return 'check_timed_out';
+  if (result.error?.code === 'ENOBUFS') return 'check_output_limit_exceeded';
+  if (result.error || result.signal) return 'check_execution_failed';
+  if (/\b(?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|ERR_PACKAGE_PATH_NOT_EXPORTED)\b/.test(result.stderr))
+    return 'check_dependency_unavailable';
+  if (/browserType\.launch: Executable (?:doesn't|does not) exist/.test(result.stderr))
+    return 'check_browser_unavailable';
+  return requireSignal && result.status === 1 ? 'assertion_result_missing' : 'check_execution_failed';
+}
+
+// Public acceptance coordinates and numeric observations only. Never accept
+// messages, expressions, paths or snippets supplied by a protected check.
+function assertionFeedback(stdout) {
+  const assertions = [];
+  try {
+    for (const line of stdout.split('\n')) {
+      if (!line.startsWith('octacity:assertion: ')) continue;
+      const item = JSON.parse(line.slice('octacity:assertion: '.length));
+      if (!item || Object.keys(item).length !== 4 ||
+          !Object.keys(item).every((key) => ['acceptance_line', 'comparison', 'expected', 'actual'].includes(key)) ||
+          !Number.isInteger(item.acceptance_line) || item.acceptance_line < 1 || item.acceptance_line > 65535 ||
+          !Number.isSafeInteger(item.expected) || !Number.isSafeInteger(item.actual) ||
+          typeof item.comparison !== 'string') return null;
+      const comparisons = { equal: item.actual === item.expected, greater: item.actual > item.expected,
+        less_or_equal: item.actual <= item.expected };
+      if (!Object.hasOwn(comparisons, item.comparison) || comparisons[item.comparison]) return null;
+      assertions.push(item);
+      if (assertions.length > 32) return null;
+    }
+    return assertions;
+  } catch { return null; }
+}
+
 function runChecks(checks, source, deadline, testsRoot, output, octaRunner, policy) {
   const outcomes = new Map();
   let preparationFailure = null;
@@ -165,6 +201,7 @@ function runChecks(checks, source, deadline, testsRoot, output, octaRunner, poli
     const fixtureRoot = files ? (policy.isolate_checks ? scratchRoot : scratch) : null;
     let status = null;
     let classFailure = null;
+    let assertions = [];
     try {
       if (files) stageFiles(files, scratch);
       const prepared = policy.ui_environment ? join(scratch, 'source') : null;
@@ -189,7 +226,8 @@ function runChecks(checks, source, deadline, testsRoot, output, octaRunner, poli
       const checkedSource = prepared && !policy.isolate_checks ? prepared : source;
       const remaining = Math.floor(deadline - performance.now());
       if (available && remaining > 0) {
-        const options = { cwd: fixtureRoot ?? checkedSource, stdio: ['pipe', 'ignore', 'ignore'], env, timeout: remaining };
+        const options = { cwd: fixtureRoot ?? checkedSource, stdio: ['pipe', 'pipe', 'pipe'],
+          encoding: 'utf8', maxBuffer: 64 * 1024, env, timeout: remaining };
         if (octafile) {
           const release = dirname(octaRunner);
           const request = { workspace: fixtureRoot, octafile, data_dir: join(fixtureRoot, '.octa'),
@@ -198,32 +236,53 @@ function runChecks(checks, source, deadline, testsRoot, output, octaRunner, poli
             variables: { OCTACITY_TEST_SOURCE: checkedSource, OCTACITY_TESTS_ROOT: fixtureRoot } };
           const requestId = 'protected-verification';
           const result = execute(octaRunner, [], {
-            ...options, stdio: ['pipe', 'pipe', 'ignore'], encoding: 'utf8', maxBuffer: 512 * 1024,
+            ...options, maxBuffer: 512 * 1024,
             input: JSON.stringify({ type: 'start', protocol_version: 3, request_id: requestId, request }) + '\n',
           }, scratch, prepared);
           status = octaStatus(result, requestId, task);
+          if (status !== 0 && status !== 1) classFailure = checkFailure(result);
         } else {
           const root = fixtureRoot ?? testsRoot;
           const requireSignal = policy.explicit_assertion_failure === true && program;
           const result = execute('/bin/sh', script ? [script, checkedSource] : ['-s', '--', checkedSource], {
             ...options, input: program, env: root ? { ...env, OCTACITY_TESTS_ROOT: root } : env,
-            ...(requireSignal ? { stdio: ['pipe', 'pipe', 'ignore'], encoding: 'utf8', maxBuffer: 64 * 1024 } : {}),
           }, scratch, prepared);
           if (!result.error && !result.signal &&
               (!requireSignal || result.status !== 1 ||
                 result.stdout.trimEnd().split('\n').at(-1) === 'octacity:assertion:failed')) {
             status = result.status;
           }
+          if (status !== 0 && status !== 1) classFailure = checkFailure(result, requireSignal);
+          if (status === 1) {
+            assertions = assertionFeedback(result.stdout) ?? [];
+            if (policy.require_assertion_feedback && assertions.length === 0) {
+              status = null;
+              classFailure = 'assertion_result_missing';
+            }
+          }
         }
+      } else if (available) {
+        classFailure = 'check_timed_out';
       }
     } finally {
       if (scratch) rmSync(scratch, { recursive: true, force: true });
     }
+    if (status !== 0 && status !== 1) {
+      classFailure ??= 'check_execution_failed';
+      preparationFailure ??= classFailure;
+    }
     const previous = outcomes.get(testClass);
-    const outcome = status !== 0 && status !== 1 || previous?.outcome === 'indeterminate' ? 'indeterminate'
+    let outcome = status !== 0 && status !== 1 || previous?.outcome === 'indeterminate' ? 'indeterminate'
       : status === 1 || previous?.outcome === 'failed' ? 'failed' : 'passed';
-    const reason = classFailure ?? previous?.preparation_failure;
-    outcomes.set(testClass, { class: testClass, outcome, ...(reason ? { preparation_failure: reason } : {}) });
+    let reason = classFailure ?? previous?.preparation_failure;
+    assertions = [...(previous?.assertions ?? []), ...assertions];
+    if (assertions.length > 32) {
+      outcome = 'indeterminate';
+      reason = 'check_output_limit_exceeded';
+      preparationFailure ??= reason;
+    }
+    outcomes.set(testClass, { class: testClass, outcome, ...(reason ? { preparation_failure: reason } : {}),
+      ...(outcome === 'failed' && assertions.length ? { assertions } : {}) });
   }
   return { classes: [...outcomes.keys()].sort().map((testClass) => outcomes.get(testClass)),
     preparationFailure };
@@ -281,7 +340,8 @@ try {
         ...(preparationFailure ? { preparation_failure: preparationFailure } : {}),
         finding: conclusive ? (failed ? 'matched' : 'not_matched') : 'indeterminate',
         ...(conclusive ? { observations: { failed } } : {}),
-        ...(conclusive && mode === 'baseline' ? { test_classes: testClasses } : {}),
+        ...(conclusive && mode === 'baseline' ? { test_classes: testClasses.map(({ class: testClass, outcome }) =>
+          ({ class: testClass, outcome })) } : {}),
       }));
     } else {
       const report = JSON.stringify({ ...validation, classes: run([...checks, ...supplements]).classes });

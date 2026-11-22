@@ -67,6 +67,7 @@ pub(super) async fn install(
   )
   .unwrap();
   let contract = FactoryCommandObservationContract {
+    report_version: Default::default(),
     requires_protected_tests: false,
     stop_on_indeterminate: false,
     environment: reference("node-health-environment", &serde_json::to_vec(&execution.backend.immutable_image()).unwrap()),

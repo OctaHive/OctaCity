@@ -194,6 +194,95 @@
       "rules": [
         {
           "when": {
+            "operation": "all",
+            "predicates": [
+              {
+                "operation": "compare",
+                "left": {
+                  "source": "path",
+                  "path": "/classification/classification"
+                },
+                "comparison": "equal",
+                "right": {
+                  "source": "literal",
+                  "value": "implementation_defect"
+                }
+              },
+              {
+                "operation": "for_each",
+                "collection": {
+                  "source": "path",
+                  "path": "/request/classes"
+                },
+                "quantifier": "any",
+                "predicate": {
+                  "operation": "compare",
+                  "left": {
+                    "source": "item",
+                    "path": "/outcome"
+                  },
+                  "comparison": "equal",
+                  "right": {
+                    "source": "literal",
+                    "value": "failed"
+                  }
+                }
+              },
+              {
+                "operation": "for_each",
+                "collection": {
+                  "source": "path",
+                  "path": "/request/classes"
+                },
+                "quantifier": "every",
+                "predicate": {
+                  "operation": "any",
+                  "predicates": [
+                    {
+                      "operation": "compare",
+                      "left": {
+                        "source": "item",
+                        "path": "/outcome"
+                      },
+                      "comparison": "equal",
+                      "right": {
+                        "source": "literal",
+                        "value": "passed"
+                      }
+                    },
+                    {
+                      "operation": "all",
+                      "predicates": [
+                        {
+                          "operation": "compare",
+                          "left": {
+                            "source": "item",
+                            "path": "/outcome"
+                          },
+                          "comparison": "equal",
+                          "right": {
+                            "source": "literal",
+                            "value": "failed"
+                          }
+                        },
+                        {
+                          "operation": "exists",
+                          "operand": {
+                            "source": "item",
+                            "path": "/assertions/0"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          "outcome": "implementation_rework"
+        },
+        {
+          "when": {
             "operation": "compare",
             "left": {
               "source": "path",
@@ -205,7 +294,7 @@
               "value": "implementation_defect"
             }
           },
-          "outcome": "implementation_rework"
+          "outcome": "escalation"
         },
         {
           "when": {

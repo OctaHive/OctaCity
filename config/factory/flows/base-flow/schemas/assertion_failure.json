@@ -1,0 +1,48 @@
+{
+  "schemas": {
+    "assertion_failure": {
+      "identity": "factory.base.assertion_failure",
+      "version": "v1",
+      "shape": {
+        "type": "object",
+        "fields": {
+          "acceptance_line": {
+            "required": true,
+            "value": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            }
+          },
+          "comparison": {
+            "required": true,
+            "value": {
+              "type": "enum",
+              "values": [
+                "equal",
+                "greater",
+                "less_or_equal"
+              ]
+            }
+          },
+          "expected": {
+            "required": true,
+            "value": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            }
+          },
+          "actual": {
+            "required": true,
+            "value": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            }
+          }
+        }
+      }
+    }
+  }
+}

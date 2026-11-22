@@ -2169,6 +2169,18 @@ export const enMessages = {
     'The source API generators differ from the installed contracts. Update the verification environment for this source version.',
   'factory.preparationToolchainUnavailable':
     'The installed verification tools are missing or damaged. Reinstall the verification environment and select the updated commands.',
+  'factory.checkExecutionFailed':
+    'Verification could not produce a trustworthy test result. Check the verification script and environment before retrying.',
+  'factory.checkTimedOut':
+    'Running the verification exceeded its time limit. Check the scenario and execution budget before retrying.',
+  'factory.checkOutputLimitExceeded':
+    'Verification output exceeded its size limit. Reduce the verification log volume before retrying.',
+  'factory.checkDependencyUnavailable':
+    'Verification reported a missing or unavailable module. Check the scenario imports and installed dependencies.',
+  'factory.checkBrowserUnavailable':
+    'Verification reported a missing browser executable. Reinstall the UI verification environment.',
+  'factory.assertionResultMissing':
+    'Verification exited without a confirmed assertion result or usable failure data. Check the scenario and its structured feedback.',
   'factory.preparationTimedOut':
     'Preparing the verification environment exceeded its time limit. Check the source size and verification budget before retrying.',
   'factory.environmentUnavailable':

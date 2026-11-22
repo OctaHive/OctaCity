@@ -1,0 +1,17 @@
+{
+  "schemas": {
+    "validation_class_results": {
+      "identity": "factory.base.validation_class_results",
+      "version": "v1",
+      "shape": {
+        "type": "array",
+        "item": {
+          "type": "reference",
+          "schema": "validation_class_result"
+        },
+        "min_items": 1,
+        "max_items": 64
+      }
+    }
+  }
+}

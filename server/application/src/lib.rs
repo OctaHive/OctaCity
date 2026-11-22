@@ -639,7 +639,7 @@ pub use factory::execution::factory_phase_pool_selection::{FactoryPhasePoolCoord
 
 pub use factory::commands::factory_command_observation::{
   FactoryCommandFinding, FactoryCommandObservationBinding, FactoryCommandObservationContract,
-  verify_factory_command_observation,
+  FactoryCommandObservationReportVersion, verify_factory_command_observation,
 };
 pub use factory::commands::factory_command_output_source::FactoryCommandBuildOutputSource;
 
