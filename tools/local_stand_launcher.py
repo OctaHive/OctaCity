@@ -203,7 +203,7 @@ def _run_compose(
         raise LocalStandError(f"Compose command exceeded {timeout_seconds:g} seconds") from cause
 
 
-def _prepare_native_installation(root: Path) -> NativeInstallation:
+def _prepare_native_installation(root: Path, *, github_token: str | None = None) -> NativeInstallation:
     native_stager.require_native_host()
     revision = git_revision(REPOSITORY)
     document, entries = native_stager.load_policy(
@@ -218,7 +218,8 @@ def _prepare_native_installation(root: Path) -> NativeInstallation:
         state.ensure_private_directory(cache_root)
         state.ensure_private_directory(install_root)
     inputs = cache_root / native_stager.input_set_name(document, revision)
-    native_stager.prepare_inputs(inputs, document, entries, revision, REPOSITORY)
+    native_stager.prepare_inputs(inputs, document, entries, revision, REPOSITORY,
+        github_token=github_token)
     guest = guest_runtime.stage_repaired_agentd(
         "aarch64", cache_root / "microsandbox-agentd-v1/agentd-aarch64"
     )

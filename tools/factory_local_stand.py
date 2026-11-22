@@ -157,7 +157,8 @@ def run_triage_stand(root: Path, source: str | None, revision: str | None, *,
         _private_json(context_file, installation)
     namespace = uuid.UUID(installation["namespace"])
     print("Preparing verified native installation and stand images", flush=True)
-    native = launcher._prepare_native_installation(root)
+    native = launcher._prepare_native_installation(root,
+        github_token=read_github_token(github_token_file) if github_token_file else None)
     launcher._build_images(native)
     image = triage.prepare_guest_image(root, native.path)
     vcs_digest = launcher.server_builder.vcs_adapter_digest(launcher.SERVER_IMAGE)

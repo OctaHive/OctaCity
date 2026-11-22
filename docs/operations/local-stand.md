@@ -310,6 +310,24 @@ tools/factory-stand --github-repository OWNER/REPO \
 Existing unrelated stands are not converted implicitly. Compatible starts reuse
 the retained resource and connection without widening grants or undoing revocation.
 
+During default Factory startup, `--github-token-file` also authenticates the
+GitHub API lookup that verifies the pinned Microsandbox release asset. The
+explicit token takes precedence over `GITHUB_TOKEN`; native staging without the
+flag retains the environment fallback. This does not use the separate
+`--delivery-token-file` publication credential. The release token is passed only
+to the metadata request, never to build arguments, build environments or generated
+installation files. Release/tag identity and archive checksum checks still apply.
+
+A fully verified native input set is reused without another release lookup.
+Its cache identity includes the OctaCity commit, so rebuilding another commit
+can require a fresh lookup even when the upstream release has not changed.
+When GitHub explicitly reports an exhausted API quota (`403`/`429` with
+`X-RateLimit-Remaining: 0`), startup stops immediately with the affected release
+and recovery advice. Without authentication, supply the explicit token file
+(or `GITHUB_TOKEN` for standalone native staging). If the authenticated quota is
+also exhausted, retry after GitHub resets it. Other transient failures retain
+bounded retries; an identity mismatch still fails closed.
+
 For task import/status synchronization without triage resources or a model
 runtime, use the ordinary stand entry point with an explicit public task resource:
 

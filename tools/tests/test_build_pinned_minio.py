@@ -373,6 +373,31 @@ class PinnedMinioBuildTests(unittest.TestCase):
         ):
             ARCHIVES.verify_github_release_asset(source, attempts=1)
 
+    def test_exhausted_release_api_limit_stops_with_actionable_safe_diagnostic(self):
+        source = self.document["native"]["microsandbox"]
+        for token in (None, "release-token-canary"):
+            with self.subTest(authenticated=token is not None):
+                error = HTTPError(source["repository"], 403, "rate limit exceeded",
+                    {"X-RateLimit-Remaining": "0"}, io.BytesIO())
+                with (
+                    mock.patch.dict(os.environ, {}, clear=True),
+                    mock.patch.object(ARCHIVES, "urlopen", side_effect=error) as fetch,
+                    mock.patch.object(ARCHIVES.time, "sleep") as sleep,
+                    self.assertRaises(ARCHIVES.SourceArchiveError) as failure,
+                ):
+                    ARCHIVES.verify_github_release_asset(source, github_token=token)
+                message = str(failure.exception)
+                self.assertIn("GitHub API rate limit exhausted", message)
+                self.assertIn("superradcompany/microsandbox", message)
+                self.assertIn("retry after GitHub resets the limit", message)
+                if token is None:
+                    self.assertIn("--github-token-file", message)
+                    self.assertIn("GITHUB_TOKEN", message)
+                self.assertNotIn("release-token-canary", message)
+                fetch.assert_called_once()
+                sleep.assert_not_called()
+                self.assertTrue(error.fp.closed)
+
     def test_github_release_asset_identity_mismatch_fails_without_retry(self):
         source = self.document["native"]["microsandbox"]
         response = mock.MagicMock()

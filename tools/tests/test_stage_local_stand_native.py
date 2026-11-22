@@ -17,6 +17,7 @@ import tarfile
 import tempfile
 import unittest
 from unittest import mock
+from urllib.error import HTTPError
 
 
 REPOSITORY = Path(__file__).resolve().parents[2]
@@ -73,6 +74,55 @@ class NativeStandStagingTests(unittest.TestCase):
             "octa": {"version": self.document["native"]["octa"]["version"]},
             "validity": 900,
         }
+
+    @unittest.skipUnless(os.name == "posix", "stand credentials require private POSIX files")
+    def test_factory_token_authenticates_release_lookup_without_reaching_builds(self):
+        import factory_local_stand as factory
+        import local_stand_test_environments
+        import pinned_source_archive as archives
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve() / "stand"
+            credential = Path(temporary) / "github-token"
+            credential.write_text("explicit-release-canary\n")
+            credential.chmod(0o600)
+            source = self.document["native"]["microsandbox"]
+            payload = json.dumps({"tag_name": source["tag"], "assets": [{
+                "id": source["asset_id"], "name": source["asset"],
+                "browser_download_url": source["release_url"],
+            }]}).encode()
+
+            def lookup(request, **_kwargs):
+                if request.get_header("Authorization") != "Bearer explicit-release-canary":
+                    raise HTTPError(request.full_url, 403, "rate limit exceeded", {}, io.BytesIO())
+                return io.BytesIO(payload)
+
+            def build(*_args, **_kwargs):
+                self.assertNotIn("GITHUB_TOKEN", os.environ)
+                raise RuntimeError("verified release reached build")
+
+            with (
+                mock.patch.object(local_stand_test_environments, "reclaim_test_caches"),
+                mock.patch.object(factory.model_session, "check_access"),
+                mock.patch.object(factory.initializer, "initialize"),
+                mock.patch.object(factory.initializer, "ensure_gateway_peer"),
+                mock.patch.object(factory.launcher, "native_stager", STAGER),
+                mock.patch.object(factory.launcher, "git_revision", return_value=REVISION),
+                mock.patch.object(STAGER, "require_native_host"),
+                mock.patch.object(STAGER, "load_policy", return_value=(self.document, self.entries)),
+                mock.patch.object(STAGER, "verify_release_ref"),
+                mock.patch.object(STAGER, "_build_agent_archive", side_effect=build),
+                mock.patch.object(archives, "urlopen", side_effect=lookup) as fetch,
+                mock.patch.object(archives.time, "sleep"),
+                mock.patch.dict(os.environ, {"GITHUB_TOKEN": "ambient-release-canary"}),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "verified release reached build"):
+                    factory.run_triage_stand(root, None, None, github_token_file=credential)
+                self.assertEqual(os.environ["GITHUB_TOKEN"], "ambient-release-canary")
+            fetch.assert_called_once()
+            self.assertEqual(fetch.call_args.args[0].full_url,
+                f"https://api.github.com/repos/superradcompany/microsandbox/releases/tags/{source['tag']}")
+            self.assertFalse((root / "native-inputs" / STAGER.input_set_name(self.document, REVISION)).exists())
 
     def create_inputs(self, root: Path, *, microsandbox_version: str = "0.7.15"):
         document = deepcopy(self.document)

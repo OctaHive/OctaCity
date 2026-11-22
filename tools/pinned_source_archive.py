@@ -107,6 +107,15 @@ def verify_github_release_asset(
         except (OSError, URLError, UnicodeDecodeError, json.JSONDecodeError) as error:
             if isinstance(error, HTTPError):
                 error.close()
+                if error.code in {403, 429} and error.headers.get("X-RateLimit-Remaining") == "0":
+                    guidance = "retry after GitHub resets the limit"
+                    if not request.has_header("Authorization"):
+                        guidance = ("provide --github-token-file with factory-stand or GITHUB_TOKEN "
+                            "for native staging, or " + guidance)
+                    raise SourceArchiveError(
+                        f"GitHub API rate limit exhausted while verifying {repository}@{source['tag']}; "
+                        f"{guidance}"
+                    ) from error
             if attempt == attempts:
                 raise SourceArchiveError(
                     f"cannot verify GitHub release asset after {attempts} attempts: {error}"
@@ -146,7 +155,7 @@ def verify_github_release_asset(
 
 
 def github_authorization_header(token: str | None = None) -> dict[str, str]:
-    """Authenticate GitHub API requests when Actions supplies its scoped token."""
+    """Authenticate using an explicitly supplied token or the Actions environment."""
 
     token = token or os.environ.get("GITHUB_TOKEN")
     return {"Authorization": f"Bearer {token}"} if token else {}

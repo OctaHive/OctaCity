@@ -224,20 +224,22 @@ def prepare_inputs(
     entries: dict[str, dict[str, Any]],
     revision: str,
     repository: Path,
+    *,
+    github_token: str | None = None,
 ) -> Path:
-    """Build/download the exact input set without exposing the API token to builds."""
+    """Verify releases with the explicit token (then GITHUB_TOKEN), isolated from builds."""
 
     if destination.is_dir() and not destination.is_symlink():
         context.validate_staging_directory(destination, entries, document, revision)
         return destination.resolve()
 
-    github_token = os.environ.pop("GITHUB_TOKEN", None)
+    environment_token = os.environ.pop("GITHUB_TOKEN", None)
 
     def populate(root: Path) -> None:
         msb_policy = dict(document["native"]["microsandbox"])
         msb_policy["archive_max_bytes"] = entries["microsandbox"]["max_bytes"]
         verify_release_ref(msb_policy)
-        verify_github_release_asset(msb_policy, github_token=github_token)
+        verify_github_release_asset(msb_policy, github_token=github_token or environment_token)
 
         agent = root / entries["octacity_agent"]["filename"]
         policy_helper = root / entries[POLICY_HELPER_ROLE]["filename"]
@@ -256,8 +258,8 @@ def prepare_inputs(
     try:
         return _atomic_directory(destination, populate)
     finally:
-        if github_token is not None:
-            os.environ["GITHUB_TOKEN"] = github_token
+        if environment_token is not None:
+            os.environ["GITHUB_TOKEN"] = environment_token
 
 
 def _safe_relative(value: object) -> Path:
