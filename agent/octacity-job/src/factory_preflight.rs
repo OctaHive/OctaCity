@@ -67,6 +67,27 @@ pub enum FactoryPreflightError {
   /// The installed credential owner could not establish access before task startup.
   #[error("credential access check failed; verify the selected account session and provider availability")]
   CredentialAccess,
+  /// Fixed credential-check diagnosis; no native client output.
+  #[error("account refresh failed")]
+  CredentialRefresh,
+  /// Fixed credential-check diagnosis; no native client output.
+  #[error("account rate-limit check failed")]
+  CredentialRateLimits,
+  /// Fixed credential-check diagnosis; no native client output.
+  #[error("model discovery failed or no models are available")]
+  CredentialModels,
+  /// Fixed credential-check diagnosis; no native client output.
+  #[error("credential access check timed out")]
+  CredentialTimeout,
+  /// Fixed credential-check diagnosis; no native client output.
+  #[error("native credential client channel or response failed")]
+  CredentialClient,
+  /// Fixed credential-check diagnosis; no native client output.
+  #[error("stand credential session is invalid")]
+  CredentialSession,
+  /// Fixed credential-check diagnosis; no native client output.
+  #[error("stand sign-in is required")]
+  CredentialSignIn,
   /// Another trusted native client currently owns the selected session.
   #[error("credential session is busy; wait for its current operation to finish")]
   CredentialBusy,

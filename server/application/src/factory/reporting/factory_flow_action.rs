@@ -190,6 +190,7 @@ impl crate::FactoryNodeExecutor for FactoryFlowActionAdapter {
           Ok(crate::FactoryNodeExecutionStep::ExecutionStopped {
             execution_not_started: false,
             credential_check_failed: false,
+            credential_check_failure: None,
             rejection: None,
             execution,
             usage,

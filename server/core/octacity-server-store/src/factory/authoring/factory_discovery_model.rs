@@ -330,6 +330,9 @@ pub struct FactoryRunFailureSummary {
   /// The Agent rejected credential access before task startup.
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub credential_check_failed: bool,
+  /// Retained secret-free credential checker stage/cause.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub credential_check_failure: Option<octacity_server_factory::CredentialCheckFailure>,
   /// Positive coordinator or Agent evidence of a startup refusal, without raw logs.
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub execution_not_started: bool,
@@ -512,6 +515,7 @@ impl FactoryRunSummaryDiagnostics {
       .max_by_key(|(attempt, stop)| (stop.observed_at(), attempt.id()))
       .map(|(attempt, stop)| FactoryRunFailureSummary {
         credential_check_failed: stop.credential_check_failed(),
+        credential_check_failure: stop.credential_check_failure(),
         execution_not_started: stop.execution_not_started(),
         node_attempt_id: attempt.id(),
         node: attempt.node_key().clone(),

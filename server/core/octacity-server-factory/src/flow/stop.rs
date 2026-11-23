@@ -5,6 +5,38 @@ use crate::{
 use octacity_server_domain::Timestamp;
 use serde::{Deserialize, Serialize};
 
+/// Secret-free stage or local cause reported by the trusted credential checker.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CredentialCheckFailure {
+  /// Native account refresh failed; it does not alone prove revoked authorization.
+  Refresh,
+  /// Authenticated account rate-limit access failed.
+  RateLimits,
+  /// Model discovery failed or returned no available models.
+  Models,
+  /// The bounded access check exceeded its deadline.
+  Timeout,
+  /// The native client could not initialize or returned an invalid/closed response.
+  Client,
+  /// The installed session file is invalid.
+  Session,
+  /// No stand-owned signed-in account is available.
+  SignIn,
+}
+impl CredentialCheckFailure {
+  /// Complete public vocabulary used by the API schema.
+  pub const ALL: [Self; 7] = [
+    Self::Refresh,
+    Self::RateLimits,
+    Self::Models,
+    Self::Timeout,
+    Self::Client,
+    Self::Session,
+    Self::SignIn,
+  ];
+}
+
 /// Technical reason for a stopped operation; it never selects a business outcome.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "kind", deny_unknown_fields)]
@@ -36,6 +68,8 @@ pub struct FlowNodeStop {
   execution_not_started: bool,
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   credential_check_failed: bool,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  credential_check_failure: Option<CredentialCheckFailure>,
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   usage_incomplete: bool,
 }
@@ -74,6 +108,7 @@ impl FlowNodeStop {
       rejection: None,
       execution_not_started: false,
       credential_check_failed: false,
+      credential_check_failure: None,
       usage_incomplete: false,
     })
   }
@@ -100,6 +135,7 @@ impl FlowNodeStop {
     .with_rejection(wire.rejection)?
     .with_execution_not_started(wire.execution_not_started)?
     .with_credential_check_failed(wire.credential_check_failed)?
+    .with_credential_check_failure(wire.credential_check_failure)?
     .with_incomplete_usage(wire.usage_incomplete)?;
     if value != serde_json::to_value(&restored).map_err(|_| invalid())? || restored.digest()? != expected {
       return Err(invalid());
@@ -163,6 +199,21 @@ impl FlowNodeStop {
   /// Whether installed credential access was rejected before task startup.
   pub const fn credential_check_failed(&self) -> bool {
     self.credential_check_failed
+  }
+  /// Attaches only a closed diagnosis to positive credential-access startup evidence.
+  pub fn with_credential_check_failure(
+    mut self,
+    failure: Option<CredentialCheckFailure>,
+  ) -> Result<Self, FactoryError> {
+    if failure.is_some() && !self.credential_check_failed {
+      return Err(invalid());
+    }
+    self.credential_check_failure = failure;
+    Ok(self)
+  }
+  /// The trusted checker's retained stage/cause; absent for historical generic refusals.
+  pub const fn credential_check_failure(&self) -> Option<CredentialCheckFailure> {
+    self.credential_check_failure
   }
   /// Records unavailable accounting for a confirmed stopped Build.
   /// Numeric usage remains the known subtotal;

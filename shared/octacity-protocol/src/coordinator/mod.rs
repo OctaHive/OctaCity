@@ -491,6 +491,20 @@ pub enum ExecutionPreparationFailure {
   Environment,
   /// The installed credential owner's access check failed before task startup.
   CredentialAccess,
+  /// The trusted checker reports that account refresh failed.
+  CredentialRefresh,
+  /// The trusted checker reports that account rate-limit check failed.
+  CredentialRateLimits,
+  /// The trusted checker reports that model discovery failed or no models are available.
+  CredentialModels,
+  /// The trusted checker reports that credential access check timed out.
+  CredentialTimeout,
+  /// The trusted checker reports that native credential client channel or response failed.
+  CredentialClient,
+  /// The trusted checker reports that stand credential session is invalid.
+  CredentialSession,
+  /// The trusted checker reports that stand sign-in is required.
+  CredentialSignIn,
 }
 impl ExecutionPreparationFailure {
   /// Omit the ordinary environment reason from existing compact event records.

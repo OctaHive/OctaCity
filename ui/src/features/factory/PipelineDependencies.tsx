@@ -1,3 +1,4 @@
+import { profileTimeRequirement } from './flowRequirements';
 import { useEffect, useId, useRef, useState } from 'react';
 import { usePresentation } from '../../app/presentation/PresentationProvider';
 import { useOverlayFocus } from '../../shared/useOverlayFocus';
@@ -21,6 +22,7 @@ import {
   type DependencyGroup,
   type DependencyUpdate,
   type DependencyUse,
+  type DependencyProblem,
 } from './dependencyUpdates';
 import styles from '../../shared/ConfirmedCommand.module.css';
 
@@ -30,7 +32,7 @@ type Review = {
   groups: DependencyGroup[];
   selected: Record<string, number | undefined>;
   proposal: DependencyDraft | null;
-  problems: DependencyUse[];
+  problems: DependencyProblem[];
   profiles: Record<string, components['schemas']['FactoryRoleProfile']>;
 };
 const updates = (review: Review): DependencyUpdate[] =>
@@ -326,15 +328,24 @@ export function PipelineDependencies({
               <DependencyLimits before={review.draft} after={review.proposal} />
             ) : null}
             {review.problems.map((use) => {
-              const target = updates(review).find(({ group }) =>
+              const update = updates(review).find(({ group }) =>
                 group.uses.some((item) => dependencyUseKey(item) === dependencyUseKey(use)),
-              )?.target;
+              );
+              const original = update?.group.uses.find(
+                (item) => dependencyUseKey(item) === dependencyUseKey(use),
+              );
+              const target = update?.target;
               return (
                 <section key={dependencyUseKey(use)}>
                   <p role="alert">
-                    {dependencyLabel(use)} · {t('factory.executorProfileIncompatible')}
+                    {dependencyLabel(use)} ·{' '}
+                    {t(
+                      use.reason === 'duplicate_profile'
+                        ? 'factory.profileAlreadyUsed'
+                        : 'factory.executorProfileIncompatible',
+                    )}
                   </p>
-                  {roles && use.profile ? (
+                  {roles && original?.profile && target?.kind === 'profile' ? (
                     <fieldset disabled={busy}>
                       <legend>
                         {t('factory.dependencyProfileChoice', {
@@ -344,17 +355,17 @@ export function PipelineDependencies({
                       <p>{t('factory.dependencyProfileHelp')}</p>
                       <ProfileCandidatePicker
                         services={roles}
-                        requiredRole={use.profile.role}
-                        executionTarget={
-                          target?.kind === 'profile'
-                            ? {
-                                capability: target.capability.alias,
-                                contract: targetContract(target),
-                                resultOutcome: use.build.result_outcome,
-                              }
-                            : undefined
-                        }
-                        onSelect={(profile) => void chooseProfile(use, profile)}
+                        requiredRole={original.profile.role}
+                        executionTarget={{
+                          capability: target.capability.alias,
+                          contract: targetContract(target),
+                          resultOutcome: original.build.result_outcome,
+                          minimumElapsedMillis: profileTimeRequirement(
+                            review.draft.root.nodes.find((node) => node.key === original.node)!,
+                            original.profile,
+                          ),
+                        }}
+                        onSelect={(profile) => void chooseProfile(original, profile)}
                       />
                     </fieldset>
                   ) : null}

@@ -11,6 +11,7 @@ export type ProfileExecutionTarget = {
   capability: string;
   contract: S['FactoryExecutionContractReference'];
   resultOutcome: string;
+  minimumElapsedMillis?: number;
 };
 
 /** The server qualifies each exact profile for this target; names confer no compatibility. */
@@ -44,6 +45,20 @@ export function ProfileExecutionOption({
         signal,
       ),
   });
+  const profile = useQuery({
+    queryKey: queryKeys.factoryRoleProfile(reference),
+    queryFn: ({ signal }) => api.getProfile(projectId, reference.id, reference.version, signal),
+    enabled: target.minimumElapsedMillis !== undefined,
+  });
+  const timeLimit = profile.data?.definition.budget.max_elapsed_millis;
+  const timeFits =
+    target.minimumElapsedMillis === undefined ||
+    (timeLimit !== undefined && timeLimit >= target.minimumElapsedMillis);
+  const pending =
+    check.isFetching ||
+    check.isPending ||
+    (target.minimumElapsedMillis !== undefined && (profile.isFetching || profile.isPending));
+  const failed = check.isError || (target.minimumElapsedMillis !== undefined && profile.isError);
   const result = check.data;
   const contract = result?.build?.execution_contract;
   const matches =
@@ -51,7 +66,13 @@ export function ProfileExecutionOption({
     contract?.major === target.contract.major &&
     contract?.digest === target.contract.digest;
   const compatible =
-    check.isSuccess && !check.isFetching && !result?.incompatibility && !!result?.build && matches;
+    check.isSuccess &&
+    !pending &&
+    !failed &&
+    !result?.incompatibility &&
+    !!result?.build &&
+    matches &&
+    timeFits;
   return (
     <>
       <button
@@ -66,16 +87,24 @@ export function ProfileExecutionOption({
         <span>{t('factory.profileIdentity', { id: reference.id })}</span>
         {' · '}
         <span>
-          {check.isFetching || check.isPending
+          {pending
             ? t('factory.profileChecking')
-            : check.isError
+            : failed
               ? t('factory.profileCheckFailed')
               : compatible
                 ? t('factory.profileCompatible')
                 : t('factory.profileIncompatible')}
         </span>
       </p>
-      {!check.isFetching && !check.isError && result && !compatible ? (
+      {!pending && !failed && timeLimit !== undefined && !timeFits ? (
+        <p>
+          {t('factory.profileTimeLimit', {
+            actual: timeLimit / 1000,
+            required: (target.minimumElapsedMillis ?? 0) / 1000,
+          })}
+        </p>
+      ) : null}
+      {!pending && !failed && result && !compatible && timeFits ? (
         <p>
           {result.incompatibility === 'profile_incompatible'
             ? t('factory.executorProfileIncompatible')
@@ -84,11 +113,14 @@ export function ProfileExecutionOption({
               : t('factory.dependencyReviewChanged')}
         </p>
       ) : null}
-      {check.isError ? (
+      {failed ? (
         <QueryFailureNotice
           title={t('factory.profileCheckFailed')}
-          error={check.error}
-          onRetry={() => void check.refetch()}
+          error={check.error ?? profile.error!}
+          onRetry={() => {
+            void check.refetch();
+            if (target.minimumElapsedMillis !== undefined) void profile.refetch();
+          }}
         />
       ) : null}
     </>

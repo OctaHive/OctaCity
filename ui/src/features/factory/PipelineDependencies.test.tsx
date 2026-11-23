@@ -300,116 +300,122 @@ it('updates every profile candidate through discovery and resolution while prese
   expect(roles.listCapabilities.mock.calls.some((call) => call[1] === 'next')).toBe(true);
 });
 
-it('distinguishes equally named replacement profiles by server compatibility before explicit adoption', async () => {
-  const { profile, choice } = factoryRoleFixture();
-  const flow = factoryProfileConfigurationFixture().configuration.flow;
-  const { reference: _reference, ...root } = structuredClone(flow.closure.definitions[0]!);
-  void _reference;
-  const binding = root.nodes[0]!.profile_selection!.candidates.default!.build;
-  binding.execution_contract = { identity: 'analysis-runtime', major: 1, digest: 'a'.repeat(64) };
-  const current = { identity: 'analysis-runtime', major: 2, digest: 'b'.repeat(64) };
-  const replacement = {
-    ...profile,
-    reference: { ...profile.reference, version: 2 },
-    definition: {
-      ...profile.definition,
-      name: 'Next settings',
-      instructions: ['Review the new protocol.'],
-      permissions: { ...profile.definition.permissions, network_hosts: ['new-api.example'] },
-    },
-  };
-  const incompatible = {
-    ...replacement,
-    reference: {
-      ...replacement.reference,
-      id: '62000000-0000-4000-8000-000000000002',
-      digest: 'd'.repeat(64),
-    },
-  };
-  const draft: S['FactoryFlowDefinitionDraft'] = {
-    root,
-    limits: flow.limits,
-    data_schemas: flow.data_schemas,
-  };
-  let observed = draft;
-  const roles = {
-    ...factoryRolesApi,
-    listRoles: vi.fn(async () => ({ items: [], total: 0, next_cursor: null })),
-    listProfiles: vi.fn(async () => ({
-      items: [incompatible, replacement].map((item) => ({
-        reference: item.reference,
-        role: item.role,
-        name: item.definition.name,
-        toolchain: item.definition.toolchain,
-        template: null,
+it.each([0, 1000])(
+  'distinguishes replacement profiles with %i ms of selection overhead',
+  async (overhead) => {
+    const { profile, choice } = factoryRoleFixture();
+    const flow = factoryProfileConfigurationFixture().configuration.flow;
+    const { reference: _reference, ...root } = structuredClone(flow.closure.definitions[0]!);
+    void _reference;
+    const binding = root.nodes[0]!.profile_selection!.candidates.default!.build;
+    root.nodes[0]!.profile_selection!.selection_budget.elapsed_millis = overhead;
+    root.nodes[0]!.budget.max_elapsed_millis =
+      profile.definition.budget.max_elapsed_millis + overhead;
+    binding.execution_contract = { identity: 'analysis-runtime', major: 1, digest: 'a'.repeat(64) };
+    const current = { identity: 'analysis-runtime', major: 2, digest: 'b'.repeat(64) };
+    const replacement = {
+      ...profile,
+      reference: { ...profile.reference, version: 2 },
+      definition: {
+        ...profile.definition,
+        name: 'Next settings',
+        instructions: ['Review the new protocol.'],
+        permissions: { ...profile.definition.permissions, network_hosts: ['new-api.example'] },
+      },
+    };
+    const incompatible = {
+      ...replacement,
+      reference: {
+        ...replacement.reference,
+        id: '62000000-0000-4000-8000-000000000002',
+        digest: 'd'.repeat(64),
+      },
+    };
+    const draft: S['FactoryFlowDefinitionDraft'] = {
+      root,
+      limits: flow.limits,
+      data_schemas: flow.data_schemas,
+    };
+    let observed = draft;
+    const roles = {
+      ...factoryRolesApi,
+      listRoles: vi.fn(async () => ({ items: [], total: 0, next_cursor: null })),
+      listProfiles: vi.fn(async () => ({
+        items: [incompatible, replacement].map((item) => ({
+          reference: item.reference,
+          role: item.role,
+          name: item.definition.name,
+          toolchain: item.definition.toolchain,
+          template: null,
+        })),
+        total: 2,
+        next_cursor: null,
       })),
-      total: 2,
-      next_cursor: null,
-    })),
-    listCapabilities: vi.fn(async () => ({
-      items: [{ ...choice, execution_contract: current }],
-      total: 1,
-      next_cursor: null,
-    })),
-    getProfile: vi.fn(async () => replacement),
-    resolveExecutionBinding: vi.fn(
-      async (
-        _project: string,
-        request: S['ResolveFactoryExecutionBindingRequest'],
-      ): Promise<S['FactoryExecutionBindingResolution']> =>
-        request.profile.version === 1 || request.profile.id === incompatible.reference.id
-          ? { build: null, incompatibility: 'profile_incompatible' }
-          : {
-              build: { ...binding, execution_contract: current, task_digest: 'c'.repeat(64) },
-              incompatibility: null,
-            },
-    ),
-  };
-  const api = {
-    ...factoryApi,
-    getAuthoringCapabilities: vi.fn(async () => factoryIssueFieldsFixture()),
-  };
-  render(
-    <QueryClientProvider client={createConsoleQueryClient()}>
-      <FlowGraphEditor
-        value={draft}
-        choices={[]}
-        subflows={[]}
-        roles={{ api: roles, projectId: 'project' }}
-        authoring={{ api, projectId: 'project' }}
-        onChange={(next) => {
-          observed = next;
-        }}
-      />
-    </QueryClientProvider>,
-  );
-  const user = userEvent.setup();
-  await user.click(screen.getByRole('button', { name: 'Update pipeline dependencies' }));
-  const dialog = await screen.findByRole('dialog', { name: 'Update pipeline dependencies' });
-  await within(dialog).findByRole('alert');
-  expect(within(dialog).getByRole('button', { name: 'Apply to draft' })).toHaveProperty(
-    'disabled',
-    true,
-  );
-  const options = await within(dialog).findAllByRole('button', { name: 'Next settings · v2' });
-  expect(options).toHaveLength(2);
-  expect(await within(dialog).findByText('Compatible with the selected contract')).toBeTruthy();
-  expect(within(options[0]!.closest('li')!).getByText('Incompatible')).toBeTruthy();
-  expect(options[0]).toHaveProperty('disabled', true);
-  expect(options[1]).toHaveProperty('disabled', false);
-  expect(
-    within(options[0]!.closest('li')!).getByText('ID: 62000000-0000-4000-8000-000000000002'),
-  ).toBeTruthy();
-  expect(observed).toBe(draft);
-  await user.click(options[1]!);
-  expect(await within(dialog).findByText(/Review the new protocol\./)).toBeTruthy();
-  expect(observed).toBe(draft);
-  await user.click(within(dialog).getByRole('button', { name: 'Apply to draft' }));
-  expect(observed.root.nodes[0]!.profile_selection!.candidates.default!.profile).toEqual(
-    replacement,
-  );
-  expect(observed.root.nodes[0]!.permissions.network_hosts).toContain('new-api.example');
-});
+      listCapabilities: vi.fn(async () => ({
+        items: [{ ...choice, execution_contract: current }],
+        total: 1,
+        next_cursor: null,
+      })),
+      getProfile: vi.fn(async () => replacement),
+      resolveExecutionBinding: vi.fn(
+        async (
+          _project: string,
+          request: S['ResolveFactoryExecutionBindingRequest'],
+        ): Promise<S['FactoryExecutionBindingResolution']> =>
+          request.profile.version === 1 || request.profile.id === incompatible.reference.id
+            ? { build: null, incompatibility: 'profile_incompatible' }
+            : {
+                build: { ...binding, execution_contract: current, task_digest: 'c'.repeat(64) },
+                incompatibility: null,
+              },
+      ),
+    };
+    const api = {
+      ...factoryApi,
+      getAuthoringCapabilities: vi.fn(async () => factoryIssueFieldsFixture()),
+    };
+    render(
+      <QueryClientProvider client={createConsoleQueryClient()}>
+        <FlowGraphEditor
+          value={draft}
+          choices={[]}
+          subflows={[]}
+          roles={{ api: roles, projectId: 'project' }}
+          authoring={{ api, projectId: 'project' }}
+          onChange={(next) => {
+            observed = next;
+          }}
+        />
+      </QueryClientProvider>,
+    );
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Update pipeline dependencies' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Update pipeline dependencies' });
+    await within(dialog).findByRole('alert');
+    expect(within(dialog).getByRole('button', { name: 'Apply to draft' })).toHaveProperty(
+      'disabled',
+      true,
+    );
+    const options = await within(dialog).findAllByRole('button', { name: 'Next settings · v2' });
+    expect(options).toHaveLength(2);
+    expect(await within(dialog).findByText('Compatible with the selected contract')).toBeTruthy();
+    expect(within(options[0]!.closest('li')!).getByText('Incompatible')).toBeTruthy();
+    expect(options[0]).toHaveProperty('disabled', true);
+    expect(options[1]).toHaveProperty('disabled', false);
+    expect(
+      within(options[0]!.closest('li')!).getByText('ID: 62000000-0000-4000-8000-000000000002'),
+    ).toBeTruthy();
+    expect(observed).toBe(draft);
+    await user.click(options[1]!);
+    expect(await within(dialog).findByText(/Review the new protocol\./)).toBeTruthy();
+    expect(observed).toBe(draft);
+    await user.click(within(dialog).getByRole('button', { name: 'Apply to draft' }));
+    expect(observed.root.nodes[0]!.profile_selection!.candidates.default!.profile).toEqual(
+      replacement,
+    );
+    expect(observed.root.nodes[0]!.permissions.network_hosts).toContain('new-api.example');
+  },
+);
 
 it.each(['default', 'outcomes', 'mixed', 'stale', 'partial', 'narrowed'] as const)(
   'reviews a schema revision with %s mappings and retains independent inputs and capture settings',
@@ -1057,4 +1063,516 @@ it('keeps deliberate manual Run budgets when an adoption does not change node re
   expect(observed.root.nodes.map((node) => node.budget)).toEqual([budget, budget]);
   expect(observed.root.execution.budget).toEqual(budget);
   expect(observed.limits.budget).toEqual(budget);
+});
+
+it('keeps fifteen minutes for test authoring when replacing a compatible five-minute verification profile', async () => {
+  const { dependencyGroups, prepareDependencies } = await import('./dependencyUpdates');
+  const { choice } = factoryRoleFixture();
+  const flow = factoryProfileConfigurationFixture().configuration.flow;
+  const { reference: _reference, ...root } = structuredClone(flow.closure.definitions[0]!);
+  void _reference;
+  const node = root.nodes[0]!;
+  node.key = 'protected_tests';
+  node.budget.max_elapsed_millis = 900000;
+  const candidate = node.profile_selection!.candidates.default!;
+  candidate.profile.definition.budget.max_elapsed_millis = 300000;
+  candidate.build.execution_contract = {
+    identity: 'test-author',
+    major: 1,
+    digest: 'a'.repeat(64),
+  };
+  const current = { identity: 'test-author', major: 2, digest: 'b'.repeat(64) };
+  const draft = { root, limits: flow.limits, data_schemas: flow.data_schemas };
+  const group = dependencyGroups(draft, [], [{ ...choice, execution_contract: current }])[0]!;
+  const api = {
+    ...factoryRolesApi,
+    listProfiles: vi.fn(async () => ({ items: [], next_cursor: null, total: 0 })),
+    resolveExecutionBinding: vi.fn(async () => ({
+      build: { ...candidate.build, execution_contract: current },
+      incompatibility: null,
+    })),
+  };
+  const roles = { api, projectId: candidate.profile.reference.project_id };
+  const updates = [{ group, target: group.targets[0]! }];
+  const denied = await prepareDependencies(draft, updates, roles, new AbortController().signal);
+  expect(denied.problems.map((use) => use.node)).toEqual(['protected_tests']);
+  expect(candidate.profile.definition.budget.max_elapsed_millis).toBe(300000);
+  const author = structuredClone(candidate.profile);
+  author.definition.budget.max_elapsed_millis = 900000;
+  const accepted = await prepareDependencies(draft, updates, roles, new AbortController().signal, {
+    [JSON.stringify(['protected_tests', 'default'])]: author,
+  });
+  expect(accepted.problems).toEqual([]);
+  expect(
+    accepted.draft.root.nodes[0]!.profile_selection!.candidates.default!.profile.definition.budget
+      .max_elapsed_millis,
+  ).toBe(900000);
+  expect(accepted.draft.root.nodes[0]!.budget.max_elapsed_millis).toBe(900000);
+});
+
+it('offers profile repair when the installed contract is current but the saved profile shortens the step', async () => {
+  const { dependencyGroups } = await import('./dependencyUpdates');
+  const { choice } = factoryRoleFixture();
+  const flow = factoryProfileConfigurationFixture().configuration.flow;
+  const { reference: _reference, ...root } = structuredClone(flow.closure.definitions[0]!);
+  void _reference;
+  const node = root.nodes[0]!;
+  node.budget.max_elapsed_millis = 900000;
+  const candidate = node.profile_selection!.candidates.default!;
+  candidate.profile.definition.budget.max_elapsed_millis = 300000;
+  candidate.build.execution_contract = {
+    identity: 'test-author',
+    major: 1,
+    digest: 'a'.repeat(64),
+  };
+  const groups = dependencyGroups(
+    { root, limits: flow.limits, data_schemas: flow.data_schemas },
+    [],
+    [{ ...choice, execution_contract: candidate.build.execution_contract }],
+  );
+  expect(groups).toHaveLength(1);
+  expect(groups[0]!.targets).toHaveLength(1);
+});
+
+it('repairs the time limit in one dependency update using an otherwise identical published profile', async () => {
+  const { dependencyGroups, prepareDependencies } = await import('./dependencyUpdates');
+  const { choice } = factoryRoleFixture();
+  const flow = factoryProfileConfigurationFixture().configuration.flow;
+  const { reference: _reference, ...root } = structuredClone(flow.closure.definitions[0]!);
+  void _reference;
+  const node = root.nodes[0]!;
+  node.budget.max_elapsed_millis = 900000;
+  const candidate = node.profile_selection!.candidates.default!;
+  candidate.profile.definition.budget.max_elapsed_millis = 300000;
+  candidate.build.execution_contract = {
+    identity: 'test-author',
+    major: 1,
+    digest: 'a'.repeat(64),
+  };
+  const author = structuredClone(candidate.profile);
+  author.reference = { ...author.reference, version: 2, digest: 'c'.repeat(64) };
+  author.definition.name = 'Test author';
+  author.definition.budget.max_elapsed_millis = 900000;
+  const draft = { root, limits: flow.limits, data_schemas: flow.data_schemas };
+  const group = dependencyGroups(
+    draft,
+    [],
+    [{ ...choice, execution_contract: candidate.build.execution_contract }],
+  )[0]!;
+  const api = {
+    ...factoryRolesApi,
+    listProfiles: vi.fn(async () => ({
+      items: [
+        {
+          reference: author.reference,
+          role: author.role,
+          name: author.definition.name,
+          toolchain: author.definition.toolchain,
+          template: null,
+        },
+      ],
+      next_cursor: null,
+      total: 1,
+    })),
+    getProfile: vi.fn(async () => author),
+    resolveExecutionBinding: vi.fn(async () => ({ build: candidate.build, incompatibility: null })),
+  };
+  const repaired = await prepareDependencies(
+    draft,
+    [{ group, target: group.targets[0]! }],
+    { api, projectId: author.reference.project_id },
+    new AbortController().signal,
+  );
+  expect(repaired.problems).toEqual([]);
+  expect(repaired.draft.root.nodes[0]!.profile_selection!.candidates.default!.profile).toEqual(
+    author,
+  );
+  expect(candidate.profile.definition.budget.max_elapsed_millis).toBe(300000);
+  expect(repaired.draft.root.nodes[0]!.budget.max_elapsed_millis).toBe(900000);
+  expect(repaired.draft.root.nodes[0]!.permissions).toEqual(node.permissions);
+  expect(repaired.draft.root.execution.permissions).toEqual(draft.root.execution.permissions);
+  expect(repaired.draft.limits.permissions).toEqual(draft.limits.permissions);
+  author.definition.credential_purpose = 'evaluator';
+  const otherPurpose = await prepareDependencies(
+    draft,
+    [{ group, target: group.targets[0]! }],
+    { api, projectId: author.reference.project_id },
+    new AbortController().signal,
+  );
+  expect(otherPurpose.problems).toHaveLength(1);
+  author.definition.credential_purpose = candidate.profile.definition.credential_purpose;
+  author.definition.instructions = [
+    'Different agent instructions must require explicit selection.',
+  ];
+  const different = await prepareDependencies(
+    draft,
+    [{ group, target: group.targets[0]! }],
+    { api, projectId: author.reference.project_id },
+    new AbortController().signal,
+  );
+  expect(different.problems).toHaveLength(1);
+});
+
+it('repairs the published stand Tester pair despite step-owned credential purposes', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const { resolve, dirname } = await import('node:path');
+  const { dependencyGroups, prepareDependencies } = await import('./dependencyUpdates');
+  // Read the actual installer definitions rather than cloning one AI profile.
+  const [verification, preparation]: S['FactoryRoleProfileDefinition'][] = JSON.parse(
+    execFileSync(
+      process.platform === 'win32' ? 'python' : 'python3',
+      [
+        '-c',
+        `
+import json,sys
+sys.path.insert(0, 'tools')
+sys.path.insert(0, 'tools/tests')
+import factory_delivery_setup as setup
+from test_factory_delivery_setup import model_installation_fixture
+catalog, project, capture, build, _ = model_installation_fixture()
+installed = setup.delivery_models(catalog, project, capture, ['tools'], code_build={**build, 'id':'4b525743-53a3-4f58-a85a-6fd8381f4aec'})
+profiles = installed['projects'][0]['role_profiles']
+print(json.dumps([profiles[mode]['ceiling'] for mode in (setup.TESTER_ANALYZE_MODE, setup.TESTER_PREPARE_MODE)]))
+`,
+      ],
+      { cwd: resolve(dirname(fileURLToPath(import.meta.url)), '../../../..'), encoding: 'utf8' },
+    ),
+  );
+  expect(verification!.credential_purpose).toBe('model');
+  expect(preparation!.credential_purpose).toBe('evaluator');
+  const { choice } = factoryRoleFixture();
+  const flow = factoryProfileConfigurationFixture().configuration.flow;
+  const { reference: _reference, ...root } = structuredClone(flow.closure.definitions[0]!);
+  void _reference;
+  const node = root.nodes[0]!;
+  node.budget.max_elapsed_millis = 901000;
+  node.profile_selection!.selection_budget.elapsed_millis = 1000;
+  const candidate = node.profile_selection!.candidates.default!;
+  candidate.profile.definition = verification!;
+  candidate.build.execution_contract = {
+    identity: 'test-author',
+    major: 1,
+    digest: 'a'.repeat(64),
+  };
+  const author = {
+    ...candidate.profile,
+    reference: { ...candidate.profile.reference, version: 2, digest: 'c'.repeat(64) },
+    definition: preparation!,
+  };
+  const draft = { root, limits: flow.limits, data_schemas: flow.data_schemas };
+  const group = dependencyGroups(
+    draft,
+    [],
+    [{ ...choice, execution_contract: candidate.build.execution_contract }],
+  )[0]!;
+  const api = {
+    ...factoryRolesApi,
+    listProfiles: vi.fn(async () => ({
+      items: [
+        {
+          reference: author.reference,
+          role: author.role,
+          name: author.definition.name,
+          toolchain: author.definition.toolchain,
+          template: null,
+        },
+      ],
+      next_cursor: null,
+      total: 1,
+    })),
+    getProfile: vi.fn(async () => author),
+    resolveExecutionBinding: vi.fn(async () => ({ build: candidate.build, incompatibility: null })),
+  };
+  const repaired = await prepareDependencies(
+    draft,
+    [{ group, target: group.targets[0]! }],
+    { api, projectId: author.reference.project_id },
+    new AbortController().signal,
+  );
+  expect(repaired.problems).toEqual([]);
+  expect(repaired.draft.root.nodes[0]!.budget.max_elapsed_millis).toBe(901000);
+  expect(repaired.draft.root.nodes[0]!.profile_selection!.candidates.default!.profile).toEqual(
+    author,
+  );
+  expect(api.resolveExecutionBinding).toHaveBeenCalledWith(
+    author.reference.project_id,
+    {
+      profile: author.reference,
+      capability: group.targets[0]!.kind === 'profile' ? group.targets[0]!.capability.alias : '',
+      result_outcome: candidate.build.result_outcome,
+    },
+    expect.any(AbortSignal),
+  );
+});
+
+it.each([false, true])(
+  'preserves selection overhead and cheaper alternatives (multiple=%s)',
+  async (multiple) => {
+    const { dependencyGroups, prepareDependencies } = await import('./dependencyUpdates');
+    const { choice } = factoryRoleFixture();
+    const flow = factoryProfileConfigurationFixture().configuration.flow;
+    const { reference: _reference, ...root } = structuredClone(flow.closure.definitions[0]!);
+    void _reference;
+    const node = root.nodes[0]!;
+    const selection = node.profile_selection!;
+    const candidate = selection.candidates.default!;
+    candidate.profile.definition.budget.max_elapsed_millis = 900000;
+    candidate.build.execution_contract = {
+      identity: 'test-author',
+      major: 1,
+      digest: 'a'.repeat(64),
+    };
+    selection.selection_budget.elapsed_millis = 1000;
+    node.budget.max_elapsed_millis = 901000;
+    if (multiple) {
+      const cheaper = structuredClone(candidate);
+      cheaper.profile.reference = { ...cheaper.profile.reference, version: 2 };
+      cheaper.profile.definition.budget.max_elapsed_millis = 300000;
+      selection.candidates.cheaper = cheaper;
+    }
+    const draft = { root, limits: flow.limits, data_schemas: flow.data_schemas };
+    expect(
+      dependencyGroups(
+        draft,
+        [],
+        [{ ...choice, execution_contract: candidate.build.execution_contract }],
+      ),
+    ).toEqual([]);
+    const current = { identity: 'test-author', major: 2, digest: 'b'.repeat(64) };
+    const group = dependencyGroups(draft, [], [{ ...choice, execution_contract: current }])[0]!;
+    const api = {
+      ...factoryRolesApi,
+      listProfiles: vi.fn(async () => ({ items: [], next_cursor: null, total: 0 })),
+      resolveExecutionBinding: vi.fn(async () => ({
+        build: { ...candidate.build, execution_contract: current },
+        incompatibility: null,
+      })),
+    };
+    const repaired = await prepareDependencies(
+      draft,
+      [{ group, target: group.targets[0]! }],
+      { api, projectId: candidate.profile.reference.project_id },
+      new AbortController().signal,
+    );
+    expect(repaired.problems).toEqual([]);
+    expect(api.listProfiles).not.toHaveBeenCalled();
+    const next = repaired.draft.root.nodes[0]!;
+    expect(next.budget.max_elapsed_millis).toBe(901000);
+    expect(next.profile_selection!.selection_budget).toEqual(selection.selection_budget);
+    expect(
+      Object.values(next.profile_selection!.candidates).map(
+        (item) => item.profile.definition.budget.max_elapsed_millis,
+      ),
+    ).toEqual(multiple ? [900000, 300000] : [900000]);
+  },
+);
+
+it.each(
+  ['profile', 'step'].flatMap((binding) =>
+    [900000, 1200000].map((elapsed) => ({ binding, elapsed })),
+  ),
+)(
+  'preserves narrowed requests and reconciles $elapsed ms for $binding repair',
+  async ({ binding, elapsed }) => {
+    const { dependencyGroups, prepareDependencies, dependencyUseKey } =
+      await import('./dependencyUpdates');
+    const { choice } = factoryRoleFixture();
+    choice.budget.max_elapsed_millis = elapsed;
+    const flow = factoryProfileConfigurationFixture().configuration.flow;
+    const { reference: _reference, ...root } = structuredClone(flow.closure.definitions[0]!);
+    void _reference;
+    const node = root.nodes[0]!;
+    node.budget.max_elapsed_millis = 901000;
+    node.profile_selection!.selection_budget.elapsed_millis = 1000;
+    const candidate = node.profile_selection!.candidates.default!;
+    candidate.profile.definition.execution_binding = binding === 'step' ? 'step' : 'profile';
+    candidate.profile.definition.budget.max_elapsed_millis = 300000;
+    candidate.profile.definition.permissions.network_hosts = ['review.example'];
+    candidate.profile.definition.permissions.secret_profiles = ['review-model'];
+    candidate.profile.definition.permissions.mounts = [
+      { root: '/workspace/scratch', mode: 'read_write' },
+    ];
+    candidate.build.execution_contract = {
+      identity: 'test-author',
+      major: 1,
+      digest: 'a'.repeat(64),
+    };
+    for (const request of [node.permissions, root.execution.permissions, flow.limits.permissions]) {
+      request.network_hosts = [];
+      request.secret_profiles = [];
+      request.mounts = [];
+    }
+    const author = structuredClone(candidate.profile);
+    author.reference = { ...author.reference, version: 2, digest: 'c'.repeat(64) };
+    author.definition.budget.max_elapsed_millis = elapsed;
+    if (elapsed > 900000) {
+      root.execution.budget.max_elapsed_millis = 901000;
+      flow.limits.budget.max_elapsed_millis = 901000;
+    }
+    const draft = { root, limits: flow.limits, data_schemas: flow.data_schemas };
+    const before = structuredClone(draft);
+    const group = dependencyGroups(
+      draft,
+      [],
+      [{ ...choice, execution_contract: candidate.build.execution_contract }],
+    )[0]!;
+    const api = {
+      ...factoryRolesApi,
+      listProfiles: vi.fn(async () => ({
+        items: [
+          {
+            reference: author.reference,
+            role: author.role,
+            name: author.definition.name,
+            toolchain: author.definition.toolchain,
+            template: null,
+          },
+        ],
+        next_cursor: null,
+        total: 1,
+      })),
+      getProfile: vi.fn(async () => author),
+      resolveExecutionBinding: vi.fn(async () => ({
+        build: { ...candidate.build, execution_permissions: author.definition.permissions },
+        incompatibility: null,
+      })),
+    };
+    const repaired = await prepareDependencies(
+      draft,
+      [{ group, target: group.targets[0]! }],
+      { api, projectId: author.reference.project_id },
+      new AbortController().signal,
+      elapsed > 900000 ? { [dependencyUseKey(group.uses[0]!)]: author } : {},
+    );
+    expect(repaired.problems).toEqual([]);
+    expect(repaired.draft.root.nodes[0]!.budget.max_elapsed_millis).toBe(elapsed + 1000);
+    if (elapsed > 900000) {
+      expect(repaired.draft.root.execution.budget.max_elapsed_millis).toBeGreaterThanOrEqual(
+        1201000,
+      );
+      expect(repaired.draft.limits.budget.max_elapsed_millis).toBeGreaterThanOrEqual(
+        repaired.draft.root.execution.budget.max_elapsed_millis,
+      );
+    }
+    expect(repaired.draft.root.nodes[0]!.profile_selection!.candidates.default!.profile).toEqual(
+      author,
+    );
+    expect(repaired.draft.root.nodes[0]!.permissions).toEqual(before.root.nodes[0]!.permissions);
+    expect(repaired.draft.root.execution.permissions).toEqual(before.root.execution.permissions);
+    expect(repaired.draft.limits.permissions).toEqual(before.limits.permissions);
+    expect(draft).toEqual(before);
+  },
+);
+
+it('blocks duplicate automatic profile assignments and permits an explicit distinct choice', async () => {
+  const { PipelineDependencies } = await import('./PipelineDependencies');
+  const { choice } = factoryRoleFixture();
+  choice.budget.max_elapsed_millis = 900000;
+  const flow = factoryProfileConfigurationFixture().configuration.flow;
+  const { reference: _reference, ...root } = structuredClone(flow.closure.definitions[0]!);
+  void _reference;
+  const node = root.nodes[0]!;
+  node.budget.max_elapsed_millis = 900000;
+  const selection = node.profile_selection!;
+  const first = selection.candidates.default!;
+  first.profile.definition.budget.max_elapsed_millis = 300000;
+  first.build.execution_contract = { identity: 'test-author', major: 1, digest: 'a'.repeat(64) };
+  const second = structuredClone(first);
+  second.profile.reference = {
+    ...second.profile.reference,
+    id: '62000000-0000-4000-8000-000000000002',
+    digest: 'b'.repeat(64),
+  };
+  second.profile.definition.name = 'Second old profile';
+  selection.candidates.second = second;
+  const author = structuredClone(first.profile);
+  author.reference = {
+    ...author.reference,
+    id: '62000000-0000-4000-8000-000000000003',
+    digest: 'c'.repeat(64),
+  };
+  author.definition.name = 'Author';
+  author.definition.budget.max_elapsed_millis = 900000;
+  const alternative = structuredClone(author);
+  alternative.reference = {
+    ...alternative.reference,
+    id: '62000000-0000-4000-8000-000000000004',
+    digest: 'd'.repeat(64),
+  };
+  alternative.definition.name = 'Other author';
+  alternative.definition.instructions = ['Different reviewed instructions.'];
+  const profiles = [author, alternative];
+  const draft = { root, limits: flow.limits, data_schemas: flow.data_schemas };
+  const before = structuredClone(draft);
+  const roles = {
+    ...factoryRolesApi,
+    listCapabilities: vi.fn(async () => ({
+      items: [{ ...choice, execution_contract: first.build.execution_contract! }],
+      next_cursor: null,
+      total: 1,
+    })),
+    listProfiles: vi.fn(async () => ({
+      items: profiles.map((profile) => ({
+        reference: profile.reference,
+        role: profile.role,
+        name: profile.definition.name,
+        toolchain: profile.definition.toolchain,
+        template: null,
+      })),
+      next_cursor: null,
+      total: 2,
+    })),
+    getProfile: vi.fn(async (_project: string, id: string) =>
+      profiles.find((profile) => profile.reference.id === id)!,
+    ),
+    resolveExecutionBinding: vi.fn(async () => ({ build: first.build, incompatibility: null })),
+  };
+  const api = {
+    ...factoryApi,
+    getAuthoringCapabilities: vi.fn(async () => factoryIssueFieldsFixture()),
+  };
+  const onChange = vi.fn();
+  render(
+    <QueryClientProvider client={createConsoleQueryClient()}>
+      <PipelineDependencies
+        value={draft}
+        services={{ api, projectId: first.profile.reference.project_id }}
+        roles={{ api: roles, projectId: first.profile.reference.project_id }}
+        disabled={false}
+        onChange={onChange}
+      />
+    </QueryClientProvider>,
+  );
+  const user = userEvent.setup();
+  await user.click(screen.getByRole('button', { name: 'Update pipeline dependencies' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Update pipeline dependencies' });
+  await waitFor(() =>
+    expect(within(dialog).getByRole('button', { name: 'Apply to draft' })).toHaveProperty(
+      'disabled',
+      true,
+    ),
+  );
+  expect(
+    (await within(dialog).findAllByRole('alert')).every((alert) =>
+      alert.textContent?.includes('Profile already used in this step.'),
+    ),
+  ).toBe(true);
+  expect(onChange).not.toHaveBeenCalled();
+  const alternatives = await within(dialog).findAllByRole('button', { name: 'Other author · v1' });
+  await waitFor(() => expect(alternatives[1]).toHaveProperty('disabled', false));
+  await user.click(alternatives[1]!);
+  await waitFor(() =>
+    expect(within(dialog).getByRole('button', { name: 'Apply to draft' })).toHaveProperty(
+      'disabled',
+      false,
+    ),
+  );
+  await user.click(within(dialog).getByRole('button', { name: 'Apply to draft' }));
+  expect(onChange).toHaveBeenCalledTimes(1);
+  const applied = onChange.mock.calls[0]![0];
+  const candidates = applied.root.nodes[0]!.profile_selection!.candidates;
+  expect(candidates.default.profile.reference).toEqual(author.reference);
+  expect(candidates.second.profile.reference).toEqual(alternative.reference);
+  expect(draft).toEqual(before);
 });

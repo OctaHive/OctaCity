@@ -52,14 +52,14 @@ external fonts, icon fonts, analytics integrations, and copied template assets. 
 `architecture-policy.json` is the single source of truth for the raw-byte and asset-count limits;
 the build reports any measured value that exceeds them. Task Source ownership authoring reuses
 shared Source references, row identities and Reporter effects, adding no runtime dependencies.
-The current Console, including retained execution limits, correction links and
-EN/RU explanations, measures **1,674,332 JavaScript bytes** and **1,763,265 total
-static bytes**. The reviewed ceilings are **1,675,776 JavaScript bytes** and
-**1,764,352 total static bytes**. Diagnostics add **4,526 JavaScript bytes** and
-**4,842 total static bytes** over `9c567a24`; a bounded **5 KiB** allowance above
-the prior aggregate ceilings covers that functionality. Entry (450 KiB), CSS
-(89 KiB) and asset-count (59) ceilings are unchanged. Diagnostics reuse existing
-discovery and authoring controls and add no runtime dependency.
+The current Console, including retained execution limits, credential-check causes,
+profile-time repair and EN/RU explanations, measures **1,678,567 JavaScript bytes**
+and **1,767,500 total static bytes**. The reviewed ceilings are **1,678,848
+JavaScript bytes** and **1,767,680 total static bytes**. Credential diagnostics and
+profile repair add **4,235 bytes** to each aggregate over the previous measured
+build; the reviewed allowance is **3 KiB** above the previous aggregate ceilings
+and **256 extra static bytes** for profile uniqueness diagnostics. Entry (450 KiB), CSS (89 KiB), asset-count (59),
+network and persistence limits stay unchanged. No runtime dependency was added.
 The production-build test checks the actual bundle against this policy. Synthetic
 near-ceiling cases verify that another KiB is rejected, independently of the
 measured build's remaining headroom. Networking and persistence boundaries stay enforced.
@@ -80,6 +80,10 @@ python3 ../tools/package_console_release.py verify \
 
 The same `dist/` is copied directly into the existing local-stand gateway image; release packaging
 therefore adds no second UI build path and is not required by `tools/local-stand up`.
+
+The installer-profile regression also requires Python 3 (`python3` on Unix or
+`python` on Windows). It reads the repository's Delivery installer fixture to
+check the actual Tester definitions; it never accesses the local stand or a login.
 
 CI installs the exact Node.js and pnpm versions above, rejects lockfile drift, regenerates the API
 boundary with Cargo's workspace lockfile, and runs format, lint, type, unit/component,

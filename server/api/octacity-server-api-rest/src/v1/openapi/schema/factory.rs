@@ -446,6 +446,10 @@ pub(super) fn insert_factory_schemas(schemas: &mut Map<String, Value>) {
             [
               ("execution_not_started", json!({"type":"boolean"})),
               ("credential_check_failed", json!({"type":"boolean"})),
+              (
+                "credential_check_failure",
+                json!({"type":"string", "enum":octacity_server_application::CredentialCheckFailure::ALL}),
+              ),
               ("node_attempt_id", non_empty_string()),
               ("node", key()),
               ("build_id", nullable(non_empty_string())),

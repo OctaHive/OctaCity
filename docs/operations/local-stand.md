@@ -1742,10 +1742,19 @@ and display a stopped Run with its startup explanation. No runner/model
 reports are fabricated. Missing/truncated evidence, a task-start event, or an
 operation with earlier retries remains unknown consumption. Historical failures
 without this evidence cannot be relabelled as zero consumption retroactively.
-Credential access failures carry the closed `credential_access` preparation reason
-and appear in Run details as a model authorization/access check failure with a
-sign-in instruction. Provider response bodies, tokens and file contents are not
-included. If a historical failed Build is independently confirmed stopped but has
+Credential checks retain a closed stage/cause through the durable Job events,
+node stop receipt and Run details: account refresh, authenticated rate-limit
+read, model discovery, timeout, native client/protocol failure, invalid session,
+or required stand sign-in. A failed RPC records its stage; it does not prove that
+a session was revoked. Run details show the corresponding action instead of
+always recommending a new login. Historical generic `credential_access` events
+remain readable without inventing a more specific cause. Provider response
+bodies, stderr, tokens and file contents are never included.
+
+The stand checker uses fixed public exit statuses 80–86 for those seven causes
+in that order. Status 75 remains retryable session contention; unknown nonzero
+statuses retain the historical generic access failure. The Agent also records its
+own checker timeout. No task backend is started after any failed check. If a historical failed Build is independently confirmed stopped but has
 no trustworthy usage, the Run stops with unknown/incomplete consumption instead
 of waiting indefinitely for model reports.
 The supervisor records its actual protocol phase; a partially written task command

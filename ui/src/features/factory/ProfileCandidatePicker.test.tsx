@@ -166,3 +166,16 @@ it('explains an unavailable executor without allowing profile adoption', async (
   expect(screen.getByRole('button', { name: 'default · v1' })).toHaveProperty('disabled', true);
   expect(f.onSelect).not.toHaveBeenCalled();
 });
+
+it('disables a five-minute profile for a fifteen-minute step even when its runtime contract matches', async () => {
+  const f = fixture();
+  const profile = await f.api.getProfile();
+  profile.definition.budget.max_elapsed_millis = 300000;
+  render(f.element({ ...f.target, minimumElapsedMillis: 900000 }));
+  const option = await screen.findByRole('button', { name: 'default · v1' });
+  expect(
+    await screen.findByText('Profile time limit: 300 s; this step requires 900 s.'),
+  ).toBeTruthy();
+  expect(option).toHaveProperty('disabled', true);
+  expect(f.onSelect).not.toHaveBeenCalled();
+});

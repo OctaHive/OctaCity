@@ -231,14 +231,26 @@ impl JobExecutor {
     let stop = deadline.min(Instant::now() + check.timeout);
     let status = tokio::select! {
       _ = cancellation.cancelled() => return Err(JobError::Cancelled),
-      status = timeout_at(stop, process.child.wait()) => status.map_err(|_| error())?.map_err(|_| error())?,
+      status = timeout_at(stop, process.child.wait()) => status.map_err(|_| JobError::FactoryPreflight(crate::FactoryPreflightError::CredentialTimeout))?.map_err(|_| error())?,
     };
     // EX_TEMPFAIL is the operator check's explicit retryable-contention result.
     if status.code() == Some(75) {
       return Err(JobError::FactoryPreflight(crate::FactoryPreflightError::CredentialBusy));
     }
     if !status.success() {
-      return Err(error());
+      // Only the trusted checker's fixed status contract is public. Never retain
+      // stdout/stderr, paths, provider messages or tokens from a failed process.
+      let reason = match status.code() {
+        Some(80) => crate::FactoryPreflightError::CredentialRefresh,
+        Some(81) => crate::FactoryPreflightError::CredentialRateLimits,
+        Some(82) => crate::FactoryPreflightError::CredentialModels,
+        Some(83) => crate::FactoryPreflightError::CredentialTimeout,
+        Some(84) => crate::FactoryPreflightError::CredentialClient,
+        Some(85) => crate::FactoryPreflightError::CredentialSession,
+        Some(86) => crate::FactoryPreflightError::CredentialSignIn,
+        _ => crate::FactoryPreflightError::CredentialAccess,
+      };
+      return Err(JobError::FactoryPreflight(reason));
     }
     Ok(())
   }

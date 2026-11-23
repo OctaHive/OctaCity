@@ -410,6 +410,27 @@ impl JobError {
       Self::FactoryPreflight(FactoryPreflightError::CredentialAccess) => {
         Some(octacity_protocol::ExecutionPreparationFailure::CredentialAccess)
       }
+      Self::FactoryPreflight(FactoryPreflightError::CredentialRefresh) => {
+        Some(octacity_protocol::ExecutionPreparationFailure::CredentialRefresh)
+      }
+      Self::FactoryPreflight(FactoryPreflightError::CredentialRateLimits) => {
+        Some(octacity_protocol::ExecutionPreparationFailure::CredentialRateLimits)
+      }
+      Self::FactoryPreflight(FactoryPreflightError::CredentialModels) => {
+        Some(octacity_protocol::ExecutionPreparationFailure::CredentialModels)
+      }
+      Self::FactoryPreflight(FactoryPreflightError::CredentialTimeout) => {
+        Some(octacity_protocol::ExecutionPreparationFailure::CredentialTimeout)
+      }
+      Self::FactoryPreflight(FactoryPreflightError::CredentialClient) => {
+        Some(octacity_protocol::ExecutionPreparationFailure::CredentialClient)
+      }
+      Self::FactoryPreflight(FactoryPreflightError::CredentialSession) => {
+        Some(octacity_protocol::ExecutionPreparationFailure::CredentialSession)
+      }
+      Self::FactoryPreflight(FactoryPreflightError::CredentialSignIn) => {
+        Some(octacity_protocol::ExecutionPreparationFailure::CredentialSignIn)
+      }
       Self::Runner(error) if error.task_was_not_started() => {
         Some(octacity_protocol::ExecutionPreparationFailure::Environment)
       }

@@ -104,6 +104,8 @@ pub enum FactoryNodeExecutionStep {
     execution_not_started: bool,
     /// Safe, positive credential-access refusal before task startup.
     credential_check_failed: bool,
+    /// Closed credential check diagnosis, without native output.
+    credential_check_failure: Option<octacity_server_factory::CredentialCheckFailure>,
     /// Exact stopped ordinary execution, when present.
     execution: Option<Box<FlowBuildExecution>>,
     /// Measured resources across the failed operation; unavailable usage cannot become zero.
@@ -599,6 +601,7 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
           FactoryNodeExecutionStep::ExecutionStopped {
             execution_not_started,
             credential_check_failed,
+            credential_check_failure,
             execution,
             usage,
             rejection,
@@ -618,6 +621,8 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
               .with_execution_not_started(execution_not_started)
               .map_err(invalid)?
               .with_credential_check_failed(credential_check_failed)
+              .map_err(invalid)?
+              .with_credential_check_failure(credential_check_failure)
               .map_err(invalid)?,
             );
             retain_execution(&snapshot, &mut append, execution);

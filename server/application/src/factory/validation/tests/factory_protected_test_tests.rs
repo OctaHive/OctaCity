@@ -1391,6 +1391,7 @@ pub(crate) fn validation_fixture_with_flow(
         FactoryNodeExecutionStep::ExecutionStopped {
           execution_not_started: false,
           credential_check_failed: false,
+          credential_check_failure: None,
           rejection: None, execution: None, usage
         } if usage == BudgetUsage::default()
       ),

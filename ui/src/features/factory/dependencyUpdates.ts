@@ -1,7 +1,13 @@
+import { sameExecutorReference } from './ExecutorPicker';
 import type { components } from '../../../.generated/api/schema';
 import { sourceReferenceKey } from '../../shared/sourceReferences';
 import { commandBuild } from './CommandStep';
-import { flowBudget, mergePermissions, profileBudget } from './flowRequirements';
+import {
+  flowBudget,
+  mergePermissions,
+  profileBudget,
+  profileTimeRequirement,
+} from './flowRequirements';
 import {
   registerFlowSchemas,
   sameInputSchema,
@@ -19,6 +25,7 @@ export type DependencyUse = {
   build: S['FactoryFlowBuildBinding'];
   profile?: S['FactoryRoleProfile'];
 };
+export type DependencyProblem = DependencyUse & { reason?: 'duplicate_profile' };
 export type DependencyTarget =
   | { kind: 'command'; command: S['FactoryCommandAuthoringContract'] }
   | { kind: 'profile'; capability: S['FactoryRoleProfileChoice'] };
@@ -73,11 +80,20 @@ export function dependencyGroups(
       const key = `${kind}:${contractKey(before)}`;
       const group = groups.get(key) ?? { before, uses: [], targets: [] };
       group.uses.push(use);
+      const timeMismatch = group.uses.some(
+        (item) =>
+          item.profile &&
+          item.profile.definition.budget.max_elapsed_millis <
+            profileTimeRequirement(
+              draft.root.nodes.find((node) => node.key === item.node)!,
+              item.profile,
+            ),
+      );
       group.targets = targets.filter(
         (target) =>
           target.kind === kind &&
           targetContract(target).identity === before.identity &&
-          contractKey(targetContract(target)) !== contractKey(before) &&
+          (contractKey(targetContract(target)) !== contractKey(before) || timeMismatch) &&
           (target.kind !== 'command' ||
             (target.command.node_kind ?? 'build_command') === node.kind),
       );
@@ -120,6 +136,55 @@ function maximumBudget(
   };
 }
 
+const profileTimeSettings = (value: S['FactoryRoleProfile']) =>
+  JSON.stringify({
+    ...value.definition,
+    name: '',
+    credential_purpose:
+      value.definition.execution_binding === 'step' ? null : value.definition.credential_purpose,
+    build_configuration:
+      value.definition.execution_binding === 'step' ? null : value.definition.build_configuration,
+    budget: { ...value.definition.budget, max_elapsed_millis: 0 },
+  });
+
+/** A time-only repair may reuse one published profile with identical AI settings and grants.
+ * No profiles are created, permissions widened or ambiguous alternatives selected. */
+async function profileWithStepTime(
+  profile: S['FactoryRoleProfile'],
+  required: number,
+  roles: RoleServices,
+  signal: AbortSignal,
+) {
+  const expected = profileTimeSettings(profile);
+  const matches: S['FactoryRoleProfile'][] = [];
+  let cursor: string | null = null;
+  const seen = new Set<string>();
+  do {
+    const page = await roles.api.listProfiles(roles.projectId, profile.role.id, cursor, signal);
+    for (const item of page.items) {
+      if (!sameExecutorReference(item.role, profile.role)) continue;
+      const candidate = await roles.api.getProfile(
+        roles.projectId,
+        item.reference.id,
+        item.reference.version,
+        signal,
+      );
+      if (
+        sameExecutorReference(candidate.reference, item.reference) &&
+        sameExecutorReference(candidate.role, profile.role) &&
+        candidate.definition.budget.max_elapsed_millis === required &&
+        profileTimeSettings(candidate) === expected
+      )
+        matches.push(candidate);
+    }
+    cursor = page.next_cursor;
+    if (cursor && (seen.has(cursor) || seen.size >= 100))
+      throw new Error('Profile catalog cursor is invalid');
+    if (cursor) seen.add(cursor);
+  } while (cursor && !signal.aborted);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 /** Prepare one complete draft; server resolution qualifies unchanged published AI settings. */
 export async function prepareDependencies(
   draft: DependencyDraft,
@@ -130,7 +195,7 @@ export async function prepareDependencies(
 ) {
   const next = structuredClone(draft);
   const additions: S['FactoryFlowDataSchema'][] = [];
-  const problems: DependencyUse[] = [];
+  const problems: DependencyProblem[] = [];
   const retired = new Map<
     string,
     {
@@ -142,8 +207,15 @@ export async function prepareDependencies(
     for (const use of group.uses) {
       const node = next.root.nodes.find((node) => node.key === use.node)!;
       const previous = use.build;
+      const requiredElapsed = use.profile
+        ? profileTimeRequirement(
+            draft.root.nodes.find((node) => node.key === use.node)!,
+            use.profile,
+          )
+        : 0;
       let build: S['FactoryFlowBuildBinding'];
       let permissions: S['FactoryPermissions'] | undefined;
+      let timeOnly = false;
       if (target.kind === 'command') {
         const command = target.command;
         build = commandBuild(command, previous.result_outcome);
@@ -166,8 +238,15 @@ export async function prepareDependencies(
           );
         }
       } else {
-        const profile = profiles[dependencyUseKey(use)] ?? use.profile;
-        if (!roles || !profile) {
+        let profile = profiles[dependencyUseKey(use)] ?? use.profile;
+        if (
+          roles &&
+          profile &&
+          !profiles[dependencyUseKey(use)] &&
+          profile.definition.budget.max_elapsed_millis < requiredElapsed
+        )
+          profile = await profileWithStepTime(profile, requiredElapsed, roles, signal);
+        if (!roles || !profile || profile.definition.budget.max_elapsed_millis < requiredElapsed) {
           problems.push(use);
           continue;
         }
@@ -193,6 +272,14 @@ export async function prepareDependencies(
           ...resolved.build,
           ...(previous.result_tool ? { result_tool: previous.result_tool } : {}),
         };
+        if (use.candidate !== undefined)
+          node.profile_selection!.candidates[use.candidate]!.profile = profile;
+        timeOnly =
+          !!use.profile &&
+          contractKey(previous.execution_contract!) === contractKey(targetContract(target)) &&
+          sourceReferenceKey(previous.plugin) === sourceReferenceKey(build.plugin) &&
+          sourceReferenceKey(previous.tool) === sourceReferenceKey(build.tool) &&
+          profileTimeSettings(use.profile) === profileTimeSettings(profile);
         permissions =
           profile.definition.execution_binding === 'step'
             ? (build.execution_permissions ?? undefined)
@@ -207,18 +294,19 @@ export async function prepareDependencies(
           ? { capture_deliverables: previous.capture_deliverables }
           : {}),
       };
+      if (use.candidate !== undefined)
+        node.profile_selection!.candidates[use.candidate]!.build = build;
+      else node.build = build;
+      const selectedBudget = profileBudget(node);
+      if (selectedBudget) node.budget = maximumBudget(node.budget, selectedBudget);
+      // Profile and selection budgets still apply; time-only repair preserves permission requests.
+      if (timeOnly) continue;
       const obsolete = retired.get(use.node) ?? { plugins: [], executables: [] };
       if (sourceReferenceKey(previous.plugin) !== sourceReferenceKey(build.plugin))
         obsolete.plugins.push(previous.plugin);
       if (sourceReferenceKey(previous.tool) !== sourceReferenceKey(build.tool))
         obsolete.executables.push(previous.tool);
       retired.set(use.node, obsolete);
-      if (use.candidate !== undefined) {
-        node.profile_selection!.candidates[use.candidate]!.build = build;
-        if (profiles[dependencyUseKey(use)])
-          node.profile_selection!.candidates[use.candidate]!.profile =
-            profiles[dependencyUseKey(use)]!;
-      } else node.build = build;
       if (permissions) node.permissions = mergePermissions(node.permissions, permissions);
       node.budget = maximumBudget(node.budget, {
         ...node.budget,
@@ -226,10 +314,25 @@ export async function prepareDependencies(
         max_output_bytes:
           node.permissions.outputs.max_artifact_bytes + node.permissions.outputs.max_report_bytes,
       });
-      const selectedBudget = profileBudget(node);
-      if (selectedBudget) node.budget = maximumBudget(node.budget, selectedBudget);
     }
   for (const node of next.root.nodes) {
+    // Validate the completed proposal, so swaps are independent of update order.
+    const candidates = Object.entries(node.profile_selection?.candidates ?? {});
+    for (const [alias, candidate] of candidates)
+      if (
+        candidates.some(
+          ([other, value]) =>
+            other !== alias &&
+            sameExecutorReference(candidate.profile.reference, value.profile.reference),
+        ) &&
+        !problems.some((problem) => problem.node === node.key && problem.candidate === alias)
+      )
+        problems.push({
+          ...candidate,
+          node: node.key,
+          candidate: alias,
+          reason: 'duplicate_profile',
+        });
     const obsolete = retired.get(node.key);
     if (!obsolete) continue;
     const bindings = [
@@ -275,8 +378,8 @@ export async function prepareDependencies(
     followInputSchemas(draft.root, next.root, true),
     true,
   );
-  // Schema-only repair preserves manually narrowed requests until the author reviews them.
-  if (updates.length) {
+  // Schema/time-only repair preserves requests; executor adoption still reconciles its grants.
+  if (retired.size) {
     const permissions = next.root.nodes.reduce(
       (all, node) => mergePermissions(all, node.permissions),
       next.root.execution.permissions,

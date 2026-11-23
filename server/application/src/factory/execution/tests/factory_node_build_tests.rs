@@ -992,6 +992,7 @@ fn ownership_and_frozen_deadlines_are_checked_before_any_ordinary_dispatch() {
       FactoryNodeExecutionStep::ExecutionStopped {
         execution_not_started: false,
         credential_check_failed: false,
+        credential_check_failure: None,
         rejection: None,
         execution: None,
         usage: BudgetUsage::default()
@@ -1010,23 +1011,38 @@ struct TerminalConsumption {
 
 #[test]
 fn preparation_failure_uses_agent_proof_without_requiring_model_artifacts() {
-  assert_preparation_failure(false, false);
+  assert_preparation_failure(false, false, "environment");
 }
 
 #[test]
 fn credential_check_failure_preserves_its_safe_cause_without_model_artifacts() {
-  assert_preparation_failure(false, true);
+  assert_preparation_failure(false, true, "credential_access");
 }
 
 #[test]
 fn undelivered_assignment_stops_without_waiting_for_agent_or_model_reports() {
-  assert_preparation_failure(true, false);
+  assert_preparation_failure(true, false, "environment");
 }
 
-fn assert_preparation_failure(server_failure: bool, credential_failure: bool) {
+#[test]
+fn credential_rate_limit_refusal_survives_the_durable_agent_journal() {
+  for reason in [
+    "credential_refresh",
+    "credential_rate_limits",
+    "credential_models",
+    "credential_timeout",
+    "credential_client",
+    "credential_session",
+    "credential_sign_in",
+  ] {
+    assert_preparation_failure(false, true, reason);
+  }
+}
+
+fn assert_preparation_failure(server_failure: bool, credential_failure: bool, reason: &'static str) {
   use octacity_server_domain::{AgentId, JobId, PoolId};
   use octacity_server_store::*;
-  struct Events(JobId, bool, bool);
+  struct Events(JobId, bool, &'static str);
   #[async_trait::async_trait]
   impl JobEventReadStore for Events {
     async fn read_job_events(&self, request: ReadJobEvents) -> Result<JobEventPage, StoreError> {
@@ -1047,7 +1063,7 @@ fn assert_preparation_failure(server_failure: bool, credential_failure: bool) {
               JobEventKind::new("agent").unwrap(),
               time(25),
               serde_json::json!({"source":"agent","event":{"type":"execution_not_started","elapsed_millis":5,
-                "reason": if self.2 { "credential_access" } else { "environment" }}}),
+                "reason": self.2}}),
             )
             .unwrap(),
           ]
@@ -1085,7 +1101,7 @@ fn assert_preparation_failure(server_failure: bool, credential_failure: bool) {
         attempt: builds.acceptance.attempt_id,
         available: false,
       }),
-      Arc::new(Events(builds.acceptance.job_ids[0], true, credential_failure)),
+      Arc::new(Events(builds.acceptance.job_ids[0], true, reason)),
     );
     let adapter = FactoryNodeBuildAdapter::new(builds.clone(), Arc::new(outputs));
     let observed = adapter
@@ -1105,6 +1121,7 @@ fn assert_preparation_failure(server_failure: bool, credential_failure: bool) {
       usage,
       execution_not_started,
       credential_check_failed,
+      credential_check_failure,
       ..
     } = observed
     else {
@@ -1118,6 +1135,14 @@ fn assert_preparation_failure(server_failure: bool, credential_failure: bool) {
     );
     assert_eq!(usage.elapsed_millis, if server_failure { 0 } else { 5 });
     assert_eq!(credential_check_failed, credential_failure);
+    assert_eq!(
+      serde_json::to_value(credential_check_failure).unwrap(),
+      if credential_failure && reason != "credential_access" {
+        serde_json::json!(reason.strip_prefix("credential_").unwrap())
+      } else {
+        serde_json::Value::Null
+      }
+    );
     assert_eq!(usage.tokens, 0);
     assert_eq!(usage.cost_micro_units, 0);
     assert_eq!(usage.output_bytes, 0);
@@ -1133,7 +1158,7 @@ fn assert_preparation_failure(server_failure: bool, credential_failure: bool) {
         attempt: builds.acceptance.attempt_id,
         available: false,
       }),
-      Arc::new(Events(builds.acceptance.job_ids[0], false, false)),
+      Arc::new(Events(builds.acceptance.job_ids[0], false, "environment")),
     );
     assert_eq!(
       missing
@@ -1150,7 +1175,7 @@ fn assert_preparation_failure(server_failure: bool, credential_failure: bool) {
         attempt: builds.acceptance.attempt_id,
         available: false,
       }),
-      Arc::new(Events(builds.acceptance.job_ids[0], true, false)),
+      Arc::new(Events(builds.acceptance.job_ids[0], true, "environment")),
     );
     assert_eq!(
       retry

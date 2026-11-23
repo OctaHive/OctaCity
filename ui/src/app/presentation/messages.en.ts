@@ -2175,6 +2175,22 @@ export const enMessages = {
     'The step result does not match its expected format and was not accepted.',
   'factory.executionEnvironmentNotStarted':
     'The execution environment could not start. The task was not started and no model reports are expected. Restore the installed environment before retrying the step.',
+  'factory.profileAlreadyUsed': 'Profile already used in this step.',
+  'factory.profileTimeLimit': 'Profile time limit: {actual} s; this step requires {required} s.',
+  'factory.credentialCheck.refresh':
+    'Could not refresh the account during the access check. Retry; if the session was revoked, sign in to the stand again.',
+  'factory.credentialCheck.rate_limits':
+    'Could not read account rate limits during the access check. Retry or check provider availability.',
+  'factory.credentialCheck.models':
+    'Model discovery failed or returned no available models during the access check. Check account access and provider availability.',
+  'factory.credentialCheck.timeout':
+    'The access check timed out before task startup. Retry or check provider availability.',
+  'factory.credentialCheck.client':
+    'The native access-check client failed to initialize or returned an invalid or closed response. Check the installed client and retry.',
+  'factory.credentialCheck.session':
+    'The stand session file is invalid. Sign in again with tools/factory-stand-login.',
+  'factory.credentialCheck.sign_in':
+    'A separate stand sign-in is required. Run tools/factory-stand-login.',
   'factory.credentialAccessFailed':
     'Credential access check failed before task startup. Verify provider availability and sign in to the selected executor again if the session was revoked. The task was not started.',
   'factory.stoppedUsageUnavailable':

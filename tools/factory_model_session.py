@@ -32,6 +32,13 @@ class ModelSessionError(ValueError):
     """Secret-free diagnosis of the stand's model session."""
 
 
+class ModelAccessError(ModelSessionError):
+    """Fixed public exit code; native diagnostics never cross the checker boundary."""
+    def __init__(self, message: str, exit_code: int):
+        super().__init__(message)
+        self.exit_code = exit_code
+
+
 class ModelSessionBusy(ModelSessionError):
     """Another trusted operation owns the session; retry without signing in."""
 
@@ -141,21 +148,26 @@ def check_access(root: Path, *, executable: Path | None = None) -> list[str]:
                         while b"\n" not in pending:
                             wait = deadline - time.monotonic()
                             if wait <= 0 or not selector.select(wait):
-                                raise ModelSessionError("Stand model access check timed out; retry when the provider is available")
+                                raise ModelAccessError("Stand model access check timed out; retry when the provider is available", 83)
                             data = os.read(process.stdout.fileno(), min(65536, remaining + 1))
                             remaining -= len(data)
                             if not data or remaining < 0:
-                                raise ModelSessionError("Codex model access response is unavailable or exceeds its limit")
+                                raise ModelAccessError("Codex model access channel closed or exceeded its response limit", 84)
                             pending.extend(data)
                         line, _, rest = pending.partition(b"\n")
                         pending[:] = rest
                         response = json.loads(line)
                         if not isinstance(response, dict):
-                            raise ModelSessionError("Codex returned invalid model access metadata")
+                            raise ModelAccessError("Codex returned invalid model access metadata", 84)
                         if response.get("id") != identity:
                             continue
                         if "error" in response or "result" not in response:
-                            raise ModelSessionError("Stand model access check failed; run tools/factory-stand-login if authorization was revoked")
+                            code, diagnosis = {
+                                "account/read": (80, "account refresh"),
+                                "account/rateLimits/read": (81, "reading account rate limits"),
+                                "model/list": (82, "model discovery"),
+                            }.get(method, (84, "native client initialization"))
+                            raise ModelAccessError(f"Stand model access check failed during {diagnosis}; retry or check provider availability", code)
                         return response["result"]
 
                 try:
@@ -164,16 +176,16 @@ def check_access(root: Path, *, executable: Path | None = None) -> list[str]:
                     account = request(2, "account/read", {"refreshToken": True})
                     if (not isinstance(account, dict) or not isinstance(account.get("account"), dict)
                         or account["account"].get("type") != "chatgpt"):
-                        raise ModelSessionError("Stand model sign-in is required; run tools/factory-stand-login")
+                        raise ModelAccessError("Stand model sign-in is required; run tools/factory-stand-login", 86)
                     rates = request(3, "account/rateLimits/read", {})
                     page = request(4, "model/list", {"limit": 100, "includeHidden": False})
                     if (not isinstance(rates, dict) or not isinstance(rates.get("rateLimits"), dict)
                         or not isinstance(page, dict) or not isinstance(page.get("data"), list)):
-                        raise ModelSessionError("Codex returned invalid model access metadata")
+                        raise ModelAccessError("Codex returned invalid model access metadata", 84)
                     models = [item["model"] for item in page["data"]
                         if isinstance(item, dict) and isinstance(item.get("model"), str) and item["model"]]
                     if not models:
-                        raise ModelSessionError("No models are available to the stand session")
+                        raise ModelAccessError("No models are available during model discovery for the stand session", 82)
                     read_auth(home / "auth.json")
                     return models
                 finally:
@@ -205,7 +217,7 @@ def read_auth(path: Path) -> bytes:
             raise ValueError("unsupported authentication")
         return contents
     except (OSError, UnicodeError, ValueError, AttributeError, state.StateError):
-        raise ModelSessionError("Stand model session is invalid; run tools/factory-stand-login") from None
+        raise ModelAccessError("Stand model session is invalid; run tools/factory-stand-login", 85) from None
 
 
 def _session_owner(root: Path) -> dict:
@@ -219,7 +231,7 @@ def _session_owner(root: Path) -> dict:
             raise ValueError("not a stand session")
         return owner
     except (OSError, ValueError, state.StateError):
-        raise ModelSessionError("Sign in to the stand with tools/factory-stand-login; a personal login is not reused") from None
+        raise ModelAccessError("Sign in to the stand with tools/factory-stand-login; a personal login is not reused", 86) from None
 
 
 def credential_reference(root: Path) -> dict:
@@ -259,12 +271,15 @@ def main(arguments=None) -> int:
     except ModelSessionBusy as error:
         print(f"Model access: {error}", file=sys.stderr)
         return 75
+    except ModelAccessError as error:
+        print(f"Model access: {error}", file=sys.stderr)
+        return error.exit_code
     except ModelSessionError as error:
         print(f"Model access: {error}", file=sys.stderr)
         return 2
     except (OSError, ValueError, subprocess.SubprocessError):
-        print("Model access check failed; check the native Codex installation and provider availability", file=sys.stderr)
-        return 2
+        print("Native model access client failed; check its installation and provider availability", file=sys.stderr)
+        return 84
     print("Stand model session is ready")
     return 0
 

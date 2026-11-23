@@ -128,20 +128,22 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
               <p>{t('factory.failureStep', { node: execution?.node ?? failure!.node })}</p>
             ) : null}
             <p className={notice.requestIdentity}>
-              {failure?.credential_check_failed
-                ? t('factory.credentialAccessFailed')
-                : failure?.execution_not_started
-                  ? t('factory.executionEnvironmentNotStarted')
-                  : rejection?.kind === 'string_bytes'
-                    ? t('factory.failureStringBytes', {
-                        field: rejection.path,
-                        actual: rejection.actual,
-                        minimum: rejection.minimum,
-                        maximum: rejection.maximum,
-                      })
-                    : rejection?.kind === 'schema'
-                      ? t('factory.failureSchema')
-                      : t('factory.failureUnknown')}
+              {failure?.credential_check_failure
+                ? t(`factory.credentialCheck.${failure.credential_check_failure}`)
+                : failure?.credential_check_failed
+                  ? t('factory.credentialAccessFailed')
+                  : failure?.execution_not_started
+                    ? t('factory.executionEnvironmentNotStarted')
+                    : rejection?.kind === 'string_bytes'
+                      ? t('factory.failureStringBytes', {
+                          field: rejection.path,
+                          actual: rejection.actual,
+                          minimum: rejection.minimum,
+                          maximum: rejection.maximum,
+                        })
+                      : rejection?.kind === 'schema'
+                        ? t('factory.failureSchema')
+                        : t('factory.failureUnknown')}
             </p>
             {execution ? <FactoryExecutionFailureDetails run={run} context={execution} /> : null}
             {failure ? (

@@ -244,6 +244,7 @@ impl FactoryNodeExecutor for FailedExecution {
     Ok(FactoryNodeExecutionStep::ExecutionStopped {
       execution_not_started: false,
       credential_check_failed: false,
+      credential_check_failure: None,
       execution: Some(Box::new(execution)),
       rejection: Some(
         serde_json::from_value(serde_json::json!({
@@ -277,6 +278,7 @@ impl FactoryNodeExecutor for OverBudgetExecution {
     Ok(FactoryNodeExecutionStep::ExecutionStopped {
       execution_not_started: false,
       credential_check_failed: false,
+      credential_check_failure: None,
       rejection: None,
       execution: None,
       usage: BudgetUsage {
@@ -1198,7 +1200,11 @@ fn a_failed_retry_cannot_exceed_the_pinned_node_retry_allowance() {
   assert!(std::future::Future::poll(future.as_mut(), &mut context).is_ready());
 }
 
-struct StartupFailure(ExecutionIds, bool);
+struct StartupFailure(
+  ExecutionIds,
+  bool,
+  Option<octacity_server_factory::CredentialCheckFailure>,
+);
 #[async_trait]
 impl FactoryNodeExecutor for StartupFailure {
   async fn cancel(
@@ -1215,6 +1221,7 @@ impl FactoryNodeExecutor for StartupFailure {
     Ok(FactoryNodeExecutionStep::ExecutionStopped {
       execution_not_started: true,
       credential_check_failed: self.1,
+      credential_check_failure: self.2,
       execution: Some(Box::new(
         FlowBuildExecution::new(request.build.unwrap(), self.0.0, self.0.1, vec![self.0.2]).unwrap(),
       )),
@@ -1228,13 +1235,22 @@ impl FactoryNodeExecutor for StartupFailure {
 }
 #[test]
 fn environment_startup_cause_survives_the_owner_journal_and_run_details() {
-  assert_startup_cause(false);
+  assert_startup_cause(false, None);
 }
 #[test]
 fn credential_access_cause_survives_the_owner_journal_and_run_details() {
-  assert_startup_cause(true);
+  assert_startup_cause(true, None);
 }
-fn assert_startup_cause(credential_check_failed: bool) {
+#[test]
+fn detailed_credential_failure_survives_stop_restore_and_run_details() {
+  for failure in octacity_server_factory::CredentialCheckFailure::ALL {
+    assert_startup_cause(true, Some(failure));
+  }
+}
+fn assert_startup_cause(
+  credential_check_failed: bool,
+  failure: Option<octacity_server_factory::CredentialCheckFailure>,
+) {
   crate::factory_flow_tests::run_ready(async {
     let fixture = octacity_server_store::testing::factory_node_journal_contract_fixture();
     let store = Arc::new(octacity_server_store::testing::InMemoryFactoryConfigurationStore::new());
@@ -1275,7 +1291,7 @@ fn assert_startup_cause(credential_check_failed: bool) {
     };
     let runner = FactoryNodeRunner::new(
       store.clone(),
-      Arc::new(StartupFailure(ids, credential_check_failed)),
+      Arc::new(StartupFailure(ids, credential_check_failed, failure)),
       crate::factory_node_test_support::clock(),
     );
     assert_eq!(
@@ -1313,6 +1329,11 @@ fn assert_startup_cause(credential_check_failed: bool) {
     .unwrap();
     assert!(restored.execution_not_started());
     assert_eq!(restored.credential_check_failed(), credential_check_failed);
+    assert_eq!(restored.credential_check_failure(), failure);
+    assert_eq!(
+      summary["execution_failure"].get("credential_check_failure").cloned(),
+      failure.map(|value| serde_json::to_value(value).unwrap())
+    );
     assert_eq!(restored.usage().elapsed_millis, 5);
   });
 }

@@ -32,7 +32,36 @@ reason; identical names or version numbers do not imply compatibility. Pending,
 incompatible and failed checks cannot be selected. A failed check offers retry
 without labelling the Profile incompatible. A new target is checked separately;
 late results for the previous target cannot enable an option. Selection remains
-explicit, and Apply revalidates the proposal before changing the draft. After
+explicit, and Apply revalidates the proposal before changing the draft.
+
+Dependency review also detects a saved Profile whose elapsed-time ceiling is
+below the step's requested time, even when its installed contract is current.
+The execution portion of the requested step time is the repair target: selection
+overhead remains separate, and cheaper alternative Profiles keep their own time
+limits. For example, a 900000 ms execution and 1000 ms selection budget need
+901000 ms at the step, not a 901000 ms execution Profile. Review may reuse a
+unique published Profile with exactly that execution time
+and otherwise identical settings/grants (ignoring the display name and unused
+Build coordinates and credential purpose for step-bound profiles; those belong
+to the selected executor). This is shown in the same change
+preview; no Profile is created or edited. A current-contract time-only repair
+preserves the exact step, Flow execution and admission permission requests and
+their manually narrowed limits. An explicitly selected longer Profile still raises
+the necessary step and enclosing Flow budgets, including selection overhead;
+preserving access requests does not bypass budget validation. A contract or executor change still reviews its
+required permissions as an adoption. Ambiguous or otherwise different
+settings require explicit selection. The completed proposal also checks profile
+reference uniqueness within each step: assigning one published Profile to two
+aliases blocks Apply with “Profile already used in this step.” Choose a distinct
+Profile for the conflicting candidate; aliases and routing policies are retained.
+Recovery uses the original captured candidate's role, result outcome and execution
+time requirement. Temporarily selecting a longer duplicate cannot raise the
+minimum time of a cheaper alternative. Only candidates in a selected dependency
+update have replacement controls; an unaffected conflicting candidate remains
+visible as read-only context. Resolve the conflict on the candidate being updated. Options show the shorter Profile's actual
+limit and the step's required time, and remain disabled until both the server
+contract check and the time check pass. Apply repeats qualification. No fixed
+Delivery step name or fifteen-minute constant is used in this selection rule. After
 publishing the Flow, explicitly publish a Configuration selecting that Flow version
 before launching new Issue work; Flow publication does not move an existing
 Configuration's pinned root.

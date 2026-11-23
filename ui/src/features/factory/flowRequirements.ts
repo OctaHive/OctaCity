@@ -36,6 +36,25 @@ export const budgetKeys = [
   'max_output_bytes',
 ] as const;
 
+/** Preserve each shorter alternative; only the longest candidate covers the remaining task time.
+ * Selection has its own budget and must not become part of a profile's execution timeout. */
+export function profileTimeRequirement(node: Node, profile: S['FactoryRoleProfile']): number {
+  const time = profile.definition.budget.max_elapsed_millis;
+  const largest = Math.max(
+    time,
+    ...Object.values(node.profile_selection?.candidates ?? {}).map(
+      (candidate) => candidate.profile.definition.budget.max_elapsed_millis,
+    ),
+  );
+  return time < largest
+    ? time
+    : Math.max(
+        0,
+        node.budget.max_elapsed_millis -
+          (node.profile_selection?.selection_budget.elapsed_millis ?? 0),
+      );
+}
+
 /** Alternatives use the largest requirement, plus selection; they are not parallel executions. */
 export function profileBudget(node: Node): Budget | null {
   const selection = node.profile_selection;

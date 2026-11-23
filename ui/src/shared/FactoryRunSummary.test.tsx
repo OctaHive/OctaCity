@@ -542,3 +542,33 @@ it('keeps an old failed Run readable without inventing missing execution limits'
   expect(screen.queryByText('Resource limits were not retained for this execution.')).toBeNull();
   expect(screen.queryByRole('table', { name: 'Execution resource limits' })).toBeNull();
 });
+
+it('shows the retained rate-limit check failure without claiming that sign-in was revoked', () => {
+  const original = runFixture();
+  const run = {
+    ...original,
+    state: 'stopped' as const,
+    diagnostics: {
+      ...original.diagnostics,
+      execution_failure: {
+        node_attempt_id: 'credential-attempt',
+        node: 'protected_tests',
+        build_id: 'failed-build',
+        rejection: null,
+        execution_not_started: true,
+        credential_check_failed: true,
+        credential_check_failure: 'rate_limits' as const,
+      },
+    },
+  };
+  render(
+    <RouterProvider
+      router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+    />,
+  );
+  const alert = screen.getByRole('alert');
+  expect(alert.textContent).toContain(
+    'Could not read account rate limits during the access check. Retry or check provider availability.',
+  );
+  expect(alert.textContent).not.toMatch(/sign in/i);
+});

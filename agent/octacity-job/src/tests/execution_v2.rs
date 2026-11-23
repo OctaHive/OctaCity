@@ -106,6 +106,45 @@ async fn denied_credential_access_never_starts_the_task_backend() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn credential_check_exit_reasons_survive_without_native_diagnostics_or_task_start() {
+  for (code, reason) in [
+    (80, "credential_refresh"),
+    (81, "credential_rate_limits"),
+    (82, "credential_models"),
+    (83, "credential_timeout"),
+    (84, "credential_client"),
+    (85, "credential_session"),
+    (86, "credential_sign_in"),
+  ] {
+    let script = format!("#!/bin/sh\necho private-check-canary >&2\nexit {code}\n");
+    let (fixture, _installation) = credential_job_with_access_check(script.as_bytes()).await;
+    let (events, _receiver) = mpsc::channel(128);
+    let failure = fixture
+      .executor
+      .execute(
+        ExecuteJobRequest {
+          spec: fixture.spec.into(),
+          source_credentials: BTreeMap::new(),
+          cache_grant: None,
+          protected_inputs: fixture.inputs,
+        },
+        CancellationToken::new(),
+        &events,
+      )
+      .await
+      .unwrap_err();
+    assert_eq!(
+      serde_json::to_value(failure.error().preparation_failure()).unwrap(),
+      reason
+    );
+    assert_eq!(fixture.starts.load(Ordering::SeqCst), 0);
+    assert!(!format!("{failure:?}").contains("canary"));
+    failure.cleanup().await.unwrap();
+  }
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn busy_credential_access_is_retried_without_starting_an_extra_task() {
   let (fixture, _installation) =
     credential_job_with_access_check(b"#!/bin/sh\nif [ ! -f \"$1\" ]; then : > \"$1\"; exit 75; fi\nexit 0\n").await;

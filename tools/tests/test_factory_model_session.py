@@ -165,10 +165,37 @@ for line in sys.stdin:
 """)
         result = subprocess.run([sys.executable, str(Path(session.__file__)), "--check", "--root", str(self.root),
             "--codex", str(native)], capture_output=True, text=True, timeout=10)
-        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.returncode, 84)
         self.assertIn("access check failed", result.stderr)
         self.assertNotIn("refresh-secret-canary", result.stdout + result.stderr)
         self.assertNotIn("Traceback", result.stderr)
+
+    def test_access_check_retains_the_failed_rpc_stage_without_provider_secrets(self):
+        self.owned_session()
+        for method, code, diagnosis in (("account/read", 80, "refresh"),
+                ("account/rateLimits/read", 81, "rate limits"),
+                ("model/list", 82, "model discovery")):
+            with self.subTest(method=method):
+                native = self.native("""
+import json,sys
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request['method']
+    if method == 'initialized': continue
+    result = {'initialize':{},'account/read':{'account':{'type':'chatgpt'}},
+        'account/rateLimits/read':{'rateLimits':{}},'model/list':{'data':[]}}[method]
+    response = {'id':request['id'], 'result':result}
+    if method == FAILED_METHOD:
+        response = {'id':request['id'], 'error':{'code':-32000,'message':'private-provider-canary'}}
+    print(json.dumps(response), flush=True)
+""".replace("FAILED_METHOD", repr(method)))
+                result = subprocess.run([sys.executable, str(Path(session.__file__)), "--check",
+                    "--root", str(self.root), "--codex", str(native)],
+                    capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, code)
+                self.assertIn(diagnosis, result.stderr)
+                self.assertNotIn("canary", result.stdout + result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
 
     def test_login_retains_its_native_client_for_noninteractive_checks(self):
         native = self.native("""
@@ -203,17 +230,20 @@ for line in sys.stdin:
         check = reference["access_check"]
         result = subprocess.run([check["program"], *check["arguments"]], capture_output=True, text=True,
             timeout=check["timeout_seconds"], env={"PATH": os.defpath})
-        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.returncode, 84)
         self.assertNotIn("canary", result.stdout + result.stderr)
         self.assertEqual(json.loads((session.session_directory(self.root) / 'session.json').read_text())["executable"], str(native))
 
     def test_malformed_native_metadata_has_a_safe_check_error(self):
         self.owned_session()
-        native = self.native("import sys\nfor line in sys.stdin: print('[]', flush=True)\n")
-        result = subprocess.run([sys.executable, str(Path(session.__file__)), "--check", "--root", str(self.root),
-            "--codex", str(native)], capture_output=True, text=True, timeout=10)
-        self.assertEqual(result.returncode, 2)
-        self.assertNotIn("Traceback", result.stderr)
+        for response in ('[]', 'private-malformed-canary'):
+            with self.subTest(response=response):
+                native = self.native(f"import sys\nfor line in sys.stdin: print({response!r}, flush=True)\n")
+                result = subprocess.run([sys.executable, str(Path(session.__file__)), "--check", "--root", str(self.root),
+                    "--codex", str(native)], capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 84)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertNotIn("canary", result.stdout + result.stderr)
 
     def test_unresponsive_native_client_has_a_bounded_access_failure(self):
         self.owned_session()
@@ -239,7 +269,7 @@ time.sleep(60)
                 output, error = process.communicate(timeout=3)
             except subprocess.TimeoutExpired:
                 self.fail("a closed Codex input must fail promptly and terminate the native client")
-            self.assertEqual(process.returncode, 2)
+            self.assertEqual(process.returncode, 84)
             self.assertNotIn("Traceback", output + error)
         finally:
             try:
