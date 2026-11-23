@@ -7,7 +7,7 @@ use octacity_server_store::{FactoryDiscoveryStore, FactoryRunControlStore};
 
 use crate::{
   ApplicationError, AuthorizedQueryHandler, CancelFactoryRunCommand, Command, ConfirmFactoryNodeOperationCommand,
-  FactoryControlHandlers, FactoryDiscoveryHandlers, FactoryRunControlCommandOutcome, GetFactoryRunQuery,
+  FactoryControlHandlers, FactoryDiscoveryHandlers, FactoryRunControlCommandOutcome, GetFactoryRunSummaryQuery,
   ManagementAuthorizationGrant, ManagementAuthorizationPolicy, ManagementCommandUseCase, ManagementHandlerError,
   ManagementRequestContext, RetryFactoryNodeCommand, SubmitFactoryNodeResponseCommand,
 };
@@ -81,7 +81,7 @@ where
       .runs
       .handle_query(
         context,
-        GetFactoryRunQuery {
+        GetFactoryRunSummaryQuery {
           run_id: command.owning_run(),
         },
       )

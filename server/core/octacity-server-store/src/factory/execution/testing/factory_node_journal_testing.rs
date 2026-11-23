@@ -30,6 +30,137 @@ pub struct FactoryNodeJournalContractFixture {
 pub fn factory_node_journal_contract_fixture() -> FactoryNodeJournalContractFixture {
   factory_node_journal_contract_fixture_with_retries(0)
 }
+
+#[test]
+fn execution_diagnostics_keep_the_admitted_access_profile_and_actual_resource_ceiling() {
+  crate::test_support::run_ready(
+    async {
+      let mut grants = serde_json::to_value(FactoryPermissionSet::deny_all()).unwrap();
+      grants["resources"] = serde_json::json!({"cpu_millis":1000,"memory_bytes":1048576,
+      "disk_bytes":1048576,"process_count":256,"elapsed_millis":1000});
+      grants["max_descendants"] = 255.into();
+      let requested: FactoryPermissionSet = serde_json::from_value(grants.clone()).unwrap();
+      grants["resources"]["process_count"] = 64.into();
+      grants["max_descendants"] = 63.into();
+      let original = work();
+      let access = FactoryAccessProfile::publish(
+        FactoryAccessProfileId::generate(),
+        original.subject().project_id(),
+        FactoryAccessProfileDefinition {
+          name: FactoryText::new("Delivery").unwrap(),
+          permissions: serde_json::from_value(grants).unwrap(),
+        },
+      )
+      .unwrap();
+      let mut fixture = journal_fixture(execution_fixture_with_permissions(
+        FlowNodeKind::BuildCommand,
+        original.clone(),
+        binding(original.subject().project_id()),
+        None,
+        requested,
+      ));
+      let flow = &fixture.admission.flow;
+      let choices = FactoryConfigurationChoices::try_new(FactoryConfigurationChoiceEntries {
+        references: vec![
+          FactoryReferenceChoice {
+            kind: FactoryChoiceKind::AdmissionPolicy,
+            alias: key("launch"),
+            reference: reference("launch"),
+          },
+          FactoryReferenceChoice {
+            kind: FactoryChoiceKind::PermissionCeiling,
+            alias: key("access"),
+            reference: reference("access"),
+          },
+        ],
+        build_configurations: vec![],
+      })
+      .unwrap();
+      let reference = fixture.admission.run.configuration();
+      let configuration = FactoryConfiguration::publish(
+        reference.id(),
+        reference.version(),
+        reference.project_id(),
+        reference.definition_digest(),
+        FactoryConfigurationDraft {
+          admission_policy: key("launch").into(),
+          permission_ceiling: key("access").into(),
+          enabled: true,
+          hard_budget: flow.limits().budget(),
+          wip_limits: FactoryWipLimits::new(4, 4).unwrap(),
+          flow: Some(
+            FactoryFlowConfiguration::new(
+              flow.closure().clone(),
+              flow.limits().clone(),
+              flow.data_schemas().to_vec(),
+              Default::default(),
+            )
+            .unwrap(),
+          ),
+        },
+        &choices,
+      )
+      .unwrap();
+      fixture.admission.flow = fixture
+        .admission
+        .flow
+        .clone()
+        .with_access_profile(&configuration, access.clone())
+        .unwrap();
+      let store = crate::testing::InMemoryFactoryConfigurationStore::new();
+      store
+        .seed_factory_admission(
+          fixture.admission.clone(),
+          FactoryWorkSourceScope {
+            source: key("manual"),
+            security_scope: ManagementSecurityScope::trusted_network(),
+          },
+          FactoryDigest::from_bytes([1; 32]),
+          crate::testing::management_mutation_with_request((), "diagnostic-admission").audit(),
+        )
+        .unwrap();
+      let mut snapshot = store.factory_run_snapshot(fixture.admission.run.id()).await.unwrap();
+      let intent = FlowBuildIntent::new(
+        fixture.input.clone(),
+        &snapshot.admitted_flow,
+        fixture.attempt.clone(),
+        BudgetUsage::default(),
+        0,
+      )
+      .unwrap();
+      let execution = FlowBuildExecution::new(
+        &intent,
+        octacity_server_domain::BuildId::generate(),
+        octacity_server_domain::AttemptId::generate(),
+        vec![octacity_server_domain::JobId::generate()],
+      )
+      .unwrap();
+      snapshot.flow.attempts.push(fixture.attempt.clone());
+      snapshot.flow.data.inputs.push(fixture.input);
+      snapshot.flow.data.build_intents.push(intent);
+      snapshot.flow.data.build_executions.push(execution.clone());
+      let value =
+        serde_json::to_value(FactoryExecutionFailureContext::from_snapshot(&snapshot, fixture.attempt.id()).unwrap())
+          .unwrap();
+      let process = value["limits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["resource"] == "process_count")
+        .expect("a failed execution must expose its frozen process allocation");
+      assert_eq!(process["requested"], 256);
+      assert_eq!(process["effective"], 64);
+      assert_eq!(process["sources"][0]["kind"], "access_profile");
+      assert_eq!(process["sources"][0]["name"], "Delivery");
+      assert_eq!(
+        process["sources"][0]["reference"],
+        serde_json::json!(access.reference())
+      );
+      assert_eq!(value["build_id"], serde_json::json!(execution.build_id()));
+    },
+    "execution permission diagnosis is ready",
+  );
+}
 /// Frozen selected code visibility exercised through the ordinary node journal.
 #[must_use]
 pub fn factory_selected_source_journal_fixture() -> FactoryNodeJournalContractFixture {

@@ -2072,6 +2072,172 @@ mod tests {
   }
 
   #[test]
+  fn failure_diagnostics_follow_the_exact_accepted_input_instead_of_the_reporting_gate() {
+    use octacity_server_factory::*;
+    run_ready(
+      async {
+        let fixture = fixture();
+        let mut snapshot = fixture.store.factory_run_snapshot(fixture.run.id()).await.unwrap();
+        let prior = snapshot
+          .admitted_flow
+          .closure()
+          .definition(snapshot.admitted_flow.closure().root())
+          .unwrap();
+        let nodes = prior
+          .nodes()
+          .iter()
+          .map(|node| {
+            if node.key().as_str() != "validate" {
+              return node.clone();
+            }
+            node
+              .clone()
+              .with_input_binding(
+                FlowInputBinding::new(
+                  BTreeMap::from([(
+                    key("result"),
+                    FlowInputSource::Record {
+                      node: key("implement"),
+                      outcome: key("succeeded"),
+                      view: FlowRecordView::Payload,
+                      path: String::new(),
+                    },
+                  )]),
+                  FlowDataMapping::new(FlowValueMapping::Pointer {
+                    path: "/result".to_owned(),
+                  })
+                  .unwrap(),
+                )
+                .unwrap(),
+              )
+              .unwrap()
+          })
+          .collect();
+        let definition = FlowDefinition::new(FlowDefinitionInput {
+          id: prior.reference().id(),
+          version: prior.reference().version(),
+          input_schema: prior.input_schema().cloned(),
+          entry: prior.entry().clone(),
+          nodes,
+          transitions: prior.transitions().to_vec(),
+          terminals: prior.terminals().to_vec(),
+          context_projections: vec![],
+          data_projections: vec![],
+          execution: prior.execution().clone(),
+        })
+        .unwrap();
+        let flow = FlowRun::root(&snapshot.run, definition.reference()).unwrap();
+        snapshot.admitted_flow = AdmittedFlow::new(
+          PinnedFlowDefinitionClosure::new(definition.reference(), vec![definition]).unwrap(),
+          snapshot.admitted_flow.limits().clone(),
+          flow.clone(),
+          WorkflowCycle::initial(&flow).unwrap(),
+          snapshot.admitted_flow.wip_limits(),
+        )
+        .unwrap()
+        .with_data_schemas(snapshot.admitted_flow.data_schemas().to_vec())
+        .unwrap();
+        snapshot.flow.runs = vec![flow];
+        snapshot.flow.cycles = vec![snapshot.admitted_flow.initial_cycle().clone()];
+        let ownership = FactoryClaimOwnership::new(
+          key("diagnostics.worker"),
+          FactoryClaim::new(FactoryClaimFence::new(digest(180)), time(10), time(100)).unwrap(),
+        );
+        let mut producing = None;
+        let mut reporting = None;
+        for (name, outcome, number, at) in [("implement", "succeeded", 811, 19), ("validate", "failed", 812, 21)] {
+          let (input, attempt) = testing::contract_node_attempt(
+            &snapshot.work,
+            &snapshot.admitted_flow,
+            snapshot.flow.runtime(),
+            &snapshot.flow.data,
+            key(name),
+            id(number),
+            ownership.clone(),
+            time(at),
+          )
+          .unwrap();
+          let (record, completion) = testing::contract_node_result(
+            &snapshot.admitted_flow,
+            &input,
+            &attempt,
+            key(outcome),
+            ownership.clone(),
+            time(at + 1),
+          )
+          .unwrap();
+          if name == "implement" {
+            producing = Some(attempt.id());
+          } else {
+            reporting = Some(attempt.id());
+          }
+          snapshot.flow.data.inputs.push(input);
+          snapshot.flow.data.records.push(record);
+          snapshot.flow.attempts.push(attempt);
+          snapshot.flow.completions.push(completion);
+        }
+        let context = crate::FactoryExecutionFailureContext::from_completion(&snapshot, reporting.unwrap()).unwrap();
+        assert_eq!(context.node.as_str(), "implement");
+        assert_eq!(Some(context.node_attempt_id), producing);
+        // A business rejection belongs to the gate, not its successful producer.
+        let previous_checkpoint = snapshot.current.lifecycle_checkpoint_id;
+        let previous_run = snapshot.run.clone();
+        snapshot.run = FactoryRun::restore(
+          snapshot.run.id(),
+          snapshot.run.configuration().clone(),
+          &snapshot.work,
+          snapshot.run.subject().clone(),
+          FactoryRunState::Completed,
+          FactoryRunVersion::new(2).unwrap(),
+        )
+        .unwrap();
+        let checkpoint = FactoryLifecycleCheckpoint::new(
+          snapshot.run.id(),
+          snapshot.run.version(),
+          FactoryLifecycleProgress::FlowResolved {
+            root: snapshot.admitted_flow.root_run().id(),
+            terminal: key("failed"),
+          },
+          false,
+          time(23),
+        );
+        snapshot.current.lifecycle_checkpoint_id = checkpoint.id;
+        snapshot.lifecycle_checkpoints.push(checkpoint);
+        let business = crate::FactoryRunSummaryDiagnostics::from_snapshot(&snapshot).unwrap();
+        assert_eq!(business.failure_context.unwrap().node.as_str(), "validate");
+        snapshot.current.lifecycle_checkpoint_id = previous_checkpoint;
+        snapshot.run = previous_run;
+        snapshot.lifecycle_checkpoints.pop();
+        // A technical failure of the consumer itself must not blame its successful input.
+        let consumer = snapshot.flow.attempts.last().unwrap();
+        snapshot.flow.data.stops.push(
+          FlowNodeStop::new(
+            consumer,
+            ownership.clone(),
+            FlowNodeStopReason::ExecutionFailed,
+            time(22),
+            BudgetUsage::default(),
+            None,
+          )
+          .unwrap(),
+        );
+        let completion = snapshot.flow.completions.pop().unwrap();
+        let record = snapshot.flow.data.records.pop().unwrap();
+        let stopped = crate::FactoryRunSummaryDiagnostics::from_snapshot(&snapshot).unwrap();
+        assert_eq!(stopped.failure_context.unwrap().node.as_str(), "validate");
+        snapshot.flow.data.stops.clear();
+        snapshot.flow.completions.push(completion);
+        snapshot.flow.data.records.push(record);
+        // Tampering with an input reference must not redirect diagnostics to unrelated history.
+        snapshot.flow.data.records.remove(0);
+        let context = crate::FactoryExecutionFailureContext::from_completion(&snapshot, reporting.unwrap()).unwrap();
+        assert_eq!(context.node.as_str(), "validate");
+      },
+      "failure provenance is ready",
+    );
+  }
+
+  #[test]
   fn completed_run_summary_keeps_the_failed_terminal_and_its_exact_source() {
     run_ready(
       async {
@@ -2142,6 +2308,12 @@ mod tests {
           serde_json::json!(attempt.id())
         );
         assert_eq!(summary["completion"]["node"], "implement");
+        assert_eq!(summary["failure_context"]["node"], "implement");
+        assert_eq!(
+          summary["failure_context"]["node_attempt_id"],
+          serde_json::json!(attempt.id())
+        );
+        assert_eq!(summary["failure_context"]["limits"], serde_json::json!([]));
         assert!(
           summary["completion"].get("payload").is_none(),
           "private result contents stay out of the summary"

@@ -3,8 +3,9 @@ import { usePresentation } from '../app/presentation/PresentationProvider';
 import type { components } from '../../.generated/api/schema';
 type FactoryRun = Pick<
   components['schemas']['FactoryRunSummaryResource'],
-  'id' | 'diagnostics' | 'state' | 'version'
+  'id' | 'diagnostics' | 'state' | 'version' | 'configuration_id' | 'project_id'
 > & { issue_association?: components['schemas']['IssueWorkAssociation'] | null };
+import { FactoryExecutionFailureDetails } from './FactoryExecutionFailureDetails';
 import styles from './FactoryRead.module.css';
 import notice from './QueryStateNotice.module.css';
 
@@ -36,6 +37,7 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
   const association = run.issue_association;
   const failure = diagnostics.execution_failure;
   const rejection = failure?.rejection;
+  const execution = diagnostics.failure_context;
   const inputRejection = diagnostics.input_rejection;
   const completion = run.state === 'completed' ? diagnostics.completion : null;
   const selection = association
@@ -69,7 +71,7 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
         <div role={completion.kind === 'failure' ? 'alert' : 'status'} className={notice.notice}>
           <div className={notice.content}>
             <strong>{t('factory.runOutcome', { outcome: completion.outcome })}</strong>
-            <p>{t('factory.failureStep', { node: completion.node })}</p>
+            <p>{t('factory.failureStep', { node: execution?.node ?? completion.node })}</p>
             <p>
               {completion.preparation_failure
                 ? t(preparationMessages[completion.preparation_failure])
@@ -80,10 +82,15 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
                     : t('factory.terminalReached', { terminal: completion.terminal })}
             </p>
             <Link
-              to={`/factory/${encodeURIComponent(run.id)}?diagnostic=node-attempts&diagnostic_id=${encodeURIComponent(completion.node_attempt_id)}&node_attempt_id=${encodeURIComponent(completion.node_attempt_id)}`}
+              to={`/factory/${encodeURIComponent(run.id)}?diagnostic=node-attempts&diagnostic_id=${encodeURIComponent(execution?.node_attempt_id ?? completion.node_attempt_id)}&node_attempt_id=${encodeURIComponent(execution?.node_attempt_id ?? completion.node_attempt_id)}`}
             >
               {t('factory.openStepDiagnostics')}
             </Link>
+            {execution ? (
+              <FactoryExecutionFailureDetails run={run} context={execution} />
+            ) : completion.kind === 'failure' ? (
+              <p>{t('factory.historicalLimitsUnavailable')}</p>
+            ) : null}
           </div>
         </div>
       ) : null}
@@ -117,7 +124,9 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
           <div className={notice.content}>
             <strong>{t('factory.failureHeading')}</strong>
             <p role="status">{t('factory.runStopped')}</p>
-            {failure ? <p>{t('factory.failureStep', { node: failure.node })}</p> : null}
+            {execution || failure ? (
+              <p>{t('factory.failureStep', { node: execution?.node ?? failure!.node })}</p>
+            ) : null}
             <p className={notice.requestIdentity}>
               {failure?.credential_check_failed
                 ? t('factory.credentialAccessFailed')
@@ -134,6 +143,7 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
                       ? t('factory.failureSchema')
                       : t('factory.failureUnknown')}
             </p>
+            {execution ? <FactoryExecutionFailureDetails run={run} context={execution} /> : null}
             {failure ? (
               <Link
                 to={`/factory/${encodeURIComponent(run.id)}?diagnostic=node-attempts&diagnostic_id=${encodeURIComponent(failure.node_attempt_id)}&node_attempt_id=${encodeURIComponent(failure.node_attempt_id)}`}
@@ -144,6 +154,7 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
           </div>
         </div>
       ) : null}
+      {run.state === 'stopped' ? <p>{t('factory.stoppedHoldsSlot')}</p> : null}
       {association ? (
         <Link
           to={`/projects/${encodeURIComponent(association.project_id)}/issues/${encodeURIComponent(association.issue_id)}?${selection}`}

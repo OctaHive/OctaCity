@@ -9,7 +9,7 @@ import { ManagementApiError } from '../../api/client';
 import { createConsoleQueryClient } from '../../app/query';
 import { FactoryDefinitions } from './FactoryDefinitions';
 import { FactoryAuthoring } from './FactoryAuthoring';
-import { factoryApi } from './api';
+import { factoryApi, type FactoryConfigurationDetails } from './api';
 import { emptyFactoryPermissions } from './emptyFlowDraft';
 import { factoryPolicyApi, type PolicyRecord } from './policyApi';
 
@@ -50,7 +50,7 @@ const custom: PolicyRecord = {
   },
 };
 
-function setup(existing?: typeof baseline, workbench = Boolean(existing)) {
+function setup(existing?: FactoryConfigurationDetails, workbench = Boolean(existing), entry = '/') {
   const records = [launch, access, custom];
   const defaults = {
     project_id: project,
@@ -89,6 +89,11 @@ function setup(existing?: typeof baseline, workbench = Boolean(existing)) {
       next_cursor: null,
     })),
     getConfiguration: vi.fn(async () => existing ?? baseline),
+    getFlow: vi.fn(async () => ({
+      flow: baseline.configuration.flow,
+      project_id: project,
+      published_at_unix_ms: 1,
+    })),
     listFlows: vi.fn(async () => ({
       items: [{ flow: baseline.configuration.flow, project_id: project, published_at_unix_ms: 1 }],
       total: 1,
@@ -109,21 +114,24 @@ function setup(existing?: typeof baseline, workbench = Boolean(existing)) {
   render(
     <QueryClientProvider client={client}>
       <RouterProvider
-        router={createMemoryRouter([
-          {
-            path: '*',
-            element: workbench ? (
-              <FactoryDefinitions api={api} projectId={project} />
-            ) : (
-              <FactoryAuthoring
-                api={api}
-                projectId={project}
-                kind="configuration"
-                onDiscard={() => {}}
-              />
-            ),
-          },
-        ])}
+        router={createMemoryRouter(
+          [
+            {
+              path: '*',
+              element: workbench ? (
+                <FactoryDefinitions api={api} projectId={project} />
+              ) : (
+                <FactoryAuthoring
+                  api={api}
+                  projectId={project}
+                  kind="configuration"
+                  onDiscard={() => {}}
+                />
+              ),
+            },
+          ],
+          { initialEntries: [entry] },
+        )}
       />
     </QueryClientProvider>,
   );
@@ -351,3 +359,85 @@ it('reads the current Project defaults when creating a draft from an already-ope
   const picker = await screen.findByRole('combobox', { name: 'Launch policy' });
   expect(await within(picker).findByText('Source only · v3')).toBeTruthy();
 });
+
+it('opens the configuration access field from a Run correction link and permits discarding the draft', async () => {
+  const existing: FactoryConfigurationDetails = structuredClone(baseline);
+  existing.configuration.admission_policy = { project_policy: launch.policy.reference };
+  existing.configuration.permission_ceiling = { project_policy: access.policy.reference };
+  const id = existing.configuration.reference.id;
+  setup(
+    existing,
+    true,
+    `/factory?configuration_id=${id}&edit_configuration=${id}&focus_field=/permission_ceiling`,
+  );
+  const picker = await screen.findByRole('combobox', { name: 'Access profile' });
+  await waitFor(() => expect(document.activeElement).toBe(picker.closest('[data-factory-field]')));
+  await userEvent.click(screen.getByRole('button', { name: 'Discard draft' }));
+  expect(await screen.findByRole('button', { name: 'Edit configuration draft' })).toBeTruthy();
+  expect(screen.queryByRole('combobox', { name: 'Access profile' })).toBeNull();
+});
+
+it('opens retained Flow execution permissions from a correction link', async () => {
+  const id = baseline.configuration.flow.closure.root.id;
+  setup(
+    baseline,
+    true,
+    `/factory?flow_definition_id=${id}&flow_version=1&edit_flow=${id}&focus_field=/root/execution/permissions`,
+  );
+  await screen.findByRole('button', { name: 'Discard draft' });
+  await waitFor(() =>
+    expect(document.activeElement?.getAttribute('data-factory-field')).toBe(
+      '/root/execution/permissions',
+    ),
+  );
+});
+
+it('consumes correction intent when the operator inspects another definition', async () => {
+  const existing: FactoryConfigurationDetails = structuredClone(baseline);
+  existing.configuration.admission_policy = { project_policy: launch.policy.reference };
+  existing.configuration.permission_ceiling = { project_policy: access.policy.reference };
+  const id = existing.configuration.reference.id;
+  setup(
+    existing,
+    true,
+    `/factory?configuration_id=${id}&edit_configuration=${id}&focus_field=/permission_ceiling`,
+  );
+  await screen.findByRole('combobox', { name: 'Access profile' });
+  await userEvent.click(screen.getByRole('button', { name: 'implement · v1' }));
+  expect(screen.queryByRole('combobox', { name: 'Access profile' })).toBeNull();
+  expect(await screen.findByRole('button', { name: 'Edit configuration draft' })).toBeTruthy();
+});
+
+it.each(['configuration', 'flow'] as const)(
+  'protects a %s correction draft from replacement by creation actions',
+  async (kind) => {
+    const existing: FactoryConfigurationDetails = structuredClone(baseline);
+    existing.configuration.admission_policy = { project_policy: launch.policy.reference };
+    existing.configuration.permission_ceiling = { project_policy: access.policy.reference };
+    const id =
+      kind === 'configuration'
+        ? existing.configuration.reference.id
+        : existing.configuration.flow.closure.root.id;
+    setup(
+      existing,
+      true,
+      `/factory?${kind === 'configuration' ? 'configuration_id' : 'flow_definition_id'}=${id}&edit_${kind}=${id}`,
+    );
+    const field =
+      kind === 'configuration'
+        ? await screen.findByRole('spinbutton', { name: 'Maximum active Runs' })
+        : await screen.findByRole('textbox', { name: 'Pipeline name' });
+    await userEvent.clear(field);
+    await userEvent.type(field, kind === 'configuration' ? '7' : 'Keep my correction');
+    const add = screen.getByRole('button', { name: 'Add pipeline' });
+    const create = screen.getByRole('button', { name: 'Create configuration draft' });
+    expect(add).toHaveProperty('disabled', true);
+    expect(create).toHaveProperty('disabled', true);
+    await userEvent.click(add);
+    expect(field).toHaveProperty('value', kind === 'configuration' ? '7' : 'Keep my correction');
+    expect(document.body.contains(field)).toBe(true);
+    await userEvent.click(screen.getByRole('button', { name: 'Discard draft' }));
+    expect(add).toHaveProperty('disabled', false);
+    expect(create).toHaveProperty('disabled', false);
+  },
+);

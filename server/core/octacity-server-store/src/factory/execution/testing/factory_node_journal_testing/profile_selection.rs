@@ -21,6 +21,7 @@ pub fn factory_profile_selection_configured_contract_fixture(
     None,
     BudgetUsage::default(),
     configure,
+    FactoryPermissionSet::deny_all(),
   )
 }
 
@@ -181,7 +182,14 @@ fn selection_fixture_with_budget(
   data: Option<(FlowDataSchema, serde_json::Value)>,
   allowance: BudgetUsage,
 ) -> (PublishedFactoryAdmission, FlowNodeInput, FactoryClaimOwnership) {
-  configured_selection_fixture(policy, failure, data, allowance, |_| {})
+  configured_selection_fixture(
+    policy,
+    failure,
+    data,
+    allowance,
+    |_| {},
+    FactoryPermissionSet::deny_all(),
+  )
 }
 
 fn configured_selection_fixture(
@@ -190,8 +198,16 @@ fn configured_selection_fixture(
   data: Option<(FlowDataSchema, serde_json::Value)>,
   allowance: BudgetUsage,
   configure: impl Fn(&mut FactoryRoleProfileDefinition),
+  permissions: FactoryPermissionSet,
 ) -> (PublishedFactoryAdmission, FlowNodeInput, FactoryClaimOwnership) {
-  let prior = factory_node_journal_contract_fixture();
+  let work = work();
+  let prior = journal_fixture(execution_fixture_with_permissions(
+    FlowNodeKind::Reasoning,
+    work.clone(),
+    binding(work.subject().project_id()),
+    None,
+    permissions,
+  ));
   let work = prior.admission.work.clone();
   let project: ProjectId = work.subject().project_id();
   let root = prior
@@ -328,6 +344,95 @@ fn configured_selection_fixture(
 mod tests {
   use super::*;
   use serde_json::json;
+
+  #[test]
+  fn failure_diagnostics_attribute_the_execution_watchdog_to_its_frozen_profile_budget() {
+    crate::test_support::run_ready(
+      async {
+        let mut permissions = json!(FactoryPermissionSet::deny_all());
+        permissions["resources"]["elapsed_millis"] = json!(1000);
+        let (admission, input, ownership) = configured_selection_fixture(
+          FlowProfileSelectionPolicy::Manual {
+            candidate: Some(key("baseline")),
+          },
+          FlowProfileSelectionFailure::ManualSelection,
+          None,
+          BudgetUsage::default(),
+          |profile| {
+            profile.budget = BudgetLimit::new(
+              profile.budget.max_attempts(),
+              300,
+              profile.budget.max_tokens(),
+              profile.budget.max_cost_micro_units(),
+              profile.budget.max_output_bytes(),
+            )
+            .unwrap()
+          },
+          serde_json::from_value(permissions).unwrap(),
+        );
+        let selection = FlowProfileSelectionRecord::select(&input, &admission.flow, time(11)).unwrap();
+        let definition = admission.flow.closure().definition(input.definition()).unwrap();
+        let node = definition.node(input.node()).unwrap();
+        let candidate = &node.profile_selection().unwrap().candidates[&key("baseline")];
+        let attempt = NodeAttempt::new(
+          admission.flow.root_run(),
+          admission.flow.initial_cycle(),
+          definition,
+          NodeAttemptInput {
+            id: NodeAttemptId::generate(),
+            node_key: input.node().clone(),
+            node_kind: node.kind(),
+            number: NodeAttemptNumber::INITIAL,
+            input_digest: input.digest().unwrap(),
+            budget: node.budget(),
+            started_at: time(12),
+            deadline: selection.deadline(),
+            execution: NodeExecutionIdentity::External(candidate.build.tool.clone()),
+            ownership,
+          },
+        )
+        .unwrap();
+        let intent = FlowBuildIntent::selected(
+          input.clone(),
+          &admission.flow,
+          attempt.clone(),
+          BudgetUsage::default(),
+          0,
+          &selection,
+        )
+        .unwrap();
+        let store = crate::testing::InMemoryFactoryConfigurationStore::new();
+        store
+          .seed_factory_admission(
+            admission.clone(),
+            FactoryWorkSourceScope {
+              source: key("manual"),
+              security_scope: ManagementSecurityScope::trusted_network(),
+            },
+            FactoryDigest::from_bytes([1; 32]),
+            crate::testing::management_mutation_with_request((), "profile-watchdog-diagnostics").audit(),
+          )
+          .unwrap();
+        let mut snapshot = store.factory_run_snapshot(admission.run.id()).await.unwrap();
+        snapshot.flow.attempts.push(attempt.clone());
+        snapshot.flow.data.inputs.push(input);
+        snapshot.flow.data.build_intents.push(intent);
+        let details = json!(FactoryExecutionFailureContext::from_snapshot(&snapshot, attempt.id()).unwrap());
+        let elapsed = details["limits"]
+          .as_array()
+          .unwrap()
+          .iter()
+          .find(|row| row["resource"] == "elapsed_millis")
+          .unwrap();
+        assert_eq!(elapsed["requested"], 1000);
+        assert_eq!(elapsed["effective"], 300);
+        assert_eq!(elapsed["sources"][0]["kind"], "role_profile");
+        assert_eq!(elapsed["sources"][0]["name"], "baseline");
+        assert_eq!(elapsed["sources"][0]["reference"], json!(candidate.profile.reference()));
+      },
+      "profile watchdog diagnostics are ready",
+    );
+  }
 
   fn nested_override_fixture() -> (PublishedFactoryAdmission, FlowPayload, FactoryClaimOwnership) {
     let (mut admission, input, ownership) = factory_profile_selection_contract_fixture(Some("advanced"));

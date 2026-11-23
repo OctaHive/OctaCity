@@ -559,6 +559,48 @@ an earlier run**, select the earlier Run of this Issue, then review and confirm.
 Factory checks the selected Run against the published predecessor, terminal,
 outcome, repository and current Issue requirements.
 
+### Diagnose execution and resource limits
+
+Open the Issue's **Runs**, follow the Run, and read **Run overview**. Failure
+cards link to the exact producing attempt and **Open execution Build**, rather
+than leaving you at a reporting gate such as `baseline_result` when a closed
+execution-unavailability observation establishes that relationship. Business
+rejections stay attributed to their gate. The server follows only an unambiguous chain of retained input/result digests. Missing or ambiguous
+history keeps the reporting step; no current catalog lookup guesses the producer.
+
+**Execution resource limits** compares the step request with the actual permissions
+frozen in its accepted Build intent: CPU allocation, memory, disk, processes/threads,
+elapsed time and descendant processes. For each narrower limit it names the
+retained access Profile or selected AI Profile and its version. Equal limiting
+layers are all shown. The AI Profile's effective ceiling includes its elapsed-time
+budget as well as its declared resource permissions. This is allocation evidence,
+not a measurement proving that a quota caused the failure. A generic
+execution failure is not relabelled as a timeout or process-limit breach.
+
+**Review configuration access profile** opens the Configuration draft at **Access
+profile**. **Review step executor** opens the retained Flow version's executor
+field. Review, validate and publish deliberately. Configuration corrections start from the current
+publication; Flow corrections start from the recorded version. Neither modifies
+an admitted Run. While a correction draft is open, creation actions are disabled;
+discard it before creating another draft. Unavailable limits do not prove that
+the journal was never retained: an optional history read can also fail or observe
+a newer Run version. Refresh to retry reading the details.
+
+Detail reads also recover these safe facts from old retained journals whose list
+projection lacks them, after Project authorization and only for the same Run
+version. These PostgreSQL reads use a consistent read-only snapshot without locking
+the Run for updates. Command authorization and Issue result-version checks use
+the bounded summary, without restoring diagnostic history. Lists retain their
+bounded projections. No command text, model transcript,
+protected test source or arbitrary output is added to this API or developer Context.
+
+A **stopped** Run is resumable and continues occupying its admission slot even
+with zero active attempts. To abandon it, choose **Request cancellation** and wait
+for `cancelled` before starting another Run. Refreshing a page does not release the
+slot. A queued ordinary Job is not evidence that the tests started. On the local
+stand, disk pressure can pause Agent admission even while the Agent remains online;
+inspect its maintenance warning and restore free space above the configured reserve.
+
 A completed Run has finished traversing its Flow; its configured outcome may
 still be `blocked`. The Run lists and overview show the exact resolved outcome,
 its source step and a link to that attempt's diagnostics. A closed

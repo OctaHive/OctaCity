@@ -206,8 +206,12 @@ async fn lock_run(transaction: &mut Transaction<'_, Postgres>, run_id: FactoryRu
     .ok_or(StoreError::NotFound {
       entity: EntityKind::FactoryRun,
     })?;
-  let row = sqlx::query_as::<_, LockedRunRow>(
-    "SELECT work.envelope, run.state, run.version, \
+  // This suffix is fixed SQL, never caller input. Writers retain both row locks.
+  let statement = format!("{RUN_SELECT} FOR UPDATE OF run, current");
+  read_run_with_query(transaction, run_id, &statement).await
+}
+
+const RUN_SELECT: &str = "SELECT work.envelope, run.state, run.version, \
             FLOOR(EXTRACT(EPOCH FROM run.admitted_at) * 1000)::BIGINT AS admitted_at_millis, \
             current.claim_id, current.budget_id, current.lifecycle_checkpoint_id, \
             budget.usage, FLOOR(EXTRACT(EPOCH FROM budget.recorded_at) * 1000)::BIGINT \
@@ -220,15 +224,25 @@ async fn lock_run(transaction: &mut Transaction<'_, Postgres>, run_id: FactoryRu
      JOIN factory_run_current AS current ON current.run_id = run.id \
      JOIN factory_run_budgets AS budget ON budget.id = current.budget_id \
      JOIN factory_lifecycle_checkpoints AS lifecycle ON lifecycle.id = current.lifecycle_checkpoint_id \
-     WHERE run.id = $1 AND run.visible FOR UPDATE OF run, current",
-  )
-  .bind(run_id.as_uuid())
-  .fetch_optional(&mut **transaction)
-  .await
-  .map_err(unavailable)?
-  .ok_or(StoreError::NotFound {
-    entity: EntityKind::FactoryRun,
-  })?;
+     WHERE run.id = $1 AND run.visible";
+
+async fn read_run(transaction: &mut Transaction<'_, Postgres>, run_id: FactoryRunId) -> Result<LockedRun, StoreError> {
+  read_run_with_query(transaction, run_id, RUN_SELECT).await
+}
+
+async fn read_run_with_query(
+  transaction: &mut Transaction<'_, Postgres>,
+  run_id: FactoryRunId,
+  statement: &str,
+) -> Result<LockedRun, StoreError> {
+  let row = sqlx::query_as::<_, LockedRunRow>(sqlx::AssertSqlSafe(statement))
+    .bind(run_id.as_uuid())
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(unavailable)?
+    .ok_or(StoreError::NotFound {
+      entity: EntityKind::FactoryRun,
+    })?;
   decode_locked_run(run_id, row)
 }
 

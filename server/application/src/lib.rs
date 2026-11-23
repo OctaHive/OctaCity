@@ -607,7 +607,7 @@ pub use factory::authoring::factory_discovery::{
   FactoryNodeAttemptProjection, FactoryNodeCompletionProjection, FactoryNodeStopProjection,
   FactoryProfileBuildProjection, FactoryProfileCandidateProjection, FactoryProfileControlProjection,
   FactoryProfileSelectionProjection, FactoryProfileSignalProjection, FactoryWorkProjection, GetFactoryRunQuery,
-  ListFactoryDiagnosticsQuery, ListFactoryRunsQuery, MAX_FACTORY_DIAGNOSTIC_PAGE_SIZE,
+  GetFactoryRunSummaryQuery, ListFactoryDiagnosticsQuery, ListFactoryRunsQuery, MAX_FACTORY_DIAGNOSTIC_PAGE_SIZE,
 };
 pub use management::management_input::factory::{FactoryNodeControlInput, FactoryRunListInput};
 pub use octacity_server_factory::{

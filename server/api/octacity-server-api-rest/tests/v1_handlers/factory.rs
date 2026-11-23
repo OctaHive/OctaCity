@@ -2382,3 +2382,23 @@ fn run_details_contract_carries_input_rejection_without_a_synthetic_attempt() {
   assert!(wire["input_rejection"].get("node_attempt_id").is_none());
   assert_json_matches_component(&openapi_document(), "FactoryRunSummaryDiagnostics", &wire);
 }
+
+#[test]
+fn run_details_contract_exposes_only_typed_execution_limits_and_pinned_policy_identity() {
+  let mut diagnostics = serde_json::to_value(factory_run_summary_fixture().diagnostics).unwrap();
+  diagnostics["failure_context"] = serde_json::json!({
+    "node_attempt_id":"77777777-7777-4777-8777-777777777777","node":"tests_on_base",
+    "build_id":"88888888-8888-4888-8888-888888888888", "node_index":4,
+    "definition":{"id":"99999999-9999-4999-8999-999999999999","version":1,"digest":"ab".repeat(32)},
+    "limits":[{"resource":"process_count","requested":256,"effective":64,"sources":[{
+      "kind":"access_profile","name":"Delivery","reference":{
+        "project_id":"11111111-1111-4111-8111-111111111111",
+        "id":"66666666-6666-4666-8666-666666666666","version":1,"digest":"cd".repeat(32)}
+    }]}]
+  });
+  let mut resource = factory_run_summary_fixture();
+  resource.diagnostics = serde_json::from_value(diagnostics).unwrap();
+  let wire = serde_json::to_value(resource.diagnostics).unwrap();
+  assert_eq!(wire["failure_context"]["limits"][0]["effective"], 64);
+  assert_json_matches_component(&openapi_document(), "FactoryRunSummaryDiagnostics", &wire);
+}

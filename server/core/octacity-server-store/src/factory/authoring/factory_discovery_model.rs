@@ -228,6 +228,9 @@ pub const MAX_FACTORY_RUN_SUMMARY_NODES: usize = 32;
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FactoryRunSummaryDiagnostics {
+  /// Safe historical execution coordinates and resource ceilings for the failure.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub failure_context: Option<crate::FactoryExecutionFailureContext>,
   /// Exact admitted repository base, or no VCS base for Project/input Work.
   pub base_revision: Option<octacity_server_domain::ImmutableRevision>,
   /// Latest exact candidate; no subject is inferred from prose or logical node names.
@@ -545,7 +548,25 @@ impl FactoryRunSummaryDiagnostics {
         )
       })
       .transpose()?;
+    let failure_context = execution_failure
+      .as_ref()
+      .and_then(|failure| crate::FactoryExecutionFailureContext::from_snapshot(snapshot, failure.node_attempt_id))
+      .or_else(|| {
+        completion
+          .as_ref()
+          .filter(|row| row.kind == octacity_server_factory::FlowOutcomeKind::Failure)
+          .and_then(|row| {
+            // A gate may reject valid inputs for business reasons. Only a closed
+            // execution-unavailability observation attributes failure upstream.
+            if row.preparation_failure.is_some() || row.command_status.is_some() {
+              crate::FactoryExecutionFailureContext::from_completion(snapshot, row.node_attempt_id)
+            } else {
+              crate::FactoryExecutionFailureContext::from_snapshot(snapshot, row.node_attempt_id)
+            }
+          })
+      });
     Ok(Self {
+      failure_context,
       execution_failure,
       input_rejection: snapshot
         .lifecycle_checkpoints

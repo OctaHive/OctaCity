@@ -212,7 +212,7 @@ impl<S: IssueExecutionStore + IssueStore, F: FactoryDiscoveryStore + 'static> Is
     let run = handlers
       .handle_query(
         context,
-        GetFactoryRunQuery {
+        crate::GetFactoryRunSummaryQuery {
           run_id: association.run_id,
         },
       )

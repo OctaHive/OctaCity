@@ -2136,6 +2136,19 @@ export const ruMessages = {
     'Иерархия исполнения из журнала. Настроенные переходы находятся ниже, в зафиксированной конфигурации.',
   'factory.historicalSignalMetadata':
     'Часть метаданных сигнала отсутствует в этой исторической записи.',
+  'factory.resourceCpuAllocation': 'CPU, тысячные доли ядра',
+  'factory.executionResourceLimits': 'Лимиты окружения выполнения',
+  'factory.limitingSetting': 'Ограничивающая настройка',
+  'factory.resourceElapsed': 'Время выполнения, мс',
+  'factory.resourceDescendants': 'Дочерние процессы',
+  'factory.openExecutionBuild': 'Открыть Build выполнения',
+  'factory.reviewAccessProfile': 'Проверить профиль доступов конфигурации',
+  'factory.allocationEvidence':
+    'Это лимиты, сохранённые для этого выполнения. Сужение лимита само по себе не доказывает причину сбоя. Изменения применяются к новым выполнениям.',
+  'factory.historicalLimitsUnavailable': 'Лимиты ресурсов выполнения недоступны для этого Run.',
+  'factory.stoppedHoldsSlot':
+    'Остановленный Run продолжает занимать слот запуска. Чтобы запустить новый, нажмите «Запросить отмену» и дождитесь cancelled. Повторяйте шаг этого Run, только если хотите продолжить его.',
+  'factory.reviewStepExecutor': 'Проверить исполнителя шага',
   'factory.runOverview': 'Сводка запуска',
   'factory.executionJournal': 'Журнал выполнения',
   'factory.currentActiveAttempts': 'Активные попытки',

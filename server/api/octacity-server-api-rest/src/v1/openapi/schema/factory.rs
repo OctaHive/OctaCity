@@ -333,9 +333,61 @@ pub(super) fn insert_factory_schemas(schemas: &mut Map<String, Value>) {
     &["id", "flow_run_id", "cycle_id", "node", "attempt"],
   );
   schemas.insert(
+    "FactoryExecutionLimitSource".to_owned(),
+    json!({"oneOf":[
+      tagged("kind", "access_profile", [("name", non_empty_string()),
+        ("reference", schema_ref("FactoryAccessProfileRef"))], &["name", "reference"]),
+      tagged("kind", "role_profile", [("name", non_empty_string()),
+        ("reference", schema_ref("FactoryRoleProfileReference"))], &["name", "reference"]),
+    ]}),
+  );
+  schemas.insert(
+    "FactoryExecutionFailureContext".to_owned(),
+    object(
+      [
+        ("node_attempt_id", non_empty_string()),
+        ("node", key()),
+        ("build_id", nullable(non_empty_string())),
+        ("definition", schema_ref("FactoryFlowDefinitionReference")),
+        ("node_index", non_negative_integer()),
+        (
+          "limits",
+          bounded_array(
+            object(
+              [
+                (
+                  "resource",
+                  json!({"type":"string", "enum":["cpu_millis","memory_bytes","disk_bytes",
+          "process_count","elapsed_millis","max_descendants"]}),
+                ),
+                ("requested", non_negative_integer()),
+                ("effective", non_negative_integer()),
+                ("sources", bounded_array(schema_ref("FactoryExecutionLimitSource"), 2)),
+              ],
+              &["resource", "requested", "effective", "sources"],
+            ),
+            6,
+          ),
+        ),
+      ],
+      &[
+        "node_attempt_id",
+        "node",
+        "build_id",
+        "definition",
+        "node_index",
+        "limits",
+      ],
+    ),
+  );
+  schemas.insert(
     "FactoryRunSummaryDiagnostics".to_owned(),
     object(
       [
+        (
+          "failure_context",
+          nullable(schema_ref("FactoryExecutionFailureContext")),
+        ),
         ("base_revision", nullable(non_empty_string())),
         ("candidate", nullable(schema_ref("FactoryCandidateSubject"))),
         (

@@ -50,3 +50,17 @@
 .immutableReference {
   overflow-wrap: anywhere;
 }
+
+.limitTable {
+  overflow-x: auto;
+}
+.limitTable table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.limitTable th,
+.limitTable td {
+  padding: 0.5rem;
+  text-align: start;
+  vertical-align: top;
+}

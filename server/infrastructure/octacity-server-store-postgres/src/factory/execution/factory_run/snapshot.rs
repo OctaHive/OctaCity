@@ -8,7 +8,7 @@ use octacity_server_store::{
 };
 use sqlx::{PgPool, Row as _, types::Json};
 
-use super::{LifecycleDocument, OutboxRow, decode_outbox, digest, history_rows, lock_run, read_claim};
+use super::{LifecycleDocument, OutboxRow, decode_outbox, digest, history_rows, lock_run, read_claim, read_run};
 use crate::{
   database::unavailable,
   discovery::{positive, timestamp},
@@ -16,7 +16,14 @@ use crate::{
 
 pub(crate) async fn read_snapshot(pool: &PgPool, run_id: FactoryRunId) -> Result<FactoryRunSnapshot, StoreError> {
   let mut transaction = pool.begin().await.map_err(unavailable)?;
-  let snapshot = read_snapshot_in_transaction(&mut transaction, run_id).await?;
+  // One MVCC view keeps the Run, current pointers and append-only history
+  // consistent without taking the writer locks used by fenced mutations.
+  sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+    .execute(&mut *transaction)
+    .await
+    .map_err(unavailable)?;
+  let run = read_run(&mut transaction, run_id).await?;
+  let snapshot = restore_snapshot(&mut transaction, run_id, run).await?;
   transaction.commit().await.map_err(unavailable)?;
   Ok(snapshot)
 }
@@ -26,6 +33,14 @@ pub(crate) async fn read_snapshot_in_transaction(
   run_id: FactoryRunId,
 ) -> Result<FactoryRunSnapshot, StoreError> {
   let locked = lock_run(transaction, run_id).await?;
+  restore_snapshot(transaction, run_id, locked).await
+}
+
+async fn restore_snapshot(
+  transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+  run_id: FactoryRunId,
+  locked: super::LockedRun,
+) -> Result<FactoryRunSnapshot, StoreError> {
   let admitted_flow = read_admitted_flow(transaction, &locked).await?;
   let flow_runs = read_flow_runs(transaction, run_id, &admitted_flow).await?;
   let workflow_cycles = read_workflow_cycles(transaction, run_id, &flow_runs).await?;

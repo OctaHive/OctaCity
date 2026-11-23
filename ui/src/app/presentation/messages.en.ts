@@ -2120,6 +2120,19 @@ export const enMessages = {
     'Execution hierarchy from the journal. Configured transitions are in the pinned definition below.',
   'factory.historicalSignalMetadata':
     'Some signal metadata is unavailable in this historical record.',
+  'factory.resourceCpuAllocation': 'CPU allocation, millicores',
+  'factory.executionResourceLimits': 'Execution resource limits',
+  'factory.limitingSetting': 'Limiting setting',
+  'factory.resourceElapsed': 'Elapsed time, ms',
+  'factory.resourceDescendants': 'Descendant processes',
+  'factory.openExecutionBuild': 'Open execution Build',
+  'factory.reviewAccessProfile': 'Review configuration access profile',
+  'factory.allocationEvidence':
+    'These are the limits retained for this execution. A narrower limit alone does not prove that it caused the failure. Changes apply to new executions.',
+  'factory.historicalLimitsUnavailable': 'Execution resource limits are unavailable for this Run.',
+  'factory.stoppedHoldsSlot':
+    'This stopped Run still occupies a Run slot. To start another Run, use “Request cancellation” and wait for cancelled. Retry this Run only if you want to continue it.',
+  'factory.reviewStepExecutor': 'Review step executor',
   'factory.runOverview': 'Run overview',
   'factory.executionJournal': 'Execution journal',
   'factory.currentActiveAttempts': 'Active attempts',

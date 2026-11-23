@@ -194,7 +194,11 @@ export function PermissionEditor({
     [hosts, mounts, commands, outputKinds].some((options) => options.length > 0);
   if (!hasSelections && !resourceFields.length && !outputFields.length && !descendantsEditable) {
     return (
-      <section>
+      <section
+        id={fieldPath ? factoryFieldId(fieldPath) : undefined}
+        data-factory-field={fieldPath}
+        tabIndex={fieldPath ? -1 : undefined}
+      >
         <h4>{label}</h4>
         <p>{t('factory.noRuntimePermissions')}</p>
       </section>

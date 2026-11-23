@@ -234,9 +234,54 @@ impl crate::ManagementVisibilityTarget for GetFactoryRunQuery {
     <ListFactoryRunsQuery as crate::ManagementVisibilityTarget>::visibility_from(grant)
   }
 }
+
+/// Reads visible Run identity and version without restoring diagnostic history.
+/// Controls and Issue coverage checks use this bounded projection; the detail
+/// query below may additionally read the retained journal for presentation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GetFactoryRunSummaryQuery {
+  /// Stable Run identity.
+  pub run_id: octacity_server_factory::FactoryRunId,
+}
+impl Query for GetFactoryRunSummaryQuery {
+  type Outcome = octacity_server_store::FactoryRunSummary;
+}
+impl ManagementAuthorizationTarget for GetFactoryRunSummaryQuery {
+  const AUTHORIZATION: ManagementAuthorizationMapping = GetFactoryRunQuery::AUTHORIZATION;
+  fn management_resource(&self) -> ManagementResourceResult {
+    GetFactoryRunQuery { run_id: self.run_id }.management_resource()
+  }
+}
+impl crate::ManagementVisibilityTarget for GetFactoryRunSummaryQuery {
+  type Visibility = FactoryRunListVisibility;
+  const RESTRICTED_RESOURCE_KINDS: &'static [ManagementResourceKind] =
+    <GetFactoryRunQuery as crate::ManagementVisibilityTarget>::RESTRICTED_RESOURCE_KINDS;
+  fn visibility_from(
+    grant: &crate::ManagementAuthorizationGrant,
+  ) -> Result<Self::Visibility, crate::ManagementVisibilityError> {
+    <GetFactoryRunQuery as crate::ManagementVisibilityTarget>::visibility_from(grant)
+  }
+}
 #[async_trait]
-impl<S: FactoryDiscoveryStore + 'static> crate::ManagementQueryUseCase<GetFactoryRunQuery>
+impl<S: FactoryDiscoveryStore + 'static> crate::ManagementQueryUseCase<GetFactoryRunSummaryQuery>
   for FactoryDiscoveryHandlers<S>
+{
+  type Error = ApplicationError;
+  async fn execute_management_query(
+    &self,
+    context: &crate::ManagementRequestContext,
+    grant: &crate::ManagementAuthorizationGrant,
+    query: GetFactoryRunSummaryQuery,
+  ) -> Result<octacity_server_store::FactoryRunSummary, ApplicationError> {
+    let visibility = grant
+      .visibility_for::<GetFactoryRunSummaryQuery>()
+      .map_err(|_| ApplicationError::InvalidAuthorizationVisibility)?;
+    self.visible_run_summary(context, query.run_id, visibility).await
+  }
+}
+#[async_trait]
+impl<S: FactoryDiscoveryStore + octacity_server_store::FactoryRunStore + 'static>
+  crate::ManagementQueryUseCase<GetFactoryRunQuery> for FactoryDiscoveryHandlers<S>
 {
   type Error = ApplicationError;
   async fn execute_management_query(
@@ -248,7 +293,25 @@ impl<S: FactoryDiscoveryStore + 'static> crate::ManagementQueryUseCase<GetFactor
     let visibility = grant
       .visibility_for::<GetFactoryRunQuery>()
       .map_err(|_| ApplicationError::InvalidAuthorizationVisibility)?;
-    self.visible_run_summary(context, query.run_id, visibility).await
+    let mut summary = self.visible_run_summary(context, query.run_id, visibility).await?;
+    // List pages remain bounded SQL projections. Only an authorized detail read
+    // loads the retained journal; neither catalog changes nor a newer Run version
+    // may rewrite the historical explanation shown here. Unavailable optional
+    // history must not hide an otherwise readable summary.
+    let failed = summary.state == octacity_server_factory::FactoryRunState::Stopped
+      || summary
+        .diagnostics
+        .completion
+        .as_ref()
+        .is_some_and(|row| row.kind == octacity_server_factory::FlowOutcomeKind::Failure);
+    if failed
+      && let Ok(snapshot) = self.store.factory_run_snapshot(query.run_id).await
+      && snapshot.run.version() == summary.version
+      && let Ok(diagnostics) = octacity_server_store::FactoryRunSummaryDiagnostics::from_snapshot(&snapshot)
+    {
+      summary.diagnostics = diagnostics;
+    }
+    Ok(summary)
   }
 }
 
@@ -295,3 +358,7 @@ impl<S: FactoryDiscoveryStore> FactoryDiscoveryHandlers<S> {
     Ok(summary)
   }
 }
+
+#[cfg(test)]
+#[path = "discovery_execution_tests.rs"]
+mod execution_tests;

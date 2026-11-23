@@ -9,6 +9,77 @@ import { createManagementApiClient } from '../api/client';
 
 afterEach(cleanup);
 
+it.each(['check_execution_failed', 'check_timed_out', 'check_dependency_unavailable'] as const)(
+  'connects %s to the actual execution and its historical access constraint',
+  (reason) => {
+    const original = runFixture();
+    const run = {
+      ...original,
+      state: 'completed' as const,
+      diagnostics: {
+        ...original.diagnostics,
+        completion: {
+          terminal: 'blocked',
+          node_attempt_id: 'gate-attempt',
+          node: 'baseline_result',
+          outcome: 'blocked',
+          kind: 'failure' as const,
+          command_status: 'environment_unavailable' as const,
+          preparation_failure: reason,
+        },
+        failure_context: {
+          node_attempt_id: 'verification-attempt',
+          node: 'tests_on_base',
+          build_id: 'verification-build',
+          definition: { id: 'flow-id', version: 2, digest: 'c'.repeat(64) },
+          node_index: 4,
+          limits: [
+            {
+              resource: 'process_count' as const,
+              requested: 256,
+              effective: 64,
+              sources: [
+                {
+                  kind: 'access_profile' as const,
+                  name: 'Delivery',
+                  reference: {
+                    project_id: original.project_id,
+                    id: 'access-id',
+                    version: 1,
+                    digest: 'a'.repeat(64),
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    };
+    render(
+      <RouterProvider
+        router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+      />,
+    );
+    const alert = screen.getByRole('alert');
+    expect(within(alert).getByText('Failed step: tests_on_base')).toBeTruthy();
+    const limits = within(alert).getByRole('table', { name: 'Execution resource limits' });
+    expect(limits.textContent).toContain('256');
+    expect(limits.textContent).toContain('64');
+    expect(limits.textContent).toContain('Delivery · v1');
+    expect(
+      within(alert).getByRole('link', { name: 'Open execution Build' }).getAttribute('href'),
+    ).toBe('/builds/verification-build');
+    const fix = within(alert).getByRole('link', { name: 'Review configuration access profile' });
+    const target = new URL(fix.getAttribute('href')!, 'https://console.test');
+    expect(target.searchParams.get('configuration_id')).toBe(original.configuration_id);
+    expect(target.searchParams.get('focus_field')).toBe('/permission_ceiling');
+    expect(target.searchParams.get('edit_configuration')).toBe(original.configuration_id);
+    expect(
+      within(alert).getByRole('link', { name: 'Open step diagnostics' }).getAttribute('href'),
+    ).toContain('node_attempt_id=verification-attempt');
+  },
+);
+
 it('explains a credential check refusal without presenting it as a pending task', () => {
   const original = runFixture();
   const run = {
@@ -424,4 +495,50 @@ it('shows both retained blockers during cancellation and clears only the recover
   view.rerender(await next());
   expect(screen.queryByRole('alert')).toBeNull();
   expect(screen.getByText(/cancelled · v/)).toBeTruthy();
+});
+
+it('explains why a stopped Run holds admission capacity and how to release it', () => {
+  render(
+    <RouterProvider
+      router={createMemoryRouter([
+        { path: '/', element: <FactoryRunSummary run={{ ...runFixture(), state: 'stopped' }} /> },
+      ])}
+    />,
+  );
+  expect(screen.getByText(/still occupies.*Run slot/i).textContent).toMatch(/Request cancellation/);
+});
+
+it('keeps an old failed Run readable without inventing missing execution limits', () => {
+  const original = runFixture();
+  render(
+    <RouterProvider
+      router={createMemoryRouter([
+        {
+          path: '/',
+          element: (
+            <FactoryRunSummary
+              run={{
+                ...original,
+                state: 'completed',
+                diagnostics: {
+                  ...original.diagnostics,
+                  completion: {
+                    terminal: 'blocked',
+                    node_attempt_id: 'historical-attempt',
+                    node: 'gate',
+                    outcome: 'blocked',
+                    kind: 'failure',
+                    command_status: null,
+                  },
+                },
+              }}
+            />
+          ),
+        },
+      ])}
+    />,
+  );
+  expect(screen.getByText('Execution resource limits are unavailable for this Run.')).toBeTruthy();
+  expect(screen.queryByText('Resource limits were not retained for this execution.')).toBeNull();
+  expect(screen.queryByRole('table', { name: 'Execution resource limits' })).toBeNull();
 });

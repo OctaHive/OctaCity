@@ -42,7 +42,7 @@ export function FactoryDefinitions({
   const configurationsHeadingRef = useRef<HTMLHeadingElement>(null);
   const flowsHeadingRef = useRef<HTMLHeadingElement>(null);
   const [deleting, setDeleting] = useState<FactoryDeletionSelection | null>(null);
-  const [authoring, setAuthoring] = useState<{
+  const [manualAuthoring, setManualAuthoring] = useState<{
     kind: 'flow' | 'configuration' | 'work';
     id: string | null;
     version: number | null;
@@ -65,6 +65,16 @@ export function FactoryDefinitions({
     flows.data?.pages.some((page) => page.items.length > 0) && !flows.isError;
   const selectedConfiguration = factoryResourceId(params.get('configuration_id'));
   const selectedFlow = factoryResourceId(params.get('flow_definition_id'));
+  // Both entry points resolve one active draft. Creation guards and editor
+  // mounting must never disagree about a correction opened from Run details.
+  const correction =
+    selectedConfiguration && params.get('edit_configuration') === selectedConfiguration
+      ? { kind: 'configuration' as const, id: selectedConfiguration, version: null }
+      : selectedFlow && params.get('edit_flow') === selectedFlow
+        ? { kind: 'flow' as const, id: selectedFlow, version: null }
+        : null;
+  const authoring = manualAuthoring ?? correction;
+
   const currentConfiguration = useQuery({
     queryKey: queryKeys.factoryCurrent('configuration', selectedConfiguration ?? ''),
     queryFn: ({ signal }) => {
@@ -104,12 +114,21 @@ export function FactoryDefinitions({
     currentFlow.data?.project_id === projectId
       ? { ...currentFlow.data, id: currentFlow.data.flow.closure.root.id }
       : null;
-  const select = (kind: 'configuration' | 'flow', id: string, version: number, replace = false) => {
-    setAuthoring(null);
+  const withoutCorrection = () => {
     const next = new URLSearchParams(params);
+    for (const key of ['edit_configuration', 'edit_flow', 'focus_field']) next.delete(key);
+    return next;
+  };
+  const select = (kind: 'configuration' | 'flow', id: string, version: number, replace = false) => {
+    setManualAuthoring(null);
+    const next = withoutCorrection();
     next.set(kind === 'configuration' ? 'configuration_id' : 'flow_definition_id', id);
     next.set(`${kind}_version`, String(version));
     setParams(next, { replace });
+  };
+  const discard = () => {
+    setManualAuthoring(null);
+    setParams(withoutCorrection(), { replace: true });
   };
   return (
     <section className={styles.definitions}>
@@ -130,7 +149,7 @@ export function FactoryDefinitions({
       <button
         type="button"
         disabled={!canAuthor || authoring !== null || !hasPublishedFlow}
-        onClick={() => setAuthoring({ kind: 'configuration', id: null, version: null })}
+        onClick={() => setManualAuthoring({ kind: 'configuration', id: null, version: null })}
       >
         {t('factory.createConfiguration')}
       </button>
@@ -140,14 +159,14 @@ export function FactoryDefinitions({
       <button
         type="button"
         disabled={!canAuthor || authoring !== null}
-        onClick={() => setAuthoring({ kind: 'flow', id: null, version: null })}
+        onClick={() => setManualAuthoring({ kind: 'flow', id: null, version: null })}
       >
         {t('factory.addPipeline')}
       </button>
       <button
         type="button"
         disabled={!canAuthor || authoring !== null || workSources === undefined}
-        onClick={() => setAuthoring({ kind: 'work', id: null, version: null })}
+        onClick={() => setManualAuthoring({ kind: 'work', id: null, version: null })}
       >
         {t('factory.admitWork')}
       </button>
@@ -156,7 +175,7 @@ export function FactoryDefinitions({
           api={api}
           sources={workSources}
           projectId={projectId}
-          onDiscard={() => setAuthoring(null)}
+          onDiscard={() => setManualAuthoring(null)}
         />
       ) : authoring?.kind !== 'work' && authoring?.id === null ? (
         <FactoryAuthoring
@@ -166,7 +185,7 @@ export function FactoryDefinitions({
           api={api}
           projectId={projectId}
           kind={authoring.kind}
-          onDiscard={() => setAuthoring(null)}
+          onDiscard={() => setManualAuthoring(null)}
         />
       ) : null}
       <h2 ref={configurationsHeadingRef} tabIndex={-1}>
@@ -215,23 +234,24 @@ export function FactoryDefinitions({
                     canAuthor={canAuthor}
                     onManual={
                       workSources
-                        ? () => setAuthoring({ kind: 'work', id: null, version: null })
+                        ? () => setManualAuthoring({ kind: 'work', id: null, version: null })
                         : undefined
                     }
                     editing={
                       authoring?.kind === 'configuration' &&
                       authoring.id === item.id &&
-                      authoring.version ===
-                        readVersion(params.get('configuration_version'), item.version)
+                      (authoring.version === null ||
+                        authoring.version ===
+                          readVersion(params.get('configuration_version'), item.version))
                     }
                     onEdit={() =>
-                      setAuthoring({
+                      setManualAuthoring({
                         kind: 'configuration',
                         id: item.id,
                         version: readVersion(params.get('configuration_version'), item.version),
                       })
                     }
-                    onDiscard={() => setAuthoring(null)}
+                    onDiscard={discard}
                     version={readVersion(params.get('configuration_version'), item.version)}
                     changeVersion={(selected) => select('configuration', item.id, selected)}
                   />
@@ -288,11 +308,12 @@ export function FactoryDefinitions({
                     editing={
                       authoring?.kind === 'flow' &&
                       authoring.id === item.id &&
-                      authoring.version ===
-                        readVersion(params.get('flow_version'), item.flow.closure.root.version)
+                      (authoring.version === null ||
+                        authoring.version ===
+                          readVersion(params.get('flow_version'), item.flow.closure.root.version))
                     }
                     onEdit={() =>
-                      setAuthoring({
+                      setManualAuthoring({
                         kind: 'flow',
                         id: item.id,
                         version: readVersion(
@@ -301,7 +322,7 @@ export function FactoryDefinitions({
                         ),
                       })
                     }
-                    onDiscard={() => setAuthoring(null)}
+                    onDiscard={discard}
                     version={readVersion(
                       params.get('flow_version'),
                       item.flow.closure.root.version,
@@ -327,7 +348,7 @@ export function FactoryDefinitions({
             next.delete(deleting.kind === 'flow' ? 'flow_definition_id' : 'configuration_id');
             next.delete(deleting.kind === 'flow' ? 'flow_version' : 'configuration_version');
             setParams(next, { replace: true });
-            setAuthoring((current) =>
+            setManualAuthoring((current) =>
               current?.kind === deleting.kind && current.id === deleting.id ? null : current,
             );
             setDeleting(null);

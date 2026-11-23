@@ -1,4 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { focusFactoryField } from './fieldFocus';
 import { usePresentation } from '../../app/presentation/PresentationProvider';
 import { useQuery } from '@tanstack/react-query';
 import { queryKeys } from '../../app/query';
@@ -128,6 +130,13 @@ function ConfigurationDraft({
   const returnFocusRef = useRef<HTMLButtonElement>(null);
   const backRef = useRef<HTMLButtonElement>(null);
   const { t } = usePresentation();
+  const [params] = useSearchParams();
+  const requestedFocus = params.get('edit_configuration') === id ? params.get('focus_field') : null;
+  useLayoutEffect(() => {
+    // Configuration policy selectors are the only supported correction targets.
+    if (requestedFocus === '/permission_ceiling' || requestedFocus === '/admission_policy')
+      focusFactoryField(requestedFocus);
+  }, [requestedFocus]);
   useLayoutEffect(() => {
     if (handoff) backRef.current?.focus();
     else returnFocusRef.current?.focus();

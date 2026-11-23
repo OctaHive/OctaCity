@@ -1,7 +1,8 @@
 import { FactoryPublication } from './FactoryPublication';
 import { FactoryExample } from './FactoryExample';
 import { emptyFlowDraft } from './emptyFlowDraft';
-import { useState } from 'react';
+import { useLayoutEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import type { components } from '../../../.generated/api/schema';
 import { usePresentation } from '../../app/presentation/PresentationProvider';
 import { queryKeys } from '../../app/query';
@@ -9,7 +10,7 @@ import { PagedExplorerBranch, useCursorPage } from '../../shared/PagedExplorerBr
 import type { FactoryApi, FactoryConfigurationDetails, FactoryFlowDetails } from './api';
 import { NewConfigurationDraft, ExistingConfigurationDraft } from './ConfigurationDraft';
 import { SchemaEditor } from './SchemaEditor';
-import { factoryFieldId } from './fieldFocus';
+import { factoryFieldId, focusFactoryField } from './fieldFocus';
 import { FlowGraphEditor } from './FlowGraphEditor';
 import { useFactoryChoices } from './useFactoryChoices';
 import type { IssueWorkflowsApi } from '../../api/issueWorkflows';
@@ -85,6 +86,18 @@ export function FactoryAuthoring({
     };
   });
   const visibleFlows = flows.data?.pages.flatMap((page) => page.items) ?? [];
+  const [params] = useSearchParams();
+  const focusField =
+    params.get('edit_flow') === flow?.closure.root.id ? params.get('focus_field') : null;
+  useLayoutEffect(() => {
+    if (
+      choices.data &&
+      focusField &&
+      /^\/root\/(?:execution\/permissions|nodes\/\d+\/build)$/u.test(focusField)
+    )
+      focusFactoryField(focusField);
+  }, [choices.data, focusField]);
+
   return (
     <section className={styles.editor}>
       {kind === 'flow' ? <p>{t('factory.pipelineAuthoringHelp')}</p> : null}

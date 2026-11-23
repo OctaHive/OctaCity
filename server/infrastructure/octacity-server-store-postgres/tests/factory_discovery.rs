@@ -2544,6 +2544,30 @@ async fn empty_factory_visibility_does_not_resolve_a_missing_project() {
   database.cleanup().await;
 }
 
+#[tokio::test]
+#[ignore = "requires explicitly configured disposable PostgreSQL service"]
+async fn diagnostic_snapshot_reads_do_not_wait_for_a_run_writer() {
+  use octacity_server_store::FactoryRunStore as _;
+  let database = TestDatabase::migrated().await;
+  let fixture = octacity_server_store::testing::factory_node_journal_contract_fixture();
+  let (store, _) = seed_projection_admission(&database, &fixture.admission).await;
+  let run_id = fixture.admission.run.id();
+  let before = store.factory_run_snapshot(run_id).await.unwrap();
+  let mut writer = database.pool.begin().await.unwrap();
+  sqlx::query("SELECT id FROM factory_runs WHERE id=$1 FOR UPDATE")
+    .bind(run_id.as_uuid())
+    .execute(&mut *writer)
+    .await
+    .unwrap();
+  let read = tokio::time::timeout(std::time::Duration::from_secs(2), store.factory_run_snapshot(run_id)).await;
+  writer.rollback().await.unwrap();
+  database.cleanup().await;
+  let snapshot = read
+    .expect("a diagnostic read must not wait for the Run writer")
+    .unwrap();
+  assert_eq!(snapshot, before, "readers see the consistent committed Run history");
+}
+
 async fn seed_projection_admission(
   database: &TestDatabase,
   admission: &octacity_server_store::PublishedFactoryAdmission,

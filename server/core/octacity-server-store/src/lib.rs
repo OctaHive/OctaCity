@@ -232,6 +232,9 @@ pub use factory::authoring::factory_discovery_model::{
   MAX_FACTORY_RUN_SUMMARY_NODES,
 };
 pub use factory::authoring::factory_discovery_port::FactoryDiscoveryStore;
+pub use factory::authoring::factory_execution_diagnostics::{
+  FactoryExecutionFailureContext, FactoryExecutionLimitSource, FactoryExecutionResource, FactoryExecutionResourceLimit,
+};
 pub use factory::execution::factory_admission_model::{
   AdmitFactoryWork, FactoryAdmissionContext, FactoryAdmissionIdentity, FactoryAdmissionMutationOutcome,
   FactoryAdmissionProbe, FactoryWorkSourceScope, PublishedFactoryAdmission, ReadFactoryAdmissionContext,
