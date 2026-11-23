@@ -485,6 +485,37 @@ else:
             self.assertEqual(path.read_bytes(), contents)
         self.assertFalse(list(self.root.glob(".factory-update-*")))
 
+    def test_factory_update_migrates_the_previous_generated_image_cache_policy_atomically(self):
+        import local_stand_installation_update as updates
+        import local_stand_lifecycle as lifecycle
+
+        self._factory_update_inputs()
+        configuration = self.root / "config/agent.toml"
+        previous = configuration.read_bytes().replace(b"require_cached_images = true\n", b"", 1)
+        configuration.write_bytes(previous)
+        policy = self.root / "config/factory-agent-profile.toml"
+        profiles = self.root / "config/server/factory-profiles.json"
+        credential = self.credential.read_bytes()
+        events = []
+
+        def preflight(candidate):
+            self.assertEqual(configuration.read_bytes(), previous)
+            self.assertTrue(tomllib.loads((candidate / "config/agent.toml").read_text())["require_cached_images"])
+            events.append("preflight")
+
+        with lifecycle.LifecycleState(self.root) as owner, mock.patch.object(CONFIGURATOR, "_require_apple_silicon"):
+            with updates.factory_installation_update(
+                self.root, self.installation, owner=owner, factory_profiles=profiles,
+                factory_agent_profile=policy, preflight=preflight, stop=lambda: events.append("stop"),
+            ):
+                self.assertEqual(events, ["preflight", "stop"])
+                current = tomllib.loads(configuration.read_text())
+                self.assertTrue(current["require_cached_images"])
+                self.assertEqual(current["credential_file"], str(self.credential.resolve()))
+
+        self.assertEqual(self.credential.read_bytes(), credential)
+        self.assertFalse(list(self.root.glob(".factory-update-*")))
+
     def test_plain_up_rebinds_a_new_native_revision_without_replacing_retained_factory_state(self):
         import local_stand_launcher as launcher
 

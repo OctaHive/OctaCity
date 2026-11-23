@@ -208,7 +208,8 @@ def factory_installation_update(
     old_policy = root / "config/factory-agent-profile.toml"
     # An explicit update is not permission to overwrite unrecognized edits.
     agent.generate_agent_configuration(root, old_installation, openssl=openssl,
-        factory_agent_profile=old_policy if old_policy.exists() else None)
+        factory_agent_profile=old_policy if old_policy.exists() else None,
+        verify_previous_generation=True)
     with tempfile.TemporaryDirectory(prefix=".factory-update-", dir=root) as temporary:
         staging = Path(temporary)
         inherited = installed_factory_inputs(root, staging)

@@ -255,6 +255,14 @@ atomically exchanges the generated configuration directory. Startup failure
 restores the previous configuration after stopping candidate services; it leaves
 the stand stopped so the operator can retry its previous explicit setup.
 
+The update also recognizes the previous generated Factory Agent configuration
+that omitted `require_cached_images`. It verifies the exact old rendering
+without accepting other edits, leaves it in place during preflight, and enables
+the current cached-image policy only when the candidate configuration is
+activated atomically. Startup failure restores the original configuration.
+Ordinary configuration generation still rejects drift; this compatibility check
+is restricted to verification of the previous installation during an update.
+
 Updates preserve PostgreSQL/object volumes, registration credentials, Agent work
 and cache, integration authority and installation receipts. Optional installed
 Runtime/Delivery/Signal bundles are retained when omitted from an update. A retained

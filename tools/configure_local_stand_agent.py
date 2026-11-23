@@ -800,11 +800,14 @@ def generate_agent_configuration(
     host_machine: str | None = None,
     factory_agent_profile: Path | None = None,
     staging_directory: Path | None = None,
+    verify_previous_generation: bool = False,
 ) -> dict[str, str]:
     """Validate and publish a configuration, optionally staging it for an update.
 
     Staging changes only the output directory; credential, trust and work paths
-    always refer to the existing installation.
+    always refer to the existing installation. Atomic Factory updates may verify
+    the exact previous rendering without the generated image-cache policy; this
+    never rewrites the old file or applies to a staged candidate.
     """
 
     _require_apple_silicon(host_system, host_machine)
@@ -899,7 +902,13 @@ def generate_agent_configuration(
         )
         destination = configuration_directory / "agent.toml"
         if destination.exists() or destination.is_symlink():
-            _ensure_exact_private_file(destination, contents, "generated Agent configuration")
+            expected = contents
+            if verify_previous_generation and staging_directory is None and factory_profile is not None:
+                previous = contents.replace(b"require_cached_images = true\n", b"", 1)
+                if _regular_file(destination, "generated Agent configuration", max_bytes=max(len(contents), 1),
+                    modes=frozenset({PRIVATE_FILE_MODE})) == previous:
+                    expected = previous
+            _ensure_exact_private_file(destination, expected, "generated Agent configuration")
         else:
             descriptor, temporary_name = tempfile.mkstemp(
                 prefix=f".{destination.name}.staging-", dir=destination.parent
