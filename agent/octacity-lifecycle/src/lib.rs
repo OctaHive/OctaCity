@@ -15,12 +15,15 @@ pub use codex_reader_runtime::{FactoryProtectedReadInstallation, FactoryProtecte
 mod confined_read_backend;
 pub use confined_read_backend::ConfinedProtectedReadBackend;
 mod delivery;
+mod diagnostics;
 mod journal;
 mod lifecycle;
 mod protected_read_recipe;
 mod rooted_read_backend;
 mod spool;
 mod tool_action_broker;
+
+pub use diagnostics::DiagnosticArchiveLimits;
 
 pub use codex_hook::{
   CodexHookError, CodexMcpReadRecipe, CodexPreToolUseInput, codex_denied_output, codex_permitted_output,

@@ -52,11 +52,12 @@ external fonts, icon fonts, analytics integrations, and copied template assets. 
 `architecture-policy.json` is the single source of truth for the raw-byte and asset-count limits;
 the build reports any measured value that exceeds them. Task Source ownership authoring reuses
 shared Source references, row identities and Reporter effects, adding no runtime dependencies.
-The current Console, including closed environment-preparation causes in Run details,
-measures **1,680,373 JavaScript bytes** and **1,769,306 total static bytes**.
-Environment diagnostics add **1,806 bytes** to each aggregate over the preceding
-Console. The reviewed ceilings are **1,680,896 JavaScript bytes** and **1,769,728
-total static bytes**, an additional 2 KiB over the preceding aggregate ceilings.
+The current Console includes live agent-message history, last-line status,
+retained history pagination, independently authorized Job reads and exact navigation
+to execution archives. It measures **1,688,338 JavaScript bytes** and **1,777,670
+total static bytes**. The reviewed ceilings are **1,689,600 JavaScript bytes** and
+**1,778,688 total static bytes**. Agent history adds **7,965 JavaScript bytes** and
+**8,364 static bytes** over the preceding environment-diagnostics Console.
 Entry (450 KiB), CSS (89 KiB), asset-count (59), network and persistence limits
 stay unchanged. No runtime dependency was added. The production-build test checks
 the actual bundle against this policy. Independent near-ceiling fixtures verify

@@ -104,6 +104,7 @@ impl Fixture {
         single_output_bytes: 1024,
       },
       max_workspace_bytes: 1024,
+      diagnostics: Default::default(),
       require_cached_images: false,
       max_spool_bytes: 1024,
       max_spool_records: 32,
@@ -1237,4 +1238,27 @@ fn private_factory_profile_references_cannot_name_paths_or_job_storage() {
       "private profile cannot occupy job or installation storage"
     );
   }
+}
+
+#[test]
+fn diagnostic_archive_policy_is_bounded_and_reserved_before_work() {
+  let mut fixture = Fixture::new();
+  assert_eq!(fixture.config.diagnostics.max_attempt_bytes, 16 * 1024 * 1024);
+  assert_eq!(fixture.config.diagnostics.max_total_bytes, 128 * 1024 * 1024);
+  assert_eq!(fixture.config.diagnostics.max_archives, 32);
+  let baseline = fixture.config.disk_reservations().unwrap();
+  fixture.config.diagnostics.max_total_bytes += 1024;
+  assert_eq!(
+    fixture.config.disk_reservations().unwrap().state_bytes,
+    baseline.state_bytes + 1024
+  );
+  fixture.config.diagnostics.max_attempt_bytes = 0;
+  assert!(
+    fixture
+      .config
+      .validate()
+      .unwrap_err()
+      .to_string()
+      .contains("diagnostic")
+  );
 }

@@ -858,6 +858,11 @@ fn lifecycle_fixture_with_identity(
       state_root: state_root.to_owned(),
       event_channel_capacity: 8,
       event_retry_delay: Duration::from_millis(1),
+      diagnostics: crate::DiagnosticArchiveLimits {
+        max_attempt_bytes: 16 * 1024,
+        max_total_bytes: 64 * 1024,
+        max_archives: 4,
+      },
       spool: SpoolLimits {
         max_bytes: 64 * 1024,
         max_records: 32,

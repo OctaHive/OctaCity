@@ -11,6 +11,37 @@ export const enMessages = {
     'The worker could not prepare a compatible image. Check the image installation and platform. The task was not started.',
   'environmentPreparation.timeout':
     'Execution environment preparation exceeded its deadline. The task was not started.',
+  'agentActivity.notStarted': 'Execution did not start. Environment preparation failed.',
+  'agentActivity.preparing': 'Preparing the execution environment',
+  'agentActivity.running': 'Execution started',
+  'agentActivity.freezing': 'Freezing execution outputs',
+  'agentActivity.uploading': 'Publishing execution outputs',
+  'agentActivity.cleaning': 'Cleaning execution resources',
+  'agentActivity.completing': 'Recording the execution result',
+
+  'agentActivity.fileStarted': 'Editing file: {path}',
+  'agentActivity.fileFailed': 'File operation failed: {path}',
+
+  'agentActivity.unavailable':
+    'Some execution events are no longer available. Open retained history or execution details.',
+  'agentActivity.beginning': 'History from beginning',
+  'agentActivity.live': 'Live activity',
+  'agentActivity.next': 'Next history page',
+
+  'agentActivity.commandStarted': 'Running a command',
+  'agentActivity.commandFinished': 'Command finished',
+  'agentActivity.commandFailed': 'Command failed',
+  'agentActivity.file': 'File changed: {path}',
+
+  'agentActivity.title': 'Agent activity',
+  'agentActivity.latest': 'Latest agent message',
+  'agentActivity.history': 'Agent message history',
+  'agentActivity.empty': 'No agent messages have been reported.',
+  'agentActivity.archives': 'Execution archives and artifacts',
+  'agentActivity.details': 'Open execution details',
+  'agentActivity.coverage':
+    'Messages and reported actions in order. The latest status stays visible while you browse history.',
+
   'factory.profileIdentity': 'ID: {id}',
   'factory.profileChecking': 'Checking compatibility…',
   'factory.profileCompatible': 'Compatible with the selected contract',

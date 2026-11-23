@@ -6,7 +6,7 @@ import { Link, useParams, useSearchParams } from 'react-router-dom';
 import type { FactoryWorkSources } from './FactoryWorkForm';
 import { FactoryDefinitions } from './FactoryDefinitions';
 import { FactoryRunDiagnostics } from './FactoryRunDiagnostics';
-import { queryKeys } from '../../app/query';
+import { AGENT_ACTIVITY_REFRESH_MILLISECONDS, queryKeys } from '../../app/query';
 import { usePresentation } from '../../app/presentation/PresentationProvider';
 import { PagedExplorerBranch, useCursorPage } from '../../shared/PagedExplorerBranch';
 import {
@@ -14,7 +14,7 @@ import {
   QueryFailureNotice,
   QueryLoadingNotice,
 } from '../../shared/QueryStateNotice';
-import type { FactoryApi } from './api';
+import type { FactoryApi, FactoryRun } from './api';
 import { factorySearch, readFactoryFilters, readFactoryProjectId } from './filters';
 import styles from './Factory.module.css';
 
@@ -80,8 +80,12 @@ export function FactoryRunView({ api }: { api: FactoryApi }) {
   const { factoryRunId } = useParams();
   const [params] = useSearchParams();
   const { t, preferences, toggleFavorite } = usePresentation();
-  const query = useQuery({
+  const query = useQuery<FactoryRun>({
     queryKey: queryKeys.factoryRun(factoryRunId ?? null),
+    refetchInterval: (query) =>
+      query.state.data?.state === 'running' || query.state.data?.state === 'waiting'
+        ? AGENT_ACTIVITY_REFRESH_MILLISECONDS
+        : false,
     queryFn: ({ signal }) => {
       if (factoryRunId === undefined) throw new Error('Factory Run route is missing');
       return api.getRun(factoryRunId, signal);

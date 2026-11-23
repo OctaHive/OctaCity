@@ -103,6 +103,7 @@ impl TerminalAttempt<'_> {
       // until the runner exits.
       self.monitor.abort();
     }
+    self.events.spool.lock().await.finish_archive(status);
     fs::remove_dir_all(&self.attempt_root).map_err(JobLifecycleError::StateIo)?;
     info!(job_id = %self.lease.job_id, attempt = self.lease.attempt, ?status, "completed fenced job lifecycle");
     Ok(JobLifecycleOutcome {

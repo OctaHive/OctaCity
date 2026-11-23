@@ -122,6 +122,32 @@ describe('Job event follower', () => {
     expect(snapshots.at(-1)).toMatchObject({ cursor: 0, phase: 'failed' });
   });
 
+  it('reports unavailable terminal history when retention removed every acknowledged event', async () => {
+    vi.useFakeTimers();
+    const snapshots: JobEventFollowerSnapshot[] = [];
+    const controller = new AbortController();
+    const source: JobEventSource = {
+      getJob: vi.fn().mockResolvedValue(target('failed', 8)),
+      getJobEvents: vi.fn().mockResolvedValue(page([], 8)),
+    };
+    const following = followJobEvents({
+      initialJob: target('failed', 8),
+      source,
+      signal: controller.signal,
+      onSnapshot: (snapshot) => snapshots.push(snapshot),
+    });
+    await settleMicrotasks();
+    await vi.advanceTimersByTimeAsync(
+      JOB_EVENT_EMPTY_PAGE_DELAY_MILLISECONDS * JOB_EVENT_SEQUENCE_GAP_RETRY_LIMIT,
+    );
+    try {
+      expect(snapshots.at(-1)?.phase).toBe('failed');
+    } finally {
+      controller.abort();
+      await following;
+    }
+  });
+
   it('retains only a bounded live event window while advancing the durable cursor', async () => {
     const events = Array.from({ length: JOB_EVENT_VISIBLE_LIMIT + 1 }, (_, index) =>
       event(index + 1),

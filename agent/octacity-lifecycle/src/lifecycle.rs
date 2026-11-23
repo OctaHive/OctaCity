@@ -439,6 +439,8 @@ pub struct JobLifecycleConfig {
   pub event_retry_delay: Duration,
   /// Persistent event spool and append-batch limits.
   pub spool: SpoolLimits,
+  /// Local retained diagnostic archive policy.
+  pub diagnostics: crate::DiagnosticArchiveLimits,
   /// Independent heartbeat interval and lease safety margin.
   pub lease_monitor: LeaseMonitorPolicy,
 }
@@ -457,6 +459,7 @@ impl JobLifecycleConfig {
       ));
     }
     self.spool.validate()?;
+    self.diagnostics.validate()?;
     self.lease_monitor.validate()?;
     Ok(())
   }
@@ -581,8 +584,13 @@ impl JobLifecycle {
     let lease = verified.lease;
     let fence = LeaseFence::from(&lease);
     let attempt_root = create_attempt_root(&self.config.state_root, &fence)?;
-    let (mut attempt_events, delivery_progress) =
-      AttemptEventState::create(&attempt_root, &lease, self.config.spool.clone())?;
+    let (mut attempt_events, delivery_progress) = AttemptEventState::create(
+      &attempt_root,
+      &lease,
+      self.config.spool.clone(),
+      &self.config.state_root,
+      &self.config.diagnostics,
+    )?;
     let delivery_stop = CancellationToken::new();
     snapshot.active_job = Some(ActiveJob {
       job_id: lease.job_id.clone(),
@@ -964,14 +972,14 @@ fn remove_unstarted_attempt(path: &std::path::Path) -> Result<(), JobLifecycleEr
   }
 }
 
-fn create_private_directory(path: &std::path::Path, exclusive: bool) -> Result<(), JobLifecycleError> {
+pub(crate) fn create_private_directory(path: &std::path::Path, exclusive: bool) -> Result<(), JobLifecycleError> {
   if !exclusive && path.is_dir() {
     return octacity_private_fs::validate_private_access(path).map_err(JobLifecycleError::StateIo);
   }
   octacity_private_fs::create_private_directory(path).map_err(JobLifecycleError::StateIo)
 }
 
-fn attempt_directory(fence: &LeaseFence) -> String {
+pub(crate) fn attempt_directory(fence: &LeaseFence) -> String {
   let mut digest = Sha256::new();
   digest.update(fence.lease_id.as_bytes());
   digest.update([0]);
@@ -991,7 +999,7 @@ fn cache_operation_id(fence: &LeaseFence, operation: &str) -> String {
   format!("cache-{operation}-{}", hex::encode(digest.finalize()))
 }
 
-fn is_attempt_directory(name: &str) -> bool {
+pub(crate) fn is_attempt_directory(name: &str) -> bool {
   name.len() == 72
     && name.starts_with("attempt-")
     && name[8..]

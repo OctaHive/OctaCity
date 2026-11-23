@@ -1,3 +1,4 @@
+import { jobEventsApi, type JobEventSource } from '../../api/jobEvents';
 import {
   createFactoryNodeControls,
   type FactoryNodeControlApi,
@@ -18,7 +19,7 @@ export type FactoryFilters = Omit<
   NonNullable<operations['listFactoryRuns']['parameters']['query']>,
   'after' | 'limit'
 >;
-export interface FactoryApi extends FactoryNodeControlApi {
+export interface FactoryApi extends FactoryNodeControlApi, JobEventSource {
   deleteDefinition(
     projectId: string,
     kind: 'flow' | 'configuration',
@@ -140,6 +141,7 @@ export interface FactoryApi extends FactoryNodeControlApi {
 
 /** Authorization-filtered, bounded same-origin Factory reads. */
 export const factoryApi: FactoryApi = {
+  ...jobEventsApi,
   async deleteDefinition(projectId, kind, id, headers) {
     const result =
       kind === 'flow'

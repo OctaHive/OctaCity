@@ -1,6 +1,9 @@
 import { QueryClient } from '@tanstack/react-query';
 
 export const queryKeys = {
+  agentHistory: (id: string, after: number | null) =>
+    ['agent-activity', 'history', id, after] as const,
+  agentJob: (id: string) => ['agent-activity', 'job', id] as const,
   issueDocuments: (project: string, issue: string) =>
     ['issues', project, issue, 'documents'] as const,
   issueClassification: (project: string, issue: string, version?: number) =>
@@ -312,3 +315,6 @@ export function createConsoleQueryClient() {
     },
   });
 }
+
+/** Discover newly dispatched Builds while a Run is active; individual Job events use long polling. */
+export const AGENT_ACTIVITY_REFRESH_MILLISECONDS = 5_000;

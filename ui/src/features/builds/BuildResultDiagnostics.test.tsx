@@ -63,6 +63,36 @@ describe('Build Result diagnostics', () => {
     expect(consoleWarn).not.toHaveBeenCalled();
   });
 
+  it('downloads native and future trajectory formats through the same authorized artifact boundary', async () => {
+    const downloadWindow = fakeDownloadWindow();
+    vi.spyOn(window, 'open').mockReturnValue(downloadWindow.window);
+    const page = artifactPage();
+    const template = page.items[0];
+    if (template === undefined) throw new Error('Artifact fixture missing');
+    page.items = ['codex-run-trace', 'codex-run-trajectory'].map((name, index) => ({
+      ...template,
+      id: `capture-${index}`,
+      name,
+      media_type: index === 0 ? 'application/x-ndjson' : 'application/zip',
+      output_type: { kind: 'artifact' },
+    }));
+    const api = diagnosticsApi({ artifacts: page });
+    renderDiagnostics(api);
+    const panel = await screen.findByRole('region', { name: 'Published Artifacts' });
+    expect(await within(panel).findByText('codex-run-trajectory')).toBeTruthy();
+    expect(within(panel).getByText('codex-run-trace')).toBeTruthy();
+    expect(api.authorizeArtifactDownload).not.toHaveBeenCalled();
+    await userEvent.click(
+      within(panel).getByRole('button', { name: 'Download codex-run-trajectory' }),
+    );
+    await waitFor(() => expect(downloadWindow.replace).toHaveBeenCalledWith(PRIVATE_URL));
+    expect(api.authorizeArtifactDownload).toHaveBeenCalledWith(
+      'capture-1',
+      expect.any(AbortSignal),
+    );
+    expect(document.documentElement.innerHTML).not.toContain(PRIVATE_URL);
+  });
+
   it('renders only the secret-free cache diagnostic projection', async () => {
     const secret = 'cache-bearer-must-not-appear';
     const cache = {

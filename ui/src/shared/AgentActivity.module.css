@@ -1,0 +1,26 @@
+.activity {
+  display: grid;
+  gap: var(--space-md);
+}
+
+.message {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.current {
+  padding: var(--space-lg);
+  border-inline-start: 0.25rem solid var(--color-brand-action);
+  border-radius: var(--radius-small);
+  background: var(--color-surface-subtle);
+}
+
+.activity ol {
+  max-block-size: 28rem;
+  overflow: auto;
+  padding-inline-start: var(--space-2xl);
+}
+
+.activity time {
+  color: var(--color-text-muted);
+}

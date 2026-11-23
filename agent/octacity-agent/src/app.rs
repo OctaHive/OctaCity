@@ -238,6 +238,11 @@ fn lifecycle_config(config: &AgentConfig) -> JobLifecycleConfig {
     state_root: config.state_root.clone(),
     event_channel_capacity: config.event_channel_capacity,
     event_retry_delay: Duration::from_millis(config.retry_initial_delay_milliseconds),
+    diagnostics: octacity_lifecycle::DiagnosticArchiveLimits {
+      max_attempt_bytes: config.diagnostics.max_attempt_bytes,
+      max_total_bytes: config.diagnostics.max_total_bytes,
+      max_archives: config.diagnostics.max_archives,
+    },
     spool: SpoolLimits {
       max_bytes: config.max_spool_bytes,
       max_records: config.max_spool_records,
@@ -479,6 +484,7 @@ mod tests {
         single_output_bytes: 1,
       },
       max_workspace_bytes: 1,
+      diagnostics: Default::default(),
       require_cached_images: false,
       max_spool_bytes: 1_048_576,
       max_spool_records: 32,

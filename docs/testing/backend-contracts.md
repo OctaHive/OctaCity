@@ -2369,7 +2369,63 @@ Those evidence-reader regressions use the existing in-memory ports. The packaged
 positive cases above are feature requests; their native stale negatives concern
 requirements applicability, not a new native verified-reproduction evidence path.
 
-## Environment preparation diagnostic regressions (2026-11-23)
+### Live agent history
+
+The operator view consumes retained Job events, not a second transcript store.
+`FactoryRunActivity.test.tsx` covers Run → linked Build/Job → ordered model
+messages, last-line status, new-Build discovery without reload and exact Job
+navigation. `AgentActivity.test.tsx` covers resource-heartbeat pressure and
+paginated historical reads without replacing live status. The shared Job follower
+also terminates after bounded recovery when a terminal acknowledgement outlives
+all retained rows.
+
+In Octa, the real `octa_plugin_codex` plugin-manager fixture verifies distinct,
+non-coalesced message identities and separation from command stdout. Unicode
+chunking retains the whole model message, and executor tests keep stdout silence
+and redaction effective. Event schema v5 adds message metadata; the v4 document
+remains frozen for retained executions. These tests do not advertise unavailable
+full per-inference trajectory capture or run a Delivery pipeline on the stand.
+
+#### Red/Green evidence for agent history (2026-11-23)
+
+Run UI commands from `ui/` and Octa commands from the sibling Octa workspace.
+
+| Boundary and command | Observed Red | Observed Green |
+| --- | --- | --- |
+| `./node_modules/.bin/vitest run src/features/factory/FactoryRunActivity.test.tsx src/shared/AgentActivity.test.tsx` | Missing Run history, heartbeat eviction, missing earlier pages and missing preparation-refusal events | Retained messages, last nonempty line, meaningful-event retention and independent historical/live reads |
+| `./node_modules/.bin/vitest run src/features/factory/FactoryViews.test.tsx` | The view kept the original waiting snapshot | The Run and journal refresh through termination, then polling stops |
+| `./node_modules/.bin/vitest run src/features/builds/jobEventFollower.test.ts` | Empty expired terminal history remained in following state | A bounded unavailable-history failure replaces endless polling |
+| `cargo test --locked -j2 -p octa_plugin_codex --test plugin_manager completed_agent_text_has_a_distinct_durable_progress_identity -- --exact` | Zero separately identified model messages | Exactly one retained message with a distinct chunk identity |
+| `cargo test --locked -j2 -p octa-executor retained_model_messages_obey_stdout_silence` | Model text was emitted despite stdout silence | The text is suppressed; ordinary silent-step progress stays supported |
+| `cargo test --locked -j2 -p octa-output model_message_metadata_uses_a_new_schema_without_rewriting_version_four` | New metadata still used schema version 4 | Version 5 qualifies new metadata; frozen v4 accepts its original shape only |
+| `node --test --test-name-pattern='admits reviewed agent history' scripts/verify-architecture.test.mjs` | The measured new UI exceeded the old aggregate budget | Reviewed fixed aggregate ceilings admit the measurement and reject another unplanned KiB |
+
+Regression coverage also includes a delayed plugin-manager consumer, complete
+Unicode reconstruction across bounded message chunks, preserved redaction, the
+runner's actual JSONL stream and a browser reload through the public Run route.
+The browser check uses finite operator/API fixtures and never starts a stand Run.
+
+
+#### Diagnostic archive regressions (2026-11-23)
+
+| Public boundary and command | Observed Red | Observed Green |
+| --- | --- | --- |
+| `cargo test --locked -j2 -p octacity-lifecycle --lib timeout_retains_acknowledged_events` | Timeout cleanup left no diagnostic archive | All received events survive acknowledgement/cleanup with the timed-out status and no lease credentials |
+| `cargo test --locked -j2 -p octacity-lifecycle --lib diagnostic_byte_limit` | Required archive policy API did not exist | A bounded, valid JSONL prefix is marked truncated while the Job still succeeds |
+| `cargo test --locked -j2 -p octacity-lifecycle --lib diagnostic_retention` | Three old archives remained under a two-archive policy | The newest archives remain; an active archive and a foreign file are preserved |
+| `cargo test --locked -j2 -p octacity-config --lib diagnostic_archive_policy` | Required operator policy API did not exist | Default bounds, disk reservation and invalid-policy rejection are verified |
+| `./node_modules/.bin/vitest run src/features/factory/FactoryRunActivity.test.tsx` | No execution-archive link from a Run Job | The link targets that exact Build/Job and output panel |
+| `./node_modules/.bin/playwright test tests/browser/factory-agent-activity.spec.ts` | Navigation left the archive panel unfocused | The public Run route opens the native trace catalog, focuses it and brings its heading into view |
+
+Additional characterization covers preserved interrupted archives after lease
+fencing and startup recovery. The generic output-reader test downloads a future
+`codex-run-trajectory` through the same fresh artifact authorization as native
+trace files, without parsing it, storing its capability in the browser, or
+claiming its synthetic fixture qualifies real ATIF capture. Full native model
+context remains owned by the separate Octa change.
+
+
+#### Environment preparation diagnostic regressions (2026-11-23)
 
 | Boundary and command | Observed Red | Observed Green |
 | --- | --- | --- |

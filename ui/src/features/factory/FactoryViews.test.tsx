@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -9,8 +9,15 @@ import { PresentationProvider } from '../../app/presentation/PresentationProvide
 import { FactoryLandingView, FactoryRunView } from './FactoryViews';
 import { factoryApi } from './api';
 import { ManagementApiError } from '../../api/client';
-import { configurationFixture, runFixture } from '../../../tests/fixtures/factory';
-afterEach(cleanup);
+import {
+  configurationFixture,
+  diagnosticFixture,
+  runFixture,
+} from '../../../tests/fixtures/factory';
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 it('shows the completed Run outcome in the Run list', async () => {
   const run = runFixture();
@@ -170,4 +177,50 @@ it('retains a Run but marks it stale when its authoritative refresh fails', asyn
   await client.invalidateQueries({ queryKey: queryKeys.factoryRun(run.id) });
   expect(await screen.findByText('safe run refresh failure')).toBeTruthy();
   expect(screen.getByRole('heading', { name: run.external_identity })).toBeTruthy();
+});
+
+it('refreshes an active Run and its journal through termination, then stops polling', async () => {
+  vi.useFakeTimers();
+  const run = runFixture();
+  let stopped = false;
+  const api = {
+    ...factoryApi,
+    getRun: vi.fn(async () =>
+      stopped ? { ...run, state: 'stopped' as const, version: run.version + 1 } : run,
+    ),
+    getConfiguration: vi.fn(async () => configurationFixture()),
+    listDiagnostics: vi.fn(async (_id: string, collection: string) => ({
+      next_cursor: null,
+      items:
+        stopped && collection === 'node-attempts'
+          ? diagnosticFixture('node-attempts').map((item) =>
+              item.kind === 'node_attempt'
+                ? {
+                    ...item,
+                    record: { ...item.record, node_key: 'completed_stage', active: false },
+                  }
+                : item,
+            )
+          : [],
+    })),
+  };
+  const router = createMemoryRouter(
+    [{ path: '/factory/:factoryRunId', element: <FactoryRunView api={api} /> }],
+    { initialEntries: [`/factory/${run.id}`] },
+  );
+  render(
+    <QueryClientProvider client={createConsoleQueryClient()}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  await act(() => vi.advanceTimersByTimeAsync(100));
+  stopped = true;
+  await act(() => vi.advanceTimersByTimeAsync(10000));
+  expect(
+    within(screen.getByRole('region', { name: 'Run overview' })).getByText(/^Execution stopped/u),
+  ).toBeTruthy();
+  expect(screen.getAllByRole('row', { name: /completed_stage/ }).length).toBeGreaterThan(0);
+  const reads = api.getRun.mock.calls.length;
+  await act(() => vi.advanceTimersByTimeAsync(15000));
+  expect(api.getRun.mock.calls.length).toBe(reads);
 });

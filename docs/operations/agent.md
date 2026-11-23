@@ -506,6 +506,55 @@ second stop deadline because the validated agent policy already bounds those
 operations. Remove work, state, cache, credentials, and installation roots
 only after confirming no backend resources remain.
 
+
+## Diagnostic archives
+
+The Agent retains an owner-private diagnostic file at
+`state_root/diagnostics/attempt-<local-hash>.jsonl` for each new leased attempt.
+The header contains `format: octacity-attempt-diagnostics`, `version: 1`, Job ID,
+attempt number and `coverage: observed_runner_events`. Locate the Job through
+its Factory Run's Build/Job history, then match that ID and attempt in the local
+archive header. The hash is an internal filename; lease IDs and fencing tokens
+are excluded from archived envelopes. Files stay outside disposable workspaces
+and the acknowledged-event spool. They can contain private project/test output;
+keep them private and never attach them to developer inputs or public Issue facts.
+
+Each event row preserves its stream sequence, observation time and original
+`kind` payload, including the embedded runner schema/command/task identities.
+Known-secret redaction occurs at the existing supervised runner boundary before
+this copy is written. The archive does not copy host credential files, prompt
+homes or ambient Codex sessions. It cannot recover native events the runner did
+not emit, provider context, hidden reasoning or protected material not already
+present in the authorized event stream. This is diagnostic history, not ATIF.
+
+The terminal row records the acknowledged Job status. `interrupted`, an absent
+terminal row, or a partial final JSONL line means incomplete capture. Read only
+complete lines after a crash. `truncated: true` means the per-attempt byte limit
+was reached: the file contains a contiguous prefix, not a sampled trajectory.
+A persistence error is logged and never changes execution, lease or delivery
+semantics. The archive can be unavailable if the disk cannot accept writes.
+
+Defaults apply to existing configuration files after upgrading the Agent:
+
+```toml
+[diagnostics]
+max_attempt_bytes = 16777216 # 16 MiB including metadata
+max_total_bytes = 134217728 # 128 MiB per Agent state root
+max_archives = 32
+```
+
+Before creating an archive, the Agent reserves room for its maximum size and
+reclaims the oldest recognized archives as needed. An existing attempt directory
+protects its archive, including attempts pending startup recovery. Foreign files,
+links and unrecognized headers are left untouched. If active attempts occupy
+the quota, archiving is skipped with a warning rather than deleting active data.
+The Agent's existing exclusive state-root ownership and one-Job worker apply.
+Disk admission also reserves the configured archive allocation. Resetting or
+removing the Agent state root removes these local recovery files; they are not
+a permanent backup. Native trace/provenance and future qualified ATIF bundles
+use the ordinary independently authorized Build artifact path separately.
+
+
 ## Environment preparation refusals
 
 Before the task request is sent, a backend failure can carry a closed diagnostic

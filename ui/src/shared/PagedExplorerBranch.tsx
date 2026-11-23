@@ -40,6 +40,7 @@ interface CursorPageOptions {
   enabled?: boolean;
   initialCursor?: string | null;
   refetchStaleOnMount?: boolean;
+  refetchInterval?: number | false;
 }
 
 /** Owns loading, stale, empty, reveal, and continuation behavior for an explorer branch. */
@@ -95,10 +96,16 @@ export function PagedExplorerBranch<T extends { id: string }>({
 export function useCursorPage<TPage extends CursorPage<unknown>, TQueryKey extends QueryKey>(
   queryKey: TQueryKey,
   read: (cursor: string | null, signal: AbortSignal) => Promise<TPage>,
-  { enabled = true, refetchStaleOnMount = true, initialCursor = null }: CursorPageOptions = {},
+  {
+    enabled = true,
+    refetchStaleOnMount = true,
+    initialCursor = null,
+    refetchInterval = false,
+  }: CursorPageOptions = {},
 ) {
   return useInfiniteQuery<TPage, Error, InfiniteData<TPage>, TQueryKey, string | null>({
     enabled,
+    refetchInterval,
     getNextPageParam: (page) => page.next_cursor ?? undefined,
     initialPageParam: initialCursor,
     queryFn: ({ pageParam, signal }) => read(pageParam, signal),

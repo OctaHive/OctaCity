@@ -32,12 +32,15 @@ impl AttemptEventState {
     attempt_root: &Path,
     lease: &LeaseAssignment,
     limits: SpoolLimits,
+    state_root: &Path,
+    diagnostics: &crate::DiagnosticArchiveLimits,
   ) -> Result<(Self, watch::Sender<u64>), JobLifecycleError> {
     let mut journal = JobJournal::create(&attempt_root.join("journal.jsonl"))?;
     // Establish recoverable ownership before any later setup operation can
     // fail and leave an attempt directory behind.
     journal.transition(JobLifecycleState::Preparing)?;
     let mut spool = EventSpool::create(attempt_root.to_owned(), lease.into(), limits)?;
+    spool.enable_archive(state_root, diagnostics);
     spool.append(AttemptEventKind::Agent {
       event: AgentLifecycleEvent::StateChanged {
         state: JobLifecycleState::Preparing,

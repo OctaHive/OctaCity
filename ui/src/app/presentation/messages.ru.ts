@@ -13,6 +13,37 @@ export const ruMessages = {
     'Исполнитель не смог подготовить совместимый образ. Проверьте установку образа и платформу. Код задачи не запускался.',
   'environmentPreparation.timeout':
     'Подготовка окружения превысила лимит времени. Код задачи не запускался.',
+  'agentActivity.notStarted': 'Исполнение не началось: не удалось подготовить окружение.',
+  'agentActivity.preparing': 'Подготавливается окружение исполнения',
+  'agentActivity.running': 'Исполнение началось',
+  'agentActivity.freezing': 'Фиксируются результаты исполнения',
+  'agentActivity.uploading': 'Публикуются результаты исполнения',
+  'agentActivity.cleaning': 'Очищаются ресурсы исполнения',
+  'agentActivity.completing': 'Сохраняется итог исполнения',
+
+  'agentActivity.fileStarted': 'Редактируется файл: {path}',
+  'agentActivity.fileFailed': 'Ошибка операции с файлом: {path}',
+
+  'agentActivity.unavailable':
+    'Часть событий исполнения больше недоступна. Откройте сохранившуюся историю или подробности исполнения.',
+  'agentActivity.beginning': 'История с начала',
+  'agentActivity.live': 'Текущие события',
+  'agentActivity.next': 'Следующая страница истории',
+
+  'agentActivity.commandStarted': 'Выполняется команда',
+  'agentActivity.commandFinished': 'Команда завершилась',
+  'agentActivity.commandFailed': 'Команда завершилась с ошибкой',
+  'agentActivity.file': 'Изменён файл: {path}',
+
+  'agentActivity.title': 'Действия агента',
+  'agentActivity.latest': 'Последнее сообщение агента',
+  'agentActivity.history': 'История сообщений агента',
+  'agentActivity.empty': 'Сообщения агента пока не получены.',
+  'agentActivity.archives': 'Архивы и артефакты выполнения',
+  'agentActivity.details': 'Открыть подробности исполнения',
+  'agentActivity.coverage':
+    'Сообщения и полученные события работы агента по времени. Последний статус остаётся видимым при просмотре истории.',
+
   'factory.profileIdentity': 'ID: {id}',
   'factory.profileChecking': 'Проверяется совместимость…',
   'factory.profileCompatible': 'Совместим с выбранным контрактом',

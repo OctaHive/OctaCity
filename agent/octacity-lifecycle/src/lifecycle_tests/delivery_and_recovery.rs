@@ -114,6 +114,160 @@ fn recovery_removes_only_recognized_attempt_state() {
 }
 
 #[tokio::test]
+async fn diagnostic_retention_evicts_old_attempts_but_preserves_active_and_foreign_files() {
+  let state = tempfile::tempdir().unwrap();
+  let work = tempfile::tempdir().unwrap();
+  let coordinator = Arc::new(LifecycleCoordinator::default());
+  let (_cache, mut lifecycle, lease, snapshot) = lifecycle_fixture(
+    coordinator,
+    Arc::new(NoopOutputPublisher),
+    state.path(),
+    work.path(),
+    false,
+  );
+  lifecycle.config.diagnostics = crate::DiagnosticArchiveLimits {
+    max_attempt_bytes: 4096,
+    max_total_bytes: 8192,
+    max_archives: 2,
+  };
+  for number in 1..=3 {
+    let mut next = lease.clone();
+    next.lease.attempt = number;
+    next.lease.lease_id = format!("lease-{number}");
+    lifecycle
+      .run(next, snapshot.clone(), CancellationToken::new())
+      .await
+      .unwrap();
+  }
+  let root = state.path().join("diagnostics");
+  let files = fs::read_dir(&root)
+    .unwrap()
+    .map(|entry| entry.unwrap().path())
+    .collect::<Vec<_>>();
+  assert_eq!(files.len(), 2, "only the two newest attempt archives remain");
+  let retained = files
+    .iter()
+    .map(|path| {
+      let bytes = fs::read_to_string(path).unwrap();
+      serde_json::from_str::<serde_json::Value>(bytes.lines().next().unwrap()).unwrap()["attempt"]
+        .as_u64()
+        .unwrap()
+    })
+    .collect::<std::collections::BTreeSet<_>>();
+  assert_eq!(retained, std::collections::BTreeSet::from([2, 3]));
+  let foreign = root.join(format!("attempt-{}.jsonl", "f".repeat(64)));
+  fs::write(&foreign, "foreign").unwrap();
+  let active_archive = files[0].clone();
+  let active_root = state.path().join("jobs").join(active_archive.file_stem().unwrap());
+  fs::create_dir(&active_root).unwrap();
+  let active_bytes = fs::read(&active_archive).unwrap();
+  let mut next = lease;
+  next.lease.attempt = 4;
+  next.lease.lease_id = "lease-4".to_owned();
+  lifecycle.run(next, snapshot, CancellationToken::new()).await.unwrap();
+  assert_eq!(
+    fs::read(&active_archive).unwrap(),
+    active_bytes,
+    "active archive cannot be evicted"
+  );
+  assert_eq!(fs::read_to_string(foreign).unwrap(), "foreign");
+  assert!(
+    fs::read_dir(root)
+      .unwrap()
+      .filter_map(Result::ok)
+      .map(|file| file.metadata().unwrap().len())
+      .sum::<u64>()
+      <= 8192
+  );
+}
+
+#[tokio::test]
+async fn diagnostic_byte_limit_marks_a_prefix_without_changing_job_outcome() {
+  let state = tempfile::tempdir().unwrap();
+  let work = tempfile::tempdir().unwrap();
+  let coordinator = Arc::new(LifecycleCoordinator::default());
+  let (_cache, mut lifecycle, lease, snapshot) = lifecycle_fixture(
+    coordinator,
+    Arc::new(NoopOutputPublisher),
+    state.path(),
+    work.path(),
+    false,
+  );
+  lifecycle.config.diagnostics = crate::DiagnosticArchiveLimits {
+    max_attempt_bytes: 1024,
+    max_total_bytes: 4096,
+    max_archives: 4,
+  };
+  let outcome = lifecycle.run(lease, snapshot, CancellationToken::new()).await.unwrap();
+  assert_eq!(outcome.status, JobCompletionStatus::Succeeded);
+  let archive = fs::read_dir(state.path().join("diagnostics"))
+    .unwrap()
+    .next()
+    .unwrap()
+    .unwrap()
+    .path();
+  let bytes = fs::read(archive).unwrap();
+  assert!(bytes.len() <= 1024);
+  let rows = std::str::from_utf8(&bytes)
+    .unwrap()
+    .lines()
+    .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+    .collect::<Vec<_>>();
+  assert!(rows.iter().any(|row| row["type"] == "event"));
+  assert_eq!(rows.last().unwrap()["status"], "succeeded");
+  assert_eq!(rows.last().unwrap()["truncated"], true);
+}
+
+#[tokio::test]
+async fn timeout_retains_acknowledged_events_on_the_agent_without_lease_credentials() {
+  let state_root = tempfile::tempdir().unwrap();
+  let work_root = tempfile::tempdir().unwrap();
+  let coordinator = Arc::new(LifecycleCoordinator::default());
+  let (_cache_root, lifecycle, mut lease, snapshot) = lifecycle_fixture(
+    coordinator.clone(),
+    Arc::new(NoopOutputPublisher),
+    state_root.path(),
+    work_root.path(),
+    true,
+  );
+  let job_id = lease.lease.job_id.clone();
+  let attempt = lease.lease.attempt;
+  let octacity_protocol::VerifiedJobSpec::V1(spec) = &mut lease.spec else {
+    panic!("legacy fixture");
+  };
+  spec.runtime.timeout_seconds = 1;
+  let outcome = lifecycle.run(lease, snapshot, CancellationToken::new()).await.unwrap();
+  assert_eq!(outcome.status, JobCompletionStatus::TimedOut);
+  let files = fs::read_dir(state_root.path().join("diagnostics"))
+    .expect("diagnostic archive survives cleanup")
+    .map(|entry| entry.unwrap().path())
+    .collect::<Vec<_>>();
+  assert_eq!(files.len(), 1);
+  let bytes = fs::read_to_string(&files[0]).unwrap();
+  let rows = bytes
+    .lines()
+    .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+    .collect::<Vec<_>>();
+  assert_eq!(rows[0]["format"], "octacity-attempt-diagnostics");
+  assert_eq!(rows[0]["version"], 1);
+  assert_eq!(rows[0]["coverage"], "observed_runner_events");
+  assert_eq!(rows[0]["job_id"], job_id);
+  assert_eq!(rows[0]["attempt"], attempt);
+  let events = coordinator.events.lock().unwrap();
+  let archived = rows.iter().filter(|row| row["type"] == "event").collect::<Vec<_>>();
+  assert_eq!(archived.len(), events.len());
+  for (saved, delivered) in archived.iter().zip(events.iter()) {
+    assert_eq!(saved["sequence"], delivered.stream_sequence);
+    assert_eq!(saved["kind"], serde_json::to_value(&delivered.kind).unwrap());
+    assert!(saved.get("lease_id").is_none());
+    assert!(saved.get("fencing_token").is_none());
+  }
+  assert_eq!(rows.last().unwrap()["status"], "timed_out");
+  assert_eq!(rows.last().unwrap()["truncated"], false);
+  assert!(fs::read_dir(state_root.path().join("jobs")).unwrap().next().is_none());
+}
+
+#[tokio::test]
 async fn timeout_completion_replays_the_same_document_after_retryable_service_failures() {
   let state_root = tempfile::tempdir().unwrap();
   let work_root = tempfile::tempdir().unwrap();
@@ -164,6 +318,13 @@ async fn completion_replay_stops_at_authoritative_lease_loss_after_service_failu
     assert!(fs::read_dir(work_root.path()).unwrap().next().is_none());
     let attempt = fs::read_dir(state_root.path().join("jobs")).unwrap().next().unwrap().unwrap().path();
     assert!(attempt.join("completion.json").is_file());
+    let archive = fs::read_dir(state_root.path().join("diagnostics")).unwrap().next().unwrap().unwrap().path();
+    let bytes = fs::read(&archive).unwrap();
+    let text = std::str::from_utf8(&bytes).unwrap();
+    let terminal: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    assert_eq!(terminal["status"], "interrupted", "fenced delivery cannot claim an acknowledged completion");
+    cleanup_incomplete_attempts(state_root.path()).unwrap();
+    assert_eq!(fs::read(archive).unwrap(), bytes, "startup recovery must preserve diagnostic evidence");
   }
 }
 
@@ -444,6 +605,7 @@ fn validates_lifecycle_configuration_boundaries() {
     state_root: state.path().to_owned(),
     event_channel_capacity: 1,
     event_retry_delay: Duration::from_millis(1),
+    diagnostics: crate::DiagnosticArchiveLimits { max_attempt_bytes: 16 * 1024, max_total_bytes: 64 * 1024, max_archives: 4 },
     spool: SpoolLimits {
       max_bytes: 1024,
       max_records: 2,

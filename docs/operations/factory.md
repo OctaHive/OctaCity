@@ -1248,12 +1248,72 @@ existing history; keep readers capable of the new form while such Work exists.
 Every step is available headlessly. The Console has no separate lifecycle
 authority, and leaving an unconfirmed form publishes no Work or configuration.
 
+### Agent activity in a Run
+
+Open the Run and use **Agent activity** above its execution journal. Each linked
+Build/Job has its own ordered history and **Latest agent message**, including the
+last nonempty line, the original event timestamp and the Job lifecycle state.
+The active Run state and its journal refresh automatically until termination.
+Newly dispatched Builds are discovered while the Run is active; Job messages use
+the existing cancellable long-poll reader. Refreshing the page replays retained
+server events rather than relying on browser storage.
+
+Actual model-message chunks have a runner-owned `message_id`; command stdout,
+raw invocation data and resource heartbeats are not relabeled as model messages.
+Observed command boundaries and file operations can appear in the same history.
+The timestamp belongs to the last meaningful event and is not advanced by a
+heartbeat. A live Agent or a zero accounted Factory budget does not establish
+that a model/tool call is making progress.
+
+The live window retains up to 512 meaningful rows. **History from beginning** and
+**Next history page** read older server pages while the latest status keeps
+following the live stream. **Open execution details** selects the exact Job in
+its Build. Gaps or expired terminal events produce an unavailable-history notice,
+not an endless reader or reconstructed messages. Historic runtimes can supply
+operation observations without separate model-message chunks.
+
+This is the history actually reported by the executor, not a claim of complete
+per-inference ATIF capture. Effective model context, private reasoning, original
+tool arguments/results and historical patches are not synthesized from progress
+text. The separate Octa full-trajectory capability remains subject to its runtime
+capture prerequisites. Detailed logs/artifacts retain their own read rights.
+Message bodies use the ordinary independently authorized Job-event reader; they
+are not projected into public Issue facts or added to Coder execution inputs.
+The existing secret redaction and stdout-silence policy apply to model text.
+
+### Diagnostic archives and the full-trajectory boundary
+
+**Execution archives and artifacts** in each Job history opens that Build's
+published outputs, with the exact Job selected and keyboard focus on the output
+panel. Download `codex-run-trace` with its `codex-run-provenance` when present.
+The provenance describes capture coverage/status and the trace identity. A hard
+runner termination can prevent these guest-produced artifacts from being
+published; their absence is not evidence that no work happened.
+
+Independently, each updated Agent keeps a private host-side JSONL copy of the
+already-redacted events it actually received. See [Agent diagnostic archives](agent.md#diagnostic-archives).
+That local copy survives delivery acknowledgement, timeout, lease loss and
+workspace/recovery cleanup. It is not uploaded as a workload output or silently
+made available to another step. The UI continues to read its independently
+authorized server event history; the host copy remains an operator recovery file.
+
+The stable integration path is **Factory Run → node attempt → Build → Job →
+execution events / published artifacts**. Original event schema versions,
+command/task identifiers and ordering remain intact. No Codex-specific transcript
+is reconstructed in Factory. When Octa qualifies full ATIF capture, its
+`codex-run-trajectory` artifact can use this same output catalog, integrity
+identity, retention and fresh download authorization. The output must first be
+declared by its execution contract and allowed by the signed output policy;
+this work does not pre-grant an undeclared artifact or treat JSONL as full ATIF.
+A future ATIF viewer can be added alongside the existing history without
+migrating it or changing Run identities.
+
 ### Environment preparation diagnostics
 
 When the Agent positively confirms that the task was not started, Run details
 show its retained environment cause: a missing/incomplete local image, registry
 failure, integrity rejection, cache/storage failure, image preparation failure,
-or startup timeout.
+or startup timeout. The same safe cause appears in the Agent activity history.
 The failed step and ordinary Build links keep their original execution identity.
 Reloading the page reads the persisted diagnosis; it does not infer a cause from
 missing model artifacts or translate arbitrary backend text.

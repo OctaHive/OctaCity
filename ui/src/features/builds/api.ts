@@ -1,3 +1,6 @@
+import { jobEventsApi } from '../../api/jobEvents';
+import type { JobEventRequest } from '../../api/jobEvents';
+export type { JobEventRequest } from '../../api/jobEvents';
 import type { components } from '../../../.generated/api/schema';
 import type { IdempotencyRequestHeaders } from '../../api/client';
 import { managementApi, requireManagementResponse } from '../../api/client';
@@ -21,14 +24,8 @@ export type JobResource = components['schemas']['JobResource'];
 export type CancelBuildResponse = components['schemas']['CancelBuildResponse'];
 export type RetryBuildResponse = components['schemas']['RetryBuildResponse'];
 
-const JOB_EVENT_PAGE_SIZE = 256;
 const BUILD_LOG_SEARCH_PAGE_SIZE = 100;
 const BUILD_DIAGNOSTIC_PAGE_SIZE = 100;
-
-export interface JobEventRequest {
-  afterSequence: number;
-  waitMilliseconds: number;
-}
 
 export interface BuildLogSearchFilters {
   attemptId: string | null;
@@ -91,6 +88,7 @@ export interface BuildDiagnosticsApi
 
 /** Typed REST boundary for Build and current-Attempt diagnostics. */
 export const buildDiagnosticsApi: BuildDiagnosticsApi = {
+  ...jobEventsApi,
   async authorizeArtifactDownload(artifactId, signal) {
     const { data } = await managementApi.POST('/api/v1/artifacts/{artifact_id}/download', {
       params: { path: { artifact_id: artifactId } },
@@ -115,27 +113,6 @@ export const buildDiagnosticsApi: BuildDiagnosticsApi = {
     const { data } = await managementApi.GET('/api/v1/builds/{build_id}', {
       params: { path: { build_id: buildId } },
       signal: signal ?? null,
-    });
-    return requireManagementResponse(data);
-  },
-  async getJob(jobId, signal) {
-    const { data } = await managementApi.GET('/api/v1/jobs/{job_id}', {
-      params: { path: { job_id: jobId } },
-      signal: signal ?? null,
-    });
-    return requireManagementResponse(data);
-  },
-  async getJobEvents(jobId, request, signal) {
-    const { data } = await managementApi.GET('/api/v1/jobs/{job_id}/events', {
-      params: {
-        path: { job_id: jobId },
-        query: {
-          after: request.afterSequence,
-          limit: JOB_EVENT_PAGE_SIZE,
-          wait_ms: request.waitMilliseconds,
-        },
-      },
-      signal,
     });
     return requireManagementResponse(data);
   },

@@ -1,3 +1,4 @@
+import { useLocation } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Download, FileArchive } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -23,10 +24,18 @@ export function BuildArtifacts({
   buildId: string;
 }) {
   const { locale, t } = usePresentation();
+  const { hash } = useLocation();
+  const panelRef = useRef<HTMLElement>(null);
   const artifacts = useQuery({
     queryFn: ({ signal }) => api.listBuildArtifacts(buildId, signal),
     queryKey: queryKeys.buildArtifacts(buildId),
   });
+  useEffect(() => {
+    if (hash === '#build-artifacts' && !artifacts.isPending) {
+      panelRef.current?.focus({ preventScroll: true });
+      panelRef.current?.scrollIntoView({ block: 'start' });
+    }
+  }, [hash, artifacts.isPending]);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const downloadControllerRef = useRef<AbortController | null>(null);
@@ -67,7 +76,13 @@ export function BuildArtifacts({
   }
 
   return (
-    <section aria-label={t('artifacts.label')} className={styles.panel}>
+    <section
+      ref={panelRef}
+      tabIndex={-1}
+      id="build-artifacts"
+      aria-label={t('artifacts.label')}
+      className={styles.panel}
+    >
       <div className={styles.panelHeading}>
         <div>
           <p className={styles.eyebrow}>{t('artifacts.eyebrow')}</p>

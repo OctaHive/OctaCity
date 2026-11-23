@@ -85,6 +85,7 @@ struct Record {
 
 /// Append-only unacknowledged records for one fenced attempt.
 pub(crate) struct EventSpool {
+  archive: Option<crate::diagnostics::DiagnosticArchive>,
   events_dir: PathBuf,
   acknowledgements: fs::File,
   fence: LeaseFence,
@@ -107,6 +108,7 @@ impl EventSpool {
       .open(attempt_root.join("acknowledgements"))
       .map_err(SpoolError::Io)?;
     Ok(Self {
+      archive: None,
       events_dir,
       acknowledgements,
       fence,
@@ -116,6 +118,21 @@ impl EventSpool {
       acknowledged_sequence: 0,
       last_sequence: 0,
     })
+  }
+
+  pub(crate) fn enable_archive(&mut self, state_root: &std::path::Path, limits: &crate::DiagnosticArchiveLimits) {
+    match crate::diagnostics::DiagnosticArchive::create(state_root, &self.fence, limits) {
+      Ok(archive) => self.archive = Some(archive),
+      Err(error) => tracing::warn!(%error, "diagnostic archive unavailable; event delivery continues"),
+    }
+  }
+
+  pub(crate) fn finish_archive(&mut self, status: octacity_protocol::JobCompletionStatus) {
+    if let Some(archive) = &mut self.archive
+      && let Err(error) = archive.finish(status)
+    {
+      tracing::warn!(%error, "diagnostic archive terminal record failed");
+    }
   }
 
   /// Persists an event and returns its assigned attempt-stream sequence.
@@ -159,6 +176,12 @@ impl EventSpool {
       .map_err(SpoolError::Io)?;
     file.write_all(&encoded).map_err(SpoolError::Io)?;
     file.sync_data().map_err(SpoolError::Io)?;
+    if let Some(archive) = &mut self.archive
+      && let Err(error) = archive.append(&envelope)
+    {
+      tracing::warn!(%error, "diagnostic archive write failed; event delivery continues");
+      self.archive = None;
+    }
     self.records.push_back(Record { envelope, path, bytes });
     self.unacknowledged_bytes += bytes;
     self.last_sequence = sequence;

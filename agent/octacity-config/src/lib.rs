@@ -30,6 +30,28 @@ pub use protected_reader::{ProtectedReaderBridgeConfig, ProtectedReaderConfig};
 
 use validation::*;
 
+/// Bounded private diagnostic event copies retained on this agent.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DiagnosticsConfig {
+  /// Maximum bytes retained for one attempt, including metadata.
+  pub max_attempt_bytes: u64,
+  /// Maximum combined archive allocation under state_root/diagnostics.
+  pub max_total_bytes: u64,
+  /// Maximum number of attempt archives; active attempts cannot be evicted.
+  pub max_archives: usize,
+}
+
+impl Default for DiagnosticsConfig {
+  fn default() -> Self {
+    Self {
+      max_attempt_bytes: 16 * 1024 * 1024,
+      max_total_bytes: 128 * 1024 * 1024,
+      max_archives: 32,
+    }
+  }
+}
+
 /// Local credential sources selected by signed logical profile identity.
 /// A legacy path supplies named secret variables. A structured reference copies
 /// only the selected JSON file into private Job scratch, never its host home.
@@ -94,6 +116,9 @@ pub struct AgentConfig {
   /// Require operator-prepared Microsandbox images instead of registry fallback at Job startup.
   #[serde(default)]
   pub require_cached_images: bool,
+  /// Local diagnostic archives, independent of signed workload output quotas.
+  #[serde(default)]
+  pub diagnostics: DiagnosticsConfig,
   /// Operator-installed immutable Octa release root.
   pub octa_release_root: PathBuf,
   /// Operator-installed source-plugin registry root.
@@ -593,7 +618,8 @@ impl AgentConfig {
       .ok_or_else(|| ConfigError::Invalid("workspace limit plus work reserve overflows bytes".to_owned()))?;
     let state_bytes = self
       .max_spool_bytes
-      .checked_add(self.maintenance.state_reserve_bytes)
+      .checked_add(self.diagnostics.max_total_bytes)
+      .and_then(|bytes| bytes.checked_add(self.maintenance.state_reserve_bytes))
       .and_then(|bytes| bytes.checked_add(self.max_output_limits.artifact_bytes))
       .and_then(|bytes| bytes.checked_add(self.max_output_limits.report_bytes))
       .ok_or_else(|| ConfigError::Invalid("spool and output limits plus state reserve overflow bytes".to_owned()))?;
@@ -634,6 +660,12 @@ impl AgentConfig {
   /// Resolves and validates every operator-controlled trust boundary.
   pub fn validate(mut self) -> Result<ValidatedConfig, ConfigError> {
     non_empty("agent_id", &self.agent_id)?;
+    if self.diagnostics.max_attempt_bytes < 1024
+      || self.diagnostics.max_total_bytes < self.diagnostics.max_attempt_bytes
+      || self.diagnostics.max_archives == 0
+    {
+      return Err(ConfigError::Invalid("diagnostic archive limits are invalid".to_owned()));
+    }
     validate_server_url(&self.server_url)?;
     validate_regular_file("credential_file", &self.credential_file)?;
     validate_private_file_permissions("credential_file", &self.credential_file)?;

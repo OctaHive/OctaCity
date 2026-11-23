@@ -1,7 +1,9 @@
+import { useEffect } from 'react';
+import { AgentActivity } from '../../shared/AgentActivity';
 import { isTriageCompletion } from '../../shared/FactoryTriageResult';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
-import { queryKeys } from '../../app/query';
+import { AGENT_ACTIVITY_REFRESH_MILLISECONDS, queryKeys } from '../../app/query';
 import { usePresentation } from '../../app/presentation/PresentationProvider';
 import { PagedExplorerBranch, useCursorPage } from '../../shared/PagedExplorerBranch';
 import {
@@ -29,6 +31,7 @@ export function useFactoryDiagnostics(
   runId: string,
   collection: FactoryDiagnosticCollection,
   initialCursor: string | null = null,
+  refresh = false,
 ) {
   return useCursorPage(
     queryKeys.factoryDiagnostics(runId, collection, initialCursor),
@@ -42,7 +45,7 @@ export function useFactoryDiagnostics(
         })),
       };
     },
-    { initialCursor },
+    { initialCursor, refetchInterval: refresh ? AGENT_ACTIVITY_REFRESH_MILLISECONDS : false },
   );
 }
 
@@ -71,6 +74,9 @@ function DiagnosticDependencyNotice({
 export function FactoryRunDiagnostics({ api, run }: { api: FactoryApi; run: FactoryRun }) {
   const { t } = usePresentation();
   const queryClient = useQueryClient();
+  useEffect(() => {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.factoryDiagnosticRoot(run.id) });
+  }, [queryClient, run.id, run.version]);
   const [params, setParams] = useSearchParams();
   const selected = params.get('diagnostic');
   const collection =
@@ -78,6 +84,13 @@ export function FactoryRunDiagnostics({ api, run }: { api: FactoryApi; run: Fact
       (key) => key === selected,
     ) ?? 'node-attempts';
   const records = useFactoryDiagnostics(api, run.id, collection, params.get('diagnostic_after'));
+  const builds = useFactoryDiagnostics(
+    api,
+    run.id,
+    'builds',
+    null,
+    run.state === 'running' || run.state === 'waiting',
+  );
   const nodes = useFactoryDiagnostics(api, run.id, 'node-attempts');
   const flows = useFactoryDiagnostics(api, run.id, 'flow-runs');
   const completions = useFactoryDiagnostics(api, run.id, 'node-completions');
@@ -89,6 +102,14 @@ export function FactoryRunDiagnostics({ api, run }: { api: FactoryApi; run: Fact
     queryFn: ({ signal }) =>
       api.getConfiguration(run.configuration_id, run.configuration_version, signal),
   });
+  const attemptById = new Map(
+    nodes.data?.pages
+      .flatMap((page) => page.items)
+      .flatMap((item) =>
+        item.kind === 'node_attempt' ? [[item.record.id, item.record] as const] : [],
+      ),
+  );
+  const activeAttempts = new Set(run.diagnostics.current_nodes.map((node) => node.id));
   const knownCompletions =
     completions.data?.pages
       .flatMap((page) => page.items)
@@ -138,6 +159,54 @@ export function FactoryRunDiagnostics({ api, run }: { api: FactoryApi; run: Fact
   return (
     <section className={styles.runSections}>
       <FactoryRunSummary run={run} />
+      <section className={styles.panel} aria-label={t('agentActivity.title')}>
+        <h2>{t('agentActivity.title')}</h2>
+        <p>{t('agentActivity.coverage')}</p>
+        <PagedExplorerBranch
+          query={builds}
+          empty={t('agentActivity.empty')}
+          labels={{
+            failure: t('agentActivity.title'),
+            loading: t('agentActivity.title'),
+            stale: t('agentActivity.title'),
+            loadMore: t('factory.moreDiagnostics'),
+            loadingMore: t('agentActivity.title'),
+          }}
+        >
+          {(items) =>
+            items
+              .filter((item) => item.kind === 'build')
+              .sort(
+                (left, right) =>
+                  Number(activeAttempts.has(right.record.node_attempt_id)) -
+                    Number(activeAttempts.has(left.record.node_attempt_id)) ||
+                  (attemptById.get(right.record.node_attempt_id)?.started_at ?? 0) -
+                    (attemptById.get(left.record.node_attempt_id)?.started_at ?? 0),
+              )
+              .map((item) =>
+                item.kind === 'build' ? (
+                  <article key={item.id}>
+                    <h3>
+                      {run.diagnostics.current_nodes.find(
+                        (node) => node.id === item.record.node_attempt_id,
+                      )?.node ??
+                        attemptById.get(item.record.node_attempt_id)?.node_key ??
+                        item.record.node_attempt_id}
+                    </h3>
+                    {item.record.jobs.map((jobId) => (
+                      <AgentActivity
+                        key={jobId}
+                        source={api}
+                        jobId={jobId}
+                        detailsHref={`/builds/${encodeURIComponent(item.record.build_id)}?job_id=${encodeURIComponent(jobId)}`}
+                      />
+                    ))}
+                  </article>
+                ) : null,
+              )
+          }
+        </PagedExplorerBranch>
+      </section>
       {(
         [
           ['node-attempts', nodes],

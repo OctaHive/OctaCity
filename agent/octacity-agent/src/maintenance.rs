@@ -252,6 +252,7 @@ mod tests {
     assert_eq!(
       state.required_bytes,
       config.max_spool_bytes
+        + config.diagnostics.max_total_bytes
         + config.max_output_limits.artifact_bytes
         + config.max_output_limits.report_bytes
         + config.maintenance.state_reserve_bytes
