@@ -1924,6 +1924,12 @@ published Profile and Flow pins retain their original instructions.
 The active compiler catalogue contains only bindings compatible with the current
 native plugin inventory. Before that selection, the updater retains the complete
 installation input under `evidence/factory-runtime-catalog-<sha256>.json`.
+This qualification runs during the first resume phase, before starting the
+server with its newly verified JobSpec policy. It uses the version and digests
+from the native installation's `job-spec-policy.json`, so retained Octa 0.9
+compilers cannot prevent startup with an Octa 0.10 policy. Once the server is
+available, the ordinary Delivery installer adds the current qualified compilers
+using the retained bootstrap template. The full prior catalog remains archived.
 Historical published profiles and Flows keep their original dependencies; the
 update does not silently repin an earlier Run to the new executable.
 The default stand also checks observation report references before starting the

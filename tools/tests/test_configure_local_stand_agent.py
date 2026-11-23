@@ -401,7 +401,9 @@ class LocalStandAgentConfigurationTests(unittest.TestCase):
         import configure_local_stand_server as server
 
         job_policy = self.installation / "job-spec-policy.json"
-        job_policy.write_text(json.dumps({"source": {}, "octa": {}, "validity": 900}))
+        job_policy.write_text(json.dumps({"source": {}, "octa": {
+            "version": "0.5.1", "plugin_digests": {"codex": hashlib.sha256(b"plugin").hexdigest()},
+        }, "validity": 900}))
         job_policy.chmod(0o600)
         self._write_manifest()
         policy, _, _ = self._factory_profile()

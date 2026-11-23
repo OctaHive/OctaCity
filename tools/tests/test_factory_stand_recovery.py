@@ -245,6 +245,41 @@ class FactoryStandRecoveryTests(unittest.TestCase):
         self.assertTrue(any(item.get("commands") == [legacy] for item in archives))
         self.assertEqual((self.root / "evidence/factory-triage.json").read_bytes(), receipt)
 
+    def test_resume_qualifies_native_compilers_before_starting_the_new_server(self):
+        import shutil
+        from test_factory_delivery_setup import model_installation_fixture
+
+        catalog = json.loads(self.profiles.read_text())
+        legacy = model_installation_fixture()[0]["codex"][0]
+        legacy["build_configuration"]["project_id"] = self.project
+        legacy["toolchain"]["plugin"] = stand.triage._reference("codex", "0.9.0", "19" * 32)
+        catalog["codex"] = [legacy]
+        self.profiles.write_text(json.dumps(catalog))
+        self._update(self.readers)
+        candidate = self.root.parent / "native-next"
+        shutil.copytree(self.fixture.installation, candidate)
+        self.fixture.installation = candidate
+        policy = candidate / "job-spec-policy.json"
+        native = json.loads(policy.read_text())
+        native["octa"] = {"version": "0.10.0", "plugin_digests": {"codex": "20" * 32}}
+        policy.write_text(json.dumps(native))
+        self.fixture._write_manifest()
+        receipt = (self.root / "evidence/factory-triage.json").read_bytes()
+        checked = []
+
+        def preflight(staging, _image):
+            active = json.loads((staging / "config/server/factory-profiles.json").read_text())
+            self.assertEqual(active["codex"], [], "a retired plugin must not abort native server startup")
+            checked.append(True)
+
+        self._resume(preflight=preflight)
+
+        self.assertTrue(checked)
+        archives = [json.loads(path.read_text()) for path in (self.root / "evidence").glob("factory-runtime-catalog-*.json")]
+        self.assertTrue(any(item.get("codex") == [legacy] for item in archives))
+        self.assertEqual((self.root / "evidence/factory-triage.json").read_bytes(), receipt)
+        self.assertEqual(self.source_publications, [])
+
     def test_resume_with_a_busy_model_session_preserves_the_retained_installation(self):
         before = fixtures.CONFIGURATOR.read_factory_agent_profile(self.policy)["factory_permissions"]
         with mock.patch.object(stand.model_session, "check_access",

@@ -229,7 +229,10 @@ def run_triage_stand(root: Path, source: str | None, revision: str | None, *,
                     inputs["factory_agent_profile"] = agent_file
             original_catalog = _read_json(catalog, description="Factory profile catalog",
                 max_bytes=server_config.MAX_FACTORY_PROFILE_BYTES)
-            installed_catalog = delivery.current_observation_catalog(original_catalog)
+            octa = _read_json(native.path / "job-spec-policy.json")["octa"]
+            plugins = [triage._reference(name, octa["version"], digest)
+                for name, digest in sorted(octa["plugin_digests"].items())]
+            installed_catalog = delivery.current_runtime_catalog(original_catalog, plugins)
             triage.install_issue_classification(installed_catalog, retained["project"])
             updated_catalog = Path(temporary) / "classification-profiles.json"
             triage._publish(updated_catalog, installed_catalog)
