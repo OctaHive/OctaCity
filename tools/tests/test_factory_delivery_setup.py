@@ -39,6 +39,122 @@ def model_installation_fixture():
 
 
 class FactoryDeliverySetupTests(unittest.TestCase):
+    def test_coder_public_checks_have_reviewed_resources_without_widening_other_roles(self):
+        import factory_delivery_setup as setup
+        catalog, project_id, capture, build, _ = model_installation_fixture()
+        original = catalog["codex"][0]["project_permissions"]
+        original["resources"].update(memory_bytes=1073741824, process_count=64, elapsed_millis=300000)
+        original["max_descendants"] = 63
+        before = copy.deepcopy(catalog)
+        installed = setup.delivery_models(catalog, project_id, capture, ["ui"],
+            code_build={**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"})
+        profiles = installed["projects"][0]["role_profiles"]
+        coder = profiles["delivery-coder"]["ceiling"]
+        self.assertEqual(coder["budget"]["max_elapsed_millis"], 900000)
+        self.assertEqual(coder["permissions"]["resources"]["elapsed_millis"], 900000)
+        self.assertEqual(coder["permissions"]["resources"]["memory_bytes"], 4294967296)
+        self.assertEqual(coder["permissions"]["resources"]["process_count"], 256)
+        self.assertEqual(coder["permissions"]["max_descendants"], 255)
+        compiler = next(row for row in installed["codex"] if row["toolchain"] == coder["toolchain"])
+        self.assertEqual(compiler["project_permissions"], coder["permissions"])
+        self.assertEqual(compiler["local_permissions"]["grants"], coder["permissions"])
+        self.assertEqual(profiles["triage-runtime"], before["projects"][0]["role_profiles"]["triage-runtime"])
+        for alias in ("delivery-reviewer", "delivery-devops", setup.TESTER_ANALYZE_MODE):
+            self.assertEqual(profiles[alias]["ceiling"]["budget"]["max_elapsed_millis"], 300000, alias)
+        self.assertEqual(profiles["delivery-reviewer"]["ceiling"]["permissions"]["resources"]["memory_bytes"], 1073741824)
+        self.assertEqual(catalog, before, "installation must not mutate retained input")
+
+    def test_coder_resource_upgrade_keeps_published_bindings_and_is_idempotent(self):
+        import tempfile
+        from unittest import mock
+        import factory_delivery_setup as setup
+        catalog, project_id, capture, build, _ = model_installation_fixture()
+        grants = catalog["codex"][0]["project_permissions"]
+        grants["resources"].update(memory_bytes=1073741824, process_count=64, elapsed_millis=300000)
+        grants["max_descendants"] = 63
+        code_build = {**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"}
+        policy = json.loads(setup.POLICY.read_text())
+        policy["coder_resources"] = {"memory_bytes": 1073741824, "process_count": 64}
+        with tempfile.TemporaryDirectory() as directory:
+            previous = Path(directory) / "delivery.json"
+            previous.write_text(json.dumps(policy))
+            with mock.patch.object(setup, "POLICY", previous):
+                old = setup.delivery_models(catalog, project_id, capture, ["ui"], code_build=code_build)
+        retained = copy.deepcopy(old)
+        upgraded = setup.delivery_models(old, project_id, capture, ["ui"], code_build=code_build)
+        runtimes = upgraded["projects"][0]["role_profiles"]
+        self.assertEqual(runtimes["delivery-coder"], retained["projects"][0]["role_profiles"]["delivery-coder"])
+        newer = [row["ceiling"] for alias, row in runtimes.items() if alias.startswith("delivery-coder-")]
+        self.assertEqual(len(newer), 1)
+        self.assertEqual(newer[0]["permissions"]["resources"]["memory_bytes"], 4294967296)
+        self.assertEqual(newer[0]["permissions"]["resources"]["process_count"], 256)
+        self.assertEqual(upgraded["codex"][:len(retained["codex"])], retained["codex"])
+        self.assertEqual(setup.delivery_models(upgraded, project_id, capture, ["ui"], code_build=code_build), upgraded)
+
+    @unittest.skipUnless(os.name == "posix", "private stand installation requires POSIX ownership")
+    def test_staged_coder_resources_reach_build_agent_and_project_ceiling(self):
+        import tempfile
+        import tomllib
+        import uuid
+        from unittest import mock
+        import factory_delivery_setup as setup
+        catalog, project_id, capture, build, _ = model_installation_fixture()
+        grants = catalog["codex"][0]["project_permissions"]
+        grants.update(plugins=[], tools=[], max_descendants=63)
+        grants["resources"].update(memory_bytes=1073741824, process_count=64, elapsed_millis=300000)
+        agent_policy = {"factory_permissions": copy.deepcopy(grants),
+            "factory_credential_profiles": {"triage-model": {"path": "/private/login"}}}
+        original = {"runtime": {"immutable_image": "previous", "cpu_millis": 1000,
+            "memory_bytes": 1073741824, "timeout_seconds": 300}, "source": {"kind": "source_free_v1"},
+            "repository_id": None, "repository_version": None}
+        namespace = uuid.UUID(project_id)
+        definitions = {}
+        class Client:
+            def get(self, path):
+                if path.startswith("/api/v1/repositories/"):
+                    return {"version": 1}
+                return {"definition": copy.deepcopy(original)}
+            def post(self, path, key, body):
+                self_outer.assertEqual(path, "/api/v1/build-configurations")
+                identity = str(uuid.uuid5(namespace, key))
+                definitions[identity] = copy.deepcopy(body["definition"])
+                return {"resource": {"id": identity, "project_id": project_id,
+                    "version": 1, "definition": body["definition"]}}
+        self_outer = self
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            native = root / "native"; native.mkdir()
+            output = root / "output"; output.mkdir()
+            (native / "job-spec-policy.json").write_text(json.dumps({"octa": {
+                "version": "v1", "plugin_digests": {"codex": "d" * 64, "shell": "f" * 64}}}))
+            path = root / "catalog.json"
+            path.write_text(json.dumps(catalog)); path.chmod(0o600)
+            with mock.patch.object(setup.triage, "prepare_guest_image", return_value="qualified-guest"), \
+                    mock.patch.object(setup, "install_controller"), \
+                    mock.patch.object(setup, "_capture_policy", return_value=capture), \
+                    mock.patch("factory_delivery_worker.prepare", return_value="verification-pool"), \
+                    mock.patch("configure_local_stand_agent.read_factory_agent_profile", return_value=agent_policy):
+                result = setup.stage(root, output, {"factory_profiles": path,
+                    "factory_agent_profile": root / "agent.toml"}, project_id, "repository", namespace,
+                    native, Client(), [], ["ui"])
+            installed = json.loads(result["factory_profiles"].read_text())
+            project = installed["projects"][0]
+            coder = project["role_profiles"]["delivery-coder"]["ceiling"]
+            runtime = definitions[coder["build_configuration"]["id"]]["runtime"]
+            self.assertEqual(runtime["timeout_seconds"], 900)
+            self.assertEqual(runtime["memory_bytes"], 4294967296)
+            policy = tomllib.loads(result["factory_agent_profile"].read_text())
+            ceiling = next(row["metadata"]["permission_declarations"] for row in reversed(project["references"])
+                if row["kind"] == "permission_ceiling")
+            for permissions in (coder["permissions"], policy["factory_permissions"], ceiling):
+                self.assertEqual(permissions["resources"]["memory_bytes"], 4294967296)
+                self.assertEqual(permissions["resources"]["process_count"], 256)
+                self.assertEqual(permissions["resources"]["elapsed_millis"], 900000)
+                self.assertEqual(permissions["max_descendants"], 255)
+            reviewer = project["role_profiles"]["delivery-reviewer"]["ceiling"]
+            self.assertEqual(definitions[reviewer["build_configuration"]["id"]]["runtime"]["timeout_seconds"], 300)
+            self.assertEqual(original["runtime"]["memory_bytes"], 1073741824)
+
     def test_startup_detects_and_additively_upgrades_the_old_ui_process_ceiling(self):
         import tempfile
         from unittest import mock
@@ -171,7 +287,7 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         self.assertEqual(author["budget"]["max_elapsed_millis"], 900000)
         self.assertGreaterEqual(author["permissions"]["resources"]["elapsed_millis"], 900000)
         self.assertEqual(author["build_configuration"], author_build)
-        for alias in ("delivery-coder", "delivery-reviewer", "delivery-devops", setup.TESTER_ANALYZE_MODE):
+        for alias in ("delivery-reviewer", "delivery-devops", setup.TESTER_ANALYZE_MODE):
             self.assertEqual(profiles[alias]["ceiling"]["budget"]["max_elapsed_millis"], 300000, alias)
         grants = {**copy.deepcopy(catalog["codex"][0]["project_permissions"]), "plugins": [], "tools": []}
         agent_policy = {"factory_permissions": grants,
@@ -237,8 +353,12 @@ class FactoryDeliverySetupTests(unittest.TestCase):
                 build = {"project_id": "project", "id": alias, "version": 1}
                 runtimes[alias] = {"ceiling": {"budget": budget, "toolchain": toolchain,
                                                "build_configuration": build}}
-                if alias in (setup.TEST_AUTHOR_RUNTIME, setup.TESTER_PREPARE_MODE):
+                if alias in ("delivery-coder", setup.TEST_AUTHOR_RUNTIME, setup.TESTER_PREPARE_MODE):
                     runtimes[alias]["ceiling"]["budget"] = {**budget, "max_elapsed_millis": 900000}
+                if alias == "delivery-coder":
+                    runtimes[alias]["ceiling"]["permissions"] = {"resources": {
+                        "memory_bytes": 4294967296, "process_count": 256, "elapsed_millis": 900000},
+                        "max_descendants": 255}
                 compilers.append({"toolchain": toolchain, "build_configuration": build,
                                   "instructions": instructions.get(alias),
                                   "project_permissions": {"resources": {"cpu_millis": 2000}}})
@@ -249,8 +369,13 @@ class FactoryDeliverySetupTests(unittest.TestCase):
             path = root / "catalog.json"
             path.write_text(json.dumps(catalog)); path.chmod(0o600)
             author_timeout_seconds = 900
+            coder_memory_bytes = 4294967296
+            coder_timeout_seconds = 900
             class Client:
                 def get(self, path):
+                    if "/delivery-coder/" in path:
+                        return {"definition": {"runtime": {"immutable_image": "qualified-guest",
+                            "memory_bytes": coder_memory_bytes, "timeout_seconds": coder_timeout_seconds}}}
                     return {"definition": {"runtime": {"immutable_image": "qualified-guest", "cpu_millis": 2000,
                         "timeout_seconds": author_timeout_seconds}}}
             def stage():
@@ -265,6 +390,22 @@ class FactoryDeliverySetupTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "instruction upgrade selected"):
                     stage()
                 author_timeout_seconds = 900
+                for resource, value in (("memory_bytes", 1073741824), ("process_count", 64), ("elapsed_millis", 300000)):
+                    with self.subTest(stale_coder_resource=resource):
+                        retained = copy.deepcopy(catalog)
+                        retained["projects"][0]["role_profiles"]["delivery-coder"]["ceiling"]["permissions"]["resources"][resource] = value
+                        path.write_text(json.dumps(retained))
+                        with self.assertRaisesRegex(RuntimeError, "instruction upgrade selected"):
+                            stage()
+                path.write_text(json.dumps(catalog))
+                coder_memory_bytes = 1073741824
+                with self.assertRaisesRegex(RuntimeError, "instruction upgrade selected"):
+                    stage()
+                coder_memory_bytes = 4294967296
+                coder_timeout_seconds = 300
+                with self.assertRaisesRegex(RuntimeError, "instruction upgrade selected"):
+                    stage()
+                coder_timeout_seconds = 900
                 for index in (0, 1):
                     for stale in (None, "earlier retained instructions"):
                         with self.subTest(role=compilers[index]["build_configuration"]["id"], stale=stale):

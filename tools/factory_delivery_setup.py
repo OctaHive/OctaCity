@@ -306,14 +306,48 @@ def current_runtime_catalog(catalog: dict, plugins: list[dict]) -> dict:
 
 
 def _delivery_budget(policy: dict, role: str) -> dict:
-    """The test author may have its own watchdog; other stage limits stay shared."""
-    overrides = policy.get("test_author_budget", {}) if role in (TEST_AUTHOR_RUNTIME, TESTER_PREPARE_MODE) else {}
+    """Coder and test-author watchdogs are separate from short review stages."""
+    if role == "delivery-coder":
+        overrides = policy.get("coder_budget", {})
+    else:
+        overrides = policy.get("test_author_budget", {}) if role in (TEST_AUTHOR_RUNTIME, TESTER_PREPARE_MODE) else {}
     return {**policy["stage_budget"], **overrides}
+
+
+def _delivery_permissions(policy: dict, role: str, permissions: dict) -> dict:
+    """Give the source author room for public checks without changing other roles."""
+    grants = copy.deepcopy(permissions)
+    if role == "delivery-coder":
+        resources = grants.setdefault("resources", {})
+        for key, minimum in policy.get("coder_resources", {}).items():
+            resources[key] = max(resources.get(key, 0), minimum)
+        resources["elapsed_millis"] = max(resources.get("elapsed_millis", 0),
+            _delivery_budget(policy, role)["max_elapsed_millis"])
+        grants["max_descendants"] = max(grants.get("max_descendants", 0), resources.get("process_count", 1) - 1)
+    return grants
+
+
+def _coder_worker_current(client, runtime: dict, policy: dict, image: str) -> bool:
+    """A catalog entry is current only if its actual worker admits public checks."""
+    ceiling = runtime["ceiling"]
+    permissions = ceiling.get("permissions", {})
+    resources = permissions.get("resources", {})
+    required = {**policy.get("coder_resources", {}),
+        "elapsed_millis": _delivery_budget(policy, "delivery-coder")["max_elapsed_millis"]}
+    if any(resources.get(key, 0) < minimum for key, minimum in required.items()):
+        return False
+    if permissions.get("max_descendants", 0) < resources.get("process_count", 1) - 1:
+        return False
+    build = ceiling["build_configuration"]
+    worker = client.get(f"/api/v1/build-configurations/{build['id']}/versions/{build['version']}")["definition"]["runtime"]
+    return (worker["immutable_image"] == image
+        and worker.get("memory_bytes", 0) >= resources.get("memory_bytes", 0)
+        and worker.get("timeout_seconds", 0) * 1000 >= required["elapsed_millis"])
 
 
 def delivery_models(catalog: dict, project_id: str, capture_tool: dict, write_directories: list[str], *,
                     code_build: dict, scoped_build: dict | None = None, author_build: dict | None = None,
-                    plugin: dict | None = None) -> dict:
+                    coder_build: dict | None = None, plugin: dict | None = None) -> dict:
     """Install reusable runtimes and keep any previously approved Coder scope."""
     catalog = copy.deepcopy(catalog)
     project, = (entry for entry in catalog["projects"] if entry["project_id"] == project_id)
@@ -356,20 +390,27 @@ def delivery_models(catalog: dict, project_id: str, capture_tool: dict, write_di
         selected_build = (scoped_build or observer["build_configuration"]) if alias == TEST_VERIFIER_RUNTIME else code_build
         if alias == TEST_AUTHOR_RUNTIME:
             selected_build = author_build or code_build
+        elif alias == "delivery-coder":
+            selected_build = coder_build or code_build
+        grants = _delivery_permissions(policy, alias, permissions)
         plugin_changed = alias in runtimes and runtimes[alias]["ceiling"]["toolchain"]["plugin"] != selected_plugin
         budget_changed = alias in runtimes and runtimes[alias]["ceiling"].get("budget") != budget
+        coder_resources_changed = alias == "delivery-coder" and alias in runtimes and any(
+            runtimes[alias]["ceiling"]["permissions"].get(field) != grants.get(field)
+            for field in ("resources", "max_descendants"))
         cpu_changed = alias == TEST_VERIFIER_RUNTIME and alias in runtimes and (
             runtimes[alias]["ceiling"]["permissions"].get("resources", {}).get("cpu_millis", 0)
             < SCOPED_TESTER_CPU_MILLIS)
         instructions = RUNTIME_INSTRUCTIONS.get(alias)
         instructions_changed = alias in runtimes and not _runtime_instructions_current(catalog, runtimes[alias], alias)
-        if alias in runtimes and (plugin_changed or budget_changed or cpu_changed or instructions_changed):
+        if alias in runtimes and (plugin_changed or budget_changed or cpu_changed or instructions_changed or coder_resources_changed):
             # Published profiles retain their exact compiler and guest. Install
             # a separate capability rather than silently replacing that binding.
             identity = {"plugin": selected_plugin, "budget": budget, "instructions": instructions,
                         "cpu_millis": SCOPED_TESTER_CPU_MILLIS if alias == TEST_VERIFIER_RUNTIME else None}
+            if alias == "delivery-coder":
+                identity.update(resources=grants.get("resources"), max_descendants=grants.get("max_descendants"))
             runtime_alias += "-" + hashlib.sha256(_json(identity)).hexdigest()[:12]
-        grants = copy.deepcopy(permissions)
         if plugin is not None:
             grants["plugins"] = [selected_plugin]
         grants["secret_profiles"] = [MODEL_CREDENTIAL if purpose == "model" else model_credential]
@@ -723,7 +764,8 @@ def install_test_commands(catalog: dict, project: dict, worker: dict, plugins: l
 
 
 def install_worker(client, project: dict, worker: dict, image: str, namespace, *, repository_id: str | None = None,
-                   pool_id: str | None = None, cpu_millis: int | None = None, timeout_millis: int | None = None) -> dict:
+                   pool_id: str | None = None, cpu_millis: int | None = None, timeout_millis: int | None = None,
+                   memory_bytes: int | None = None) -> dict:
     """Create an ordinary Build bound to either no code or the selected Repository."""
     source = worker["build_configuration"]
     current = client.get(f"/api/v1/build-configurations/{source['id']}/versions/{source['version']}")
@@ -733,6 +775,8 @@ def install_worker(client, project: dict, worker: dict, image: str, namespace, *
         definition["runtime"]["timeout_seconds"] = (timeout_millis + 999) // 1000
     if cpu_millis is not None:
         definition["runtime"]["cpu_millis"] = cpu_millis
+    if memory_bytes is not None:
+        definition["runtime"]["memory_bytes"] = memory_bytes
     if pool_id is not None:
         definition["allowed_pools"] = [pool_id]
     name = "Factory Delivery checks"
@@ -821,13 +865,9 @@ def _extend_agent(agent_policy: dict, catalog: dict, project: dict, plugins: lis
     required = [runtime["ceiling"]["permissions"] for alias, runtime in runtimes.items()
                 if alias in ("delivery-coder", "delivery-coder-readonly", "delivery-reviewer", "delivery-devops",
                              TEST_AUTHOR_RUNTIME, TEST_VERIFIER_RUNTIME, TESTER_PREPARE_MODE, TESTER_ANALYZE_MODE)
-                or alias.startswith(TEST_VERIFIER_RUNTIME + "-")]
+                or alias.startswith(TEST_VERIFIER_RUNTIME + "-")
+                or re.fullmatch(r"delivery-coder-[0-9a-f]{12}", alias)]
     for permissions in required:
-        if "resources" in permissions:
-            resources = grants.setdefault("resources", {})
-            for key in ("cpu_millis", "elapsed_millis"):
-                if key in permissions["resources"]:
-                    resources[key] = max(resources.get(key, 0), permissions["resources"][key])
         for tool in permissions.get("tools", []):
             item = {"identity": tool["identity"], "version": tool["version"], "sha256": tool["digest"]}
             _add(grants.setdefault("tools", []), lambda entry: entry["identity"], item)
@@ -837,9 +877,10 @@ def _extend_agent(agent_policy: dict, catalog: dict, project: dict, plugins: lis
     required += [profile["project_permissions"] for item in catalog.get("protected_validation", [])
                  for profile in item["profiles"] if profile["build_configuration"]["project_id"] == project["project_id"]]
     for permissions in required:
-        if "process_count" in permissions.get("resources", {}):
+        if "resources" in permissions:
             resources = grants.setdefault("resources", {})
-            resources["process_count"] = max(resources.get("process_count", 0), permissions["resources"]["process_count"])
+            for key, value in permissions["resources"].items():
+                resources[key] = max(resources.get(key, 0), value)
         if "max_descendants" in permissions:
             grants["max_descendants"] = max(grants.get("max_descendants", 0), permissions["max_descendants"])
     grants["outputs"]["kinds"] = sorted(set(grants["outputs"]["kinds"]).union(
@@ -966,9 +1007,10 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
             and any(row["kind"] == "permission_ceiling" and row["alias"].startswith("delivery-ceiling-")
                     for row in project["references"])
             and (root / "agent-validation/worker.json").is_file()
-            and all(any(row.get("ceiling", {}).get("budget") == _delivery_budget(policy, kind)
-                        and _runtime_instructions_current(catalog, row, kind) and
-                        (alias == kind or re.fullmatch(re.escape(kind) + r"-[0-9a-f]{12}", alias))
+            and all(any((alias == kind or re.fullmatch(re.escape(kind) + r"-[0-9a-f]{12}", alias))
+                        and row.get("ceiling", {}).get("budget") == _delivery_budget(policy, kind)
+                        and _runtime_instructions_current(catalog, row, kind)
+                        and (kind != "delivery-coder" or _coder_worker_current(client, row, policy, image))
                         for alias, row in runtimes.items()) for kind in budget_roles)
             and any(row.get("execution_mode") == "scoped_validation"
                     and row.get("instructions") == TEST_VERIFIER_INSTRUCTIONS
@@ -1004,6 +1046,12 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
     verification_pool = factory_delivery_worker.prepare(root, client, project_id, repository_id, original_definition, namespace)
     plugins = [triage._reference(name, octa["version"], digest) for name, digest in sorted(octa["plugin_digests"].items())]
     worker = install_worker(client, project, template, image, namespace, repository_id=repository_id)
+    coder_worker = None
+    if write_directories or "delivery-coder" in runtimes:
+        coder_permissions = _delivery_permissions(policy, "delivery-coder", template["project_permissions"])
+        coder_worker = install_worker(client, project, template, image, namespace, repository_id=repository_id,
+            timeout_millis=_delivery_budget(policy, "delivery-coder")["max_elapsed_millis"],
+            memory_bytes=coder_permissions["resources"].get("memory_bytes"))
     test_author_worker = install_worker(client, project, template, image, namespace, repository_id=repository_id,
         timeout_millis=_delivery_budget(policy, TESTER_PREPARE_MODE)["max_elapsed_millis"])
     verification_worker = install_worker(client, project, template, image, namespace,
@@ -1013,6 +1061,7 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
     scoped_worker = install_worker(client, project, template, image, namespace, cpu_millis=SCOPED_TESTER_CPU_MILLIS)
     catalog = delivery_models(catalog, project_id, capture, write_directories, code_build=worker["build_configuration"],
                               scoped_build=scoped_worker["build_configuration"],
+                              coder_build=coder_worker["build_configuration"] if coder_worker else None,
                               author_build=test_author_worker["build_configuration"], plugin=installed_plugin)
     project, = (row for row in catalog["projects"] if row["project_id"] == project_id)
     tester, = (row for row in catalog["codex"] if row.get("protected_tests")

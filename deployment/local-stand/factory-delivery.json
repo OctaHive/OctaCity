@@ -1,5 +1,12 @@
 {
   "ui_verification_process_count": 256,
+  "coder_budget": {
+    "max_elapsed_millis": 900000
+  },
+  "coder_resources": {
+    "memory_bytes": 4294967296,
+    "process_count": 256
+  },
   "test_author_budget": {
     "max_elapsed_millis": 900000
   },
