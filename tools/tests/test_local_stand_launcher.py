@@ -586,6 +586,47 @@ class LocalStandLauncherTests(unittest.TestCase):
 
         self.assertEqual(events[-2:], ["stop-agent", ("down", False)])
 
+    @unittest.skipUnless(os.name == "posix", "private diagnostic logs require POSIX ownership")
+    def test_failed_up_retains_private_compose_diagnostics_before_cleanup(self):
+        self.root.mkdir(mode=0o700)
+        owner = FakeOwner(self.root)
+        native = launcher.NativeInstallation(Path("/verified/native"), {})
+        diagnostic = 'server | ERROR server command failed: Factory runtime installation failed\n'
+        saved = self.root / "logs/compose-startup.log"
+        removed = False
+
+        def compose(root, port, arguments, **kwargs):
+            if arguments[0] == "up":
+                raise subprocess.CalledProcessError(1, ["docker", "compose", "up"])
+            output = diagnostic if arguments[0] == "logs" and not removed else ""
+            return subprocess.CompletedProcess([], 0, output, "")
+
+        def cleanup(*args, **kwargs):
+            nonlocal removed
+            self.assertEqual(saved.read_text(), diagnostic)
+            self.assertEqual(stat.S_IMODE(saved.stat().st_mode), 0o600)
+            removed = True
+
+        errors, output = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(launcher.initializer, "initialize", return_value={}),
+            mock.patch.object(launcher.lifecycle, "LifecycleState", return_value=owner),
+            mock.patch.object(launcher, "_prepare_native_installation", return_value=native),
+            mock.patch.object(launcher.server_configurator, "generate_server_configuration", return_value={}),
+            mock.patch.object(launcher, "_build_images"),
+            mock.patch.object(launcher, "_run_compose", side_effect=compose),
+            mock.patch.object(launcher, "_shutdown_agent"),
+            mock.patch.object(launcher, "_compose_down", side_effect=cleanup),
+            redirect_stderr(errors), redirect_stdout(output),
+        ):
+            with self.assertRaises(subprocess.CalledProcessError):
+                launcher.run(self.arguments("up"))
+            self.assertTrue(removed)
+            self.assertIn(str(saved), errors.getvalue())
+            launcher.run(self.arguments("logs"))
+
+        self.assertIn(diagnostic.strip(), output.getvalue())
+
     def test_failed_up_attempts_compose_cleanup_when_agent_shutdown_fails(self):
         self.root.mkdir(mode=0o700)
         owner = FakeOwner(self.root)

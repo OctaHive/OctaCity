@@ -349,6 +349,27 @@ def _stop_halves(
     return disposition
 
 
+def _save_startup_logs(root: Path, https_port: int) -> Path:
+    """Retain bounded private container diagnostics before startup cleanup."""
+    result = _run_compose(root, https_port, ("logs", "--no-color", "--tail", "200"),
+        capture_output=True, check=False, timeout_seconds=10)
+    directory = root / "logs"
+    state.ensure_private_directory(directory)
+    destination = directory / "compose-startup.log"
+    _read_log_tail(destination)  # Validate an existing owned log before replacement.
+    with tempfile.NamedTemporaryFile(prefix=".compose-startup-", dir=directory, delete=False) as output:
+        temporary = Path(output.name)
+        try:
+            os.fchmod(output.fileno(), state.PRIVATE_FILE_MODE)
+            output.write((result.stdout + result.stderr).encode("utf-8")[-MAX_LOG_TAIL_BYTES:])
+            output.flush()
+            os.fsync(output.fileno())
+            os.replace(temporary, destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+    return destination
+
+
 def up(arguments: argparse.Namespace, *, before_agent: Callable[[], None] | None = None,
        expected_configuration: installation_update.ConfigurationIdentity | None = None) -> dict[str, object]:
     """Start the stack and finish optional Project preparation inside startup recovery."""
@@ -463,6 +484,11 @@ def up(arguments: argparse.Namespace, *, before_agent: Callable[[], None] | None
                     factory_agent_profile=arguments.factory_agent_profile,
                 )
             except BaseException as cause:
+                try:
+                    saved = _save_startup_logs(root, arguments.https_port)
+                    print(f"Startup diagnostics saved to {saved}", file=sys.stderr)
+                except Exception:
+                    print("Startup diagnostics could not be retained", file=sys.stderr)
                 try:
                     _stop_halves(
                         owner, root, arguments.https_port, remove_volumes=False
@@ -647,8 +673,10 @@ def _logs(arguments: argparse.Namespace) -> dict[str, object]:
     owner = _with_optional_lifecycle(root)
     native_logs: list[str] = []
     native_contents: list[tuple[str, str]] = []
+    startup_contents = ""
 
     def collect() -> subprocess.CompletedProcess[str]:
+        nonlocal startup_contents
         result = _run_compose(
             root,
             arguments.https_port,
@@ -664,6 +692,8 @@ def _logs(arguments: argparse.Namespace) -> dict[str, object]:
                     contents = "".join(contents.splitlines(keepends=True)[-arguments.tail :])
                     native_logs.append(name)
                     native_contents.append((name, contents))
+            startup_contents = "".join(_read_log_tail(owner.log_path("compose-startup"))
+                .splitlines(keepends=True)[-arguments.tail:])
         return result
 
     sys.stdout.write("== Compose services ==\n")
@@ -675,6 +705,8 @@ def _logs(arguments: argparse.Namespace) -> dict[str, object]:
     sys.stdout.write(result.stdout)
     if result.stderr:
         sys.stderr.write(result.stderr)
+    if startup_contents:
+        sys.stdout.write(f"\n== Last failed Compose startup ==\n{startup_contents}")
     for name, contents in native_contents:
         sys.stdout.write(f"\n== Native {name} ==\n{contents}")
         if not contents.endswith("\n"):

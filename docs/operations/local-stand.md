@@ -117,6 +117,14 @@ The permitted tail is between 1 and 10,000 lines. Logs are designed not to
 contain credentials or presigned URLs, but still review them before sharing
 because repository commands can emit project-specific content.
 
+On startup failure, the launcher collects the last 200 Compose log lines before
+removing containers and atomically saves at most 1 MiB in
+`logs/compose-startup.log` under the private stand root (mode `0600`). The failure
+output names this file. `tools/local-stand logs` also shows it under **Last failed
+Compose startup**, including after the failed containers have been removed.
+Collection has a ten-second timeout; collection failure does not replace the
+original startup error or prevent cleanup.
+
 The gateway records normalized paths without query strings. Nginx diagnostics
 for the cache and object-transfer hosts are restricted to process-critical
 events because lower-level proxy diagnostics can embed complete presigned URLs.
