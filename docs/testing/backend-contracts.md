@@ -2386,6 +2386,17 @@ and redaction effective. Event schema v5 adds message metadata; the v4 document
 remains frozen for retained executions. These tests do not advertise unavailable
 full per-inference trajectory capture or run a Delivery pipeline on the stand.
 
+The release boundary also checks the Agent's packaged event-schema range.
+`python3 -m unittest tools.tests.test_package_release.PackageReleaseTests.test_agent_archives_support_the_pinned_octa_event_schema`
+packages all supported Agent platforms and requires schema v5, as advertised by
+Octa v0.10.0. The public policy regression is
+`cargo test --locked -p octacity-release-harness --test harness derives_policy_for_message_history_schema`:
+the current Agent bundle must derive and verify a JobSpec policy with an Octa
+runner advertising only schema v5. This catches an unchanged packaging contract
+even when the SDK and native release pins were updated together. The harness's
+`canonical_contract_tracks_compiled_protocol_versions` test separately checks
+the canonical release contract against the compiled protocol constants.
+
 #### Red/Green evidence for agent history (2026-11-23)
 
 Run UI commands from `ui/` and Octa commands from the sibling Octa workspace.

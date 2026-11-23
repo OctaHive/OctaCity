@@ -1891,6 +1891,10 @@ The native Factory stand uses published [Octa 0.10.0](https://github.com/OctaHiv
 The pinned release archive, upstream source revision, checksums and GitHub build
 provenance form its installation identity. Event schema v5 retains sanitized,
 ordered model-message chunks for Agent activity history and private diagnostics.
+The Agent product in `packaging/release-contract.json` must declare the same
+event schema as the pinned SDK and runner. The native packager copies this
+contract into the Agent archive; JobSpec policy derivation checks the packaged
+range against the runner's advertised schemas before admitting execution.
 No local Codex adapter patch or
 plugin replacement is applied. Codex runs from
 its own writable scratch directory; output and exact writable source directories

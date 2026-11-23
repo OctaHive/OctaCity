@@ -132,14 +132,14 @@ fn selects_protocol_versions_supported_by_both_agent_and_runner() {
   let capabilities_path = bundles.octa.join("octa-runner-capabilities.json");
   let mut capabilities: Value = serde_json::from_slice(&fs::read(&capabilities_path).unwrap()).unwrap();
   capabilities["runner_protocols"] = json!([9, 3]);
-  capabilities["event_schemas"] = json!([9, 4]);
+  capabilities["event_schemas"] = json!([9, 5]);
   write_json(&capabilities_path, &capabilities);
   write_checksums(&bundles.octa);
 
   let installed = install(&bundles, &temporary.path().join("compatible-protocols")).unwrap();
 
   assert_eq!(installed.toolchain.runner_protocol, 3);
-  assert_eq!(installed.toolchain.event_schema, 4);
+  assert_eq!(installed.toolchain.event_schema, 5);
 }
 
 #[test]
@@ -301,9 +301,30 @@ fn derives_and_verifies_server_policy_from_the_agent_assets() {
   assert_eq!(document["source"]["plugin_version"], "0.1.0");
   assert_eq!(document["octa"]["version"], "0.5.1");
   assert_eq!(document["octa"]["runner_protocol"], 3);
-  assert_eq!(document["octa"]["event_schema"], 4);
+  assert_eq!(document["octa"]["event_schema"], 5);
   assert_eq!(document["octa"]["plugin_protocol"], 2);
   assert_eq!(document["validity"], 900);
+  verify_job_spec_policy(&runtime, &runtime_platforms(), &policy, 900).unwrap();
+}
+
+#[test]
+fn derives_policy_for_message_history_schema() {
+  let temporary = tempfile::tempdir().unwrap();
+  let bundles = fixture(temporary.path());
+  let capabilities_path = bundles.octa.join("octa-runner-capabilities.json");
+  let mut capabilities: Value = serde_json::from_slice(&fs::read(&capabilities_path).unwrap()).unwrap();
+  // The pinned Octa v0.10.0 release advertises only the message-history schema.
+  capabilities["event_schemas"] = json!([5]);
+  write_json(&capabilities_path, &capabilities);
+  write_checksums(&bundles.octa);
+  let runtime = AgentRuntimeBundles {
+    agent: bundles.agent,
+    octa: bundles.octa,
+  };
+
+  let policy = derive_job_spec_policy(&runtime, &runtime_platforms(), 900).unwrap();
+
+  assert_eq!(serde_json::to_value(&policy).unwrap()["octa"]["event_schema"], 5);
   verify_job_spec_policy(&runtime, &runtime_platforms(), &policy, 900).unwrap();
 }
 
@@ -653,7 +674,7 @@ fn fixture(root: &Path) -> ReleaseBundles {
       "type": "capabilities",
       "octa_version": "0.5.1",
       "runner_protocols": [3],
-      "event_schemas": [4],
+      "event_schemas": [octacity_runner::RUNNER_EVENT_SCHEMA_VERSION],
       "plugin_protocols": [2],
       "octafile_versions": [1, 3],
       "platform": "linux-x86_64",

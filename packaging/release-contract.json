@@ -18,8 +18,8 @@
           "min": 1
         },
         "octa_event_schema": {
-          "max": 4,
-          "min": 4
+          "max": 5,
+          "min": 5
         },
         "octa_runner": {
           "max": 3,
