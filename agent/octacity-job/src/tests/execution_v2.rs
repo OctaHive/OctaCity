@@ -2657,3 +2657,19 @@ async fn capture_rejection_keeps_completed_runner_accounting_without_a_candidate
   completed.cleanup().await.unwrap();
   failure.cleanup().await.unwrap();
 }
+
+#[test]
+fn startup_image_cause_survives_cleanup_wrapping_without_backend_text() {
+  use octacity_protocol::ExecutionPreparationFailure;
+  let backend = ExecutionError::Preparation {
+    reason: ExecutionPreparationFailure::ImageNotCached,
+    source: Box::new(ExecutionError::Backend("private-registry-url-canary".to_owned())),
+  }
+  .with_cleanup(ExecutionError::Backend("private-cleanup-canary".to_owned()));
+  let error = JobError::Runner(Box::new(octacity_runner::RunnerSupervisionError::Startup(Box::new(
+    octacity_runner::RunnerSupervisionError::Execution(backend),
+  ))));
+  let reason = error.preparation_failure();
+  assert_eq!(reason, Some(ExecutionPreparationFailure::ImageNotCached));
+  assert_eq!(serde_json::to_string(&reason).unwrap(), "\"image_not_cached\"");
+}

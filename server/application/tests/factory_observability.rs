@@ -389,6 +389,7 @@ impl FactoryNodeExecutor for Failed {
       execution_not_started: false,
       credential_check_failed: false,
       credential_check_failure: None,
+      environment_failure: None,
       rejection: None,
       execution: Some(Box::new(
         FlowBuildExecution::new(

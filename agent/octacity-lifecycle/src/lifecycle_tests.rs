@@ -198,6 +198,7 @@ struct LifecycleCoordinator {
   cache_revoke_failure: bool,
   panic_backend: Arc<AtomicBool>,
   fail_backend_start: Arc<AtomicBool>,
+  timeout_backend_start: Arc<AtomicBool>,
   exit_before_hello: Arc<AtomicBool>,
   orphan_cleanup_observed: Arc<AtomicBool>,
   events: StdMutex<Vec<octacity_protocol::AttemptEventEnvelope>>,
@@ -220,6 +221,7 @@ impl Default for LifecycleCoordinator {
       cache_revoke_failure: false,
       panic_backend: Arc::new(AtomicBool::new(false)),
       fail_backend_start: Arc::new(AtomicBool::new(false)),
+      timeout_backend_start: Arc::new(AtomicBool::new(false)),
       exit_before_hello: Arc::new(AtomicBool::new(false)),
       orphan_cleanup_observed: Arc::new(AtomicBool::new(false)),
       events: StdMutex::new(Vec::new()),
@@ -420,6 +422,7 @@ struct LifecycleBackend {
   usage_observed: Arc<Notify>,
   panic_on_start: Arc<AtomicBool>,
   fail_on_start: Arc<AtomicBool>,
+  timeout_on_start: Arc<AtomicBool>,
   exit_before_hello: Arc<AtomicBool>,
   orphan_cleanup_observed: Arc<AtomicBool>,
 }
@@ -447,6 +450,11 @@ impl ExecutionBackend for LifecycleBackend {
     _cancellation: CancellationToken,
   ) -> Result<Box<dyn RunningExecution>, ExecutionError> {
     assert!(!self.panic_on_start.load(Ordering::SeqCst), "fixture backend panic");
+    if self.timeout_on_start.load(Ordering::SeqCst) {
+      return Err(ExecutionError::TimedOut {
+        operation: "private backend startup diagnostic",
+      });
+    }
     if self.fail_on_start.load(Ordering::SeqCst) {
       return Err(ExecutionError::Backend("private image registry diagnostic".to_owned()));
     }
@@ -777,6 +785,7 @@ fn lifecycle_fixture_with_identity(
           usage_observed: coordinator.usage_observed.clone(),
           panic_on_start: coordinator.panic_backend.clone(),
           fail_on_start: coordinator.fail_backend_start.clone(),
+          timeout_on_start: coordinator.timeout_backend_start.clone(),
           exit_before_hello: coordinator.exit_before_hello.clone(),
           orphan_cleanup_observed: coordinator.orphan_cleanup_observed.clone(),
         }) as Arc<dyn ExecutionBackend>,

@@ -104,6 +104,7 @@ pub struct MicrosandboxEngine {
   backend: std::sync::Arc<dyn Backend>,
   cleanup_timeout: Duration,
   metrics_sample_interval: Duration,
+  require_cached_images: bool,
 }
 
 /// Operator-installed Microsandbox runtime and agent-owned state roots.
@@ -128,6 +129,13 @@ pub struct MicrosandboxEngineConfig {
 }
 
 impl MicrosandboxEngine {
+  /// Requires operator-prepared image bytes; never contacts a registry during Job startup.
+  #[must_use]
+  pub fn with_cached_images_only(mut self) -> Self {
+    self.require_cached_images = true;
+    self
+  }
+
   /// Qualifies the actual SDK-selected guest payload for filtered source views
   /// and file overlays. A version string or ambient feature flag is insufficient.
   /// Rechecking also prevents a changed installation from starting another VM.
@@ -220,6 +228,7 @@ impl MicrosandboxEngine {
       backend: std::sync::Arc::new(backend),
       cleanup_timeout,
       metrics_sample_interval,
+      require_cached_images: false,
     })
   }
 }
@@ -299,6 +308,11 @@ impl OciEngine for MicrosandboxEngine {
       let creation = Box::pin(with_backend(self.backend.clone(), async {
         let mut builder = Sandbox::builder(&plan.name)
           .image(plan.image.clone())
+          .pull_policy(if self.require_cached_images {
+            microsandbox::sandbox::PullPolicy::Never
+          } else {
+            microsandbox::sandbox::PullPolicy::IfMissing
+          })
           .root_disk_with(|disk| disk.tmpfs().size(plan.root_tmpfs_mib))
           .cpus(plan.cpus)
           .memory(plan.memory_mib)
@@ -751,7 +765,26 @@ fn backend(message: impl Into<String>) -> ExecutionError {
 }
 
 fn msb_error(error: microsandbox::MicrosandboxError) -> ExecutionError {
-  backend(error.to_string())
+  use microsandbox_image::ImageError;
+  use octacity_execution::ExecutionPreparationFailure as Cause;
+  let reason = match &error {
+    microsandbox::MicrosandboxError::Image(image) => Some(match image {
+      ImageError::NotCached { .. } => Cause::ImageNotCached,
+      ImageError::Registry(_) => Cause::ImageRegistry,
+      ImageError::DigestMismatch { .. } => Cause::ImageIntegrity,
+      ImageError::Cache { .. } | ImageError::Io(_) | ImageError::Materialize { .. } => Cause::ImageCache,
+      _ => Cause::ImagePreparation,
+    }),
+    _ => None,
+  };
+  let source = backend(error.to_string());
+  match reason {
+    Some(reason) => ExecutionError::Preparation {
+      reason,
+      source: Box::new(source),
+    },
+    None => source,
+  }
 }
 
 #[cfg(test)]

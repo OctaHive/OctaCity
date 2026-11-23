@@ -333,6 +333,9 @@ pub struct FactoryRunFailureSummary {
   /// Retained secret-free credential checker stage/cause.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub credential_check_failure: Option<octacity_server_factory::CredentialCheckFailure>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  /// Safe environment preparation cause, without backend prose.
+  pub environment_failure: Option<octacity_server_factory::EnvironmentPreparationFailure>,
   /// Positive coordinator or Agent evidence of a startup refusal, without raw logs.
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub execution_not_started: bool,
@@ -516,6 +519,7 @@ impl FactoryRunSummaryDiagnostics {
       .map(|(attempt, stop)| FactoryRunFailureSummary {
         credential_check_failed: stop.credential_check_failed(),
         credential_check_failure: stop.credential_check_failure(),
+        environment_failure: stop.environment_failure(),
         execution_not_started: stop.execution_not_started(),
         node_attempt_id: attempt.id(),
         node: attempt.node_key().clone(),

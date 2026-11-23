@@ -273,6 +273,7 @@ class LocalStandAgentConfigurationTests(unittest.TestCase):
         configuration_path = Path(receipt["config"])
         self.assertEqual(stat.S_IMODE(configuration_path.stat().st_mode), 0o600)
         configuration = tomllib.loads(configuration_path.read_text(encoding="utf-8"))
+        self.assertFalse(configuration["require_cached_images"], "ordinary Agents retain their existing image pull policy")
         self.assertEqual(
             Path(configuration["state_root"]),
             CONFIGURATOR.microsandbox_state_root(self.root),
@@ -364,6 +365,7 @@ class LocalStandAgentConfigurationTests(unittest.TestCase):
             host_system="Darwin", host_machine="arm64", factory_agent_profile=policy,
         )
         configuration = tomllib.loads(Path(receipt["config"]).read_text())
+        self.assertTrue(configuration["require_cached_images"], "Factory stand images are installed from retained local archives")
         self.assertEqual(configuration["factory_permissions"], permissions)
         self.assertNotIn("change_set_capture", configuration)
         self.assertEqual(configuration["allowed_network_hosts"], ["api.openai.com"])

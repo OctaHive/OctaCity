@@ -85,6 +85,8 @@ pub struct FactoryTerminalBuildUsage {
   pub credential_check_failed: bool,
   /// Closed credential check diagnosis, without native output.
   pub credential_check_failure: Option<octacity_server_factory::CredentialCheckFailure>,
+  /// Safe environment preparation cause, without backend prose.
+  pub environment_failure: Option<octacity_server_factory::EnvironmentPreparationFailure>,
 }
 /// Reads ordinary Build outputs and independently verified terminal consumption.
 #[async_trait]
@@ -112,6 +114,7 @@ pub trait FactoryNodeBuildOutputSource: Send + Sync {
         execution_not_started: false,
         credential_check_failed: false,
         credential_check_failure: None,
+        environment_failure: None,
       })
   }
   /// Enforces the byte ceiling before reading and returns no routing authority.
@@ -997,6 +1000,7 @@ where
         execution_not_started: false,
         credential_check_failed: false,
         credential_check_failure: None,
+        environment_failure: None,
         rejection: None,
         execution: None,
         usage: BudgetUsage::default(),
@@ -1036,6 +1040,7 @@ where
             execution_not_started: false,
             credential_check_failed: false,
             credential_check_failure: None,
+            environment_failure: None,
           },
           None => match self
             .outputs
@@ -1057,6 +1062,7 @@ where
           execution_not_started: consumption.execution_not_started,
           credential_check_failed: consumption.credential_check_failed,
           credential_check_failure: consumption.credential_check_failure,
+          environment_failure: consumption.environment_failure,
           rejection,
         })
       }

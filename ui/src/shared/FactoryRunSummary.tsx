@@ -1,3 +1,4 @@
+import { environmentPreparationMessage } from './executionPreparation';
 import { Link } from 'react-router-dom';
 import { usePresentation } from '../app/presentation/PresentationProvider';
 import type { components } from '../../.generated/api/schema';
@@ -37,6 +38,7 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
   const association = run.issue_association;
   const failure = diagnostics.execution_failure;
   const rejection = failure?.rejection;
+  const environmentFailure = environmentPreparationMessage(failure?.environment_failure);
   const execution = diagnostics.failure_context;
   const inputRejection = diagnostics.input_rejection;
   const completion = run.state === 'completed' ? diagnostics.completion : null;
@@ -132,18 +134,20 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
                 ? t(`factory.credentialCheck.${failure.credential_check_failure}`)
                 : failure?.credential_check_failed
                   ? t('factory.credentialAccessFailed')
-                  : failure?.execution_not_started
-                    ? t('factory.executionEnvironmentNotStarted')
-                    : rejection?.kind === 'string_bytes'
-                      ? t('factory.failureStringBytes', {
-                          field: rejection.path,
-                          actual: rejection.actual,
-                          minimum: rejection.minimum,
-                          maximum: rejection.maximum,
-                        })
-                      : rejection?.kind === 'schema'
-                        ? t('factory.failureSchema')
-                        : t('factory.failureUnknown')}
+                  : environmentFailure
+                    ? t(environmentFailure)
+                    : failure?.execution_not_started
+                      ? t('factory.executionEnvironmentNotStarted')
+                      : rejection?.kind === 'string_bytes'
+                        ? t('factory.failureStringBytes', {
+                            field: rejection.path,
+                            actual: rejection.actual,
+                            minimum: rejection.minimum,
+                            maximum: rejection.maximum,
+                          })
+                        : rejection?.kind === 'schema'
+                          ? t('factory.failureSchema')
+                          : t('factory.failureUnknown')}
             </p>
             {execution ? <FactoryExecutionFailureDetails run={run} context={execution} /> : null}
             {failure ? (

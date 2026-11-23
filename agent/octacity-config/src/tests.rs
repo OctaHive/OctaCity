@@ -104,6 +104,7 @@ impl Fixture {
         single_output_bytes: 1024,
       },
       max_workspace_bytes: 1024,
+      require_cached_images: false,
       max_spool_bytes: 1024,
       max_spool_records: 32,
       event_batch_max_bytes: 512,

@@ -544,6 +544,7 @@ credential_file = {values["credential"]}
 tls_ca_certificate_file = {values["ca"]}
 work_root = {values["work"]}
 state_root = {values["state"]}
+require_cached_images = {str(factory_profile is not None).lower()}
 octa_release_root = {values["octa"]}
 source_plugins_dir = {values["plugins"]}
 workload_identity_profiles = {{}}

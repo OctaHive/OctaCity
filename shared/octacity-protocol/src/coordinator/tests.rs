@@ -11,6 +11,26 @@ fn a_preparation_failure_retains_only_its_closed_credential_cause() {
   assert!(serde_json::from_value::<super::AgentLifecycleEvent>(forged).is_err());
 }
 
+#[test]
+fn environment_preparation_retains_a_closed_image_cause_without_backend_prose() {
+  for reason in [
+    "image_not_cached",
+    "image_registry",
+    "image_integrity",
+    "image_cache",
+    "image_preparation",
+    "environment_timeout",
+  ] {
+    let wire = serde_json::json!({"type":"execution_not_started","elapsed_millis":5,"reason":reason});
+    let event: super::AgentLifecycleEvent =
+      serde_json::from_value(wire.clone()).expect("image cache refusal must survive the durable Agent event");
+    assert_eq!(serde_json::to_value(event).unwrap(), wire);
+    let mut forged = wire;
+    forged["reason"] = serde_json::json!("registry error: https://user:private@registry.invalid/token?secret=value");
+    assert!(serde_json::from_value::<super::AgentLifecycleEvent>(forged).is_err());
+  }
+}
+
 use std::collections::BTreeMap;
 
 use crate::{

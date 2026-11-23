@@ -1,6 +1,7 @@
 use crate::*;
 use factory::*;
 use octacity_server_factory as factory;
+use octacity_server_store::JobCompletionKind;
 use std::sync::Arc;
 
 use crate::factory_node_test_support::fixtures;
@@ -993,6 +994,7 @@ fn ownership_and_frozen_deadlines_are_checked_before_any_ordinary_dispatch() {
         execution_not_started: false,
         credential_check_failed: false,
         credential_check_failure: None,
+        environment_failure: None,
         rejection: None,
         execution: None,
         usage: BudgetUsage::default()
@@ -1039,7 +1041,40 @@ fn credential_rate_limit_refusal_survives_the_durable_agent_journal() {
   }
 }
 
+#[test]
+fn image_cache_refusal_preserves_the_agent_reason_without_model_artifacts() {
+  for reason in [
+    "image_not_cached",
+    "image_registry",
+    "image_integrity",
+    "image_cache",
+    "image_preparation",
+    "environment_timeout",
+  ] {
+    assert_preparation_failure(false, false, reason);
+  }
+}
+
+#[test]
+fn preparation_timeout_preserves_its_cause_from_a_timed_out_job() {
+  assert_preparation_failure_with_completion(false, false, "environment_timeout", JobCompletionKind::TimedOut);
+}
+
 fn assert_preparation_failure(server_failure: bool, credential_failure: bool, reason: &'static str) {
+  assert_preparation_failure_with_completion(
+    server_failure,
+    credential_failure,
+    reason,
+    JobCompletionKind::Failed(octacity_server_job::JobFailureClass::Infrastructure),
+  );
+}
+
+fn assert_preparation_failure_with_completion(
+  server_failure: bool,
+  credential_failure: bool,
+  reason: &'static str,
+  completion: JobCompletionKind,
+) {
   use octacity_server_domain::{AgentId, JobId, PoolId};
   use octacity_server_store::*;
   struct Events(JobId, bool, &'static str);
@@ -1089,8 +1124,8 @@ fn assert_preparation_failure(server_failure: bool, credential_failure: bool, re
     job.terminal = Some(JobTerminalRecord {
       assignment_not_delivered: server_failure,
       state: octacity_server_job::JobState::Failed,
-      failure_class: Some(octacity_server_job::JobFailureClass::Infrastructure),
-      timed_out: false,
+      failure_class: completion.failure_class(),
+      timed_out: completion == JobCompletionKind::TimedOut,
       completed_at: time(30),
     });
     *builds.latest.lock().unwrap() = Some(attempt);
@@ -1122,6 +1157,7 @@ fn assert_preparation_failure(server_failure: bool, credential_failure: bool, re
       execution_not_started,
       credential_check_failed,
       credential_check_failure,
+      environment_failure,
       ..
     } = observed
     else {
@@ -1136,6 +1172,14 @@ fn assert_preparation_failure(server_failure: bool, credential_failure: bool, re
     assert_eq!(usage.elapsed_millis, if server_failure { 0 } else { 5 });
     assert_eq!(credential_check_failed, credential_failure);
     assert_eq!(
+      serde_json::to_value(environment_failure).unwrap(),
+      if reason.starts_with("image_") || reason == "environment_timeout" {
+        serde_json::json!(reason)
+      } else {
+        serde_json::Value::Null
+      }
+    );
+    assert_eq!(
       serde_json::to_value(credential_check_failure).unwrap(),
       if credential_failure && reason != "credential_access" {
         serde_json::json!(reason.strip_prefix("credential_").unwrap())
@@ -1148,6 +1192,24 @@ fn assert_preparation_failure(server_failure: bool, credential_failure: bool, re
     assert_eq!(usage.output_bytes, 0);
     if server_failure {
       return;
+    }
+    if completion == JobCompletionKind::TimedOut {
+      let unspecified = FactoryPreparationAwareBuildOutputs::new(
+        builds.clone(),
+        Arc::new(TerminalConsumption {
+          build: builds.acceptance.build_id,
+          attempt: builds.acceptance.attempt_id,
+          available: false,
+        }),
+        Arc::new(Events(builds.acceptance.job_ids[0], true, "environment")),
+      );
+      assert_eq!(
+        unspecified
+          .terminal_consumption(builds.acceptance.build_id, builds.acceptance.attempt_id)
+          .await,
+        Err(OrdinaryBuildApplicationError::Unavailable),
+        "a generic refusal must not qualify the preparation-timeout diagnosis",
+      );
     }
     // A missing event page is not positive proof; retries may have already
     // consumed tokens even when the latest environment never started.

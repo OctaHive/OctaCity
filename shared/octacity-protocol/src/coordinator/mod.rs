@@ -489,6 +489,18 @@ pub enum ExecutionPreparationFailure {
   /// The supervisor could not prepare the execution environment.
   #[default]
   Environment,
+  /// The exact image is not complete in the local cache and pulling is forbidden.
+  ImageNotCached,
+  /// Contact with the image registry failed.
+  ImageRegistry,
+  /// Image bytes did not match the required content identity.
+  ImageIntegrity,
+  /// Local image cache could not be read or materialized.
+  ImageCache,
+  /// Image selection or filesystem preparation failed.
+  ImagePreparation,
+  /// Environment startup exhausted the original execution deadline.
+  EnvironmentTimeout,
   /// The installed credential owner's access check failed before task startup.
   CredentialAccess,
   /// The trusted checker reports that account refresh failed.

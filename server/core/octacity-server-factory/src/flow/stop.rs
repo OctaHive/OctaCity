@@ -37,6 +37,35 @@ impl CredentialCheckFailure {
   ];
 }
 
+/// Closed environment preparation cause; never contains backend logs or URLs.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnvironmentPreparationFailure {
+  /// Required immutable image bytes are missing from the local cache.
+  ImageNotCached,
+  /// Image registry communication failed.
+  ImageRegistry,
+  /// Image content failed integrity verification.
+  ImageIntegrity,
+  /// Local image cache access or materialization failed.
+  ImageCache,
+  /// Image selection or preparation failed.
+  ImagePreparation,
+  /// Startup exhausted the original deadline.
+  EnvironmentTimeout,
+}
+impl EnvironmentPreparationFailure {
+  /// Public vocabulary shared by discovery and UI schema generation.
+  pub const ALL: [Self; 6] = [
+    Self::ImageNotCached,
+    Self::ImageRegistry,
+    Self::ImageIntegrity,
+    Self::ImageCache,
+    Self::ImagePreparation,
+    Self::EnvironmentTimeout,
+  ];
+}
+
 /// Technical reason for a stopped operation; it never selects a business outcome.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "kind", deny_unknown_fields)]
@@ -70,6 +99,8 @@ pub struct FlowNodeStop {
   credential_check_failed: bool,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   credential_check_failure: Option<CredentialCheckFailure>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  environment_failure: Option<EnvironmentPreparationFailure>,
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   usage_incomplete: bool,
 }
@@ -109,6 +140,7 @@ impl FlowNodeStop {
       execution_not_started: false,
       credential_check_failed: false,
       credential_check_failure: None,
+      environment_failure: None,
       usage_incomplete: false,
     })
   }
@@ -136,6 +168,7 @@ impl FlowNodeStop {
     .with_execution_not_started(wire.execution_not_started)?
     .with_credential_check_failed(wire.credential_check_failed)?
     .with_credential_check_failure(wire.credential_check_failure)?
+    .with_environment_failure(wire.environment_failure)?
     .with_incomplete_usage(wire.usage_incomplete)?;
     if value != serde_json::to_value(&restored).map_err(|_| invalid())? || restored.digest()? != expected {
       return Err(invalid());
@@ -171,6 +204,9 @@ impl FlowNodeStop {
   }
   /// Retains positive coordinator or Agent startup evidence without private diagnostics.
   pub fn with_execution_not_started(mut self, value: bool) -> Result<Self, FactoryError> {
+    if !value && self.environment_failure.is_some() {
+      return Err(invalid());
+    }
     if value
       && (self.reason != FlowNodeStopReason::ExecutionFailed
         || self.execution.is_none()
@@ -190,7 +226,7 @@ impl FlowNodeStop {
   }
   /// Retains the Agent's credential-access refusal without provider logs or tokens.
   pub fn with_credential_check_failed(mut self, failed: bool) -> Result<Self, FactoryError> {
-    if failed && !self.execution_not_started {
+    if failed && (!self.execution_not_started || self.environment_failure.is_some()) {
       return Err(invalid());
     }
     self.credential_check_failed = failed;
@@ -214,6 +250,21 @@ impl FlowNodeStop {
   /// The trusted checker's retained stage/cause; absent for historical generic refusals.
   pub const fn credential_check_failure(&self) -> Option<CredentialCheckFailure> {
     self.credential_check_failure
+  }
+  /// Retains a closed environment cause only for a positive non-credential startup refusal.
+  pub fn with_environment_failure(
+    mut self,
+    failure: Option<EnvironmentPreparationFailure>,
+  ) -> Result<Self, FactoryError> {
+    if failure.is_some() && (!self.execution_not_started || self.credential_check_failed) {
+      return Err(invalid());
+    }
+    self.environment_failure = failure;
+    Ok(self)
+  }
+  /// Detailed environment refusal, absent on historical generic records.
+  pub const fn environment_failure(&self) -> Option<EnvironmentPreparationFailure> {
+    self.environment_failure
   }
   /// Records unavailable accounting for a confirmed stopped Build.
   /// Numeric usage remains the known subtotal;
@@ -349,6 +400,39 @@ mod tests {
     assert!(
       receipt.with_rejection(Some(rejection)).is_err(),
       "a positive no-task fact cannot coexist with a rejected task result"
+    );
+  }
+  #[test]
+  fn an_environment_diagnosis_cannot_be_reclassified_as_a_started_task_or_credential_refusal() {
+    let (_, admitted, _, input, attempt) = execution_fixture(crate::FlowNodeKind::Reasoning);
+    let intent = crate::FlowBuildIntent::new(input, &admitted, attempt.clone(), BudgetUsage::default(), 7).unwrap();
+    let execution = FlowBuildExecution::new(
+      &intent,
+      octacity_server_domain::BuildId::generate(),
+      octacity_server_domain::AttemptId::generate(),
+      vec![octacity_server_domain::JobId::generate()],
+    )
+    .unwrap();
+    let receipt = FlowNodeStop::new(
+      &attempt,
+      FactoryClaimOwnership::new(attempt.owner().clone(), attempt.claim()),
+      FlowNodeStopReason::ExecutionFailed,
+      time(15),
+      BudgetUsage::default(),
+      Some(&execution),
+    )
+    .unwrap()
+    .with_execution_not_started(true)
+    .unwrap()
+    .with_environment_failure(Some(EnvironmentPreparationFailure::ImageNotCached))
+    .unwrap();
+    assert!(
+      receipt.clone().with_credential_check_failed(true).is_err(),
+      "image preparation is not a credential check"
+    );
+    assert!(
+      receipt.with_execution_not_started(false).is_err(),
+      "keep positive no-task evidence with its diagnosis"
     );
   }
   #[test]

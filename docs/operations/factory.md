@@ -1248,6 +1248,23 @@ existing history; keep readers capable of the new form while such Work exists.
 Every step is available headlessly. The Console has no separate lifecycle
 authority, and leaving an unconfirmed form publishes no Work or configuration.
 
+### Environment preparation diagnostics
+
+When the Agent positively confirms that the task was not started, Run details
+show its retained environment cause: a missing/incomplete local image, registry
+failure, integrity rejection, cache/storage failure, image preparation failure,
+or startup timeout.
+The failed step and ordinary Build links keep their original execution identity.
+Reloading the page reads the persisted diagnosis; it does not infer a cause from
+missing model artifacts or translate arbitrary backend text.
+
+For Factory-stand `image_not_cached`, prepare/update the stand so it restores the
+pinned image from its retained archive, then retry the Issue yourself. Pipeline
+bindings do not need editing for this host-cache repair. An old Run that retained
+only a generic cause stays generic; private Agent logs may still explain it.
+See [environment preparation refusals](agent.md#environment-preparation-refusals)
+for the operator policy and the stale image-catalog failure.
+
 ## Provider failure, cancellation and recovery
 
 In bounded control, treat timeout, invalid result, unsupported capability, low

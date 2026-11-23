@@ -206,7 +206,8 @@ pub enum RunnerSupervisionError {
   /// The runner ignored cancellation until the grace deadline expired.
   CancellationTimeout,
   #[error("runner startup exhausted the execution deadline")]
-  /// Backend startup consumed the complete job deadline.
+  /// Startup or Start-command delivery consumed the complete job deadline.
+  /// Only a pre-task wrapper establishes that no command could have been sent.
   StartupTimeout,
   #[error("runner supervision failed ({operation}) and backend cleanup also failed: {cleanup}")]
   /// Both the primary operation and mandatory backend cleanup failed.
@@ -227,6 +228,19 @@ pub enum RunnerSupervisionError {
 }
 
 impl RunnerSupervisionError {
+  /// Safe original environment cause; call only with positive startup evidence.
+  pub fn preparation_failure(&self) -> Option<octacity_protocol::ExecutionPreparationFailure> {
+    match self {
+      Self::Execution(error) => error.preparation_failure(),
+      Self::Startup(error) => error.preparation_failure(),
+      Self::OperationAndCleanup { operation, .. } | Self::OperationWithStderr { operation, .. } => {
+        operation.preparation_failure()
+      }
+      Self::StartupTimeout => Some(octacity_protocol::ExecutionPreparationFailure::EnvironmentTimeout),
+      _ => None,
+    }
+  }
+
   /// Positive supervisor knowledge that no task command was sent. Wrapper
   /// diagnostics and cleanup failures do not erase the original phase.
   pub fn task_was_not_started(&self) -> bool {
@@ -239,10 +253,10 @@ impl RunnerSupervisionError {
     }
   }
   fn before_task(self) -> Self {
-    // Preserve the existing control outcomes. No successful or partially sent
-    // Start frame may be classified through this method.
+    // Preserve cancellation as a control outcome. A timeout before Start must
+    // retain its phase; never call this after any part of Start has been sent.
     match self {
-      Self::Execution(ExecutionError::Cancelled | ExecutionError::TimedOut { .. }) | Self::StartupTimeout => self,
+      Self::Execution(ExecutionError::Cancelled) => self,
       error => Self::Startup(Box::new(error)),
     }
   }
@@ -282,7 +296,7 @@ pub async fn supervise_with_private_variables(
   runner.verify(&job.octa)?;
   job.execution.max_duration = deadline.saturating_duration_since(Instant::now());
   if job.execution.max_duration.is_zero() {
-    return Err(RunnerSupervisionError::StartupTimeout);
+    return Err(RunnerSupervisionError::StartupTimeout.before_task());
   }
   if let Some(variables) = &private_variables {
     variables.verify_for_job(&job)?;

@@ -91,6 +91,9 @@ pub struct AgentConfig {
   pub work_root: PathBuf,
   /// Dedicated root for persistent agent and backend state.
   pub state_root: PathBuf,
+  /// Require operator-prepared Microsandbox images instead of registry fallback at Job startup.
+  #[serde(default)]
+  pub require_cached_images: bool,
   /// Operator-installed immutable Octa release root.
   pub octa_release_root: PathBuf,
   /// Operator-installed source-plugin registry root.

@@ -662,6 +662,13 @@ fn microsandbox_engine(
     cleanup_timeout: Duration::from_secs(validated.config.cleanup_timeout_seconds),
     metrics_sample_interval: Duration::from_secs(metrics_sample_interval_seconds),
   })
+  .map(|engine| {
+    if validated.config.require_cached_images {
+      engine.with_cached_images_only()
+    } else {
+      engine
+    }
+  })
 }
 
 fn containerd_engine(

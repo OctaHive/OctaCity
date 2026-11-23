@@ -2368,3 +2368,75 @@ CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
 Those evidence-reader regressions use the existing in-memory ports. The packaged
 positive cases above are feature requests; their native stale negatives concern
 requirements applicability, not a new native verified-reproduction evidence path.
+
+## Environment preparation diagnostic regressions (2026-11-23)
+
+| Boundary and command | Observed Red | Observed Green |
+| --- | --- | --- |
+| `cargo test --locked -j2 -p octacity-protocol --lib environment_preparation_retains` | The durable Agent event rejected `image_not_cached` | Closed image/startup codes round-trip; provider prose/secret-bearing URLs are rejected |
+| `cargo test --locked -j2 -p octacity-job --lib startup_image_cause_survives` | Required typed backend preparation error was absent | Original cause survives supervisor/cleanup wrapping without serializing backend text |
+| `cargo test --locked -j2 -p octacity-execution-microsandbox --lib a_missing_pinned_image` | The real SDK attempted a registry request for the absent image | Cache-only mode returns typed `image_not_cached` before VM startup; the SDK test uses a fresh child process for its process-global native paths |
+| `python3 -m unittest tools.tests.test_factory_stand_triage.FactoryStandTriageTests.test_guest_image_contains_only_the_public_ca_and_returns_the_verified_msb_identity` | A successful catalog inspection skipped restoring image bytes | Retained archive is imported even for a stale catalog hit, preserving the original digest without a Docker rebuild |
+| `python3 -m unittest tools.tests.test_configure_local_stand_agent.LocalStandAgentConfigurationTests.test_generates_only_microsandbox_with_private_distinct_bounded_state` | Cached-only host policy was missing, then overly broad for ordinary Agents | Factory stand enables cached-only startup; ordinary Agents preserve their existing pull behavior |
+| `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --locked -j2 -p octacity-server-application --lib image_preparation_failure_survives_stop_restore` | Required retained environment-cause field/API was missing | All closed causes survive the owner journal, receipt restoration and public Run projection |
+| `./node_modules/.bin/vitest run src/shared/FactoryRunSummary.test.tsx` (from `ui/`) | Run details still showed only the generic environment refusal | A retained registry cause is localized with the actual failed step and no backend URL |
+
+Additional coverage reads the real durable Job-event shape through the
+preparation-aware Build adapter without model artifacts. Browser fixtures open
+and reload the public Run route with `image_not_cached`; the specific cause and
+failed-step navigation remain visible. The pinned SDK cache-miss test starts no
+VM and no pipeline. Archive-restoration unit tests supply finite local command
+peers; they do not claim a successful live Delivery qualification. No stand
+Pipeline was dispatched during this work.
+
+The stop-receipt boundary additionally rejects changing an environment diagnosis
+into a credential refusal or removing its positive no-task evidence. The public
+`octacity-server-factory` regression first failed on that contradiction and then
+passed after enforcing the invariant; historical receipts without the optional
+field retain their original encoding and digest.
+
+The preparation-timeout regression runs the public `JobLifecycle::run` path
+through the real Job executor and supervisor, with a backend returning a timeout
+before it can supply runner IO. It requires exactly one delivered
+`execution_not_started` event with `environment_timeout`, one `timed_out`
+completion acknowledging that event, no Running state, no private backend text
+in the events and completed workspace cleanup. Run it with:
+
+```sh
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --locked -j2 -p octacity-lifecycle --lib backend_start_timeout_retains_the_preparation_reason_and_timeout_completion
+```
+
+Red delivered no `execution_not_started` event (0 instead of 1); Green retained the closed cause
+and timeout outcome. The existing runner regression
+`blocked_start_delivery_cannot_outlive_the_job_deadline` independently keeps
+partial `Start` delivery conservative: it remains a timeout without positive
+no-task evidence. These are local finite fixtures; no stand Pipeline is started.
+
+The Server adapter regression covers the actual ordinary-Job terminal shape:
+`JobCompletionKind::TimedOut`, its execution failure class, and the acknowledged
+`environment_timeout` event. It must retain measured preparation usage and the
+specific stop cause without requiring model artifacts. A missing event page, a
+generic environment refusal or a previous Attempt cannot authorize this path.
+
+```sh
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --locked -j2 -p octacity-server-application --lib preparation_timeout_preserves_its_cause_from_a_timed_out_job
+```
+
+Red returned `StoppedWithoutUsage` despite positive preparation evidence;
+Green retains `ExecutionStopped` with `execution_not_started` and
+`environment_timeout`. Stop receipt restoration and the Run projection use the
+existing environment-cause regressions.
+
+The early-deadline runner regression calls public `supervise` with the final
+nonzero remainder of a deadline. Its backend traps any startup call, so the test
+also verifies that no execution is created after budget exhaustion. The error
+must retain both positive no-Start evidence and `environment_timeout`, without
+asserting its internal wrapper shape. Run it with:
+
+```sh
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --locked -j2 -p octacity-runner --lib a_deadline_exhausted_before_backend_start_retains_the_preparation_diagnosis
+```
+
+Red returned an unqualified `StartupTimeout` with no positive pre-task evidence;
+Green preserves the phase and closed cause. The partial-Start deadline and
+cancellation regressions continue to exercise the distinct control paths.

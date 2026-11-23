@@ -95,18 +95,15 @@ def prepare_guest_image(root: Path, native: Path, *, delivery: bool = False,
         reference = retained.get("reference", "")
         if set(retained) != {"reference"} or not re.fullmatch(re.escape(repository) + r"@sha256:[0-9a-f]{64}", reference):
             raise ValueError("retained guest image reference is invalid")
-        try:
-            if reference == repository + "@" + inspect(reference):
-                return reference
-        except subprocess.CalledProcessError:
-            # Retained Runs keep their original bytes, including after a worker
-            # cache reset. Rebuilding can produce a different immutable identity.
-            descriptor, _ = state.open_regular_file(archive, "retained triage guest archive", max_bytes=2 * 1024**3,
-                modes=frozenset({0o600, 0o644}))
-            os.close(descriptor)
-            run([msb, "image", "load", "--input", str(archive), "--tag", reference])
-            if reference == repository + "@" + inspect(reference):
-                return reference
+        # inspect reads the catalog, which can outlive pruned image bytes.
+        # Idempotent import lets the pinned image owner restore its own cache
+        # from the retained archive, without registry access or a Docker rebuild.
+        descriptor, _ = state.open_regular_file(archive, "retained triage guest archive", max_bytes=2 * 1024**3,
+            modes=frozenset({0o600, 0o644}))
+        os.close(descriptor)
+        run([msb, "image", "load", "--input", str(archive), "--tag", reference])
+        if reference == repository + "@" + inspect(reference):
+            return reference
         raise ValueError("restored triage guest differs from its retained identity")
 
     # The installer retains these archives for admitted Runs. Restore them in

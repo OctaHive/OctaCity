@@ -52,17 +52,15 @@ external fonts, icon fonts, analytics integrations, and copied template assets. 
 `architecture-policy.json` is the single source of truth for the raw-byte and asset-count limits;
 the build reports any measured value that exceeds them. Task Source ownership authoring reuses
 shared Source references, row identities and Reporter effects, adding no runtime dependencies.
-The current Console, including retained execution limits, credential-check causes,
-profile-time repair and EN/RU explanations, measures **1,678,567 JavaScript bytes**
-and **1,767,500 total static bytes**. The reviewed ceilings are **1,678,848
-JavaScript bytes** and **1,767,680 total static bytes**. Credential diagnostics and
-profile repair add **4,235 bytes** to each aggregate over the previous measured
-build; the reviewed allowance is **3 KiB** above the previous aggregate ceilings
-and **256 extra static bytes** for profile uniqueness diagnostics. Entry (450 KiB), CSS (89 KiB), asset-count (59),
-network and persistence limits stay unchanged. No runtime dependency was added.
-The production-build test checks the actual bundle against this policy. Synthetic
-near-ceiling cases verify that another KiB is rejected, independently of the
-measured build's remaining headroom. Networking and persistence boundaries stay enforced.
+The current Console, including closed environment-preparation causes in Run details,
+measures **1,680,373 JavaScript bytes** and **1,769,306 total static bytes**.
+Environment diagnostics add **1,806 bytes** to each aggregate over the preceding
+Console. The reviewed ceilings are **1,680,896 JavaScript bytes** and **1,769,728
+total static bytes**, an additional 2 KiB over the preceding aggregate ceilings.
+Entry (450 KiB), CSS (89 KiB), asset-count (59), network and persistence limits
+stay unchanged. No runtime dependency was added. The production-build test checks
+the actual bundle against this policy. Independent near-ceiling fixtures verify
+that another unplanned KiB exceeds both aggregate ceilings.
 
 Release packaging consumes this exact `dist/` directory without rebuilding the application:
 

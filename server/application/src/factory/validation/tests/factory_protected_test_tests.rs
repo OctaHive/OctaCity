@@ -1392,6 +1392,7 @@ pub(crate) fn validation_fixture_with_flow(
           execution_not_started: false,
           credential_check_failed: false,
           credential_check_failure: None,
+          environment_failure: None,
           rejection: None, execution: None, usage
         } if usage == BudgetUsage::default()
       ),

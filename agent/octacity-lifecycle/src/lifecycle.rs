@@ -933,6 +933,9 @@ fn job_error_status(error: &JobError) -> JobCompletionStatus {
   match error {
     JobError::Cancelled => JobCompletionStatus::Cancelled,
     JobError::TimedOut => JobCompletionStatus::TimedOut,
+    _ if error.preparation_failure() == Some(octacity_protocol::ExecutionPreparationFailure::EnvironmentTimeout) => {
+      JobCompletionStatus::TimedOut
+    }
     _ => JobCompletionStatus::InfrastructureFailed,
   }
 }

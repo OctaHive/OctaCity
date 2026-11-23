@@ -32,7 +32,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
 
 pub use octacity_protocol::{
-  FACTORY_OUTPUT_ROOT, FACTORY_SCRATCH_ROOT, FACTORY_SOURCE_ROOT, PROTECTED_INPUT_ROOT as FACTORY_PROTECTED_INPUT_ROOT,
+  ExecutionPreparationFailure, FACTORY_OUTPUT_ROOT, FACTORY_SCRATCH_ROOT, FACTORY_SOURCE_ROOT,
+  PROTECTED_INPUT_ROOT as FACTORY_PROTECTED_INPUT_ROOT,
 };
 
 /// Owned asynchronous stdout or stderr stream from an execution backend.
@@ -831,6 +832,14 @@ pub enum ExecutionError {
   /// The backend failed while creating, driving, or removing resources.
   #[error("execution backend failed: {0}")]
   Backend(String),
+  /// Closed startup diagnosis with private backend detail retained only for local logs.
+  #[error("execution preparation failed: {source}")]
+  Preparation {
+    /// Safe cause allowed to cross the durable event boundary.
+    reason: octacity_protocol::ExecutionPreparationFailure,
+    /// Original private backend error; never serialized as diagnostic prose.
+    source: Box<ExecutionError>,
+  },
   /// Local asynchronous or filesystem I/O failed.
   #[error("execution I/O failed: {0}")]
   Io(#[source] std::io::Error),
@@ -860,6 +869,16 @@ pub enum ExecutionError {
 }
 
 impl ExecutionError {
+  /// Closed preparation cause, preserving the original operation through cleanup failures.
+  pub fn preparation_failure(&self) -> Option<octacity_protocol::ExecutionPreparationFailure> {
+    match self {
+      Self::Preparation { reason, .. } => Some(*reason),
+      Self::TimedOut { .. } => Some(octacity_protocol::ExecutionPreparationFailure::EnvironmentTimeout),
+      Self::OperationAndCleanup { operation, .. } => operation.preparation_failure(),
+      _ => None,
+    }
+  }
+
   /// Preserves the original failure while reporting that rollback was incomplete.
   pub fn with_cleanup(self, cleanup: ExecutionError) -> Self {
     Self::OperationAndCleanup {

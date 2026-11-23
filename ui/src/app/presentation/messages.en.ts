@@ -1,4 +1,16 @@
 export const enMessages = {
+  'environmentPreparation.imageNotCached':
+    'The required image is missing or incomplete in the worker’s local cache. Restore the pinned image before retrying. The task was not started.',
+  'environmentPreparation.imageRegistry':
+    'The image could not be obtained from the registry. Check registry access and the worker’s image installation. The task was not started.',
+  'environmentPreparation.imageIntegrity':
+    'Image content failed integrity verification. Reinstall the pinned image before retrying. The task was not started.',
+  'environmentPreparation.imageCache':
+    'The worker could not read or prepare its image cache. Check free disk space and storage permissions. The task was not started.',
+  'environmentPreparation.imagePreparation':
+    'The worker could not prepare a compatible image. Check the image installation and platform. The task was not started.',
+  'environmentPreparation.timeout':
+    'Execution environment preparation exceeded its deadline. The task was not started.',
   'factory.profileIdentity': 'ID: {id}',
   'factory.profileChecking': 'Checking compatibility…',
   'factory.profileCompatible': 'Compatible with the selected contract',

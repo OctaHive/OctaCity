@@ -572,3 +572,31 @@ it('shows the retained rate-limit check failure without claiming that sign-in wa
   );
   expect(alert.textContent).not.toMatch(/sign in/i);
 });
+
+it('shows the retained image registry refusal in the Run without backend URLs or logs', () => {
+  const original = runFixture();
+  const run = {
+    ...original,
+    state: 'stopped' as const,
+    diagnostics: {
+      ...original.diagnostics,
+      execution_failure: {
+        node_attempt_id: 'image-startup',
+        node: 'test_on_base',
+        build_id: 'image-build',
+        rejection: null,
+        execution_not_started: true,
+        environment_failure: 'image_registry' as const,
+      },
+    },
+  };
+  render(
+    <RouterProvider
+      router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+    />,
+  );
+  const alert = screen.getByRole('alert');
+  expect(within(alert).getByText(/image could not be obtained from the registry/i)).toBeTruthy();
+  expect(alert.textContent).toContain('test_on_base');
+  expect(alert.textContent).not.toContain('https://');
+});

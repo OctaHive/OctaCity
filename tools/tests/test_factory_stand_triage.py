@@ -73,6 +73,8 @@ class FactoryStandTriageTests(unittest.TestCase):
                         self.assertIn("update-ca-trust", recipe)
                         self.assertIn("/etc/pki/ca-trust/source/anchors/", recipe)
                     self.assertEqual(options["env"]["MSB_HOME"], str(stand.integration.agent_config.microsandbox_state_root(root) / "microsandbox"))
+                if "load" in arguments:
+                    missing["image"] = False
                 if "inspect" in arguments:
                     if missing["image"]:
                         missing["image"] = False
@@ -90,6 +92,8 @@ class FactoryStandTriageTests(unittest.TestCase):
             calls.clear()
             self.assertEqual(setup.prepare_guest_image(root, root / "native", execute=execute), image)
             self.assertFalse(any("build" in command for command in calls), "a retained verified image is reused")
+            self.assertTrue(any("load" in command for command in calls),
+                "a catalog hit alone cannot prove local bytes; restore the retained archive before accepting it")
             calls.clear()
             missing["image"] = True
             self.assertEqual(setup.prepare_guest_image(root, root / "native", execute=execute), image)

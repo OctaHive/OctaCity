@@ -526,6 +526,50 @@ async fn pre_handshake_failures_retain_bounded_redacted_stderr() {
 }
 
 #[tokio::test]
+async fn a_deadline_exhausted_before_backend_start_retains_the_preparation_diagnosis() {
+  struct UnstartedBackend;
+  #[async_trait]
+  impl ExecutionBackend for UnstartedBackend {
+    async fn start(
+      &self,
+      _runner: &RunnerProgram,
+      _request: StartExecution,
+      _cancellation: CancellationToken,
+    ) -> Result<Box<dyn RunningExecution>, ExecutionError> {
+      panic!("an exhausted preparation deadline must not call the backend");
+    }
+    async fn cleanup_orphans(&self) -> Result<(), ExecutionError> {
+      panic!("supervision of an unstarted task must not run host orphan cleanup");
+    }
+  }
+  let workspace = tempfile::tempdir().unwrap();
+  std::fs::create_dir(workspace.path().join("data")).unwrap();
+  let mut request = job(&workspace.path().canonicalize().unwrap());
+  // Model the final nonzero remainder of an admitted deadline, without waiting
+  // for a wall-clock timeout or starting a backend/runner process.
+  request.execution.max_duration = Duration::from_nanos(1);
+  let (sender, _receiver) = mpsc::channel(8);
+  let error = supervise(
+    &installation(),
+    &UnstartedBackend,
+    request,
+    CancellationToken::new(),
+    &sender,
+    &RunnerSupervisionPolicy::default(),
+  )
+  .await
+  .unwrap_err();
+  assert!(
+    error.task_was_not_started(),
+    "an early timeout has positive no-Start evidence: {error:?}"
+  );
+  assert_eq!(
+    error.preparation_failure(),
+    Some(octacity_protocol::ExecutionPreparationFailure::EnvironmentTimeout)
+  );
+}
+
+#[tokio::test]
 async fn blocked_start_delivery_cannot_outlive_the_job_deadline() {
   let workspace = tempfile::tempdir().unwrap();
   std::fs::create_dir(workspace.path().join("data")).unwrap();

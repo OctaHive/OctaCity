@@ -1,6 +1,18 @@
 import type { MessageCatalog } from './messages.en';
 
 export const ruMessages = {
+  'environmentPreparation.imageNotCached':
+    'Нужный образ отсутствует или неполон в локальном кэше исполнителя. Восстановите закреплённый образ перед повтором. Код задачи не запускался.',
+  'environmentPreparation.imageRegistry':
+    'Не удалось получить образ из registry. Проверьте доступ к registry и установку образа на исполнителе. Код задачи не запускался.',
+  'environmentPreparation.imageIntegrity':
+    'Образ не прошёл проверку целостности. Переустановите закреплённый образ перед повтором. Код задачи не запускался.',
+  'environmentPreparation.imageCache':
+    'Исполнитель не смог прочитать или подготовить кэш образов. Проверьте свободное место и права доступа к хранилищу. Код задачи не запускался.',
+  'environmentPreparation.imagePreparation':
+    'Исполнитель не смог подготовить совместимый образ. Проверьте установку образа и платформу. Код задачи не запускался.',
+  'environmentPreparation.timeout':
+    'Подготовка окружения превысила лимит времени. Код задачи не запускался.',
   'factory.profileIdentity': 'ID: {id}',
   'factory.profileChecking': 'Проверяется совместимость…',
   'factory.profileCompatible': 'Совместим с выбранным контрактом',

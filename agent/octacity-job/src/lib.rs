@@ -431,9 +431,11 @@ impl JobError {
       Self::FactoryPreflight(FactoryPreflightError::CredentialSignIn) => {
         Some(octacity_protocol::ExecutionPreparationFailure::CredentialSignIn)
       }
-      Self::Runner(error) if error.task_was_not_started() => {
-        Some(octacity_protocol::ExecutionPreparationFailure::Environment)
-      }
+      Self::Runner(error) if error.task_was_not_started() => Some(
+        error
+          .preparation_failure()
+          .unwrap_or(octacity_protocol::ExecutionPreparationFailure::Environment),
+      ),
       Self::OperationAndProtectedInputCleanup { operation, .. } => operation.preparation_failure(),
       _ => None,
     }

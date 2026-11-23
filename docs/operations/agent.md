@@ -505,3 +505,53 @@ cancel, cleanup, and durable completion budgets. systemd deliberately has no
 second stop deadline because the validated agent policy already bounds those
 operations. Remove work, state, cache, credentials, and installation roots
 only after confirming no backend resources remain.
+
+## Environment preparation refusals
+
+Before the task request is sent, a backend failure can carry a closed diagnostic
+code. The Agent retains it in `execution_not_started.reason`, with measured
+preparation time. Cleanup wrappers preserve the original cause. No registry
+response, URL, command, credential, native stderr or protected-test source enters
+this field. Raw backend detail remains in the private Agent log.
+
+The codes are `image_not_cached`, `image_registry`, `image_integrity`,
+`image_cache`, `image_preparation` and `environment_timeout`. Generic historical
+`environment` and credential-check causes remain valid. Positive startup proof
+is required: an absent report or a partially sent task command cannot establish
+that no task ran. A preparation timeout before runner IO is available retains
+`environment_timeout` and still completes the Job as `timed_out`. This also covers
+the remaining deadline expiring during installation verification, before the
+backend is called. The supervisor retains the positive pre-task phase for that
+early `StartupTimeout`. A timeout while
+writing `Start` cannot prove that the task never ran, so it does not produce
+`execution_not_started` evidence. Cancellation retains its control outcome.
+The Server accepts timeout preparation accounting only with the matching
+`environment_timeout` event in the acknowledged no-Start stream; a timeout flag
+or missing report alone is insufficient. It records the cause with the stop
+receipt and returns it in Run details as optional
+`execution_failure.environment_failure`. Restoring
+an old receipt preserves its identity and leaves unavailable detail absent.
+
+The top-level Agent setting `require_cached_images` defaults to `false`, retaining
+ordinary Microsandbox `IfMissing` behavior. With `true`, the execution owner uses
+`PullPolicy::Never`: image cache loss produces a local refusal, not a registry
+request during Job startup. The Factory stand generates `true`; its installer
+owns image preparation. This is host policy, not a Pipeline setting.
+
+The failed Delivery `test_on_base` investigation found a stale catalog entry:
+`msb image inspect` still returned the pinned image, while that worker's actual
+cache directory was absent. In Microsandbox 0.7.15 the ordinary `IfMissing` path
+requires cached layer/filesystem artifacts, not merely a catalog row, and falls
+back to the registry when they are missing. The catalog alone therefore could
+not qualify the local stand's synthetic registry reference. The available logs
+do not establish who originally removed the image bytes.
+
+At Factory stand preparation, retained images are now idempotently imported
+from their saved `image.docker.tar` in each worker's own Microsandbox home,
+including historical admitted references. The pinned image owner reconstructs
+its cache; Python does not duplicate its filesystem-layout/readiness rules.
+The installer verifies the original digest after import, performs no registry
+fallback, and does not rebuild a retained image from changed sources. This adds
+archive-import work at startup. If an archive is missing, corrupt, or imports to
+a different identity, startup fails before accepting Jobs. If bytes disappear
+later, the Job receives a precise local-cache refusal in its Run history.

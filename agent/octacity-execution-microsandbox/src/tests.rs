@@ -82,6 +82,11 @@ fn keeps_microsandbox_state_under_the_agent_state_root() {
   let local = backend.backend.as_local().unwrap();
   let expected_home = temporary.path().canonicalize().unwrap().join("microsandbox");
   assert_eq!(local.config().home.as_deref(), Some(expected_home.as_path()));
+  assert_eq!(
+    local.cache_dir(),
+    expected_home.join("cache"),
+    "image cache must use the same home as CLI import"
+  );
   assert!(
     MicrosandboxEngine::new(engine_config(
       temporary.path(),
@@ -720,4 +725,75 @@ fn restricted_microsandbox_host_alias_selects_only_the_explicit_host_destination
     })
   );
   assert_eq!(wire["rules"].as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn a_missing_pinned_image_refuses_locally_before_any_vm_or_registry_access() {
+  const CHILD: &str = "OCTACITY_TEST_OFFLINE_IMAGE_CHILD";
+  if std::env::var_os(CHILD).is_none() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+      .args([
+        "--exact",
+        "tests::a_missing_pinned_image_refuses_locally_before_any_vm_or_registry_access",
+        "--nocapture",
+      ])
+      .env(CHILD, "1")
+      .env_remove("MSB_HOME")
+      .env_remove("MSB_CONFIG_PATH")
+      .env_remove("MSB_PATH")
+      .env_remove("MSB_LIBKRUNFW_PATH")
+      .output()
+      .unwrap();
+    assert!(
+      output.status.success(),
+      "{}\n{}",
+      String::from_utf8_lossy(&output.stdout),
+      String::from_utf8_lossy(&output.stderr)
+    );
+    return;
+  }
+
+  let Some(platform) = GUEST_PLATFORM else {
+    return;
+  };
+  let root = tempfile::tempdir().unwrap();
+  let canonical = root.path().canonicalize().unwrap();
+  let work = canonical.join("work");
+  let release = canonical.join("release");
+  let workspace = work.join("job-1/workspace");
+  fs::create_dir_all(workspace.join(".octacity")).unwrap();
+  fs::create_dir_all(release.join("plugins")).unwrap();
+  let engine = MicrosandboxEngine::new(engine_config(
+    root.path(),
+    "agent-1",
+    root.path(),
+    &work,
+    platform,
+    Duration::from_secs(1),
+  ))
+  .unwrap()
+  .with_cached_images_only();
+  let mut selected = request(&workspace);
+  selected.workspace_root = work.clone();
+  selected.max_duration = Duration::from_secs(10);
+  selected.root = ExecutionTarget::Oci {
+    reference: format!("127.0.0.1:1/private-image@sha256:{}", "a".repeat(64)),
+    platform: test_capability().platform,
+    isolation: OciIsolation::Hypervisor,
+  };
+  let error = match engine
+    .start(&runner(&release), selected, CancellationToken::new())
+    .await
+  {
+    Err(error) => error,
+    Ok(_) => panic!("uncached image cannot start"),
+  };
+  assert_eq!(
+    error.preparation_failure(),
+    Some(octacity_execution::ExecutionPreparationFailure::ImageNotCached)
+  );
+  assert!(
+    format!("{error}").contains("image not cached"),
+    "cache miss must not become a registry request: {error}"
+  );
 }

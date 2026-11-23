@@ -191,6 +191,7 @@ impl crate::FactoryNodeExecutor for FactoryFlowActionAdapter {
             execution_not_started: false,
             credential_check_failed: false,
             credential_check_failure: None,
+            environment_failure: None,
             rejection: None,
             execution,
             usage,

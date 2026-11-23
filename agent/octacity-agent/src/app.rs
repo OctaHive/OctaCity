@@ -479,6 +479,7 @@ mod tests {
         single_output_bytes: 1,
       },
       max_workspace_bytes: 1,
+      require_cached_images: false,
       max_spool_bytes: 1_048_576,
       max_spool_records: 32,
       event_batch_max_bytes: 16_384,

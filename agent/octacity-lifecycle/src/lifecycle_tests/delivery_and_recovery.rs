@@ -199,6 +199,38 @@ async fn backend_start_failure_retains_proof_that_no_task_was_started() {
   }
 }
 
+#[tokio::test]
+async fn backend_start_timeout_retains_the_preparation_reason_and_timeout_completion() {
+  let state_root = tempfile::tempdir().unwrap();
+  let work_root = tempfile::tempdir().unwrap();
+  let coordinator = Arc::new(LifecycleCoordinator::default());
+  coordinator.timeout_backend_start.store(true, Ordering::SeqCst);
+  let (_cache_root, lifecycle, lease, snapshot) = lifecycle_fixture(
+    coordinator.clone(),
+    Arc::new(NoopOutputPublisher),
+    state_root.path(),
+    work_root.path(),
+    false,
+  );
+  let outcome = lifecycle.run(lease, snapshot, CancellationToken::new()).await.unwrap();
+  let events = coordinator.events.lock().unwrap();
+  let wire = serde_json::to_value(&*events).unwrap();
+  let proofs = wire.as_array().unwrap().iter().filter(|item| {
+    item["kind"]["event"]["type"] == "execution_not_started"
+  }).collect::<Vec<_>>();
+  assert_eq!(proofs.len(), 1, "backend startup timeout must retain positive no-Start evidence");
+  assert_eq!(proofs[0]["kind"]["event"]["reason"], "environment_timeout");
+  assert!(proofs[0]["kind"]["event"]["elapsed_millis"].as_u64().is_some());
+  assert!(!wire.to_string().contains("private backend startup diagnostic"));
+  assert!(!lifecycle_states(&events).contains(&JobLifecycleState::Running));
+  assert_eq!(outcome.status, JobCompletionStatus::TimedOut);
+  let completions = coordinator.completions.lock().unwrap();
+  assert_eq!(completions.len(), 1);
+  assert_eq!(completions[0].status, JobCompletionStatus::TimedOut);
+  assert_eq!(completions[0].last_event_sequence, events.last().unwrap().stream_sequence);
+  assert!(fs::read_dir(work_root.path()).unwrap().next().is_none());
+}
+
 #[test]
 fn stable_completion_identity_contains_no_server_controlled_text() {
   let fence = LeaseFence {

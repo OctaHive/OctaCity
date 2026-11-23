@@ -80,11 +80,12 @@ impl<B: BuildQueryStore, O, E: JobEventReadStore> FactoryPreparationAwareBuildOu
     }
     let job = &attempt.jobs[0];
     let terminal = job.terminal.as_ref().ok_or(Unavailable)?;
+    let preparation_timeout = terminal.timed_out && terminal.failure_class == Some(JobFailureClass::Execution);
+    let infrastructure_failure = !terminal.timed_out && terminal.failure_class == Some(JobFailureClass::Infrastructure);
     if job.attempt_id != id
       || job.state != JobState::Failed
       || terminal.state != job.state
-      || terminal.failure_class != Some(JobFailureClass::Infrastructure)
-      || terminal.timed_out
+      || !(infrastructure_failure || preparation_timeout)
       || job.assignment.is_none()
     {
       return Err(Unavailable);
@@ -92,12 +93,13 @@ impl<B: BuildQueryStore, O, E: JobEventReadStore> FactoryPreparationAwareBuildOu
     // The coordinator commits this fact only while rejecting delivery, with
     // no acknowledged Agent events. It survives restart independently of logs.
     if terminal.assignment_not_delivered {
-      return if job.event_cursor == 0 {
+      return if infrastructure_failure && job.event_cursor == 0 {
         Ok(FactoryTerminalBuildUsage {
           usage: BudgetUsage::default(),
           execution_not_started: true,
           credential_check_failed: false,
           credential_check_failure: None,
+          environment_failure: None,
         })
       } else {
         Err(Unavailable)
@@ -125,6 +127,7 @@ impl<B: BuildQueryStore, O, E: JobEventReadStore> FactoryPreparationAwareBuildOu
     let mut elapsed = None;
     let mut credential_check_failed = false;
     let mut credential_check_failure = None;
+    let mut environment_failure = None;
     let mut cleaning = false;
     for (index, event) in page.events.iter().enumerate() {
       if event.sequence().get() != index as u64 + 1
@@ -146,6 +149,16 @@ impl<B: BuildQueryStore, O, E: JobEventReadStore> FactoryPreparationAwareBuildOu
           elapsed = Some(elapsed_millis);
           use octacity_protocol::ExecutionPreparationFailure as Wire;
           use octacity_server_factory::CredentialCheckFailure as Cause;
+          use octacity_server_factory::EnvironmentPreparationFailure as Environment;
+          environment_failure = match reason {
+            Wire::ImageNotCached => Some(Environment::ImageNotCached),
+            Wire::ImageRegistry => Some(Environment::ImageRegistry),
+            Wire::ImageIntegrity => Some(Environment::ImageIntegrity),
+            Wire::ImageCache => Some(Environment::ImageCache),
+            Wire::ImagePreparation => Some(Environment::ImagePreparation),
+            Wire::EnvironmentTimeout => Some(Environment::EnvironmentTimeout),
+            _ => None,
+          };
           credential_check_failure = match reason {
             Wire::CredentialRefresh => Some(Cause::Refresh),
             Wire::CredentialRateLimits => Some(Cause::RateLimits),
@@ -154,7 +167,14 @@ impl<B: BuildQueryStore, O, E: JobEventReadStore> FactoryPreparationAwareBuildOu
             Wire::CredentialClient => Some(Cause::Client),
             Wire::CredentialSession => Some(Cause::Session),
             Wire::CredentialSignIn => Some(Cause::SignIn),
-            Wire::Environment | Wire::CredentialAccess => None,
+            Wire::Environment
+            | Wire::CredentialAccess
+            | Wire::ImageNotCached
+            | Wire::ImageRegistry
+            | Wire::ImageIntegrity
+            | Wire::ImageCache
+            | Wire::ImagePreparation
+            | Wire::EnvironmentTimeout => None,
           };
           credential_check_failed = credential_check_failure.is_some() || reason == Wire::CredentialAccess;
         }
@@ -166,6 +186,13 @@ impl<B: BuildQueryStore, O, E: JobEventReadStore> FactoryPreparationAwareBuildOu
         } if elapsed.is_some() => cleaning = true,
         _ => return Err(Unavailable),
       }
+    }
+    // The terminal timeout alone cannot establish no task consumption: require
+    // the matching positive pre-Start diagnosis in the acknowledged Agent stream.
+    if preparation_timeout
+      && environment_failure != Some(octacity_server_factory::EnvironmentPreparationFailure::EnvironmentTimeout)
+    {
+      return Err(Unavailable);
     }
     let elapsed_millis = elapsed.ok_or(Unavailable)?;
     if elapsed_millis
@@ -184,6 +211,7 @@ impl<B: BuildQueryStore, O, E: JobEventReadStore> FactoryPreparationAwareBuildOu
       execution_not_started: true,
       credential_check_failed,
       credential_check_failure,
+      environment_failure,
     })
   }
 }
