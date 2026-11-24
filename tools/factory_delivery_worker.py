@@ -17,6 +17,53 @@ PROCESS_NAME = "validation-agent"
 AGENT_NAME = "local-stand-delivery-validation"
 
 
+def refresh_expired_registration(root: Path, client, pool_id: str) -> None:
+    """Renew only a server-confirmed expired, enabled and idle owned worker."""
+    import os
+    import tempfile
+    import time
+    import uuid
+
+    credential = root / "agent-validation/credential"
+    previous = bootstrap._existing_agent_credential(credential)
+    if previous is None:
+        raise ValueError("Delivery validation credential is missing")
+    if previous[0] != "registration":
+        return
+    page = client.get("/api/v1/agents")
+    matches = [row for row in page["items"] if row.get("name") == AGENT_NAME]
+    if page.get("next_cursor") is not None or len(matches) != 1:
+        raise ValueError("Delivery validation registration is unavailable; inspect the Agent in Console")
+    detail = client.get(f"/api/v1/agents/{matches[0]['id']}")
+    if detail.get("name") != AGENT_NAME or detail.get("pool_id") != pool_id:
+        raise ValueError("Delivery validation registration belongs to an unexpected Agent or Pool")
+    expires = (detail.get("resources") or {}).get("registration_expires_at")
+    if type(expires) is not int or expires <= 0:
+        raise ValueError("Delivery validation registration is unavailable or revoked; inspect the Agent in Console")
+    if expires > time.time_ns() // 1000000:
+        return
+    if detail.get("enabled") is not True or detail.get("current_execution") is not None:
+        raise ValueError("Delivery validation registration cannot renew a disabled or busy Agent")
+    version = bootstrap._positive_integer(detail.get("pool_version"), "Delivery validation Pool version")
+    document = client.post(bootstrap.ENROLLMENT_PATH, f"validation-renewal-{uuid.uuid4()}", {
+        "pool_id": pool_id, "pool_version": version,
+        "expected_platform": {"operating_system": "macos", "architecture": "arm64"},
+    })
+    token = bootstrap._enrollment(document, pool_id, version)
+    with tempfile.NamedTemporaryFile(dir=credential.parent, prefix=".credential-", delete=False) as output:
+        temporary = Path(output.name)
+        try:
+            os.fchmod(output.fileno(), state.PRIVATE_FILE_MODE)
+            output.write((token + "\n").encode("ascii"))
+            output.flush()
+            os.fsync(output.fileno())
+            if bootstrap._existing_agent_credential(credential) != previous:
+                raise ValueError("Delivery validation credential changed during renewal")
+            os.replace(temporary, credential)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
 def configuration(root: Path, primary: dict) -> Path:
     """Render an independently registered slot from the same verified installation."""
     import configure_local_stand_agent as agent
@@ -52,6 +99,12 @@ def start(root: Path, owner, plan, client, timeout_seconds: float) -> None:
         modes=frozenset({0o600})), "Delivery worker receipt")
     if set(receipt) != {"pool_id", "agent_name"} or receipt["agent_name"] != AGENT_NAME:
         raise starter.AgentStartupError("Delivery worker receipt is invalid")
+    disposition = owner.reconcile_before_start(PROCESS_NAME)
+    if disposition is not lifecycle.StartDisposition.ALREADY_RUNNING:
+        try:
+            refresh_expired_registration(root, client, receipt["pool_id"])
+        except (bootstrap.BootstrapError, ValueError, OSError) as cause:
+            raise starter.AgentStartupError(f"Delivery validation registration check failed: {cause}") from cause
     primary = tomllib.loads(state.read_regular_file(plan.configuration, "primary Agent configuration",
         max_bytes=4 * 1024**2, modes=frozenset({0o600})).decode())
     selected = configuration(root, primary)
@@ -63,7 +116,6 @@ def start(root: Path, owner, plan, client, timeout_seconds: float) -> None:
         execute=starter.subprocess.run)
     launched = False
     try:
-        disposition = owner.reconcile_before_start(PROCESS_NAME)
         not_before = None
         if disposition is not lifecycle.StartDisposition.ALREADY_RUNNING:
             not_before = int(time.time() * 1000)

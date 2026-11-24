@@ -842,6 +842,20 @@ is sufficient. The stand retains a separate one-slot validation Agent and pool;
 each Agent has its own Microsandbox image installation. Additional AI analysis
 does not replace the mandatory frozen checks or their verdict.
 
+Before starting a stopped validation Agent, the launcher checks its saved
+registration against the management API. When the server confirms that the
+registration expired, the Agent is enabled and idle, and its name and Pool match
+the retained worker receipt, the launcher installs a fresh enrollment for that
+same Pool and version. The credential replacement is atomic and owner-only;
+the Agent exchanges the enrollment for a new registration on startup. A valid
+registration or an already running worker is retained. Missing registration
+evidence, a revoked registration, a different Pool, or a disabled or busy Agent
+requires operator inspection in Console and does not trigger automatic enrollment.
+An API failure preserves the saved credential and reports a registration-check
+error before guest preparation or worker launch. This Agent registration is
+separate from the Codex model session; no model login, Flow edit or data reset is
+needed to renew an expired validation Agent registration.
+
 The Delivery guest includes the checksum-pinned Bubblewrap companion from the
 selected Codex release. Shell execution keeps Codex sandboxing enabled. A new
 guest recipe is installed beside earlier image archives. Updating an existing

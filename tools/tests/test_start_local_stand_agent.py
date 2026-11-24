@@ -187,6 +187,14 @@ class NativeAgentStartupTests(unittest.TestCase):
         }
 
     def start(self, owner: FakeLifecycle, transport: AgentTransport, **options):
+        def execute(arguments, **kwargs):
+            if arguments[:3] == ["docker", "image", "save"]:
+                archive = Path(arguments[arguments.index("--output") + 1])
+                archive.write_bytes(b"retained test image archive")
+                archive.chmod(0o600)
+            return subprocess.CompletedProcess([], 0, stdout=json.dumps({
+                "digest": "sha256:" + "c" * 64, "os": "linux", "architecture": "arm64"}))
+
         with (
             mock.patch.object(
                 configurator,
@@ -196,7 +204,7 @@ class NativeAgentStartupTests(unittest.TestCase):
             mock.patch.object(
                 starter.subprocess,
                 "run",
-                return_value=subprocess.CompletedProcess([], 0, stdout=json.dumps({"digest": "sha256:" + "c" * 64, "os": "linux", "architecture": "arm64"})),
+                side_effect=execute,
             ) as run,
         ):
             result = starter.start_agent(
@@ -285,8 +293,12 @@ class NativeAgentStartupTests(unittest.TestCase):
             starter.RegistrationObserver(client, None, name="local-stand-delivery-validation", pool_id="primary-pool").registered(1)
 
     def test_delivery_start_waits_for_a_distinct_validation_worker(self):
+        from test_bootstrap_local_stand import ENROLLMENT
         directory = self.root / "agent-validation"
         directory.mkdir(mode=0o700)
+        credential = directory / "credential"
+        credential.write_text(ENROLLMENT + "\n")
+        credential.chmod(0o600)
         marker = directory / "worker.json"
         marker.write_text(json.dumps({"agent_name": "local-stand-delivery-validation", "pool_id": "validation-pool"}))
         marker.chmod(0o600)
