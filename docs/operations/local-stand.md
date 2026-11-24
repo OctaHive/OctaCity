@@ -605,6 +605,18 @@ catalog remain unchanged; current replacement capabilities can seed new profiles
 An unavailable historical alias therefore does not interrupt stand startup with
 `management query returned HTTP 422`.
 
+Native upgrades can retire a compiler whose source-free Build Configuration changed
+after a guest-image rebuild. Delivery setup recovers that exact template from
+the retained `evidence/factory-runtime-catalog-*.json` files when the original
+`triage/factory-profiles.json` seed no longer matches. The toolchain, complete
+Build Configuration reference and evaluator purpose must match the installed Triage runtime;
+identical copies across archives count as one template. Conflicting matches or
+missing evidence stop the update instead of substituting another compiler.
+The recovered compiler is used only as an installation template: normal native
+qualification still excludes retired plugins from execution. Keep these private
+archives when updating an existing stand; no Flow edit or data reset is needed
+for this recovery.
+
 Delivery is the Flow you build in Console to implement a ticket, verify the
 candidate, and optionally open a draft pull request. Start with an Issue whose
 applied fields and evidence satisfy the consumer, whether prepared manually or

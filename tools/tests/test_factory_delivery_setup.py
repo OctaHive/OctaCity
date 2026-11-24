@@ -1908,6 +1908,56 @@ class RuntimeCatalogUpgradeTests(unittest.TestCase):
         self.assertEqual(setup.current_runtime_catalog(actual,[plugin,shell]), actual)
 
     @unittest.skipUnless(os.name == "posix", "private installation seed uses POSIX modes")
+    def test_bootstrap_recovery_keeps_the_updated_source_free_build_after_native_upgrade(self):
+        import hashlib
+        import tempfile
+        import factory_delivery_setup as setup
+
+        catalog, _, _, build, toolchain = model_installation_fixture()
+        seed = copy.deepcopy(catalog)
+        project = catalog["projects"][0]
+        definitions = {build["id"]: {"runtime": {"immutable_image": "guest-a"},
+            "source": {"kind": "source_free_v1"}}}
+
+        class Client:
+            def get(self, path):
+                return {"definition": definitions[path.split("/")[4]]}
+
+            def post(self, path, key, body):
+                identity = "updated-source-free-worker"
+                definitions[identity] = body["definition"]
+                return {"resource": {"id": identity, "project_id": project["project_id"], "version": 1, **body}}
+
+        setup.install_source_free_runtime(Client(), catalog, project, "guest-b", "namespace")
+        expected = copy.deepcopy(catalog["codex"][1])
+        replacement_plugin = {**toolchain["plugin"], "digest": "f" * 64}
+        active = setup.current_runtime_catalog(catalog, [replacement_plugin])
+        before = copy.deepcopy(active)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            setup.triage._publish(root / "triage/factory-profiles.json", seed)
+            archive = root / "evidence" / ("factory-runtime-catalog-" + hashlib.sha256(setup._json(catalog)).hexdigest() + ".json")
+            setup.triage._publish(archive, catalog)
+            # Later archives can retain the same compiler along with other declarations.
+            later = {**catalog, "delivery": []}
+            setup.triage._publish(root / "evidence" / ("factory-runtime-catalog-" + hashlib.sha256(setup._json(later)).hexdigest() + ".json"), later)
+
+            recovered = setup.with_bootstrap_compiler(active, active["projects"][0], root)
+
+            self.assertEqual(recovered["codex"], [expected])
+            self.assertEqual(recovered["projects"], before["projects"])
+            self.assertEqual(active, before, "recovery must not rewrite the active installation input")
+            self.assertEqual(setup.with_bootstrap_compiler(recovered, recovered["projects"][0], root), recovered)
+            self.assertEqual(setup.current_runtime_catalog(recovered, [replacement_plugin]), before,
+                "a recovered template must not reactivate a retired compiler")
+            conflicting = copy.deepcopy(catalog)
+            conflicting["codex"][1]["instructions"] = "conflicting archived template"
+            setup.triage._publish(root / "evidence" / ("factory-runtime-catalog-" + hashlib.sha256(setup._json(conflicting)).hexdigest() + ".json"), conflicting)
+            with self.assertRaisesRegex(ValueError, "bootstrap compiler"):
+                setup.with_bootstrap_compiler(active, active["projects"][0], root)
+            self.assertEqual(active, before, "ambiguous recovery must leave installed input untouched")
+
+    @unittest.skipUnless(os.name == "posix", "private installation seed uses POSIX modes")
     def test_a_later_upgrade_reuses_only_the_exact_retained_bootstrap_compiler(self):
         import tempfile
         import factory_delivery_setup as setup

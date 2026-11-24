@@ -219,7 +219,12 @@ def _add(entries: list, key, value: dict) -> None:
 
 
 def with_bootstrap_compiler(catalog: dict, project: dict, root: Path) -> dict:
-    """Reuse the exact bootstrap template only when its active compiler was retired."""
+    """Recover the exact installed template from the seed or retained upgrades.
+
+    Source-free guest updates can replace its Build Configuration from the seed.
+    Recovery supplies a template only; current_runtime_catalog still controls
+    whether the compiler can execute with the installed native plugins.
+    """
     ceiling = project["role_profiles"]["triage-runtime"]["ceiling"]
     def matches(row):
         return (row["toolchain"] == ceiling["toolchain"] and
@@ -231,6 +236,18 @@ def with_bootstrap_compiler(catalog: dict, project: dict, root: Path) -> dict:
         "Factory bootstrap compiler", max_bytes=triage.server.MAX_FACTORY_PROFILE_BYTES,
         modes=frozenset({0o600})), "Factory bootstrap compiler")
     candidates = [row for row in seed["codex"] if matches(row)]
+    evidence = root / "evidence"
+    if not candidates and (evidence.exists() or evidence.is_symlink()):
+        state.validate_private_directory(evidence)
+        for path in sorted(evidence.glob("factory-runtime-catalog-*.json")):
+            if not re.fullmatch(r"factory-runtime-catalog-[0-9a-f]{64}\.json", path.name):
+                raise ValueError("retained Factory runtime catalog name is invalid")
+            retained = state.load_json_object(state.read_regular_file(path,
+                "retained Factory runtime catalog", max_bytes=triage.server.MAX_FACTORY_PROFILE_BYTES,
+                modes=frozenset({0o600})), "retained Factory runtime catalog")
+            for row in retained["codex"]:
+                if matches(row) and row not in candidates:
+                    candidates.append(row)
     if len(candidates) != 1:
         raise ValueError("the retained bootstrap compiler does not match the installed declaration")
     catalog = copy.deepcopy(catalog)
