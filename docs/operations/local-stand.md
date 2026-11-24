@@ -1750,6 +1750,17 @@ Run's image. Preserve these archives while their Runs remain usable. A missing
 or inconsistent archive is an installer error, not permission to select a
 replacement image.
 
+Before each guest import, the installer checks free space on the target
+Microsandbox cache filesystem against the archive's verified size plus the
+Agent's existing work, state and cache reserves from `LOCAL_STORAGE_RESERVES` in
+`tools/configure_local_stand_agent.py`. The error reports available, required,
+archive and reserve bytes and the cache path. This is a minimum admission check;
+layer extraction can need more temporary space. A later `No space left on device`
+failure is also reported as disk exhaustion with the current free bytes and cache
+path, without copying arbitrary command output into the error. Free disposable
+build caches and retry the same stand command; retained image archives, volumes
+and Agent state stay in place.
+
 A backend startup refusal or a runner failure before its task command now produces
 durable Agent `execution_not_started`
 evidence with measured preparation time. Factory uses that positive fact to

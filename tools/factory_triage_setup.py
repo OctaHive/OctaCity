@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import secrets
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -80,6 +81,25 @@ def prepare_guest_image(root: Path, native: Path, *, delivery: bool = False,
     def run(arguments):
         return execute(arguments, check=True, capture_output=True, text=True, timeout=180, env=environment)
 
+    def load(archive, reference):
+        descriptor, metadata = state.open_regular_file(archive, "retained triage guest archive", max_bytes=2 * 1024**3,
+            modes=frozenset({0o600, 0o644}))
+        os.close(descriptor)
+        reserve = sum(agent.LOCAL_STORAGE_RESERVES[key] for key in
+            ("work_reserve_bytes", "state_reserve_bytes", "cache_reserve_bytes"))
+        required = metadata.st_size + reserve
+        available = shutil.disk_usage(home).free
+        if available < required:
+            raise ValueError(f"Insufficient disk space for {name} guest image import: available={available} bytes; "
+                f"required={required} bytes (archive={metadata.st_size}, Agent reserves={reserve}); cache={home}")
+        try:
+            run([msb, "image", "load", "--input", str(archive), "--tag", reference])
+        except subprocess.CalledProcessError as error:
+            if "no space left on device" not in (error.stderr or "").lower():
+                raise
+            raise ValueError(f"{name} guest image import ran out of disk space: "
+                f"available_now={shutil.disk_usage(home).free} bytes; cache={home}") from None
+
     def inspect(reference):
         value = json.loads(run([msb, "image", "inspect", reference, "--format", "json"]).stdout)
         if (value.get("os") != "linux" or value.get("architecture") != "arm64"
@@ -98,10 +118,7 @@ def prepare_guest_image(root: Path, native: Path, *, delivery: bool = False,
         # inspect reads the catalog, which can outlive pruned image bytes.
         # Idempotent import lets the pinned image owner restore its own cache
         # from the retained archive, without registry access or a Docker rebuild.
-        descriptor, _ = state.open_regular_file(archive, "retained triage guest archive", max_bytes=2 * 1024**3,
-            modes=frozenset({0o600, 0o644}))
-        os.close(descriptor)
-        run([msb, "image", "load", "--input", str(archive), "--tag", reference])
+        load(archive, reference)
         if reference == repository + "@" + inspect(reference):
             return reference
         raise ValueError("restored triage guest differs from its retained identity")
@@ -134,9 +151,9 @@ def prepare_guest_image(root: Path, native: Path, *, delivery: bool = False,
         raise ValueError("triage guest archive path is invalid")
     run(["docker", "build", "--network", "none", "--platform=linux/arm64", "--tag", tag, str(context)])
     run(["docker", "image", "save", "--output", str(archive), tag])
-    run([msb, "image", "load", "--input", str(archive), "--tag", tag])
+    load(archive, tag)
     reference = repository + "@" + inspect(tag)
-    run([msb, "image", "load", "--input", str(archive), "--tag", reference])
+    load(archive, reference)
     if reference != repository + "@" + inspect(reference):
         raise ValueError(f"{name} guest import changed image identity")
     _publish(receipt, {"reference": reference})

@@ -136,6 +136,62 @@ class FactoryStandTriageTests(unittest.TestCase):
             for path, contents in {**retained_archives, **retained_receipts}.items():
                 self.assertEqual(path.read_bytes(), contents, "new environments must preserve admitted image archives")
 
+    @unittest.skipUnless(os.name == "posix", "private image archives require POSIX ownership")
+    def test_retained_guest_import_reports_capacity_before_invoking_microsandbox(self):
+        import factory_triage_setup as setup
+        import types
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            stand.initializer.initialize(root)
+            calls = []
+
+            def execute(arguments, **options):
+                calls.append(arguments)
+                if "save" in arguments:
+                    Path(arguments[arguments.index("--output") + 1]).write_bytes(b"image")
+                if "inspect" in arguments:
+                    return types.SimpleNamespace(stdout=json.dumps({"digest": "sha256:" + "c" * 64,
+                        "os": "linux", "architecture": "arm64"}))
+                return types.SimpleNamespace(stdout="")
+
+            setup.prepare_guest_image(root, root / "native", execute=execute)
+            calls.clear()
+            with mock.patch.object(shutil, "disk_usage", return_value=types.SimpleNamespace(free=1073741824)):
+                with self.assertRaisesRegex(ValueError, "Insufficient disk space") as failure:
+                    setup.prepare_guest_image(root, root / "native", execute=execute)
+
+            message = str(failure.exception)
+            self.assertIn("available=1073741824", message)
+            self.assertIn("required=1610612741", message)
+            self.assertIn("archive=5", message)
+            self.assertIn(str(stand.integration.agent_config.microsandbox_state_root(root) / "microsandbox"), message)
+            self.assertFalse(any("load" in command for command in calls))
+
+    @unittest.skipUnless(os.name == "posix", "private image archives require POSIX ownership")
+    def test_guest_import_reports_enospc_without_exposing_command_output(self):
+        import factory_triage_setup as setup
+        import types
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            stand.initializer.initialize(root)
+
+            def execute(arguments, **options):
+                if "save" in arguments:
+                    Path(arguments[arguments.index("--output") + 1]).write_bytes(b"image")
+                if "load" in arguments:
+                    raise subprocess.CalledProcessError(1, arguments,
+                        stderr="writing layer: No space left on device\nprivate-command-canary")
+                return types.SimpleNamespace(stdout="")
+
+            with mock.patch.object(shutil, "disk_usage", return_value=types.SimpleNamespace(free=4294967296)):
+                with self.assertRaisesRegex(ValueError, "ran out of disk space") as failure:
+                    setup.prepare_guest_image(root, root / "native", execute=execute)
+
+            self.assertIn("available_now=4294967296", str(failure.exception))
+            self.assertNotIn("private-command-canary", str(failure.exception))
+
     def test_plain_cli_selects_the_triage_installer_instead_of_automatic_demonstration_runs(self):
         expected = {"project": "selected-project", "configuration": {"id": "triage", "version": 1}, "input": {"enabled": False}}
         output = io.StringIO()
