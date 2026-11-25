@@ -725,8 +725,12 @@ has a separate fifteen-minute `coder_budget`; short review stages and the
 read-only Coder inherit the five-minute `stage_budget`. The installer derives the author capability,
 its ordinary Job timeout and the Agent's elapsed-time permission ceiling from
 that value. Repeated startup detects an older ordinary Job ceiling even if
-the author profile already advertises the longer budget. Token, cost and output
-limits retain their shared stage values.
+the author profile already advertises the longer budget. The writable Coder's
+token ceiling is separately set by `coder_budget.max_tokens` to 3000000; the
+test author and other roles retain the shared 1000000-token stage ceiling.
+Token usage sums input and output tokens across the step's model calls; a
+fifteen-minute watchdog does not increase that separate token allowance. Cost
+and output limits retain their shared stage values.
 
 The writable Coder runs the project's public checks as part of implementation.
 Its `coder_resources` reserve 4 GiB of memory and 256 processes/threads; the
@@ -737,7 +741,7 @@ requirements imposed on a project's language or test framework. They address
 Node heap exhaustion and thread-start failures observed with the inherited
 1 GiB/64-process environment. Increasing time alone does not fix those failures.
 
-Startup detects stale resource declarations and smaller actual Build limits.
+Startup detects stale budgets, resource declarations and smaller actual Build limits.
 It installs an additive Coder generation and preserves old Profile and Run pins;
 repeated startup reuses the same generation. A compatible image rebuild does
 not introduce another logical profile. Because the permission request changes,
@@ -746,6 +750,9 @@ the compatible Coder profile, publish the Flow, then publish its Configuration
 with the current Delivery access profile and reviewed budget. Manually narrowed
 Project permissions are not widened automatically. An already accepted Run
 keeps its original limits; cancel a stopped Run before starting a new one.
+The same explicit adoption applies to the new Coder token ceiling: raising the
+installation default does not rewrite the published Flow's node budgets or its
+Configuration admission budget. Review their updated budgets before publishing.
 
 UI baseline and candidate checks use `ui_verification_process_count` in
 `deployment/local-stand/factory-delivery.json` (256). Linux counts threads as
