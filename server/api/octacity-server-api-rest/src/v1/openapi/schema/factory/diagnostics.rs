@@ -146,6 +146,7 @@ pub(super) fn insert(schemas: &mut Map<String, Value>) {
         ),
         ("usage", schema_ref("FactoryBudgetUsage")),
         ("execution", nullable(schema_ref("FactoryDigest"))),
+        ("access_conflict", schema_ref("FactoryAccessProfileConflict")),
         ("rejection", nullable(schema_ref("FactoryFlowResultRejection"))),
         ("observed_at", integer()),
       ],

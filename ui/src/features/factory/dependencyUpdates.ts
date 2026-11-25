@@ -93,7 +93,13 @@ export function dependencyGroups(
         (target) =>
           target.kind === kind &&
           targetContract(target).identity === before.identity &&
-          (contractKey(targetContract(target)) !== contractKey(before) || timeMismatch) &&
+          (contractKey(targetContract(target)) !== contractKey(before) ||
+            timeMismatch ||
+            (target.kind === 'command' &&
+              group.uses.some((use) => {
+                const replaced = replacedPlugins(draft, use.node, target.command.permissions);
+                return replaced.step.length > 0 || replaced.enclosing.length > 0;
+              }))) &&
           (target.kind !== 'command' ||
             (target.command.node_kind ?? 'build_command') === node.kind),
       );
@@ -196,6 +202,8 @@ export async function prepareDependencies(
   const next = structuredClone(draft);
   const additions: S['FactoryFlowDataSchema'][] = [];
   const problems: DependencyProblem[] = [];
+  let executorAdoption = false;
+  const enclosingRepairs: { node: string; permissions: S['FactoryPermissions'] }[] = [];
   const retired = new Map<
     string,
     {
@@ -207,6 +215,9 @@ export async function prepareDependencies(
     for (const use of group.uses) {
       const node = next.root.nodes.find((node) => node.key === use.node)!;
       const previous = use.build;
+      const permissionOnly =
+        target.kind === 'command' &&
+        contractKey(targetContract(target)) === contractKey(group.before);
       const requiredElapsed = use.profile
         ? profileTimeRequirement(
             draft.root.nodes.find((node) => node.key === use.node)!,
@@ -218,24 +229,26 @@ export async function prepareDependencies(
       let timeOnly = false;
       if (target.kind === 'command') {
         const command = target.command;
-        build = commandBuild(command, previous.result_outcome);
+        build = permissionOnly ? previous : commandBuild(command, previous.result_outcome);
         permissions = command.permissions;
-        if (command.output_definition) additions.push(command.output_definition);
-        const output = command.output_definition?.reference ?? command.output_schema;
-        if (output) {
-          const prior = node.outcomes.find(
-            (outcome) => outcome.key === previous.result_outcome,
-          )?.schema;
-          next.root.data_projections = next.root.data_projections.map((projection) =>
-            projection.predecessor === use.node &&
-            projection.outcome === previous.result_outcome &&
-            sameInputSchema(projection.schema, prior ?? null)
-              ? { ...projection, schema: output }
-              : projection,
-          );
-          node.outcomes = node.outcomes.map((outcome) =>
-            outcome.key === previous.result_outcome ? { ...outcome, schema: output } : outcome,
-          );
+        if (!permissionOnly) {
+          if (command.output_definition) additions.push(command.output_definition);
+          const output = command.output_definition?.reference ?? command.output_schema;
+          if (output) {
+            const prior = node.outcomes.find(
+              (outcome) => outcome.key === previous.result_outcome,
+            )?.schema;
+            next.root.data_projections = next.root.data_projections.map((projection) =>
+              projection.predecessor === use.node &&
+              projection.outcome === previous.result_outcome &&
+              sameInputSchema(projection.schema, prior ?? null)
+                ? { ...projection, schema: output }
+                : projection,
+            );
+            node.outcomes = node.outcomes.map((outcome) =>
+              outcome.key === previous.result_outcome ? { ...outcome, schema: output } : outcome,
+            );
+          }
         }
       } else {
         let profile = profiles[dependencyUseKey(use)] ?? use.profile;
@@ -301,13 +314,22 @@ export async function prepareDependencies(
       if (selectedBudget) node.budget = maximumBudget(node.budget, selectedBudget);
       // Profile and selection budgets still apply; time-only repair preserves permission requests.
       if (timeOnly) continue;
+      if (!permissionOnly) executorAdoption = true;
       const obsolete = retired.get(use.node) ?? { plugins: [], executables: [] };
       if (sourceReferenceKey(previous.plugin) !== sourceReferenceKey(build.plugin))
         obsolete.plugins.push(previous.plugin);
       if (sourceReferenceKey(previous.tool) !== sourceReferenceKey(build.tool))
         obsolete.executables.push(previous.tool);
+      const replaced = replacedPlugins(next, use.node, permissions);
+      obsolete.plugins.push(...replaced.step, ...replaced.enclosing);
       retired.set(use.node, obsolete);
-      if (permissions) node.permissions = mergePermissions(node.permissions, permissions);
+      if (permissions) {
+        node.permissions = permissionOnly
+          ? replacementPluginRequest(node.permissions, permissions, replaced.step)
+          : mergePermissions(node.permissions, permissions);
+        if (permissionOnly) enclosingRepairs.push({ node: use.node, permissions });
+      }
+      if (permissionOnly) continue;
       node.budget = maximumBudget(node.budget, {
         ...node.budget,
         max_elapsed_millis: node.permissions.resources.elapsed_millis,
@@ -343,6 +365,19 @@ export async function prepareDependencies(
     ];
     node.permissions = retireGrants(node.permissions, obsolete, {
       plugins: [
+        ...candidates.flatMap(
+          ([
+            ,
+            {
+              profile: { definition },
+              build,
+            },
+          ]) =>
+            (
+              (definition.execution_binding === 'step' && build.execution_permissions) ||
+              definition.permissions
+            ).plugins,
+        ),
         ...bindings.flatMap((build) => [
           build.plugin,
           ...(build.evidence ?? []).map((evidence) => evidence.plugin),
@@ -367,6 +402,28 @@ export async function prepareDependencies(
     plugins: next.root.nodes.flatMap((node) => node.permissions.plugins),
     executables: next.root.nodes.flatMap((node) => node.permissions.executables),
   };
+  // Shared requests use the completed node requests, after every selected retirement.
+  const replacements = enclosingRepairs.map(({ node, permissions }) => ({
+    permissions,
+    obsolete: replacedPlugins(next, node, permissions).enclosing.filter(
+      (reference) =>
+        !retained.plugins.some(
+          (required) => sourceReferenceKey(required) === sourceReferenceKey(reference),
+        ),
+    ),
+  }));
+  for (const { permissions, obsolete } of replacements) {
+    next.root.execution.permissions = replacementPluginRequest(
+      next.root.execution.permissions,
+      permissions,
+      obsolete,
+    );
+    next.limits.permissions = replacementPluginRequest(
+      next.limits.permissions,
+      permissions,
+      obsolete,
+    );
+  }
   next.root.execution.permissions = retireGrants(
     next.root.execution.permissions,
     obsolete,
@@ -379,7 +436,7 @@ export async function prepareDependencies(
     true,
   );
   // Schema/time-only repair preserves requests; executor adoption still reconciles its grants.
-  if (retired.size) {
+  if (executorAdoption) {
     const permissions = next.root.nodes.reduce(
       (all, node) => mergePermissions(all, node.permissions),
       next.root.execution.permissions,
@@ -400,6 +457,59 @@ export async function prepareDependencies(
     next.limits.budget = maximumBudget(next.limits.budget, next.root.execution.budget);
   }
   return { draft: registerFlowSchemas(next, additions, []), problems };
+}
+
+/** A sibling's requested revision is not residue of this step in an enclosing request. */
+function replacedPlugins(
+  draft: DependencyDraft,
+  nodeKey: string,
+  required: S['FactoryPermissions'] | null | undefined,
+) {
+  const node = draft.root.nodes.find((node) => node.key === nodeKey)!;
+  const siblingRequests = new Set(
+    draft.root.nodes
+      .filter((node) => node.key !== nodeKey)
+      .flatMap((node) => node.permissions.plugins.map(sourceReferenceKey)),
+  );
+  const enclosing = [draft.root.execution.permissions, draft.limits.permissions]
+    .flatMap((request) => request.plugins)
+    .filter((reference) => !siblingRequests.has(sourceReferenceKey(reference)));
+  const replaced = (references: S['FactoryPermissions']['plugins']) =>
+    references.filter(
+      (reference) =>
+        required?.plugins.some((current) => current.identity === reference.identity) &&
+        !required.plugins.some(
+          (current) => sourceReferenceKey(current) === sourceReferenceKey(reference),
+        ),
+    );
+  return { step: replaced(node.permissions.plugins), enclosing: replaced(enclosing) };
+}
+
+/** Add only replacements for already requested plugins; shared old versions are retired later. */
+function replacementPluginRequest(
+  requested: S['FactoryPermissions'],
+  required: S['FactoryPermissions'],
+  obsolete: S['FactoryPermissions']['plugins'],
+): S['FactoryPermissions'] {
+  return {
+    ...requested,
+    plugins: [
+      ...requested.plugins,
+      ...required.plugins.filter(
+        (current) =>
+          obsolete.some(
+            (old) =>
+              old.identity === current.identity &&
+              requested.plugins.some(
+                (reference) => sourceReferenceKey(reference) === sourceReferenceKey(old),
+              ),
+          ) &&
+          !requested.plugins.some(
+            (reference) => sourceReferenceKey(reference) === sourceReferenceKey(current),
+          ),
+      ),
+    ],
+  };
 }
 
 /** Retire only replaced compiler grants; other steps and independent evidence keep theirs. */

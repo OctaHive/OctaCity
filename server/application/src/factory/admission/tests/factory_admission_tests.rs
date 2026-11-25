@@ -39,6 +39,9 @@ mod profile_overrides;
 #[path = "factory_execution_resolution_tests.rs"]
 pub(crate) mod execution_resolution;
 
+#[path = "access_profile_compatibility.rs"]
+pub(crate) mod access_profile_compatibility;
+
 use crate::{
   AdmitManualFactoryWorkCommand, ApplicationFailure, AuthorizedCommandHandler, FactoryAdmissionHandlers,
   ManagementAction, ManagementAuthorizationDenial, ManagementAuthorizationGrant, ManagementAuthorizationPolicy,

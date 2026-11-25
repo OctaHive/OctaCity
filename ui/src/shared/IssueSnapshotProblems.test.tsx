@@ -5,8 +5,37 @@ import { afterEach, expect, it } from 'vitest';
 import { createManagementApiClient } from '../api/client';
 import { PresentationProvider, usePresentation } from '../app/presentation/PresentationProvider';
 import { IssueSnapshotProblems } from './IssueSnapshotProblems';
+import { ManagementApiError } from '../api/client';
 
 afterEach(cleanup);
+it('explains the access policy conflict at Issue admission without private test contents', () => {
+  const error = new ManagementApiError({
+    code: 'invalid_request',
+    message: 'application command is invalid',
+    requestId: null,
+    status: 400,
+    retryAfterMilliseconds: null,
+    validationIssues: [
+      {
+        field: '/permission_ceiling',
+        code: 'access_profile_conflict',
+        node: 'protected_tests',
+        access_conflict: {
+          name: 'Delivery',
+          profile: { project_id: 'project', id: 'access', version: 3, digest: 'a'.repeat(64) },
+          category: 'plugins',
+          required: { identity: 'codex', version: '0.10.0', digest: 'b'.repeat(64) },
+        },
+      },
+    ],
+  });
+  render(<IssueSnapshotProblems error={error} />);
+  const alert = screen.getByRole('alert');
+  expect(alert.textContent).toContain('protected_tests');
+  expect(alert.textContent).toContain('Delivery · v3');
+  expect(alert.textContent).toContain('codex · 0.10.0');
+  expect(alert.textContent).not.toContain('access_profile_conflict');
+});
 function Language() {
   const { setLanguage } = usePresentation();
   return <button onClick={() => setLanguage('ru')}>Russian</button>;

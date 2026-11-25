@@ -9,6 +9,52 @@ import { createManagementApiClient } from '../api/client';
 
 afterEach(cleanup);
 
+it('shows an access conflict as blocked with the pinned policy and a configuration repair link', () => {
+  const original = runFixture();
+  const run = {
+    ...original,
+    state: 'stopped' as const,
+    diagnostics: {
+      ...original.diagnostics,
+      execution_failure: {
+        node_attempt_id: 'attempt',
+        node: 'protected_tests',
+        build_id: null,
+        rejection: null,
+        access_conflict: {
+          name: 'Delivery',
+          profile: {
+            project_id: original.project_id,
+            id: 'access-id',
+            version: 3,
+            digest: 'a'.repeat(64),
+          },
+          category: 'plugins' as const,
+          required: { identity: 'codex', version: '0.10.0', digest: 'b'.repeat(64) },
+        },
+      },
+    },
+  };
+  render(
+    <RouterProvider
+      router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+    />,
+  );
+  const alert = screen.getByRole('alert');
+  expect(within(alert).getByText('Execution blocked')).toBeTruthy();
+  expect(alert.textContent).toContain('Delivery · v3');
+  expect(alert.textContent).toContain('codex · 0.10.0');
+  expect(alert.textContent).toContain('protected_tests');
+  const target = new URL(
+    within(alert)
+      .getByRole('link', { name: 'Review configuration access profile' })
+      .getAttribute('href')!,
+    'https://console.test',
+  );
+  expect(target.searchParams.get('focus_field')).toBe('/permission_ceiling');
+  expect(target.searchParams.get('edit_configuration')).toBe(original.configuration_id);
+});
+
 it.each(['check_execution_failed', 'check_timed_out', 'check_dependency_unavailable'] as const)(
   'connects %s to the actual execution and its historical access constraint',
   (reason) => {

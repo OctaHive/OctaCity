@@ -267,8 +267,9 @@ pub use phase_pool::{
   FlowPoolSettings, MAX_PHASE_POOL_BATCH, MAX_PHASE_POOL_WIP, PhasePoolOrder, PhasePoolPolicy, reserve_phase_budget,
 };
 pub use project_policy::{
-  FactoryAccessProfile, FactoryAccessProfileDefinition, FactoryAccessProfileRef, FactoryAdmissionOrigin,
-  FactoryLaunchPolicy, FactoryLaunchPolicyDefinition, FactoryLaunchPolicyRef, MAX_FACTORY_POLICY_DEFINITION_BYTES,
+  FactoryAccessProfile, FactoryAccessProfileConflict, FactoryAccessProfileDefinition, FactoryAccessProfileRef,
+  FactoryAdmissionOrigin, FactoryExecutionPermissionCategory, FactoryLaunchPolicy, FactoryLaunchPolicyDefinition,
+  FactoryLaunchPolicyRef, MAX_FACTORY_POLICY_DEFINITION_BYTES,
 };
 pub use protected_test::{
   MAX_PROTECTED_VERIFICATION_BYTES, ProtectedTestBundle, ProtectedTestCoverage, ProtectedTestFile,

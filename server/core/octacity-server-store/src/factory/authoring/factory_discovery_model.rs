@@ -327,6 +327,9 @@ pub enum FactoryRunCommandStatus {
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FactoryRunFailureSummary {
+  /// Public policy metadata explaining an immutable pre-dispatch denial.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub access_conflict: Option<octacity_server_factory::FactoryAccessProfileConflict>,
   /// The Agent rejected credential access before task startup.
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub credential_check_failed: bool,
@@ -517,6 +520,7 @@ impl FactoryRunSummaryDiagnostics {
       })
       .max_by_key(|(attempt, stop)| (stop.observed_at(), attempt.id()))
       .map(|(attempt, stop)| FactoryRunFailureSummary {
+        access_conflict: stop.access_conflict().cloned(),
         credential_check_failed: stop.credential_check_failed(),
         credential_check_failure: stop.credential_check_failure(),
         environment_failure: stop.environment_failure(),

@@ -16,6 +16,7 @@ const fields: Record<string, MessageKey> = {
   budget: 'factory.executionLimits',
   hard_budget: 'factory.executionLimits',
   permissions: 'factory.pipelineAccess',
+  permission_ceiling: 'policy.accessLabel',
   code: 'factory.stepCode',
   protected_verification: 'factory.verificationTitle',
   code_sources: 'factory.availableCode',

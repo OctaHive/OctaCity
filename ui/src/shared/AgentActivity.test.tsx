@@ -36,6 +36,44 @@ function show(source: JobEventSource) {
     </QueryClientProvider>,
   );
 }
+it('shows the final history event above an earlier model result after the Job succeeds', async () => {
+  const items: JobEventResource[] = [
+    {
+      ...message,
+      payload: {
+        source: 'runner',
+        event: {
+          category: 'execution',
+          data: {
+            type: 'progress',
+            progress: { message_id: 'a'.repeat(64), message: '{"prepared":true}' },
+          },
+        },
+      },
+    },
+    {
+      sequence: 2,
+      occurred_at_unix_ms: 2000,
+      kind: 'agent',
+      payload: {
+        source: 'agent',
+        event: { type: 'state_changed', state: 'completing' },
+      },
+    },
+  ];
+  show({
+    getJob: async () => ({ id: 'job', state: 'succeeded', terminal: null, event_cursor: 2 }),
+    getJobEvents: async () => ({ items, cursor: 2 }),
+  });
+  const latest = within(await screen.findByRole('status', { name: 'Latest agent message' }));
+  expect(await latest.findByText('Recording the execution result')).toBeTruthy();
+  expect(latest.queryByText('{"prepared":true}')).toBeNull();
+  expect(
+    within(screen.getByRole('list', { name: 'Agent message history' })).getByText(
+      '{"prepared":true}',
+    ),
+  ).toBeTruthy();
+});
 it('keeps the last agent message when later resource samples exceed the raw event window', async () => {
   const items: JobEventResource[] = [
     message,

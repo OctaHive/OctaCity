@@ -47,6 +47,7 @@ export type ManagementValidationIssue = Pick<
   | 'definition'
   | 'issue_slot'
   | 'outcome'
+  | 'access_conflict'
 >;
 
 interface ManagementApiErrorOptions {
@@ -247,32 +248,39 @@ function publicValidationIssues(value: unknown): readonly ManagementValidationIs
       issue === null ||
       typeof issue !== 'object' ||
       !('field' in issue) ||
-      !('code' in issue) ||
       typeof issue.field !== 'string' ||
       !/^\/[a-zA-Z0-9_.~/-]{1,512}$/u.test(issue.field) ||
-      (issue.code !== 'invalid_contract' &&
-        issue.code !== 'unavailable_reference' &&
-        issue.code !== 'unmapped_legacy_policy' &&
-        issue.code !== 'launch_policy_denied' &&
-        issue.code !== 'permission_exceeds_ceiling' &&
-        issue.code !== 'budget_exceeds_ceiling' &&
-        issue.code !== 'concurrency_exceeds_ceiling' &&
-        issue.code !== 'ambiguous_issue_presentation_slot' &&
-        issue.code !== 'verification_retention_unavailable' &&
-        issue.code !== 'execution_contract_unavailable' &&
-        issue.code !== 'retained_execution_unavailable' &&
-        issue.code !== 'issue_snapshot_missing_value' &&
-        issue.code !== 'issue_snapshot_incompatible_value' &&
-        issue.code !== 'issue_snapshot_semantic_binding_changed' &&
-        issue.code !== 'issue_snapshot_inapplicable' &&
-        issue.code !== 'issue_snapshot_evidence_unavailable' &&
-        issue.code !== 'issue_snapshot_policy_ineligible' &&
-        issue.code !== 'issue_snapshot_encoding_limit_exceeded' &&
-        issue.code !== 'issue_snapshot_material_limit_exceeded' &&
-        issue.code !== 'issue_snapshot_material_unavailable')
+      !('code' in issue)
     )
       return [];
+    const code = (
+      [
+        'invalid_contract',
+        'unavailable_reference',
+        'unmapped_legacy_policy',
+        'launch_policy_denied',
+        'permission_exceeds_ceiling',
+        'access_profile_conflict',
+        'budget_exceeds_ceiling',
+        'concurrency_exceeds_ceiling',
+        'ambiguous_issue_presentation_slot',
+        'verification_retention_unavailable',
+        'execution_contract_unavailable',
+        'retained_execution_unavailable',
+        'issue_snapshot_missing_value',
+        'issue_snapshot_incompatible_value',
+        'issue_snapshot_semantic_binding_changed',
+        'issue_snapshot_inapplicable',
+        'issue_snapshot_evidence_unavailable',
+        'issue_snapshot_policy_ineligible',
+        'issue_snapshot_encoding_limit_exceeded',
+        'issue_snapshot_material_limit_exceeded',
+        'issue_snapshot_material_unavailable',
+      ] as const
+    ).find((code) => code === issue.code);
+    if (!code) return [];
     const executionBlocker =
+      issue.code === 'access_profile_conflict' ||
       issue.code === 'execution_contract_unavailable' ||
       issue.code === 'retained_execution_unavailable';
     const definition =
@@ -289,6 +297,7 @@ function publicValidationIssues(value: unknown): readonly ManagementValidationIs
               'configuration_wip',
               'installation',
               'installed_runtime_policy',
+              'project_policy',
             ] as const
           ).find((value) => value === issue.ceiling)
         : undefined;
@@ -298,10 +307,15 @@ function publicValidationIssues(value: unknown): readonly ManagementValidationIs
             ['attempts', 'elapsed_time', 'tokens', 'cost', 'output_bytes', 'active_nodes'] as const
           ).find((value) => value === issue.resource)
         : undefined;
+    const accessConflict =
+      issue.code === 'access_profile_conflict' && 'access_conflict' in issue
+        ? publicAccessConflict(issue.access_conflict)
+        : undefined;
     return [
       {
         field: issue.field,
-        code: issue.code,
+        code,
+        ...(accessConflict ? { access_conflict: accessConflict } : {}),
         ...(definition ? { definition } : {}),
         ...(issue.code === 'ambiguous_issue_presentation_slot' &&
         'issue_slot' in issue &&
@@ -338,6 +352,58 @@ function publicValidationIssues(value: unknown): readonly ManagementValidationIs
       },
     ];
   });
+}
+
+/** Copy only named public policy/dependency metadata; never forward arbitrary nested properties. */
+function publicAccessConflict(
+  value: unknown,
+): FactoryValidationIssue['access_conflict'] | undefined {
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    !('profile' in value) ||
+    !('name' in value) ||
+    !('category' in value) ||
+    !('required' in value)
+  )
+    return undefined;
+  const profile = publicFlowDefinitionReference(value.profile);
+  const owner = value.profile;
+  const name = boundedText(value.name, MAX_ERROR_MESSAGE_LENGTH);
+  const required = value.required;
+  if (
+    !profile ||
+    !name ||
+    !owner ||
+    typeof owner !== 'object' ||
+    !('project_id' in owner) ||
+    typeof owner.project_id !== 'string' ||
+    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(owner.project_id) ||
+    (value.category !== 'plugins' &&
+      value.category !== 'executables' &&
+      value.category !== 'commands') ||
+    !required ||
+    typeof required !== 'object' ||
+    !('identity' in required) ||
+    !('version' in required) ||
+    !('digest' in required)
+  )
+    return undefined;
+  const identity = boundedVisibleAscii(required.identity, 128);
+  const version = boundedVisibleAscii(required.version, 128);
+  if (
+    !identity ||
+    !version ||
+    typeof required.digest !== 'string' ||
+    !/^[0-9a-f]{64}$/u.test(required.digest)
+  )
+    return undefined;
+  return {
+    profile: { ...profile, project_id: owner.project_id },
+    name,
+    category: value.category,
+    required: { identity, version, digest: required.digest },
+  };
 }
 
 function invalidResponse(status: number, requestId: string | null): ManagementApiError {

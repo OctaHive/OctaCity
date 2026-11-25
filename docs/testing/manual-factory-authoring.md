@@ -2995,3 +2995,175 @@ checks passed. Current measured output is 1,669,806 JavaScript bytes and 1,758,4
 static bytes against ceilings 1,670,656 / 1,759,232. The PostgreSQL container was
 removed after testing; the ordinary stand pipeline was neither launched nor
 modified. Documentation-only edits have no executable TDD behavior.
+
+### Access-profile conflict and latest-activity regression
+
+The public behavior boundaries are Configuration validation, manual Work
+admission, reconciler-to-journal-to-Run-details discovery, and rendered Console
+components. They cover both static executors and selected profile candidates.
+The diagnostic contains an immutable access-profile reference, its display name,
+the denied permission category and an immutable dependency reference. It does
+not copy profile instructions, command arguments, credentials or protected tests.
+
+The following focused commands were exercised red before implementation and
+green afterwards:
+
+- `cargo test -p octacity-server-factory --lib access_profile_reports_the_exact_plugin_conflict`:
+  missing required identity diagnosis, followed by the exact pinned profile and
+  denied plugin without widening permissions.
+- `cargo test -p octacity-server-factory --lib access_profile_does_not_confuse`:
+  allowing only a version probe must still reject the requested execution
+  command; the public diagnostic omits both command argument lists.
+- `cargo test -p octacity-server-factory --lib an_access_refusal_round_trips`:
+  the retained refusal restores canonically and cannot also claim a rejected
+  test result.
+- `cargo test -p octacity-server-application --lib access_profile_compatibility`:
+  validation and admission originally accepted the incompatible request.
+  The corrected path reports the policy field and step before writing Work/Run.
+  Equivalent profile-candidate conflicts produce one actionable error.
+- `cargo test -p octacity-server-application --lib reconciler_blocks_a_retained_access_conflict`:
+  the old path retried an executor error. The corrected path persists a stop
+  without dispatch, keeps the frozen intent, projects the exact cause into Run
+  details and remains stable on another reconciliation pass.
+- Focused Vitest cases in `AgentActivity.test.tsx`, `client.test.ts`,
+  `FactoryRunSummary.test.tsx`, `IssueSnapshotProblems.test.tsx` and
+  `FactoryPublication.test.tsx` reproduced the stale terminal header, discarded
+  access metadata, generic failure display and missing field navigation.
+  All pass with latest-event display, a separate startup refusal, bounded public
+  metadata, blocked presentation and a working access-selector target.
+  A separate red/green case retains a valid policy name longer than 1 KiB.
+
+The broad checks passed: 372 Factory core tests, 169 admission tests,
+17 reconciliation tests, 47 UI script checks and 1393 Console unit/component
+tests. The final added long-name case also passed in the 44-test API-client suite.
+The 18 REST OpenAPI drift tests also passed. Console typechecking, linting and
+production architecture/bundle checks passed.
+The measured access diagnostic requires 2 KiB more aggregate JavaScript/static
+budget; the entry, CSS and asset-count ceilings stay fixed. The budget regression
+still rejects an additional unplanned 1 KiB asset.
+Final measured output is 1,690,641 JavaScript bytes and 1,779,973 static bytes
+against ceilings 1,691,648 / 1,780,736.
+
+The repository-wide architecture check separately reports
+`ARCH012_UNREVIEWED_EXTERNAL_DEPENDENCY` for the pre-existing
+`microsandbox-image` dependency of `octacity-execution-microsandbox`.
+This change does not add external dependencies or alter that package.
+The live stand pipeline was not launched or modified. Documentation-only edits
+have no executable TDD behavior.
+
+### Retiring stale auxiliary Delivery plugin permissions
+
+Public boundary: **Update pipeline dependencies → Apply to draft** through the
+Flow editor and installed command discovery. The regression keeps `shell` as
+the primary plugin while a command's auxiliary declaration adopts `codex 0.10.0`.
+The old `codex 0.9.0` request must disappear from the step, Flow execution and
+admission permissions without manual checkbox edits.
+
+Red/green commands, run from `ui/`:
+
+```sh
+pnpm exec vitest run src/features/factory/PipelineDependencies.test.tsx -t 'previous auxiliary codex grant'
+pnpm exec vitest run src/features/factory/PipelineDependencies.test.tsx -t 'auxiliary grant required by an unchanged profile'
+```
+
+The first regression was Red twice: a normal contract upgrade retained the old
+grant, and an already upgraded command offered no applicable repair. Green
+derives replaced plugin references from the selected installed declaration,
+previews the permission-only repair for a current contract, and applies one local
+draft change. The repair does not change executor bindings or import broader
+catalog filesystem, network, secret or CPU requests. A broadened catalog mount
+made that protection Red before the request-preserving repair was introduced.
+The second regression was Red when an unchanged profile's explicit auxiliary
+requirement was discarded, then Green with both required revisions retained.
+
+The dependency/recovery suites pass 39 tests, including schema/time-only repairs,
+independent consumers, cancellation of the preview and stale-catalog fencing.
+The complete `pnpm test:unit` run passes 47 script checks and 1397 Console tests;
+typechecking, linting, changed-file formatting and `pnpm build` also pass.
+Source drafts remain unchanged until Apply. Existing Runs and published policy
+documents are not rewritten.
+
+The production bundle grows by 815 bytes from the preceding diagnostic build.
+The measured bundle/budget regression was Red at the aggregate static limit;
+the JavaScript/static allowances each gain 1 KiB while entry, CSS, asset count and
+dependency allowlists stay fixed. The same regression still rejects an extra
+unplanned 1 KiB asset. Documentation-only edits have no executable TDD behavior.
+
+### Repairing auxiliary grants retained only in enclosing Flow requests
+
+The same Flow editor regression now covers an already current command and step
+with a superseded plugin retained only in execution permissions, only in admission
+permissions, or in both. The UI must offer **Apply to draft**, replace the old
+reference where present, and preserve an intentionally omitted grant in the other
+request. The source draft stays unchanged before Apply; permission-only repairs
+retain the complete non-plugin request and executor binding.
+
+```sh
+cd ui
+pnpm exec vitest run src/features/factory/PipelineDependencies.test.tsx -t 'previous auxiliary codex grant'
+```
+
+Red: the three enclosing-only cases could not apply because the preview found
+no update; the two existing step-residue cases passed. Green: all five cases
+pass after both discovery and proposal preparation inspect step, execution and
+admission requests against the selected declaration. No stand pipeline is started
+by this regression.
+
+Verification: `pnpm test:unit` passes **47 script checks and 1,400 Console tests**
+across 154 test files. `pnpm lint`, `pnpm build` (including typechecking and the
+existing bundle budgets), source-file formatting and `git diff --check` pass.
+The live stand pipeline was not launched.
+
+### Sibling-owned plugin revisions during dependency repair
+
+The Flow editor regression uses two current commands that request different
+immutable revisions of one auxiliary plugin. With both revisions in the enclosing
+requests, discovery must report no update. With one revision manually omitted,
+discovery must not propose restoring it using the sibling's legitimate revision
+as an obsolete grant. Both cases were Red before consumer-aware discovery.
+
+A third regression starts with a redundant sibling revision in the first step's
+request. **Apply to draft** must remove that local residue, keep the sibling step
+and both enclosing requests unchanged, and leave no further dependency repairs.
+This was Red after the discovery fix: proposal preparation still used the step's
+obsolete list for enclosing requests and restored the omitted grant. Green keeps
+step and enclosing replacement lists separate and protects exact references
+requested by sibling steps. The source draft remains unchanged until Apply.
+
+Run from `ui/`:
+
+```sh
+pnpm exec vitest run src/features/factory/PipelineDependencies.test.tsx -t 'preserves sibling command grants'
+```
+
+The three new cases and five earlier auxiliary-grant cases pass together. The
+tests use installed discovery fixtures; they do not start a stand pipeline.
+The complete `pnpm test:unit` run passes **47 script checks and 1,403 Console
+tests** across 154 test files. `pnpm lint`, `pnpm build` (including typechecking
+and unchanged bundle budgets), source formatting and `git diff --check` pass.
+
+### Shared permission repair across multiple selected steps
+
+Public boundary: installed command discovery → dependency preview → **Apply to
+draft**. Two current steps request the same superseded auxiliary plugin, also
+present in both enclosing requests. A single application must replace it in all
+four requests, keep bindings, non-plugin permissions and budgets unchanged, and
+leave no further repairs. The source draft must remain unchanged before Apply.
+
+Run from `ui/`:
+
+```sh
+pnpm exec vitest run src/features/factory/PipelineDependencies.test.tsx -t 'repairs shared enclosing plugin grants'
+```
+
+Red: all three variants lost the replacement in execution/admission permissions:
+two instances of one command, separate command contracts, and reversed step order.
+Green: enclosing repairs are evaluated against the completed step requests after
+all local retirements. Both requests receive the replacement before their unused
+old grant is removed. The three new and eight earlier auxiliary/sibling cases
+pass together. Tests use local discovery fixtures and do not start a stand
+pipeline. Documentation-only changes have no executable behavior to drive TDD.
+
+Verification: `pnpm test:unit` passes **47 script checks and 1,406 Console tests**
+across 154 test files. `pnpm lint`, `pnpm build` (including typechecking and
+unchanged bundle budgets), source formatting and `git diff --check` pass.

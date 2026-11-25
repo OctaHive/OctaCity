@@ -310,6 +310,12 @@ export const ruMessages = {
     'Ваши права позволяют увидеть источник, но полная декларация установки недоступна.',
   'policy.launchLabel': 'Политика запуска',
   'policy.accessLabel': 'Профиль доступа',
+  'factory.accessConflict': 'Профиль доступа не разрешает выбранного исполнителя.',
+  'factory.accessConflictDetail':
+    'Профиль «{profile} · v{version}» не разрешает {category}: {identity} · {dependencyVersion}. Выберите профиль доступа, разрешающий эту зависимость, или совместимого исполнителя.',
+  'factory.accessConflictCategory.plugins': 'плагин',
+  'factory.accessConflictCategory.executables': 'исполняемый файл',
+  'factory.accessConflictCategory.commands': 'команды исполняемого файла',
   'policy.accessSummary':
     'Плагины {plugins} · Исполняемые файлы {executables} · Инструменты {tools} · Сетевые хосты {hosts}',
   'policy.selectedVersion': 'Выбранная версия',

@@ -7,6 +7,7 @@ type FactoryRun = Pick<
   'id' | 'diagnostics' | 'state' | 'version' | 'configuration_id' | 'project_id'
 > & { issue_association?: components['schemas']['IssueWorkAssociation'] | null };
 import { FactoryExecutionFailureDetails } from './FactoryExecutionFailureDetails';
+import { AccessProfileConflict } from './AccessProfileConflict';
 import styles from './FactoryRead.module.css';
 import notice from './QueryStateNotice.module.css';
 
@@ -124,31 +125,49 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
           className={`${notice.notice} ${notice.failure}`}
         >
           <div className={notice.content}>
-            <strong>{t('factory.failureHeading')}</strong>
+            <strong>
+              {t(failure?.access_conflict ? 'factory.executionBlocked' : 'factory.failureHeading')}
+            </strong>
             <p role="status">{t('factory.runStopped')}</p>
             {execution || failure ? (
               <p>{t('factory.failureStep', { node: execution?.node ?? failure!.node })}</p>
             ) : null}
-            <p className={notice.requestIdentity}>
-              {failure?.credential_check_failure
-                ? t(`factory.credentialCheck.${failure.credential_check_failure}`)
-                : failure?.credential_check_failed
-                  ? t('factory.credentialAccessFailed')
-                  : environmentFailure
-                    ? t(environmentFailure)
-                    : failure?.execution_not_started
-                      ? t('factory.executionEnvironmentNotStarted')
-                      : rejection?.kind === 'string_bytes'
-                        ? t('factory.failureStringBytes', {
-                            field: rejection.path,
-                            actual: rejection.actual,
-                            minimum: rejection.minimum,
-                            maximum: rejection.maximum,
-                          })
-                        : rejection?.kind === 'schema'
-                          ? t('factory.failureSchema')
-                          : t('factory.failureUnknown')}
-            </p>
+            {failure?.access_conflict ? (
+              <>
+                <AccessProfileConflict conflict={failure.access_conflict} />
+                <Link
+                  to={`/factory?${new URLSearchParams({
+                    project_id: run.project_id,
+                    configuration_id: run.configuration_id,
+                    edit_configuration: run.configuration_id,
+                    focus_field: '/permission_ceiling',
+                  })}`}
+                >
+                  {t('factory.reviewAccessProfile')}
+                </Link>
+              </>
+            ) : (
+              <p className={notice.requestIdentity}>
+                {failure?.credential_check_failure
+                  ? t(`factory.credentialCheck.${failure.credential_check_failure}`)
+                  : failure?.credential_check_failed
+                    ? t('factory.credentialAccessFailed')
+                    : environmentFailure
+                      ? t(environmentFailure)
+                      : failure?.execution_not_started
+                        ? t('factory.executionEnvironmentNotStarted')
+                        : rejection?.kind === 'string_bytes'
+                          ? t('factory.failureStringBytes', {
+                              field: rejection.path,
+                              actual: rejection.actual,
+                              minimum: rejection.minimum,
+                              maximum: rejection.maximum,
+                            })
+                          : rejection?.kind === 'schema'
+                            ? t('factory.failureSchema')
+                            : t('factory.failureUnknown')}
+              </p>
+            )}
             {execution ? <FactoryExecutionFailureDetails run={run} context={execution} /> : null}
             {failure ? (
               <Link

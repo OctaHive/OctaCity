@@ -24,6 +24,7 @@ import type { FactoryApi } from './api';
 import { OutcomeIssuePresentationReview } from './OutcomeIssuePresentation';
 import { IssueFieldSaveReview } from './FillIssueFields';
 import { IssueInputReview } from './IssueInputReview';
+import { AccessProfileConflict } from '../../shared/AccessProfileConflict';
 
 type Subject =
   | { kind: 'flow'; request: components['schemas']['CreateFactoryFlowDefinitionRequest'] }
@@ -270,6 +271,9 @@ export function FactoryPublication({
                 },
               )}
               <LimitFailure issue={issue} />
+              {'access_conflict' in issue && issue.access_conflict ? (
+                <AccessProfileConflict conflict={issue.access_conflict} />
+              ) : null}
               <details>
                 <summary>{t('factory.routeDetails')}</summary>
                 <code>{issue.field}</code>

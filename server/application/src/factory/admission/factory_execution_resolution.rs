@@ -8,6 +8,7 @@ pub(crate) async fn resolve_installed(
   catalog: Option<&dyn octacity_server_store::FactoryConfigurationStore>,
   project: octacity_server_domain::ProjectId,
 ) -> Result<AdmittedFlow, ApplicationError> {
+  crate::factory::validation::factory_access_profile_compatibility::validate_admitted(&flow)?;
   if flow.execution_requirements().is_empty() {
     return Ok(flow);
   }

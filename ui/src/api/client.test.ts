@@ -221,6 +221,90 @@ describe('management API request metadata', () => {
   });
 });
 
+it('retains the exact access conflict while dropping private nested diagnostics', async () => {
+  const access_conflict = {
+    profile: {
+      project_id: '11111111-1111-4111-8111-111111111111',
+      id: '22222222-2222-4222-8222-222222222222',
+      version: 3,
+      digest: 'a'.repeat(64),
+    },
+    name: 'Delivery',
+    category: 'plugins',
+    required: { identity: 'codex', version: '0.10.0', digest: 'b'.repeat(64) },
+  };
+  const client = createManagementApiClient(async () =>
+    jsonResponse(
+      {
+        code: 'invalid_request',
+        message: 'application command is invalid',
+        request_id: REQUEST_ID,
+        diagnostics: {
+          errors: [
+            {
+              field: '/permission_ceiling',
+              code: 'access_profile_conflict',
+              node: 'protected_tests',
+              ceiling: 'project_policy',
+              access_conflict: {
+                ...access_conflict,
+                raw: 'private',
+                required: { ...access_conflict.required, token: 'private' },
+              },
+            },
+          ],
+        },
+      },
+      400,
+    ),
+  );
+  const error = await captureApiError(client.GET(OPENAPI_PATH));
+  expect(error.validationIssues).toEqual([
+    {
+      field: '/permission_ceiling',
+      code: 'access_profile_conflict',
+      node: 'protected_tests',
+      ceiling: 'project_policy',
+      access_conflict,
+    },
+  ]);
+  expect(JSON.stringify(error.validationIssues)).not.toContain('private');
+});
+
+it('keeps a valid long policy name in a public access diagnostic', async () => {
+  const client = createManagementApiClient(async () =>
+    jsonResponse(
+      {
+        code: 'invalid_request',
+        message: 'Invalid access profile',
+        request_id: REQUEST_ID,
+        diagnostics: {
+          errors: [
+            {
+              field: '/permission_ceiling',
+              code: 'access_profile_conflict',
+              access_conflict: {
+                profile: {
+                  project_id: '11111111-1111-4111-8111-111111111111',
+                  id: '22222222-2222-4222-8222-222222222222',
+                  version: 3,
+                  digest: 'a'.repeat(64),
+                },
+                name: 'A'.repeat(1500),
+                category: 'plugins',
+                required: { identity: 'codex', version: '0.10.0', digest: 'b'.repeat(64) },
+              },
+            },
+          ],
+        },
+      },
+      400,
+    ),
+  );
+  const error = await captureApiError(client.GET(OPENAPI_PATH));
+  expect(error.validationIssues[0]?.access_conflict?.name.length).toBe(1500);
+});
+
 it('retains only bounded public validation field codes from an error without exposing arbitrary diagnostics', async () => {
   const client = createManagementApiClient(async () =>
     jsonResponse(

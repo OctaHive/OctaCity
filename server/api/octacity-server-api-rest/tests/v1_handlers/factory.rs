@@ -533,6 +533,7 @@ impl ManagementQueryUseCase<octacity_server_application::ValidateFactoryConfigur
       return Err(ApplicationError::FactoryValidation(Box::new(
         octacity_server_application::FactoryValidationDiagnostics {
           errors: vec![octacity_server_application::FactoryValidationIssue {
+            access_conflict: None,
             resource: None,
             requested: None,
             maximum: None,

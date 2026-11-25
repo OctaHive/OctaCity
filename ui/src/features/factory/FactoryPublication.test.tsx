@@ -19,6 +19,53 @@ import { PresentationProvider } from '../../app/presentation/PresentationProvide
 import { DEFAULT_PREFERENCES } from '../../app/presentation/preferences';
 import { translate } from '../../app/presentation/messages';
 afterEach(cleanup);
+it('shows the access conflict and focuses the configuration access selector', async () => {
+  const { request } = setup();
+  const access = document.createElement('input');
+  access.dataset.factoryField = '/permission_ceiling';
+  document.body.append(access);
+  const api = {
+    ...factoryApi,
+    validateFlow: vi.fn(async () => {
+      throw new ManagementApiError({
+        code: 'invalid_request',
+        message: 'application command is invalid',
+        requestId: null,
+        status: 400,
+        retryAfterMilliseconds: null,
+        validationIssues: [
+          {
+            field: '/permission_ceiling',
+            code: 'access_profile_conflict',
+            node: 'protected_tests',
+            access_conflict: {
+              name: 'Delivery',
+              profile: { project_id: 'project', id: 'access', version: 3, digest: 'a'.repeat(64) },
+              category: 'plugins',
+              required: { identity: 'codex', version: '0.10.0', digest: 'b'.repeat(64) },
+            },
+          },
+        ],
+      });
+    }),
+  };
+  try {
+    render(
+      <QueryClientProvider client={createConsoleQueryClient()}>
+        <MemoryRouter>
+          <FactoryPublication api={api} subject={{ kind: 'flow', request }} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Validate draft' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Delivery · v3');
+    expect(screen.getByRole('alert').textContent).toContain('codex · 0.10.0');
+    await userEvent.click(screen.getByRole('button', { name: 'protected_tests · Access profile' }));
+    expect(document.activeElement).toBe(access);
+  } finally {
+    access.remove();
+  }
+});
 it.each(
   (['en', 'ru'] as const).flatMap((language) => [
     {

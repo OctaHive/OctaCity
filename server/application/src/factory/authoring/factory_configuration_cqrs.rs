@@ -274,6 +274,9 @@ pub struct FactoryEffectiveProfilePermissions {
 /// One stable field-associated validation failure.
 #[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize)]
 pub struct FactoryValidationIssue {
+  /// Public immutable policy and execution identity explaining a startup denial.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub access_conflict: Option<octacity_server_factory::FactoryAccessProfileConflict>,
   /// Offending budget dimension, omitted on unrelated historical diagnostics.
   #[serde(skip_serializing_if = "Option::is_none")]
   pub resource: Option<&'static str>,

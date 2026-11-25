@@ -6,6 +6,107 @@ use crate::{
 };
 
 #[test]
+fn access_profile_reports_the_exact_plugin_conflict_without_widening_permissions() {
+  let reference = |identity: &str, version: &str, digest| {
+    crate::ImmutableReference::new(
+      FactoryKey::new(identity).unwrap(),
+      FactoryKey::new(version).unwrap(),
+      crate::FactoryDigest::from_bytes([digest; 32]),
+    )
+  };
+  let previous = reference("codex", "0.9.0", 9);
+  let current = reference("codex", "0.10.0", 10);
+  let tool = reference("codex-cli", "v1", 11);
+  let requested = FactoryPermissionSet::try_new(FactoryPermissionDraft {
+    plugins: vec![current.clone()],
+    executables: vec![tool.clone()],
+    ..Default::default()
+  })
+  .unwrap();
+  let profile = FactoryAccessProfile::publish(
+    "30000000-0000-4000-8000-000000000001".parse().unwrap(),
+    "20000000-0000-4000-8000-000000000001".parse().unwrap(),
+    FactoryAccessProfileDefinition {
+      name: FactoryText::new("Delivery").unwrap(),
+      permissions: FactoryPermissionSet::try_new(FactoryPermissionDraft {
+        plugins: vec![previous],
+        executables: vec![tool.clone()],
+        ..Default::default()
+      })
+      .unwrap(),
+    },
+  )
+  .unwrap();
+  let effective = requested.intersection(&profile.definition().permissions);
+  let conflict = profile.execution_conflict(&current, &tool, &requested).unwrap();
+  let wire = serde_json::to_value(conflict).unwrap();
+  assert_eq!(wire["profile"], serde_json::to_value(profile.reference()).unwrap());
+  assert_eq!(wire["category"], "plugins");
+  assert_eq!(wire["required"], serde_json::to_value(&current).unwrap());
+  assert!(
+    effective.plugins().next().is_none(),
+    "diagnostics must never grant the missing plugin"
+  );
+  let allowed = profile
+    .replace(
+      FactoryAccessProfileVersion::new(2).unwrap(),
+      FactoryAccessProfileDefinition {
+        name: FactoryText::new("Delivery").unwrap(),
+        permissions: requested.clone(),
+      },
+    )
+    .unwrap();
+  assert!(
+    allowed.execution_conflict(&current, &tool, &requested).is_none(),
+    "an access profile must not invent command requirements absent from the selected execution request"
+  );
+}
+
+#[test]
+fn access_profile_does_not_confuse_a_version_probe_with_execution_authority() {
+  let tool = crate::ImmutableReference::new(
+    FactoryKey::new("worker").unwrap(),
+    FactoryKey::new("v1").unwrap(),
+    crate::FactoryDigest::from_bytes([11; 32]),
+  );
+  let command = |arg: &str| {
+    crate::CommandPermission::try_new(
+      tool.clone(),
+      vec![crate::CommandArgumentPattern::Exact(FactoryText::new(arg).unwrap())],
+    )
+    .unwrap()
+  };
+  let permissions = |commands| {
+    FactoryPermissionSet::try_new(FactoryPermissionDraft {
+      plugins: vec![tool.clone()],
+      executables: vec![tool.clone()],
+      commands,
+      ..Default::default()
+    })
+    .unwrap()
+  };
+  let profile = FactoryAccessProfile::publish(
+    FactoryAccessProfileId::generate(),
+    octacity_server_domain::ProjectId::generate(),
+    FactoryAccessProfileDefinition {
+      name: FactoryText::new("Restricted").unwrap(),
+      permissions: permissions(vec![command("--version")]),
+    },
+  )
+  .unwrap();
+  let request = permissions(vec![command("--version"), command("run")]);
+  let conflict = profile
+    .execution_conflict(&tool, &tool, &request)
+    .expect("the execution command is forbidden");
+  assert_eq!(conflict.category, crate::FactoryExecutionPermissionCategory::Commands);
+  assert_eq!(conflict.required, tool);
+  assert!(
+    !serde_json::to_string(&conflict).unwrap().contains("--version"),
+    "arguments are not public diagnostics"
+  );
+}
+
+#[test]
 fn project_policy_launch_rules_use_explicit_origin_flags_including_deny_both() {
   for (manual, automatic, expected) in [
     (false, false, [false, false]),

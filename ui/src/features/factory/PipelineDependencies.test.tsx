@@ -131,6 +131,339 @@ it('previews one incompatible contract and applies it atomically to the ordinary
   expect(observed.root.nodes[0]!.task).toEqual(original.root.nodes[0]!.task);
 });
 
+it.each([
+  { alreadyCurrent: false, staleAt: 'all' },
+  { alreadyCurrent: true, staleAt: 'all' },
+  { alreadyCurrent: true, staleAt: 'execution' },
+  { alreadyCurrent: true, staleAt: 'admission' },
+  { alreadyCurrent: true, staleAt: 'enclosing' },
+])(
+  'retires the previous auxiliary codex grant through dependency review (already current=$alreadyCurrent, stale at=$staleAt)',
+  async ({ alreadyCurrent, staleAt }) => {
+    const { draft, command } = commandFixture();
+    const oldCodex = { identity: 'codex', version: '0.9.0', digest: '9'.repeat(64) };
+    const codex = { ...oldCodex, version: '0.10.0', digest: 'a'.repeat(64) };
+    const independent = { identity: 'custom-checks', version: 'v1', digest: 'b'.repeat(64) };
+    const shell = { identity: 'shell', version: '0.10.0', digest: 'c'.repeat(64) };
+    command.execution.plugin = shell;
+    command.permissions!.plugins = [shell, codex];
+    draft.root.nodes[0]!.build!.plugin = shell;
+    if (alreadyCurrent)
+      draft.root.nodes[0]!.build!.execution_contract = command.execution.execution_contract!;
+    if (alreadyCurrent) {
+      command.permissions!.network_hosts = ['installed.example'];
+      command.permissions!.secret_profiles = ['installed-model'];
+      command.permissions!.mounts = [{ root: '/workspace/source', mode: 'read_write' }];
+      command.permissions!.resources.cpu_millis = 2000;
+    }
+    for (const [scope, request] of [
+      ['step', draft.root.nodes[0]!.permissions],
+      ['execution', draft.root.execution.permissions],
+      ['admission', draft.limits.permissions],
+    ] as const) {
+      const stale =
+        staleAt === 'all' || staleAt === scope || (staleAt === 'enclosing' && scope !== 'step');
+      request.plugins = [
+        shell,
+        ...(stale ? [oldCodex] : scope === 'step' ? [codex] : []),
+        independent,
+      ];
+      request.network_hosts = ['operator.example'];
+      request.mounts = [{ root: '/workspace/source/ui', mode: 'read_only' }];
+    }
+    const original = structuredClone(draft);
+    const onChange = vi.fn<(next: S['FactoryFlowDefinitionDraft']) => void>();
+    const api = {
+      ...factoryApi,
+      getAuthoringCapabilities: vi.fn(async () => ({
+        ...factoryIssueFieldsFixture(),
+        commands: [command],
+      })),
+    };
+    render(
+      <QueryClientProvider client={createConsoleQueryClient()}>
+        <FlowGraphEditor
+          value={draft}
+          choices={[]}
+          subflows={[]}
+          authoring={{ api, projectId: 'project' }}
+          onChange={onChange}
+        />
+      </QueryClientProvider>,
+    );
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Update pipeline dependencies' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Update pipeline dependencies' });
+    const apply = within(dialog).getByRole('button', { name: 'Apply to draft' });
+    await waitFor(() => expect(apply).toHaveProperty('disabled', false));
+    expect(onChange).not.toHaveBeenCalled();
+    expect(draft).toEqual(original);
+    await user.click(apply);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    const result = onChange.mock.calls[0]![0];
+    for (const [index, request] of [
+      result.root.nodes[0]!.permissions,
+      result.root.execution.permissions,
+      result.limits.permissions,
+    ].entries()) {
+      const before = [
+        original.root.nodes[0]!.permissions,
+        original.root.execution.permissions,
+        original.limits.permissions,
+      ][index]!;
+      const expectedPlugins = before.plugins.some((plugin) => plugin.digest === oldCodex.digest)
+        ? [shell, codex, independent]
+        : before.plugins;
+      expect(request.plugins).not.toContainEqual(oldCodex);
+      expect(request.plugins).toEqual(expect.arrayContaining(expectedPlugins));
+      expect(request.plugins).toHaveLength(expectedPlugins.length);
+      expect(request.plugins).toContainEqual(shell);
+      expect(request.plugins).toContainEqual(independent);
+      expect(request.network_hosts).toContain('operator.example');
+      expect(request.mounts).toEqual([{ root: '/workspace/source/ui', mode: 'read_only' }]);
+      if (alreadyCurrent) {
+        expect(request).toEqual({ ...before, plugins: expect.arrayContaining(expectedPlugins) });
+        expect(request.network_hosts).toEqual(['operator.example']);
+        expect(request.secret_profiles).toEqual(
+          original.root.nodes[0]!.permissions.secret_profiles,
+        );
+        expect(request.resources.cpu_millis).toBe(
+          original.root.nodes[0]!.permissions.resources.cpu_millis,
+        );
+      }
+    }
+    expect(result.root.nodes[0]!.build!.execution_contract).toEqual(
+      command.execution.execution_contract,
+    );
+    expect(draft).toEqual(original);
+  },
+);
+
+it.each([
+  { narrowed: false, residue: false },
+  { narrowed: true, residue: false },
+  { narrowed: true, residue: true },
+])(
+  'preserves sibling command grants and narrowed requests (narrowed=$narrowed, step residue=$residue)',
+  async ({ narrowed, residue }) => {
+    const { draft, command } = commandFixture();
+    const shell = { identity: 'shell', version: '0.10.0', digest: 'c'.repeat(64) };
+    const codex = { identity: 'codex', version: '0.10.0', digest: 'a'.repeat(64) };
+    const siblingCodex = { identity: 'codex', version: '0.11.0', digest: 'b'.repeat(64) };
+    command.execution.plugin = shell;
+    command.permissions!.plugins = [shell, codex];
+    const node = draft.root.nodes[0]!;
+    node.build = { ...node.build!, ...command.execution };
+    node.permissions.plugins = [shell, codex];
+    const sibling = structuredClone(node);
+    sibling.key = 'sibling';
+    sibling.build!.execution_contract = {
+      identity: 'sibling-checks',
+      major: 1,
+      digest: 'd'.repeat(64),
+    };
+    sibling.permissions.plugins = [shell, siblingCodex];
+    draft.root.nodes.push(sibling);
+    const siblingCommand = structuredClone(command);
+    siblingCommand.alias = 'Sibling checks';
+    siblingCommand.execution = { ...siblingCommand.execution, ...sibling.build };
+    siblingCommand.permissions!.plugins = [shell, siblingCodex];
+    for (const request of [draft.root.execution.permissions, draft.limits.permissions])
+      request.plugins = narrowed ? [shell, siblingCodex] : [shell, codex, siblingCodex];
+    if (residue) node.permissions.plugins.push(siblingCodex);
+    const original = structuredClone(draft);
+    const onChange = vi.fn<(next: S['FactoryFlowDefinitionDraft']) => void>();
+    const api = {
+      ...factoryApi,
+      getAuthoringCapabilities: vi.fn(async () => ({
+        ...factoryIssueFieldsFixture(),
+        commands: [command, siblingCommand],
+      })),
+    };
+    render(
+      <QueryClientProvider client={createConsoleQueryClient()}>
+        <FlowGraphEditor
+          value={draft}
+          choices={[]}
+          subflows={[]}
+          authoring={{ api, projectId: 'project' }}
+          onChange={onChange}
+        />
+      </QueryClientProvider>,
+    );
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Update pipeline dependencies' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Update pipeline dependencies' });
+    const apply = within(dialog).getByRole('button', { name: 'Apply to draft' });
+    if (residue) {
+      await waitFor(() => expect(apply).toHaveProperty('disabled', false));
+      expect(onChange).not.toHaveBeenCalled();
+      await user.click(apply);
+      expect(onChange).toHaveBeenCalledTimes(1);
+      const result = onChange.mock.calls[0]![0];
+      expect(result.root.nodes[0]!.permissions.plugins).toEqual([shell, codex]);
+      expect(result.root.nodes[1]).toEqual(original.root.nodes[1]);
+      expect(result.root.execution.permissions).toEqual(original.root.execution.permissions);
+      expect(result.limits.permissions).toEqual(original.limits.permissions);
+      const { dependencyGroups } = await import('./dependencyUpdates');
+      expect(dependencyGroups(result, [command, siblingCommand], [])).toEqual([]);
+    } else {
+      await within(dialog).findByText('No incompatible contract updates are available.');
+      expect(apply).toHaveProperty('disabled', true);
+      expect(onChange).not.toHaveBeenCalled();
+    }
+    expect(draft).toEqual(original);
+  },
+);
+
+it.each([
+  { separateContracts: false, reverse: false },
+  { separateContracts: true, reverse: false },
+  { separateContracts: true, reverse: true },
+])(
+  'repairs shared enclosing plugin grants in one dependency update (separate contracts=$separateContracts, reversed=$reverse)',
+  async ({ separateContracts, reverse }) => {
+    const { draft, command } = commandFixture();
+    const shell = { identity: 'shell', version: '0.10.0', digest: 'c'.repeat(64) };
+    const previous = { identity: 'codex', version: '0.9.0', digest: '9'.repeat(64) };
+    const current = { identity: 'codex', version: '0.10.0', digest: 'a'.repeat(64) };
+    command.execution.plugin = shell;
+    command.permissions!.plugins = [shell, current];
+    const first = draft.root.nodes[0]!;
+    first.build = { ...first.build!, ...command.execution };
+    first.permissions.plugins = [shell, previous];
+    const sibling = structuredClone(first);
+    sibling.key = 'sibling';
+    if (separateContracts)
+      sibling.build!.execution_contract = {
+        identity: 'sibling-checks',
+        major: 1,
+        digest: 'd'.repeat(64),
+      };
+    draft.root.nodes.push(sibling);
+    draft.root.transitions[0]!.target = { kind: 'node', key: sibling.key };
+    draft.root.transitions.push({
+      predecessor: sibling.key,
+      outcome: sibling.build!.result_outcome,
+      target: { kind: 'terminal', key: 'finished' },
+      max_repeats: 0,
+      exhausted_terminal: null,
+    });
+    if (reverse) draft.root.nodes.reverse();
+    for (const request of [draft.root.execution.permissions, draft.limits.permissions])
+      request.plugins = [shell, previous];
+    const commands = [command];
+    if (separateContracts)
+      commands.push({ ...command, execution: { ...command.execution, ...sibling.build } });
+    const original = structuredClone(draft);
+    const onChange = vi.fn<(next: S['FactoryFlowDefinitionDraft']) => void>();
+    const api = {
+      ...factoryApi,
+      getAuthoringCapabilities: vi.fn(async () => ({ ...factoryIssueFieldsFixture(), commands })),
+    };
+    render(
+      <QueryClientProvider client={createConsoleQueryClient()}>
+        <FlowGraphEditor
+          value={draft}
+          choices={[]}
+          subflows={[]}
+          authoring={{ api, projectId: 'project' }}
+          onChange={onChange}
+        />
+      </QueryClientProvider>,
+    );
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Update pipeline dependencies' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Update pipeline dependencies' });
+    const apply = within(dialog).getByRole('button', { name: 'Apply to draft' });
+    await waitFor(() => expect(apply).toHaveProperty('disabled', false));
+    expect(onChange).not.toHaveBeenCalled();
+    expect(draft).toEqual(original);
+    await user.click(apply);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    const result = onChange.mock.calls[0]![0];
+    const before = [
+      ...original.root.nodes.map((node) => node.permissions),
+      original.root.execution.permissions,
+      original.limits.permissions,
+    ];
+    const after = [
+      ...result.root.nodes.map((node) => node.permissions),
+      result.root.execution.permissions,
+      result.limits.permissions,
+    ];
+    for (const [index, request] of after.entries())
+      expect(request).toEqual({ ...before[index], plugins: [shell, current] });
+    expect(result.root.nodes.map((node) => node.build)).toEqual(
+      original.root.nodes.map((node) => node.build),
+    );
+    expect(result.root.execution.budget).toEqual(original.root.execution.budget);
+    expect(result.limits.budget).toEqual(original.limits.budget);
+    const { dependencyGroups } = await import('./dependencyUpdates');
+    expect(dependencyGroups(result, commands, [])).toEqual([]);
+    expect(draft).toEqual(original);
+  },
+);
+
+it('keeps an auxiliary grant required by an unchanged profile candidate', async () => {
+  const { dependencyGroups, prepareDependencies, dependencyUseKey } =
+    await import('./dependencyUpdates');
+  const { choice } = factoryRoleFixture();
+  const flow = factoryProfileConfigurationFixture().configuration.flow;
+  const { reference: _reference, ...root } = structuredClone(flow.closure.definitions[0]!);
+  void _reference;
+  const node = root.nodes[0]!;
+  const candidate = node.profile_selection!.candidates.default!;
+  const oldCodex = { identity: 'codex', version: '0.9.0', digest: '9'.repeat(64) };
+  const codex = { ...oldCodex, version: '0.10.0', digest: 'a'.repeat(64) };
+  const shell = { identity: 'shell', version: '0.10.0', digest: 'b'.repeat(64) };
+  const current = { identity: 'analysis-runtime', major: 2, digest: 'c'.repeat(64) };
+  candidate.build.plugin = shell;
+  candidate.build.execution_contract = { ...current, major: 1, digest: 'd'.repeat(64) };
+  candidate.profile.definition.toolchain.plugin = shell;
+  candidate.profile.definition.permissions.plugins = [shell, oldCodex];
+  const legacy = structuredClone(candidate);
+  legacy.profile.reference = {
+    ...legacy.profile.reference,
+    id: '62000000-0000-4000-8000-000000000002',
+  };
+  legacy.build.execution_contract = null;
+  node.profile_selection!.candidates.legacy = legacy;
+  const replacement = structuredClone(candidate.profile);
+  replacement.reference = { ...replacement.reference, version: 2, digest: 'e'.repeat(64) };
+  replacement.definition.permissions.plugins = [shell, codex];
+  for (const request of [node.permissions, root.execution.permissions, flow.limits.permissions])
+    request.plugins = [shell, oldCodex];
+  const draft = { root, limits: flow.limits, data_schemas: flow.data_schemas };
+  const group = dependencyGroups(draft, [], [{ ...choice, execution_contract: current }])[0]!;
+  const result = await prepareDependencies(
+    draft,
+    [{ group, target: group.targets[0]! }],
+    {
+      projectId: candidate.profile.reference.project_id,
+      api: {
+        ...factoryRolesApi,
+        resolveExecutionBinding: vi.fn(async () => ({
+          build: { ...candidate.build, execution_contract: current },
+          incompatibility: null,
+        })),
+      },
+    },
+    new AbortController().signal,
+    { [dependencyUseKey(group.uses[0]!)]: replacement },
+  );
+  expect(result.problems).toEqual([]);
+  for (const request of [
+    result.draft.root.nodes[0]!.permissions,
+    result.draft.root.execution.permissions,
+    result.draft.limits.permissions,
+  ]) {
+    expect(request.plugins).toContainEqual(oldCodex);
+    expect(request.plugins).toContainEqual(codex);
+  }
+  expect(result.draft.root.nodes[0]!.profile_selection!.candidates.legacy).toEqual(legacy);
+});
+
 it('preserves the draft when installation changes after review', async () => {
   const { draft, command } = commandFixture();
   let advertised = command;

@@ -19,6 +19,7 @@ use octacity_server_store::{
   testing::InMemoryFactoryConfigurationStore,
 };
 
+mod access_profile_conflict;
 mod input_rejection;
 
 pub(crate) fn key(value: &str) -> FactoryKey {

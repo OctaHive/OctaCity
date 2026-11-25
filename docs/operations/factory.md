@@ -72,6 +72,47 @@ backend. Attach documents and code to individual steps in their own settings.
 Install and authorize MCP connections and secret references separately.
 Review **Effective constraints** before publishing a Configuration.
 
+Configuration validation and Work/Issue admission also check that this exact
+access-profile revision preserves the selected executor's requested plugin,
+executable and command authority. A conflict reports the step, profile name and
+version, and the exact denied dependency. In the validation report, select
+**Access profile** to open that Configuration field. The request is rejected
+before admitting Work/Run; validation never adds permissions or selects a newer
+policy version automatically.
+
+For a retained Run admitted before this check, the coordinator stops an
+undispatched operation with a persisted access conflict. Run details show
+**Execution blocked**, the pinned policy/dependency, and **Review configuration
+access profile**. Already linked Builds keep their execution observation and
+cancellation path. After reviewing and publishing the intended Configuration,
+cancel the old blocked Run to release its slot and launch a new request yourself.
+The frozen Run is not repinned to current Project defaults.
+
+**Update pipeline dependencies** also reconciles auxiliary plugin grants from
+the selected command/profile declaration. It removes a superseded plugin
+reference from the updated step and enclosing execution/admission requests when
+no remaining consumer needs it. For example, adopting a command that declares
+`codex 0.10.0` no longer carries its unused `codex 0.9.0` grant forward merely
+because the command's primary plugin is `shell`. Exact references come from the
+selected declaration; no plugin name or version is special-cased.
+The preview can repair this residue even when the command contract and step
+request are already current and only the enclosing execution request, admission
+request, or both still contain the old reference. Each request replaces only its
+existing superseded grants; a manually omitted grant is not added to another
+request. A revision requested by a sibling step is not treated as stale in an
+enclosing request. Cleaning a redundant grant from one step therefore does not
+restore its omitted revision in execution/admission permissions. When each step
+and enclosing request already has the intended references, no repair is offered.
+When several steps replace one shared revision, execution/admission replacements
+are calculated after all selected step requests have been repaired. A sibling's
+own obsolete grant therefore cannot suppress the shared replacement. Required
+revisions are retained based on the completed proposal, independently of step
+order or whether the steps share a command contract.
+Such a permission-only repair keeps executor bindings, command arguments,
+paths, network/secret requests and numeric limits unchanged. Review and apply the
+proposal, then publish the new Flow and select it in a new Configuration version.
+The update action itself does not publish definitions or start a Run.
+
 The deployment initializes the Project through the authorized
 `POST /api/v1/projects/{project_id}/factory-policies/provision` management
 command. It creates a Standard launch policy that allows both admission modes.
@@ -1264,6 +1305,12 @@ Observed command boundaries and file operations can appear in the same history.
 The timestamp belongs to the last meaningful event and is not advanced by a
 heartbeat. A live Agent or a zero accounted Factory budget does not establish
 that a model/tool call is making progress.
+
+The latest row remains the last meaningful history event after Job termination:
+freezing, publishing, cleanup and recording the result can follow the model's
+final reply. A startup refusal remains visible separately so that a later cleanup
+event cannot hide its cause. A successful Job does not by itself establish a
+successful Run; inspect the Run outcome and the following step.
 
 The live window retains up to 512 meaningful rows. **History from beginning** and
 **Next history page** read older server pages while the latest status keeps

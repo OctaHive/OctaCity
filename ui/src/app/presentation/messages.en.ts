@@ -304,6 +304,12 @@ export const enMessages = {
     'The full installation declaration is unavailable with your current access.',
   'policy.launchLabel': 'Launch policy',
   'policy.accessLabel': 'Access profile',
+  'factory.accessConflict': 'The access profile does not permit the selected executor.',
+  'factory.accessConflictDetail':
+    '{profile} · v{version} does not permit {category}: {identity} · {dependencyVersion}. Select an access profile that permits this dependency or a compatible executor.',
+  'factory.accessConflictCategory.plugins': 'the plugin',
+  'factory.accessConflictCategory.executables': 'the executable',
+  'factory.accessConflictCategory.commands': 'commands for the executable',
   'policy.accessSummary':
     'Plugins {plugins} · Executables {executables} · Tools {tools} · Network hosts {hosts}',
   'policy.selectedVersion': 'Selected version',

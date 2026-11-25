@@ -120,11 +120,27 @@ pub(super) fn insert_factory_schemas(schemas: &mut Map<String, Value>) {
       &["configuration", "diagnostics"],
     ),
   );
+  schemas.insert(
+    "FactoryAccessProfileConflict".to_owned(),
+    object(
+      [
+        ("profile", schema_ref("FactoryAccessProfileRef")),
+        ("name", non_empty_string()),
+        (
+          "category",
+          json!({"type":"string","enum":["plugins","executables","commands"]}),
+        ),
+        ("required", schema_ref("FactoryImmutableReferenceResource")),
+      ],
+      &["profile", "name", "category", "required"],
+    ),
+  );
   schemas.insert("FactoryValidationDiagnostics".to_owned(), object([
     ("constraints",schema_ref("FactoryEffectiveConstraints")),
     ("errors", json!({"type":"array","maxItems":2,"items":object([
-      ("field",non_empty_string()),("code",json!({"enum":["unavailable_reference","unmapped_legacy_policy","launch_policy_denied","invalid_contract","budget_exceeds_ceiling","concurrency_exceeds_ceiling","permission_exceeds_ceiling","ambiguous_issue_presentation_slot","verification_retention_unavailable","execution_contract_unavailable","retained_execution_unavailable","issue_snapshot_missing_value","issue_snapshot_incompatible_value","issue_snapshot_semantic_binding_changed","issue_snapshot_inapplicable","issue_snapshot_evidence_unavailable","issue_snapshot_policy_ineligible","issue_snapshot_encoding_limit_exceeded","issue_snapshot_material_limit_exceeded","issue_snapshot_material_unavailable"]})),
-      ("ceiling",json!({"enum":["flow_definition","flow_admission","configuration","configuration_wip","installation","installed_runtime_policy"]})),
+      ("field",non_empty_string()),("code",json!({"enum":["unavailable_reference","unmapped_legacy_policy","launch_policy_denied","invalid_contract","budget_exceeds_ceiling","concurrency_exceeds_ceiling","permission_exceeds_ceiling","access_profile_conflict","ambiguous_issue_presentation_slot","verification_retention_unavailable","execution_contract_unavailable","retained_execution_unavailable","issue_snapshot_missing_value","issue_snapshot_incompatible_value","issue_snapshot_semantic_binding_changed","issue_snapshot_inapplicable","issue_snapshot_evidence_unavailable","issue_snapshot_policy_ineligible","issue_snapshot_encoding_limit_exceeded","issue_snapshot_material_limit_exceeded","issue_snapshot_material_unavailable"]})),
+      ("ceiling",json!({"enum":["flow_definition","flow_admission","configuration","configuration_wip","installation","installed_runtime_policy","project_policy"]})),
+      ("access_conflict",schema_ref("FactoryAccessProfileConflict")),
       ("resource",json!({"enum":["attempts","elapsed_time","tokens","cost","output_bytes","active_nodes"]})),
       ("requested",non_negative_integer()),("maximum",non_negative_integer()),
       ("definition",schema_ref("FactoryFlowDefinitionReference")),("node",non_empty_string()),("issue_slot",non_empty_string()),("outcome",non_empty_string())
@@ -445,6 +461,7 @@ pub(super) fn insert_factory_schemas(schemas: &mut Map<String, Value>) {
           nullable(object(
             [
               ("execution_not_started", json!({"type":"boolean"})),
+              ("access_conflict", schema_ref("FactoryAccessProfileConflict")),
               ("credential_check_failed", json!({"type":"boolean"})),
               (
                 "credential_check_failure",

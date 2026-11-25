@@ -101,6 +101,8 @@ pub struct FlowNodeStop {
   credential_check_failure: Option<CredentialCheckFailure>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   environment_failure: Option<EnvironmentPreparationFailure>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  access_conflict: Option<crate::FactoryAccessProfileConflict>,
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   usage_incomplete: bool,
 }
@@ -141,6 +143,7 @@ impl FlowNodeStop {
       credential_check_failed: false,
       credential_check_failure: None,
       environment_failure: None,
+      access_conflict: None,
       usage_incomplete: false,
     })
   }
@@ -169,6 +172,7 @@ impl FlowNodeStop {
     .with_credential_check_failed(wire.credential_check_failed)?
     .with_credential_check_failure(wire.credential_check_failure)?
     .with_environment_failure(wire.environment_failure)?
+    .with_access_conflict(wire.access_conflict)?
     .with_incomplete_usage(wire.usage_incomplete)?;
     if value != serde_json::to_value(&restored).map_err(|_| invalid())? || restored.digest()? != expected {
       return Err(invalid());
@@ -192,10 +196,35 @@ impl FlowNodeStop {
   pub const fn reason(&self) -> FlowNodeStopReason {
     self.reason
   }
+  /// Retains a public access-policy conflict only for an operation that never started.
+  pub fn with_access_conflict(
+    mut self,
+    conflict: Option<crate::FactoryAccessProfileConflict>,
+  ) -> Result<Self, FactoryError> {
+    if conflict.is_some()
+      && (self.reason != FlowNodeStopReason::ExecutionFailed
+        || self.execution.is_some()
+        || self.credential_check_failed
+        || self.environment_failure.is_some()
+        || self.rejection.is_some())
+    {
+      return Err(invalid());
+    }
+    self.access_conflict = conflict;
+    Ok(self)
+  }
+  /// Exact policy and missing execution identity, without private task or test data.
+  #[must_use]
+  pub const fn access_conflict(&self) -> Option<&crate::FactoryAccessProfileConflict> {
+    self.access_conflict.as_ref()
+  }
   /// Attaches trusted validation metadata without retaining rejected content.
   pub fn with_rejection(mut self, rejection: Option<crate::FlowResultRejection>) -> Result<Self, FactoryError> {
     if rejection.as_ref().is_some_and(|detail| {
-      self.reason != FlowNodeStopReason::ExecutionFailed || self.execution_not_started || !detail.is_valid()
+      self.reason != FlowNodeStopReason::ExecutionFailed
+        || self.execution_not_started
+        || self.access_conflict.is_some()
+        || !detail.is_valid()
     }) {
       return Err(invalid());
     }
@@ -324,6 +353,53 @@ mod tests {
   fn time(value: i64) -> Timestamp {
     Timestamp::from_unix_millis(value).unwrap()
   }
+  #[test]
+  fn an_access_refusal_round_trips_without_claiming_a_completed_test_result() {
+    let (_, _, _, _, attempt) = execution_fixture(crate::FlowNodeKind::Reasoning);
+    let profile = crate::FactoryAccessProfile::publish(
+      crate::FactoryAccessProfileId::generate(),
+      octacity_server_domain::ProjectId::generate(),
+      crate::FactoryAccessProfileDefinition {
+        name: crate::FactoryText::new("Delivery").unwrap(),
+        permissions: crate::FactoryPermissionSet::deny_all(),
+      },
+    )
+    .unwrap();
+    let conflict = crate::FactoryAccessProfileConflict {
+      profile: profile.reference().clone(),
+      name: profile.definition().name.clone(),
+      category: crate::FactoryExecutionPermissionCategory::Plugins,
+      required: crate::flow_test_support::reference("runner"),
+    };
+    let receipt = FlowNodeStop::new(
+      &attempt,
+      FactoryClaimOwnership::new(attempt.owner().clone(), attempt.claim()),
+      FlowNodeStopReason::ExecutionFailed,
+      time(15),
+      BudgetUsage::default(),
+      None,
+    )
+    .unwrap()
+    .with_access_conflict(Some(conflict))
+    .unwrap();
+    assert_eq!(
+      FlowNodeStop::restore(
+        &serde_json::to_vec(&receipt).unwrap(),
+        &attempt,
+        None,
+        receipt.digest().unwrap()
+      )
+      .unwrap(),
+      receipt
+    );
+    assert!(
+      receipt
+        .with_rejection(Some(crate::FlowResultRejection::Schema))
+        .is_err(),
+      "an undispatched operation cannot claim that a test result was rejected"
+    );
+  }
+
   #[test]
   fn a_failed_operation_releases_execution_capacity_without_selecting_a_business_outcome() {
     let (_, admitted, _, _, attempt) = execution_fixture(crate::FlowNodeKind::Reasoning);

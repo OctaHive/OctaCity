@@ -31,6 +31,36 @@ pub fn factory_node_journal_contract_fixture() -> FactoryNodeJournalContractFixt
   factory_node_journal_contract_fixture_with_retries(0)
 }
 
+/// Historical admitted operation whose pinned Project ceiling excludes its plugin.
+/// This intentionally represents state accepted before access compatibility checks.
+#[must_use]
+pub fn factory_access_conflict_journal_fixture() -> FactoryNodeJournalContractFixture {
+  let work = work();
+  let binding = binding(work.subject().project_id());
+  let requested = FactoryPermissionSet::try_new(FactoryPermissionDraft {
+    plugins: vec![binding.plugin.clone()],
+    executables: vec![binding.tool.clone()],
+    ..Default::default()
+  })
+  .unwrap();
+  let (work, admitted, schema, input, attempt) =
+    execution_fixture_with_permissions(FlowNodeKind::Reasoning, work, binding, None, requested);
+  let profile = FactoryAccessProfile::publish(
+    FactoryAccessProfileId::generate(),
+    work.subject().project_id(),
+    FactoryAccessProfileDefinition {
+      name: FactoryText::new("Delivery").unwrap(),
+      permissions: FactoryPermissionSet::deny_all(),
+    },
+  )
+  .unwrap();
+  let mut frozen = serde_json::to_value(&admitted).unwrap();
+  frozen["access_profile"] = serde_json::to_value(profile).unwrap();
+  let admitted: AdmittedFlow = serde_json::from_value(frozen).unwrap();
+  admitted.validated().unwrap();
+  journal_fixture((work, admitted, schema, input, attempt))
+}
+
 #[test]
 fn execution_diagnostics_keep_the_admitted_access_profile_and_actual_resource_ceiling() {
   crate::test_support::run_ready(
@@ -1070,7 +1100,8 @@ mod profile_selection;
 pub use profile_selection::{
   factory_profile_selection_capabilities, factory_profile_selection_configured_contract_fixture,
   factory_profile_selection_contract_fixture, factory_profile_selection_failure_contract_fixture,
-  factory_profile_selection_policy_contract_fixture, factory_profile_signal_contract_fixture,
+  factory_profile_selection_permission_contract_fixture, factory_profile_selection_policy_contract_fixture,
+  factory_profile_signal_contract_fixture,
 };
 
 mod profile_control;

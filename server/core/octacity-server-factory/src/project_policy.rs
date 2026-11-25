@@ -187,6 +187,33 @@ pub struct FactoryAccessProfileRef {
   pub digest: FactoryDigest,
 }
 
+/// Required execution identity removed by the accepted access ceiling.
+/// Contains public policy/reference metadata, never command arguments or secrets.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FactoryAccessProfileConflict {
+  /// Exact immutable policy that limited execution.
+  pub profile: FactoryAccessProfileRef,
+  /// Retained display name of that same policy version.
+  pub name: FactoryText,
+  /// Permission category containing the missing identity.
+  pub category: FactoryExecutionPermissionCategory,
+  /// Exact required plugin or executable identity.
+  pub required: crate::ImmutableReference,
+}
+
+/// Identity-bearing permissions required to start the selected executor.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FactoryExecutionPermissionCategory {
+  /// Selected runner plugin.
+  Plugins,
+  /// Selected executable.
+  Executables,
+  /// Declared invocations of the selected executable.
+  Commands,
+}
+
 /// Immutable access ceiling; publication itself grants no execution authority.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(try_from = "RetainedAccessProfile")]
@@ -220,6 +247,40 @@ impl TryFrom<RetainedAccessProfile> for FactoryAccessProfile {
 }
 
 impl FactoryAccessProfile {
+  /// Explains execution identities removed by this ceiling from the selected request.
+  /// Unrequested categories do not become requirements; this never changes permissions.
+  #[must_use]
+  pub fn execution_conflict(
+    &self,
+    plugin: &crate::ImmutableReference,
+    tool: &crate::ImmutableReference,
+    requested: &FactoryPermissionSet,
+  ) -> Option<FactoryAccessProfileConflict> {
+    let effective = requested.intersection(&self.definition.permissions);
+    let (category, required) = if requested.plugins().any(|allowed| allowed == plugin)
+      && !effective.plugins().any(|allowed| allowed == plugin)
+    {
+      (FactoryExecutionPermissionCategory::Plugins, plugin)
+    } else if requested.executables().any(|allowed| allowed == tool)
+      && !effective.executables().any(|allowed| allowed == tool)
+    {
+      (FactoryExecutionPermissionCategory::Executables, tool)
+    } else if requested
+      .commands()
+      .any(|required| required.executable() == tool && !effective.commands().any(|allowed| allowed == required))
+    {
+      (FactoryExecutionPermissionCategory::Commands, tool)
+    } else {
+      return None;
+    };
+    Some(FactoryAccessProfileConflict {
+      profile: self.reference.clone(),
+      name: self.definition.name.clone(),
+      category,
+      required: required.clone(),
+    })
+  }
+
   /// Creates version one from bounded declarations; installed authority is checked independently.
   pub fn publish(
     id: FactoryAccessProfileId,

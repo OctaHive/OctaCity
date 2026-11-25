@@ -279,6 +279,9 @@ pub struct FactoryVerifiedReportProjection {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FactoryNodeStopProjection {
+  /// Exact public access policy and missing execution identity.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub access_conflict: Option<octacity_server_factory::FactoryAccessProfileConflict>,
   /// Canonical stop receipt identity.
   pub id: octacity_server_factory::FactoryDigest,
   /// Exact stopped execution.
@@ -331,6 +334,7 @@ impl TryFrom<&octacity_server_factory::FlowNodeStop> for FactoryNodeStopProjecti
   type Error = ApplicationError;
   fn try_from(row: &octacity_server_factory::FlowNodeStop) -> Result<Self, Self::Error> {
     Ok(Self {
+      access_conflict: row.access_conflict().cloned(),
       id: row.digest().map_err(|_| ApplicationError::invalid())?,
       node_attempt_id: row.node_attempt_id(),
       reason: row.reason(),

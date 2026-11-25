@@ -30,6 +30,10 @@ pub(crate) async fn resolve(
   if !crate::factory::authoring::factory_project_policies::access_fits_choices(&policies.access_profile, choices) {
     return Err(access_limit());
   }
+  crate::factory::validation::factory_access_profile_compatibility::validate_configuration(
+    &configuration,
+    &policies.access_profile,
+  )?;
   let configuration = configuration
     .with_project_policies(
       policies.launch_policy.reference().clone(),

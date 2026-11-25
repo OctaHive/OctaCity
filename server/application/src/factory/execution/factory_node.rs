@@ -532,6 +532,44 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
           BudgetUsage::default(),
         )
       } else {
+        // Old admissions could retain an empty intersection for a required plugin.
+        // Reject that unchanged intent before invoking an executor; accepted Build
+        // observations remain owned by their existing execution receipt.
+        if !snapshot
+          .flow
+          .data
+          .build_executions
+          .iter()
+          .any(|row| row.node_attempt_id() == attempt.id())
+          && let Some(intent) = snapshot
+            .flow
+            .data
+            .build_intents
+            .iter()
+            .find(|row| row.node().id() == attempt.id())
+          && let Some(conflict) = crate::factory::validation::factory_access_profile_compatibility::for_intent(
+            &snapshot.admitted_flow,
+            intent,
+          )
+        {
+          append.flow.data.stops.push(
+            FlowNodeStop::new(
+              attempt,
+              ownership.clone(),
+              FlowNodeStopReason::ExecutionFailed,
+              at,
+              BudgetUsage::default(),
+              None,
+            )
+            .map_err(invalid)?
+            .with_access_conflict(Some(conflict))
+            .map_err(invalid)?,
+          );
+          self
+            .commit_progress(&snapshot, append, at, GraphDisposition::Waiting, vec![])
+            .await?;
+          return Ok(FactoryNodeStep::ExecutionStopped);
+        }
         let step = self
           .executor
           .observe(FactoryNodeExecutionRequest {

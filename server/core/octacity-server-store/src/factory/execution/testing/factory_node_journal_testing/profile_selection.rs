@@ -15,13 +15,21 @@ pub fn factory_profile_selection_contract_fixture(
 pub fn factory_profile_selection_configured_contract_fixture(
   configure: impl Fn(&mut FactoryRoleProfileDefinition),
 ) -> (PublishedFactoryAdmission, FlowNodeInput, FactoryClaimOwnership) {
+  factory_profile_selection_permission_contract_fixture(FactoryPermissionSet::deny_all(), configure)
+}
+
+/// Builds selected profiles under an explicit step and Flow permission request.
+pub fn factory_profile_selection_permission_contract_fixture(
+  permissions: FactoryPermissionSet,
+  configure: impl Fn(&mut FactoryRoleProfileDefinition),
+) -> (PublishedFactoryAdmission, FlowNodeInput, FactoryClaimOwnership) {
   configured_selection_fixture(
     FlowProfileSelectionPolicy::Manual { candidate: None },
     FlowProfileSelectionFailure::ManualSelection,
     None,
     BudgetUsage::default(),
     configure,
-    FactoryPermissionSet::deny_all(),
+    permissions,
   )
 }
 

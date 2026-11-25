@@ -1,8 +1,10 @@
 import { ManagementApiError } from '../api/client';
 import { usePresentation } from '../app/presentation/PresentationProvider';
+import { AccessProfileConflict } from './AccessProfileConflict';
 
 /** Closed server reasons shared by authoring and execution review. */
 export const ISSUE_SNAPSHOT_PROBLEM_LABELS = {
+  access_profile_conflict: 'factory.accessConflict',
   execution_contract_unavailable: 'factory.executionContractUnavailable',
   retained_execution_unavailable: 'factory.retainedExecutionUnavailable',
   issue_snapshot_missing_value: 'issues.snapshotProblem.missing',
@@ -25,13 +27,17 @@ export function IssueSnapshotProblems({ error }: { error: unknown }) {
         )?.[1];
         return (
           <li key={`${problem.definition?.id}:${problem.node}:${problem.field}:${problem.code}`}>
-            {problem.code === 'execution_contract_unavailable' ||
+            {problem.code === 'access_profile_conflict' ||
+            problem.code === 'execution_contract_unavailable' ||
             problem.code === 'retained_execution_unavailable' ? (
               <>
                 {problem.node ? (
                   <span>{t('factory.executionStep', { step: problem.node })} · </span>
                 ) : null}
                 {label ? t(label) : problem.code}
+                {problem.access_conflict ? (
+                  <AccessProfileConflict conflict={problem.access_conflict} />
+                ) : null}
                 <details>
                   <summary>{t('issues.details')}</summary>
                   {problem.definition ? (

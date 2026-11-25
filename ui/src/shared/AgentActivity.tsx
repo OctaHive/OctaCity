@@ -78,12 +78,12 @@ function AgentHistory({
   const events =
     snapshot?.events.flatMap((event) => {
       const text = activityText(event, t);
-      return text === null ? [] : [{ ...event, text, summary: activity(event)?.summary === true }];
+      return text === null ? [] : [{ ...event, text, refusal: activity(event)?.refusal === true }];
     }) ?? [];
   const terminal =
     snapshot && ['succeeded', 'failed', 'cancelled', 'skipped'].includes(snapshot.job.state);
-  const latest =
-    (terminal ? events.filter((event) => event.summary).at(-1) : undefined) ?? events.at(-1);
+  const latest = events.at(-1);
+  const refusal = terminal ? events.filter((event) => event.refusal).at(-1) : undefined;
   return (
     <div className={styles.activity}>
       {snapshot?.error ? (
@@ -109,6 +109,7 @@ function AgentHistory({
                 .at(-1)
             : t('agentActivity.empty')}
         </p>
+        {refusal && refusal !== latest ? <p>{refusal.text}</p> : null}
         {latest ? (
           <time dateTime={formatTimestamp(latest.occurred_at_unix_ms, locale).machine ?? undefined}>
             {formatTimestamp(latest.occurred_at_unix_ms, locale).display}
@@ -177,7 +178,7 @@ function ActivityList({ events }: { events: JobEventResource[] }) {
 }
 
 type Activity = ({ text: string } | { key: MessageKey; values?: MessageValues }) & {
-  summary?: boolean;
+  refusal?: boolean;
 };
 function activityText(
   event: JobEventResource,
@@ -201,7 +202,7 @@ function activity(event: JobEventResource): Activity | null {
     if (event?.type === 'execution_not_started')
       return {
         key: environmentPreparationMessage(event.reason) ?? 'agentActivity.notStarted',
-        summary: true,
+        refusal: true,
       };
     const phases = {
       preparing: 'agentActivity.preparing',
@@ -253,6 +254,6 @@ function activity(event: JobEventResource): Activity | null {
   )
     return null;
   return typeof progress?.message === 'string' && progress.message.trim().length > 0
-    ? { text: progress.message, summary: progress.message_id !== undefined }
+    ? { text: progress.message }
     : null;
 }
