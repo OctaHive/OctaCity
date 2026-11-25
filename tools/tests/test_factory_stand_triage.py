@@ -136,6 +136,87 @@ class FactoryStandTriageTests(unittest.TestCase):
             for path, contents in {**retained_archives, **retained_receipts}.items():
                 self.assertEqual(path.read_bytes(), contents, "new environments must preserve admitted image archives")
 
+    @unittest.skipUnless(os.name == "posix", "private stand initialization requires POSIX ownership and modes")
+    def test_missing_retained_guest_archive_recovers_the_exact_cached_image(self):
+        import factory_triage_setup as setup
+        import types
+
+        for historical in (False, True):
+            with self.subTest(historical=historical), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary).resolve()
+                stand.initializer.initialize(root)
+                calls = []
+                digest = "sha256:" + "c" * 64
+
+                def execute(arguments, **options):
+                    calls.append(arguments)
+                    if "save" in arguments:
+                        Path(arguments[arguments.index("--output") + 1]).write_bytes(b"image")
+                    if "inspect" in arguments:
+                        reference = arguments[arguments.index("inspect") + 1]
+                        identity = reference.split("@", 1)[1] if "@sha256:" in reference else digest
+                        return types.SimpleNamespace(stdout=json.dumps({
+                            "digest": identity, "os": "linux", "architecture": "arm64"}))
+                    return types.SimpleNamespace(stdout="")
+
+                image = setup.prepare_guest_image(root, root / "native", execute=execute)
+                archive = next((root / "triage-guest").rglob("image.docker.tar"))
+                receipt = archive.with_name("image.json")
+                retained = receipt.read_bytes()
+                archive.unlink()
+                if historical:
+                    certificate = root / "pki/local-ca.pem"
+                    certificate.write_bytes(certificate.read_bytes() + b"\n# next guest trust anchor\n")
+                    digest = "sha256:" + "d" * 64
+                calls.clear()
+                self.assertEqual(setup.prepare_guest_image(root, root / "native", execute=execute),
+                    "local.octacity/factory-triage@" + digest)
+                pulls = [command for command in calls if "pull" in command]
+                self.assertEqual(pulls, [[str(root / "native/microsandbox/bin/msb"),
+                    "image", "pull", image]])
+                self.assertEqual(sum("build" in command for command in calls), int(historical),
+                    "a missing historical archive must never rebuild its immutable guest")
+                self.assertEqual(receipt.read_bytes(), retained)
+                self.assertFalse(archive.exists(), "recovery must not publish a fabricated archive")
+
+    @unittest.skipUnless(os.name == "posix", "private image archives require POSIX ownership")
+    def test_missing_retained_archive_reports_unavailable_cache_without_exposing_native_output(self):
+        import factory_triage_setup as setup
+        import types
+
+        for timeout in (False, True):
+            with self.subTest(timeout=timeout), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary).resolve()
+                stand.initializer.initialize(root)
+                calls = []
+
+                def execute(arguments, **options):
+                    calls.append(arguments)
+                    if "pull" in arguments:
+                        if timeout:
+                            raise subprocess.TimeoutExpired(arguments, 180, stderr="private-native-canary")
+                        raise subprocess.CalledProcessError(1, arguments, stderr="private-native-canary")
+                    if "save" in arguments:
+                        Path(arguments[arguments.index("--output") + 1]).write_bytes(b"image")
+                    if "inspect" in arguments:
+                        return types.SimpleNamespace(stdout=json.dumps({
+                            "digest": "sha256:" + "c" * 64, "os": "linux", "architecture": "arm64"}))
+                    return types.SimpleNamespace(stdout="")
+
+                image = setup.prepare_guest_image(root, root / "native", execute=execute)
+                archive = next((root / "triage-guest").rglob("image.docker.tar"))
+                receipt = archive.with_name("image.json")
+                retained = receipt.read_bytes()
+                archive.unlink()
+                calls.clear()
+                with self.assertRaisesRegex(ValueError, "archive is missing.*cached image is unavailable") as failure:
+                    setup.prepare_guest_image(root, root / "native", execute=execute)
+                self.assertIn(str(archive), str(failure.exception))
+                self.assertIn(image, str(failure.exception))
+                self.assertNotIn("private-native-canary", str(failure.exception))
+                self.assertFalse(any("docker" == command[0] for command in calls))
+                self.assertEqual(receipt.read_bytes(), retained)
+
     @unittest.skipUnless(os.name == "posix", "private image archives require POSIX ownership")
     def test_retained_guest_import_reports_capacity_before_invoking_microsandbox(self):
         import factory_triage_setup as setup

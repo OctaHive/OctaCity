@@ -3167,3 +3167,35 @@ pipeline. Documentation-only changes have no executable behavior to drive TDD.
 Verification: `pnpm test:unit` passes **47 script checks and 1,406 Console tests**
 across 154 test files. `pnpm lint`, `pnpm build` (including typechecking and
 unchanged bundle budgets), source formatting and `git diff --check` pass.
+
+### Missing retained guest archive with surviving native cache
+
+The public `prepare_guest_image` boundary now covers a removed archive for both
+the current guest and an older guest retained alongside a new trust anchor.
+Red: both cases raised `retained triage guest archive is absent` before native
+cache verification. Green: Microsandbox resolves the original pinned reference;
+the installer verifies its digest and platform, preserves the retained receipt,
+and neither rebuilds the historical image nor fabricates an archive.
+
+```sh
+PYTHONPATH=tools:tools/tests python3 -m unittest \
+  test_factory_stand_triage.FactoryStandTriageTests.test_missing_retained_guest_archive_recovers_the_exact_cached_image \
+  test_factory_stand_triage.FactoryStandTriageTests.test_missing_retained_archive_reports_unavailable_cache_without_exposing_native_output
+```
+
+The second Red/Green regression covers a failed native resolution and a timeout.
+Both report the absent archive and exact reference without forwarding the native
+stderr canary or selecting another image. Existing archive imports still use the
+private-file and disk-capacity checks. Retained archives are durable replay inputs
+and must not be deleted by age. Documentation-only edits have no executable TDD
+behavior.
+
+Verification passed 55 triage/recovery/cache-cleanup tests and 25 launcher/runbook
+checks (3 platform/environment skips), plus Python compilation and
+`git diff --check`. The operator recovery restored the original immutable native
+references in both Agent homes and ran `prepare_guest_image` against every
+retained Delivery receipt with Docker rebuilds prohibited. Both homes passed.
+No stand startup or pipeline execution was performed. The removed Docker tar
+streams were not recreated; a durable hard-linked native-cache recovery copy was
+retained under the stand state so temporary-directory cleanup cannot discard the
+remaining exact filesystem artifacts.

@@ -1772,9 +1772,20 @@ primary and verification Agent homes. Missing images are loaded from the
 original `triage-guest/<identity>/image.docker.tar` and
 `delivery-guest/<identity>/image.docker.tar`, then inspected against their
 retained immutable reference. This does not rebuild or substitute an admitted
-Run's image. Preserve these archives while their Runs remain usable. A missing
-or inconsistent archive is an installer error, not permission to select a
-replacement image.
+Run's image. Preserve these archives while their Runs remain usable. If an archive
+is missing, the retained guest can still be recovered from a complete native cache: the installer
+asks Microsandbox to resolve that exact pinned reference and verifies its original
+digest and Linux ARM64 platform. A catalog-only `inspect` is not sufficient. This
+does not rebuild the old guest or manufacture a replacement archive. If native
+resolution fails or times out, startup reports the missing archive path and exact
+image reference without copying native command output. An inconsistent image
+still fails; no replacement identity is selected.
+
+Guest archives are retained inputs, including those under older content-addressed
+directories. Do not delete them by age or keep only the latest few versions.
+Native-cache recovery helps when the archive alone was removed; a cold cache still
+needs the original archive. Keep the recovered native cache when that archive has
+been lost. Normal automatic cleanup only reclaims marked disposable test caches.
 
 Before each guest import, the installer checks free space on the target
 Microsandbox cache filesystem against the archive's verified size plus the

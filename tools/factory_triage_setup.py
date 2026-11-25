@@ -115,10 +115,17 @@ def prepare_guest_image(root: Path, native: Path, *, delivery: bool = False,
         reference = retained.get("reference", "")
         if set(retained) != {"reference"} or not re.fullmatch(re.escape(repository) + r"@sha256:[0-9a-f]{64}", reference):
             raise ValueError("retained guest image reference is invalid")
-        # inspect reads the catalog, which can outlive pruned image bytes.
-        # Idempotent import lets the pinned image owner restore its own cache
-        # from the retained archive, without registry access or a Docker rebuild.
-        load(archive, reference)
+        # Inspect alone cannot prove that cached filesystem artifacts survive.
+        # The native pull owner validates a complete warm cache before registry
+        # access; the exact retained digest is still checked below.
+        if not archive.exists() and not archive.is_symlink():
+            try:
+                run([msb, "image", "pull", reference])
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                raise ValueError(f"Retained guest archive is missing and exact cached image is unavailable: "
+                    f"{archive}; restore this archive before restarting the stand (image={reference})") from None
+        else:
+            load(archive, reference)
         if reference == repository + "@" + inspect(reference):
             return reference
         raise ValueError("restored triage guest differs from its retained identity")
