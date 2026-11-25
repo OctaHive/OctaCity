@@ -3199,3 +3199,51 @@ No stand startup or pipeline execution was performed. The removed Docker tar
 streams were not recreated; a durable hard-linked native-cache recovery copy was
 retained under the stand state so temporary-directory cleanup cannot discard the
 remaining exact filesystem artifacts.
+
+## Protected author loading without local TCP listeners
+
+The Codex compiler must explain the native shell's default network restriction
+to protected test authors: even a loopback TCP listener can fail with `EPERM`.
+The author selects its project's offline collection/loading/compilation command,
+finishes after successful loading and leaves baseline/assertion execution to
+the independent verifier. Ordinary coding tasks keep responsibility for public
+regression checks. This compiler guidance applies with retained role instructions;
+it does not mutate their pins or require a Flow/Configuration publication.
+
+```sh
+CARGO_TARGET_DIR=target/author-diagnostics \
+  CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test -j 2 -p octacity-server-application --lib \
+  factory::codex::tests::factory_codex_tests
+```
+
+Red: `protected_test_author_compiles_isolated_outputs_without_git_capture`
+failed because the compiled public task omitted the local-listener restriction.
+Green: the same task and original instruction/binding pins passed after the
+compiler added the environment guidance. A coding-task assertion verifies that
+the author-only prohibition on baseline assertions does not propagate to Coder.
+These tests verify emitted instructions, not deterministic model behavior.
+
+The investigation also ran an isolated native Codex invocation against the
+retained source revision in the installed Delivery guest, with a two-CPU,
+4-GiB, 256-process ceiling and separately retained private native logs. It
+observed an ESM fixture loaded as CommonJS, an unavailable `python3` correction
+command, and `listen EPERM` when Vite tried to bind loopback. After corrections,
+the author loaded its tests without a listener and completed in approximately
+three minutes. The unchanged emitted check then ran through the installed
+isolated baseline command with preflight enabled: `completed` / `matched` in
+approximately 15 seconds. No Factory Run or pipeline was started.
+
+An additional isolated invocation with the compiler's corrected guidance returned
+the prepared acknowledgement and an actual check file after approximately 110 seconds. The
+installed verifier independently loaded and executed that new script, returning
+`completed` / `matched` in approximately seven seconds. Generation remained
+separate from assertion execution; neither invocation created a Factory Run.
+
+A previous attempt's last completed command and later outer timeout are not
+enough to identify why Codex stopped emitting events. In that attempt all observed
+commands had completed; the native journal and temporary workspace were no
+longer retained. Do not label the intermediate namespace error as the proven
+cause of that final silence, or claim that increasing the overall timeout fixes
+it. Native diagnostic files can contain protected checks and must remain private;
+they are not developer rework feedback.

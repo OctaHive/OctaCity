@@ -1292,6 +1292,19 @@ fn protected_test_author_compiles_isolated_outputs_without_git_capture() {
     ])
   );
   assert_eq!(task["result_schema"]["required"], serde_json::json!(["prepared"]));
+  let prompt = task["prompt"].as_str().unwrap();
+  assert!(
+    prompt.contains("Local TCP listeners are unavailable in the author's shell sandbox"),
+    "the author must know why starting a local test server fails"
+  );
+  assert!(
+    prompt.contains("Do not run the baseline or acceptance assertions here"),
+    "the independent verifier, rather than the author, owns assertion execution"
+  );
+  assert!(
+    prompt.contains("return the prepared acknowledgement as soon as loading succeeds"),
+    "a successful loading check must not lead to additional baseline attempts"
+  );
   assert!(intent.profile().capture_write_paths.is_none());
   assert!(
     crate::compile_codex_flow_task(
@@ -1325,6 +1338,11 @@ fn codex_flow_author_compiles_the_exact_capture_contract_with_a_separate_credent
   };
   let compiled = compile(&intent, &admitted, &instructions, FactoryCredentialConsumer::CodingNode).unwrap();
   assert_eq!(compiled.credential_profile().as_str(), "model-coding");
+  let prompt = std::str::from_utf8(compiled.document(FactoryProtectedDocumentKind::Prompt).bytes()).unwrap();
+  assert!(
+    !prompt.contains("Do not run the baseline or acceptance assertions here"),
+    "a coding task must retain responsibility for its public regression checks"
+  );
   assert_eq!(compiled.documents().len(), 4);
   let octafile: Value =
     serde_json::from_slice(compiled.document(FactoryProtectedDocumentKind::Octafile).bytes()).unwrap();

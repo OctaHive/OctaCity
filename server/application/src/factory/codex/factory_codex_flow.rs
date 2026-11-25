@@ -655,6 +655,11 @@ fn compile_flow_task(
     }),
   )?;
   if !private_paths.is_empty() {
+    // This is a native execution constraint, not a change to the pinned role's
+    // instructions or its selected project tools. The verifier owns assertions.
+    prompt.push_str(
+      "\n\nProtected test authoring environment: Local TCP listeners are unavailable in the author's shell sandbox under its default network policy, including localhost. Use the project's offline collection, loading or compilation mode without starting a development server. Do not run the baseline or acceptance assertions here; the independent verifier owns their execution environment. Write and preflight the complete check, then return the prepared acknowledgement as soon as loading succeeds.\n",
+    );
     prompt.push_str(
       "\n\nWrite the protected checks only to the following paths. Return only the prepared acknowledgement.\n",
     );

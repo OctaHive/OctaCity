@@ -814,7 +814,18 @@ keep test files, reports and caches in scratch.
 The stand's selected generated-test author/verifier pair uses a two-phase shell
 contract. Before submitting test bytes, the author must run its complete script
 with `OCTACITY_TEST_PHASE=preflight` against the prepared source and correct
-loading errors within its budget. The script chooses a project-native
+loading errors within its budget. The native Codex shell's default network
+policy also denies local TCP listeners (`listen EPERM` on `127.0.0.1`). The
+author must not start a development server or run baseline assertions there.
+For Vite-based loading, use middleware mode with HMR disabled; another project's
+framework must select its own equivalent offline loading command. Once loading
+succeeds, finish authoring rather than attempting an extra baseline run. The
+independent verifier owns browser/server execution. This execution guidance is
+added by the compiler for protected authors, including retained profiles; it
+does not change their semantic contract or require republishing a Flow or
+Configuration. Already accepted Builds keep their frozen invocation.
+
+The script chooses a project-native
 collection, loading or compilation command without executing acceptance
 assertions. It confirms successful loading with exit 0 and the exact final stdout
 line `octacity:preflight:ready`; setup errors use exit 2. The isolated verifier
