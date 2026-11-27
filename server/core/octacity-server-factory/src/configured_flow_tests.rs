@@ -116,6 +116,16 @@ fn configured_validation_classification_requires_exact_proof_and_only_declared_r
     assert_eq!(select("validation_classification_gate", value), route);
   }
   let mut missing_feedback = input.clone();
+  let mut mixed = input.clone();
+  mixed["request"]["classes"]
+    .as_array_mut()
+    .unwrap()
+    .push(serde_json::json!({"class":"repository.checks","outcome":"passed"}));
+  assert_eq!(
+    select("validation_classification_gate", mixed),
+    "implementation_rework",
+    "passing checks do not require failure diagnostics"
+  );
   missing_feedback["request"]["classes"][0]
     .as_object_mut()
     .unwrap()

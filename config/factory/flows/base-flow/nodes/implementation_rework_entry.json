@@ -57,6 +57,11 @@
           "acceptance": {
             "source": "work",
             "path": "/artifacts/acceptance"
+          },
+          "operator": {
+            "source": "predecessor",
+            "view": "payload",
+            "path": ""
           }
         },
         "mapping": {
@@ -94,29 +99,42 @@
               },
               "remediation": {
                 "mapping": "if_present",
-                "path": "/failure/review",
+                "path": "/operator/reason",
                 "then": {
-                  "mapping": "if_present",
-                  "path": "/failure/review/findings/0",
-                  "then": {
-                    "mapping": "pointer",
-                    "path": "/failure/review/findings"
-                  },
-                  "otherwise": {
-                    "mapping": "constant",
-                    "value": [
-                      "Address the violated code-review criteria"
-                    ]
-                  }
-                },
-                "otherwise": {
                   "mapping": "array",
                   "items": [
                     {
                       "mapping": "pointer",
-                      "path": "/failure/classification/remediation"
+                      "path": "/operator/reason"
                     }
                   ]
+                },
+                "otherwise": {
+                  "mapping": "if_present",
+                  "path": "/failure/review",
+                  "then": {
+                    "mapping": "if_present",
+                    "path": "/failure/review/findings/0",
+                    "then": {
+                      "mapping": "pointer",
+                      "path": "/failure/review/findings"
+                    },
+                    "otherwise": {
+                      "mapping": "constant",
+                      "value": [
+                        "Address the violated code-review criteria"
+                      ]
+                    }
+                  },
+                  "otherwise": {
+                    "mapping": "array",
+                    "items": [
+                      {
+                        "mapping": "pointer",
+                        "path": "/failure/classification/remediation"
+                      }
+                    ]
+                  }
                 }
               },
               "accepted_contract": {

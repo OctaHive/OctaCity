@@ -11,6 +11,7 @@ import type { components } from '../../../.generated/api/schema';
 import { PendingProfileChoice } from './PendingProfileChoice';
 import { SelectMenu } from '../../shared/SelectMenu';
 import { HumanGateResponse, OperatorRequest } from '../../shared/FactoryNodeResponseFields';
+import { FactoryActionDetails } from '../../shared/FactoryActionDetails';
 
 export type FactoryAttempt = Extract<FactoryDiagnostic, { kind: 'node_attempt' }>['record'];
 export type FactoryFlowRun = Extract<FactoryDiagnostic, { kind: 'flow_run' }>['record'];
@@ -86,6 +87,9 @@ export function FactoryRunCommands({
       definition.reference.digest === flow.definition.digest,
   );
   const node = definition?.nodes.find((node) => node.key === selected?.node_key);
+  const humanAction = run.diagnostics.human_actions?.find(
+    (action) => action.node_attempt_id === selected?.id,
+  );
   const openReview = (request: Intent, returnFocus: HTMLElement, consequence: string) =>
     setReview({ request, returnFocus, consequence, version: run.version });
   return (
@@ -129,7 +133,15 @@ export function FactoryRunCommands({
           />
         ))}
       {current.length > 0 ? (
-        <fieldset disabled={terminal || review !== null}>
+        <fieldset
+          disabled={
+            terminal ||
+            review !== null ||
+            (selected?.node_kind === 'human_gate' &&
+              run.diagnostics.human_actions !== undefined &&
+              !humanAction)
+          }
+        >
           <SelectMenu
             ariaLabel={t('factory.commandNode')}
             value={selected?.id ?? ''}
@@ -143,6 +155,9 @@ export function FactoryRunCommands({
               label: `${attempt.node_key} · ${attempt.number} · ${attempt.cycle_id}`,
             }))}
           />
+          {humanAction ? (
+            <FactoryActionDetails action={humanAction} association={run.issue_association} />
+          ) : null}
           {selected?.node_kind === 'human_gate' &&
           selected.input_summary?.accepted_results.length ? (
             <div>

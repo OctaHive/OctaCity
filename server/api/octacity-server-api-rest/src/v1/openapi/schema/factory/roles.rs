@@ -1044,7 +1044,7 @@ fn predicates(schemas: &mut Map<String, Value>) {
   ]}));
   schemas.insert("FactoryFlowPredicate".into(),json!({"x-max-depth":b.schema_depth,"oneOf":[
     tagged("operation","absent",[("path",json!({"type":"string"}))], &["path"]),
-    tagged("operation","compare",[("left",schema_ref("FactoryFlowOperand")),("comparison",json!({"type":"string","enum":["equal","exact_value","repository_path_within","repository_path_within_any","greater","less_or_equal"]})),("right",schema_ref("FactoryFlowOperand"))], &["left","comparison","right"]),
+    tagged("operation","compare",[("left",schema_ref("FactoryFlowOperand")),("comparison",json!({"type":"string","enum":["equal","exact_value","has_key","repository_path_within","repository_path_within_any","greater","less_or_equal"]})),("right",schema_ref("FactoryFlowOperand"))], &["left","comparison","right"]),
     tagged("operation","all",[("predicates",bounded_array(schema_ref("FactoryFlowPredicate"),b.schema_entries))], &["predicates"]),
     tagged("operation","any",[("predicates",bounded_array(schema_ref("FactoryFlowPredicate"),b.schema_entries))], &["predicates"]),
     tagged("operation","for_each",[("collection",schema_ref("FactoryFlowOperand")),("quantifier",json!({"type":"string","enum":["any","every"]})),("predicate",schema_ref("FactoryFlowPredicate"))], &["collection","quantifier","predicate"]),

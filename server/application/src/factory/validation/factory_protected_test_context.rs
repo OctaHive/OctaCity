@@ -34,7 +34,7 @@ impl FactoryProtectedTestContext {
 pub struct FactoryProtectedTestObservationInputs {
   input_digest: FactoryDigest,
   inputs: Vec<ProtectedInputV3>,
-  retained_until: Timestamp,
+  retained_until: Option<Timestamp>,
   reserved_inputs: u16,
   classes: Vec<FactoryKey>,
 }
@@ -49,13 +49,19 @@ impl FactoryProtectedTestObservationInputs {
     at: Timestamp,
   ) -> Result<Self, ApplicationError> {
     let job_inputs = factory_protected_test_materialization(input, bundle, manifest, files, at)?;
-    Self::from_verified(input, bundle, job_inputs)
+    Self::from_verified(
+      input,
+      bundle,
+      job_inputs,
+      super::factory_protected_tests::protected_test_retention(manifest, files),
+    )
   }
 
   fn from_verified(
     input: &FlowNodeInput,
     bundle: &ProtectedTestBundle,
     job_inputs: Vec<ProtectedInputV3>,
+    retained_until: Option<Timestamp>,
   ) -> Result<Self, ApplicationError> {
     if !matches!(
       input.context().map(|context| context.subject()),
@@ -66,7 +72,7 @@ impl FactoryProtectedTestObservationInputs {
     Ok(Self {
       input_digest: input.digest().map_err(|_| ApplicationError::invalid())?,
       inputs: job_inputs,
-      retained_until: bundle.retained_until(),
+      retained_until,
       reserved_inputs: bundle.plan().reserved_inputs(),
       classes: bundle.plan().classes().to_vec(),
     })
@@ -80,7 +86,7 @@ impl FactoryProtectedTestObservationInputs {
   pub(crate) fn inputs(&self) -> &[ProtectedInputV3] {
     &self.inputs
   }
-  pub(crate) fn retained_until(&self) -> Timestamp {
+  pub(crate) fn retained_until(&self) -> Option<Timestamp> {
     self.retained_until
   }
   pub(crate) fn reserved_inputs(&self) -> u16 {
@@ -139,8 +145,8 @@ impl<
     self.accepts_supplement = supported;
     self
   }
-  /// Recovers the exact selected inventory while its original retention still covers the window.
-  /// This read grants no execution authority and never renews an expired authoring attempt.
+  /// Revalidates the exact selected inventory against actual publication retention.
+  /// The original plan remains immutable; its minimum guarantee is not a deletion policy.
   pub async fn read(
     &self,
     input: &FlowNodeInput,
@@ -208,7 +214,6 @@ impl<
     }
     let plan = self.plans.frozen_plan(intent).await?;
     if plan.subject().exact().map_err(|_| invalid())? != input.exact_resource().map_err(|_| invalid())?
-      || required_until > plan.retain_until()
       || plan.supplement().is_some() && !self.accepts_supplement
     {
       return Err(invalid());
@@ -218,7 +223,7 @@ impl<
       artifact,
       maximum_bytes: MAX_ARTIFACT_READ_BYTES,
       observed_at: at,
-      required_until: plan.retain_until(),
+      required_until: required_until.max(plan.retain_until()),
     };
     let retained = self.reader.read(read(proof.artifact.clone())).await?;
     let document = FactoryNodeBuildOutputDocument {
@@ -236,9 +241,9 @@ impl<
       files.push(self.reader.read_record(read(file.artifact.clone())).await?);
     }
     let finished = self.clock.now()?.max(at);
-    // The requested window establishes minimum retention. It does not impose
-    // an I/O deadline or renew the original immutable private-test lifetime.
-    if finished >= plan.retain_until() {
+    if super::factory_protected_tests::protected_test_retention(retained.record(), &files)
+      .is_some_and(|until| finished >= until)
+    {
       return Err(invalid());
     }
     let job_inputs = factory_protected_test_materialization(input, &bundle, retained.record(), &files, finished)?;
@@ -285,10 +290,11 @@ impl<
     let finished = self.clock.now()?.max(at);
     let current = self.runs.factory_run_snapshot(input.factory_run_id()).await?;
     verify_retained_consumer(&current, intent)?;
-    if (!completed && finished >= until) || finished >= selected.bundle.retained_until() {
+    let retained_until = super::factory_protected_tests::protected_test_retention(&selected.manifest, &selected.files);
+    if (!completed && finished >= until) || retained_until.is_some_and(|until| finished >= until) {
       return Err(invalid());
     }
-    FactoryProtectedTestObservationInputs::from_verified(input, &selected.bundle, selected.job_inputs)
+    FactoryProtectedTestObservationInputs::from_verified(input, &selected.bundle, selected.job_inputs, retained_until)
   }
 }
 

@@ -110,7 +110,7 @@ pub(super) async fn assert_materialized_actions(
 }
 
 #[test]
-fn action_projection_revalidates_expiry_and_rejects_forged_read_bounds() {
+fn human_action_projection_preserves_unanswered_decisions_and_rejects_forged_read_bounds() {
   crate::factory_flow_tests::run_ready(async {
     let (store, snapshot) = pending(human_fixture()).await;
     let work = store.factory_action_projection_work(1).await.unwrap().items[0];
@@ -119,7 +119,7 @@ fn action_projection_revalidates_expiry_and_rejects_forged_read_bounds() {
     for (time, coverage, count) in [
       (11, FactoryActionProjectionCoverage::Incomplete, 0),
       (deadline, FactoryActionProjectionCoverage::Complete, 1),
-      (deadline + 1, FactoryActionProjectionCoverage::Complete, 0),
+      (deadline + 1, FactoryActionProjectionCoverage::Complete, 1),
     ] {
       let page = store
         .read_factory_action_projection(

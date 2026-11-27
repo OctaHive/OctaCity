@@ -309,7 +309,7 @@ test('admits bounded Agent diagnostics and retains the CSS ceiling', async (cont
   );
 });
 
-test('admits agent diagnostics and dependency permission repair within measured aggregate ceilings', async (context) => {
+test('admits human review materials within measured aggregate ceilings', async (context) => {
   const policy = JSON.parse(
     await readFile(new URL('../architecture-policy.json', import.meta.url), 'utf8'),
   );
@@ -317,30 +317,30 @@ test('admits agent diagnostics and dependency permission repair within measured 
   await write(
     root,
     'dist/index.html',
-    '<script type="module" src="./assets/index.js"></script>'.padEnd(622, ' '),
+    '<script type="module" src="./assets/index.js"></script>'.padEnd(657, ' '),
   );
   await write(root, 'dist/assets/index.js', 'x'.repeat(305_570));
-  // Measured permission-repair build: 1,691,456 JS bytes and 1,780,788 static bytes.
-  await write(root, 'dist/assets/features.js', 'x'.repeat(1_385_886));
-  await write(root, 'dist/assets/styles.css', 'x'.repeat(88_710));
+  // Measured human-review build: 1,700,981 JS bytes and 1,790,531 static bytes.
+  await write(root, 'dist/assets/features.js', 'x'.repeat(1_395_411));
+  await write(root, 'dist/assets/styles.css', 'x'.repeat(88_893));
   assert.deepEqual(await verifyArchitecture(root, { distDirectory: 'dist' }), []);
   assert.deepEqual(policy.bundleBudgets, {
     entryJavaScriptBytes: 460_800,
-    totalJavaScriptBytes: 1_692_672,
+    totalJavaScriptBytes: 1_701_888,
     totalCssBytes: 91_136,
-    totalStaticBytes: 1_781_760,
+    totalStaticBytes: 1_790_976,
     assetCount: 59,
   });
   // Exercise both ceilings independently of the measured bundle's headroom:
-  // Includes the reviewed diagnostics and permission-only dependency repair.
-  // 1,692,160 JS bytes and 1,781,248 total bytes fit; one more KiB exceeds both.
+  // Includes the reviewed action context and exact material previews.
+  // 1,701,376 JS bytes and 1,790,464 total bytes fit; one more KiB exceeds both.
   await write(
     root,
     'dist/index.html',
     '<script type="module" src="./assets/index.js"></script>'.padEnd(622, ' '),
   );
   await write(root, 'dist/assets/styles.css', 'x'.repeat(88_466));
-  await write(root, 'dist/assets/features.js', 'x'.repeat(1_386_590));
+  await write(root, 'dist/assets/features.js', 'x'.repeat(1_395_806));
   assert.deepEqual(await verifyArchitecture(root, { distDirectory: 'dist' }), []);
   await write(root, 'dist/assets/unplanned.js', 'x'.repeat(1_024));
   const rejected = await verifyArchitecture(root, { distDirectory: 'dist' });

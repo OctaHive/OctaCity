@@ -83,6 +83,10 @@ class FactoryDeliveryUIBuildTests(unittest.TestCase):
         def execute(arguments, **options):
             if arguments[:2] == ["docker", "build"]:
                 recipes.append((Path(arguments[-1]) / "Dockerfile").read_text())
+            if arguments[:3] == ["docker", "image", "save"]:
+                archive = Path(arguments[arguments.index("--output") + 1])
+                archive.write_bytes(b"verified fixture image archive")
+                archive.chmod(0o600)
             return subprocess.CompletedProcess(arguments, 0, json.dumps({
                 "os": "linux", "architecture": "arm64", "digest": "sha256:" + "b" * 64}))
 

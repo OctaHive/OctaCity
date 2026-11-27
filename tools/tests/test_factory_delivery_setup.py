@@ -39,6 +39,50 @@ def model_installation_fixture():
 
 
 class FactoryDeliverySetupTests(unittest.TestCase):
+    def test_coder_retains_a_bounded_review_patch_and_upgrades_the_old_capture_additively(self):
+        import factory_delivery_setup as setup
+        catalog, project, capture, build, _ = model_installation_fixture()
+        installed = setup.delivery_models(catalog, project, capture, ["ui"],
+            code_build={**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"})
+        profile = installed["projects"][0]["role_profiles"]["delivery-coder"]["ceiling"]
+        compiler = next(row for row in installed["codex"] if row["toolchain"] == profile["toolchain"])
+        self.assertEqual(compiler["capture"]["instruction"].get("patch_max_bytes"), 4194304)
+        self.assertIn("change-set.patch", profile["permissions"]["outputs"]["kinds"])
+        self.assertGreaterEqual(profile["permissions"]["outputs"]["max_artifact_count"], 5)
+        compiler["capture"]["instruction"].pop("patch_max_bytes")
+        profile["permissions"]["outputs"]["kinds"].remove("change-set.patch")
+        profile["permissions"]["outputs"]["max_artifact_count"] = 4
+        before = copy.deepcopy(installed)
+        upgraded = setup.delivery_models(installed, project, capture, ["ui"], code_build=compiler["build_configuration"])
+        self.assertEqual(installed, before)
+        self.assertEqual(upgraded["projects"][0]["role_profiles"]["delivery-coder"],
+                         before["projects"][0]["role_profiles"]["delivery-coder"])
+        current = [row for row in upgraded["codex"] if row.get("capture", {}).get("instruction", {}).get("patch_max_bytes") == 4194304]
+        self.assertEqual(len(current), 1)
+        self.assertEqual(setup.delivery_models(upgraded, project, capture, ["ui"], code_build=compiler["build_configuration"]), upgraded)
+
+    def test_reviewer_public_checks_get_offline_tools_and_resources_without_source_write_access(self):
+        import factory_delivery_setup as setup
+        catalog, project, capture, build, _ = model_installation_fixture()
+        catalog["codex"][0]["project_permissions"]["resources"].update(
+            memory_bytes=1073741824, process_count=64, elapsed_millis=300000)
+        catalog["codex"][0]["project_permissions"]["max_descendants"] = 63
+        installed = setup.delivery_models(catalog, project, capture, ["ui"],
+            code_build={**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"})
+        profiles = installed["projects"][0]["role_profiles"]
+        reviewer = profiles["delivery-reviewer"]["ceiling"]
+        self.assertEqual(reviewer["permissions"]["resources"]["memory_bytes"], 4294967296)
+        self.assertEqual(reviewer["permissions"]["resources"]["process_count"], 256)
+        self.assertEqual(reviewer["permissions"]["max_descendants"], 255)
+        self.assertIn({"root": "/workspace/source", "mode": "read_only"}, reviewer["permissions"]["mounts"])
+        self.assertNotIn("delivery-model", reviewer["permissions"]["secret_profiles"])
+        compiler = next(row for row in installed["codex"] if row["toolchain"] == reviewer["toolchain"])
+        self.assertIn("/opt/octacity/ui-verification/prepare.mjs", compiler["instructions"])
+        self.assertIn("Never install packages or fetch browsers", compiler["instructions"])
+        self.assertIn("node_modules/.bin", compiler["instructions"])
+        self.assertIn("Corepack", compiler["instructions"])
+        self.assertEqual(profiles["delivery-devops"]["ceiling"]["permissions"]["resources"]["process_count"], 64)
+
     def test_coder_public_checks_have_reviewed_resources_without_widening_other_roles(self):
         import factory_delivery_setup as setup
         catalog, project_id, capture, build, _ = model_installation_fixture()
@@ -64,7 +108,7 @@ class FactoryDeliverySetupTests(unittest.TestCase):
             self.assertEqual(profiles[alias]["ceiling"]["budget"]["max_elapsed_millis"], 300000, alias)
             self.assertEqual(profiles[alias]["ceiling"]["budget"]["max_tokens"], 1000000, alias)
         self.assertEqual(profiles[setup.TESTER_PREPARE_MODE]["ceiling"]["budget"]["max_tokens"], 1000000)
-        self.assertEqual(profiles["delivery-reviewer"]["ceiling"]["permissions"]["resources"]["memory_bytes"], 1073741824)
+        self.assertEqual(profiles["delivery-reviewer"]["ceiling"]["permissions"]["resources"]["memory_bytes"], 4294967296)
         self.assertEqual(catalog, before, "installation must not mutate retained input")
 
     def test_coder_resource_upgrade_keeps_published_bindings_and_is_idempotent(self):
@@ -77,7 +121,7 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         grants["max_descendants"] = 63
         code_build = {**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"}
         policy = json.loads(setup.POLICY.read_text())
-        policy["coder_resources"] = {"memory_bytes": 1073741824, "process_count": 64}
+        policy["public_check_resources"] = {"memory_bytes": 1073741824, "process_count": 64}
         policy["coder_budget"]["max_tokens"] = 1000000
         with tempfile.TemporaryDirectory() as directory:
             previous = Path(directory) / "delivery.json"
@@ -159,6 +203,7 @@ class FactoryDeliverySetupTests(unittest.TestCase):
                 self.assertEqual(permissions["max_descendants"], 255)
             reviewer = project["role_profiles"]["delivery-reviewer"]["ceiling"]
             self.assertEqual(definitions[reviewer["build_configuration"]["id"]]["runtime"]["timeout_seconds"], 300)
+            self.assertEqual(definitions[reviewer["build_configuration"]["id"]]["runtime"]["memory_bytes"], 4294967296)
             self.assertEqual(original["runtime"]["memory_bytes"], 1073741824)
 
     def test_startup_detects_and_additively_upgrades_the_old_ui_process_ceiling(self):
@@ -363,16 +408,23 @@ class FactoryDeliverySetupTests(unittest.TestCase):
                     runtimes[alias]["ceiling"]["budget"] = {**budget, "max_elapsed_millis": 900000}
                 if alias == "delivery-coder":
                     runtimes[alias]["ceiling"]["budget"]["max_tokens"] = 3000000
+                if alias in ("delivery-coder", "delivery-reviewer"):
                     runtimes[alias]["ceiling"]["permissions"] = {"resources": {
-                        "memory_bytes": 4294967296, "process_count": 256, "elapsed_millis": 900000},
+                        "memory_bytes": 4294967296, "process_count": 256,
+                        "elapsed_millis": runtimes[alias]["ceiling"]["budget"]["max_elapsed_millis"]},
                         "max_descendants": 255}
                 compilers.append({"toolchain": toolchain, "build_configuration": build,
                                   "instructions": instructions.get(alias),
                                   "project_permissions": {"resources": {"cpu_millis": 2000}}})
             compilers[3]["protected_tests"] = {"files": []}
             compilers[4]["execution_mode"] = "scoped_validation"
+            capture = _reference("git")
+            compilers[0]["capture"] = {"tool": capture, "instruction": {"patch_max_bytes": 4194304}}
+            runtimes["delivery-coder"]["ceiling"]["permissions"]["outputs"] = {
+                "kinds": ["change-set.patch"], "max_artifact_count": 5}
             catalog = {"projects": [{"project_id": "project", "role_profiles": runtimes, "references": [
-                {"kind": "permission_ceiling", "alias": "delivery-ceiling-existing"}]}], "codex": compilers}
+                {"kind": "permission_ceiling", "alias": "delivery-ceiling-existing"},
+                {"kind": "node_capability", "reference": capture}]}], "codex": compilers}
             path = root / "catalog.json"
             path.write_text(json.dumps(catalog)); path.chmod(0o600)
             author_timeout_seconds = 900
@@ -383,6 +435,9 @@ class FactoryDeliverySetupTests(unittest.TestCase):
                     if "/delivery-coder/" in path:
                         return {"definition": {"runtime": {"immutable_image": "qualified-guest",
                             "memory_bytes": coder_memory_bytes, "timeout_seconds": coder_timeout_seconds}}}
+                    if "/delivery-reviewer/" in path:
+                        return {"definition": {"runtime": {"immutable_image": "qualified-guest",
+                            "memory_bytes": 4294967296, "timeout_seconds": 300}}}
                     return {"definition": {"runtime": {"immutable_image": "qualified-guest", "cpu_millis": 2000,
                         "timeout_seconds": author_timeout_seconds}}}
             def stage():
@@ -1062,7 +1117,7 @@ class FactoryDeliverySetupTests(unittest.TestCase):
             policy = Path(directory) / "delivery.json"
             budget = {"max_attempts": 1, "max_elapsed_millis": 300000, "max_tokens": 2000000,
                       "max_cost_micro_units": 1000000, "max_output_bytes": 67108864}
-            policy.write_text(json.dumps({"stage_budget": budget}))
+            policy.write_text(json.dumps({**json.loads(setup.POLICY.read_text()), "stage_budget": budget}))
             with mock.patch.object(setup, "POLICY", policy):
                 root = Path(directory) / "stand"
                 (root / "agent-validation").mkdir(parents=True)

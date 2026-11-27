@@ -15,7 +15,7 @@ pub struct FlowRecordObservation {
   pub payload: FlowPayload,
   /// Exact execution identity already selected by the persisted attempt.
   pub producer: NodeExecutionIdentity,
-  /// Trusted observation time, bounded by the attempt's original deadline.
+  /// Trusted observation time. Execution deadlines do not expire a human decision.
   pub observed_at: Timestamp,
 }
 
@@ -208,7 +208,7 @@ impl FlowNodeRecord {
         .outcome(&self.outcome)
         .is_none_or(|outcome| outcome.schema() != self.payload.schema())
       || self.observed_at < attempt.started_at()
-      || self.observed_at > attempt.deadline()
+      || (attempt.node_kind() != crate::FlowNodeKind::HumanGate && self.observed_at > attempt.deadline())
     {
       return Err(invalid());
     }

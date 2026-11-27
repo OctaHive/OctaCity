@@ -48,6 +48,13 @@ pub(super) fn insert(schemas: &mut Map<String, Value>) {
   );
   let retry = object([("kind", json!({"const":"retry","type":"string"}))], &["kind"]);
   schemas.insert("FactoryNodeActionKind".into(), json!({"oneOf":[respond,retry]}));
+  schemas.insert("FactoryActionContext".into(), object([
+    ("instructions", json!({"type":"array","items":{"type":"string"}})),
+    ("review_checks", json!({"type":"object","additionalProperties":{"type":"string","enum":["satisfied","violated","indeterminate"]}})),
+    ("sources", json!({"type":"array","items": object([
+      ("record_digest", schema_ref("FactoryDigest")), ("node_attempt_id", id()), ("node", non_empty_string()),
+    ], &["record_digest", "node_attempt_id", "node"])})),
+  ], &["instructions", "review_checks", "sources"]));
   let fields = [
     ("work_id", id()),
     ("run_id", id()),
@@ -62,8 +69,13 @@ pub(super) fn insert(schemas: &mut Map<String, Value>) {
     ("actionable_at", integer()),
     ("deadline", nullable(integer())),
     ("kind", schema_ref("FactoryNodeActionKind")),
+    ("context", nullable(schema_ref("FactoryActionContext"))),
   ];
-  let required = fields.iter().map(|(name, _)| *name).collect::<Vec<_>>();
+  let required = fields
+    .iter()
+    .filter(|(name, _)| *name != "context")
+    .map(|(name, _)| *name)
+    .collect::<Vec<_>>();
   schemas.insert("FactoryNodeActionDescription".into(), object(fields, &required));
   schemas.insert(
     "FactoryActionQueueItem".into(),

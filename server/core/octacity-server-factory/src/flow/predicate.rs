@@ -66,6 +66,9 @@ pub enum FlowComparison {
   /// Exact bounded JSON equality, including all fields and ordered collection members.
   /// Inputs and literals have already passed their schema and encoded size ceilings.
   ExactValue,
+  /// Structural membership of a named field in an object. Missing fields are known false;
+  /// missing operands and non-object observations remain unknown.
+  HasKey,
   /// Portable repository path equality or descendant membership, by components.
   /// This comparison grants no filesystem authority.
   RepositoryPathWithin,
@@ -544,6 +547,12 @@ impl FlowPredicate {
         let (left, right) = (left.resolve(root, item, at)?, right.resolve(root, item, at)?);
         match comparison {
           FlowComparison::ExactValue => Ok(left == right),
+          FlowComparison::HasKey => Ok(
+            left
+              .as_object()
+              .ok_or(FlowPredicateFailure::InvalidType)?
+              .contains_key(right.as_str().ok_or(FlowPredicateFailure::InvalidType)?),
+          ),
           FlowComparison::Equal => {
             let same_type = matches!(
               (left, right),

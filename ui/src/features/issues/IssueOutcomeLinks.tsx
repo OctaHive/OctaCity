@@ -11,7 +11,7 @@ import { QueryContent, QueryFailureNotice } from '../../shared/QueryStateNotice'
 import type { Issue } from './api';
 import type { IssueCodeReviewsApi } from './codeReviewApi';
 import type { IssueResultPanelsApi } from './resultPanelsApi';
-import { IssueArtifactContent } from './IssueArtifactContent';
+import { IssueArtifactContent } from '../../shared/IssueArtifactContent';
 import { IssueCodeReviewHistory } from './IssueCodeReviewHistory';
 import styles from './Issues.module.css';
 

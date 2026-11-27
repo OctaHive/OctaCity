@@ -7,6 +7,32 @@ import { PublicationStep } from './PublicationStep';
 
 afterEach(cleanup);
 
+it('edits the qualified review decision record without introducing a response expiry', async () => {
+  const { configuration } = factoryProfileConfigurationFixture();
+  const original = configuration.flow.closure.definitions[0]!.nodes[0]!;
+  const onChange = vi.fn();
+  render(
+    <PublicationStep
+      node={{
+        ...original,
+        action: {
+          plugin: { identity: 'publisher', version: 'v1', digest: 'a'.repeat(64) },
+          action: 'publish_candidate',
+          parameters: { review_record: { value: { mapping: 'pointer', path: '/decision' } } },
+        },
+      }}
+      choices={[]}
+      onChange={onChange}
+    />,
+  );
+  await userEvent.click(screen.getByText('Publication inputs'));
+  const field = screen.getByRole('textbox', { name: 'Review decision record input path' });
+  expect(screen.getByDisplayValue('/decision')).toBe(field);
+  await userEvent.clear(field);
+  expect(onChange.mock.lastCall?.[0].action.parameters.review_record).toBeUndefined();
+  expect(onChange.mock.lastCall?.[0].action.parameters.review_valid_until).toBeUndefined();
+});
+
 it('keeps the Issue card when a compatible publication target replaces the current target', async () => {
   const { configuration } = factoryProfileConfigurationFixture();
   const original = configuration.flow.closure.definitions[0]!.nodes[0]!;

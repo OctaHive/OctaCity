@@ -1,5 +1,5 @@
 import { IssueResultProducer } from './IssueResultProducer';
-import { IssueArtifactContent } from './IssueArtifactContent';
+import { IssueArtifactContent } from '../../shared/IssueArtifactContent';
 import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { queryKeys } from '../../app/query';

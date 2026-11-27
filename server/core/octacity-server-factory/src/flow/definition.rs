@@ -176,7 +176,7 @@ impl FlowNodeDefinition {
     }
     if let Some(task) = &self.task {
       task.validate()?;
-      if self.kind != FlowNodeKind::Reasoning || task.entries().is_empty() {
+      if !matches!(self.kind, FlowNodeKind::Reasoning | FlowNodeKind::HumanGate) || task.entries().is_empty() {
         return Err(FactoryError::InvalidConfiguration {
           field: "Flow step task",
         });
@@ -238,7 +238,7 @@ impl FlowNodeDefinition {
     self.validate_declaration()?;
     Ok(self)
   }
-  /// Reviewed reasoning assignment; absent on retained legacy nodes.
+  /// Reviewed assignment for an agent or human; absent on retained legacy nodes.
   #[must_use]
   pub const fn task(&self) -> Option<&crate::FactoryInstructions> {
     self.task.as_ref()

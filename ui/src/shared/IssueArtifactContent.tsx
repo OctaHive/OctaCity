@@ -1,11 +1,11 @@
 import { useCallback, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { queryKeys } from '../../app/query';
-import { usePresentation } from '../../app/presentation/PresentationProvider';
-import { QueryLoadingNotice, QueryFailureNotice } from '../../shared/QueryStateNotice';
-import type { Issue } from './api';
-import type { IssueResultPanelsApi } from './resultPanelsApi';
-import styles from './Issues.module.css';
+import { queryKeys } from '../app/query';
+import { usePresentation } from '../app/presentation/PresentationProvider';
+import { QueryLoadingNotice, QueryFailureNotice } from './QueryStateNotice';
+import type { IssueResultPanelsApi } from '../api/issueResults';
+import styles from './IssueArtifactContent.module.css';
+type Issue = { project_id: string; id: string };
 
 type ArtifactTarget = { id: string; name: string | undefined };
 
@@ -16,7 +16,7 @@ export function IssueArtifactContent({
   work,
   artifact,
 }: {
-  api: IssueResultPanelsApi;
+  api: Pick<IssueResultPanelsApi, 'content'>;
   issue: Issue;
   work: string;
   artifact: ArtifactTarget;
@@ -48,7 +48,7 @@ function Expansion({
   artifact,
   mode,
 }: {
-  api: IssueResultPanelsApi;
+  api: Pick<IssueResultPanelsApi, 'content'>;
   issue: Issue;
   work: string;
   artifact: ArtifactTarget;

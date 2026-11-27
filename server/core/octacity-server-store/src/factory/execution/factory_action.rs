@@ -3,6 +3,93 @@ use crate::FactoryRunSnapshot;
 use octacity_server_domain::Timestamp;
 use octacity_server_factory::*;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Closed review observations. Arbitrary findings and protected input prose are never projected.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FactoryActionReviewStatus {
+  Satisfied,
+  Violated,
+  Indeterminate,
+}
+
+/// Exact accepted ancestor coordinates, suitable for separately authorized material reads.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FactoryActionSource {
+  /// Immutable producing record, never a latest-result hint.
+  pub record_digest: FactoryDigest,
+  /// Exact execution target for diagnostic navigation.
+  pub node_attempt_id: NodeAttemptId,
+  /// Public configured step name.
+  pub node: FactoryKey,
+}
+
+/// Safe explanation of the frozen request, without private payloads or artifact bytes.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FactoryActionContext {
+  /// Public instructions explicitly authored for this human step.
+  pub instructions: Vec<String>,
+  /// Allowlisted checks from the standard code-review contract only.
+  pub review_checks: BTreeMap<String, FactoryActionReviewStatus>,
+  /// Accepted input ancestry. Artifact visibility remains independently enforced.
+  pub sources: Vec<FactoryActionSource>,
+}
+impl FactoryActionContext {
+  fn from_input(snapshot: &FactoryRunSnapshot, input: &FlowNodeInput) -> Self {
+    let instructions = snapshot
+      .admitted_flow
+      .closure()
+      .definition(input.definition())
+      .and_then(|definition| definition.node(input.node()))
+      .and_then(FlowNodeDefinition::task)
+      .map(|task| task.entries().to_vec())
+      .unwrap_or_default();
+    let mut review_checks = BTreeMap::new();
+    if input.payload().schema().identity().as_str() == "factory.base.code_review"
+      && input.payload().schema().version().as_str() == "v1"
+    {
+      for check in ["correctness", "maintainability", "public_tests", "security"] {
+        if let Some(value) = input
+          .payload()
+          .value()
+          .get("quality")
+          .and_then(|value| value.get(check))
+          && let Ok(status) = serde_json::from_value::<FactoryActionReviewStatus>(value.clone())
+        {
+          review_checks.insert(check.to_owned(), status);
+        }
+      }
+    }
+    let mut sources = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut pending = input.sources().to_vec();
+    while let Some(reference) = pending.pop() {
+      if !seen.insert(reference.digest()) {
+        continue;
+      }
+      let Some(record) = snapshot.flow.data.records.iter().find(|record| {
+        record.node_attempt_id() == reference.node_attempt_id() && record.digest().ok() == Some(reference.digest())
+      }) else {
+        continue;
+      };
+      sources.push(FactoryActionSource {
+        record_digest: reference.digest(),
+        node_attempt_id: record.node_attempt_id(),
+        node: record.input().node().clone(),
+      });
+      pending.extend_from_slice(record.input().sources());
+    }
+    sources.sort_by_key(|source| source.record_digest);
+    Self {
+      instructions,
+      review_checks,
+      sources,
+    }
+  }
+}
 
 /// Existing control family and its exact admitted responses, never a lifecycle setter.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -43,14 +130,17 @@ pub struct FactoryNodeActionDescription {
   pub node_key: FactoryKey,
   /// Exact frozen input identity, without private payload or Context.
   pub input_digest: FactoryDigest,
-  /// Candidate from the attempt's frozen typed Context, if one was selected.
+  /// Candidate from frozen Context or the closed standard review input and original Work repository.
   pub candidate: Option<CandidateSubject>,
   /// Original time at which this action became available.
   pub actionable_at: Timestamp,
-  /// Inclusive response deadline; absent for retries without an admitted response window.
+  /// Optional command deadline. Human decisions and technical retries have no response timer.
   pub deadline: Option<Timestamp>,
   /// Exact admitted command/response family.
   pub kind: FactoryNodeActionKind,
+  /// Safe frozen request context. Missing on old derived rows until they are rebuilt.
+  #[serde(default)]
+  pub context: Option<FactoryActionContext>,
 }
 impl FactoryNodeActionDescription {
   /// Describes an already authorized retained snapshot without reads or side effects.
@@ -99,7 +189,7 @@ impl FactoryNodeActionDescription {
             binding: node.operator_requests().cloned(),
           },
           attempt.started_at(),
-          Some(attempt.deadline()),
+          None,
         )
       } else {
         crate::validate_factory_node_retry(snapshot, attempt_id, at).ok()?;
@@ -111,6 +201,8 @@ impl FactoryNodeActionDescription {
           .find(|row| row.node_attempt_id() == attempt_id)?;
         (FactoryNodeActionKind::Retry, stopped.observed_at(), None)
       };
+    let context =
+      matches!(kind, FactoryNodeActionKind::Respond { .. }).then(|| FactoryActionContext::from_input(snapshot, input));
     Some(Self {
       work_id: snapshot.work.id(),
       run_id: snapshot.run.id(),
@@ -124,10 +216,24 @@ impl FactoryNodeActionDescription {
       candidate: input
         .context()
         .and_then(|context| context.subject().candidate())
-        .cloned(),
+        .cloned()
+        .or_else(|| {
+          // A human receives a public review report, not an executable model Context.
+          (input.payload().schema().identity().as_str() == "factory.base.code_review"
+            && input.payload().schema().version().as_str() == "v1")
+            .then(|| {
+              Some(CandidateSubject::new(
+                input.subject().repository().ok()?.clone(),
+                serde_json::from_value(input.payload().value().get("candidate_revision")?.clone()).ok()?,
+                serde_json::from_value(input.payload().value().get("candidate_digest")?.clone()).ok()?,
+              ))
+            })
+            .flatten()
+        }),
       actionable_at,
       deadline,
       kind,
+      context,
     })
   }
 }

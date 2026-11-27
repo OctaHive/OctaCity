@@ -54,6 +54,15 @@ REVIEWER_INSTRUCTIONS = (
     "the field findings contains actionable defects only. Return an empty findings array when no defects "
     "were found; successful observations are not findings. Keep unavailable checks indeterminate. "
     "missing Git metadata alone does not make the retained candidate or its public checks unavailable. "
+    "For the installed offline UI toolchain, first prepare a disposable candidate copy with "
+    "node /opt/octacity/ui-verification/prepare.mjs prepare /opt/octacity/ui-verification "
+    "/workspace/source /workspace/scratch/ui-review. Run the project's public checks from that copy "
+    "with its installed node_modules and generated API files, not from the unprepared checkout. "
+    "Use the local node_modules/.bin executables or the project's Node entry points directly; "
+    "do not invoke Corepack or package-manager bootstrap to run installed tools. "
+    "Never install packages or fetch browsers. If Node test concurrency exceeds the assigned process "
+    "ceiling, use its --test-concurrency=1 option. The native shell denies TCP listeners; use offline "
+    "public checks here and leave browser/server assertions to independent validation. "
     "Do not modify the candidate or replace the independent protected validation."
 )
 TEST_VERIFIER_INSTRUCTIONS = (
@@ -125,6 +134,17 @@ def _runtime_instructions_current(catalog: dict, runtime: dict, alias: str) -> b
         row["toolchain"] == ceiling["toolchain"]
         and row["build_configuration"] == ceiling["build_configuration"]
         and row.get("instructions") == instructions for row in catalog["codex"])
+
+
+def _review_patch_current(catalog: dict, runtime: dict, policy: dict) -> bool:
+    """Old writable profiles keep their capture; new profiles retain a bounded code-review artifact."""
+    ceiling = runtime["ceiling"]
+    outputs = ceiling.get("permissions", {}).get("outputs", {})
+    return ("change-set.patch" in outputs.get("kinds", []) and outputs.get("max_artifact_count", 0) >= 5
+        and any(row["toolchain"] == ceiling["toolchain"]
+                and row["build_configuration"] == ceiling["build_configuration"]
+                and row.get("capture", {}).get("instruction", {}).get("patch_max_bytes") == policy["candidate_patch_max_bytes"]
+                for row in catalog["codex"]))
 
 
 def install_controller(root: Path, agent_policy: dict, *, read=None) -> None:
@@ -332,11 +352,11 @@ def _delivery_budget(policy: dict, role: str) -> dict:
 
 
 def _delivery_permissions(policy: dict, role: str, permissions: dict) -> dict:
-    """Give the source author room for public checks without changing other roles."""
+    """Public check resources apply to writable Coder and readonly Reviewer only."""
     grants = copy.deepcopy(permissions)
-    if role == "delivery-coder":
+    if role in ("delivery-coder", "delivery-reviewer"):
         resources = grants.setdefault("resources", {})
-        for key, minimum in policy.get("coder_resources", {}).items():
+        for key, minimum in policy.get("public_check_resources", {}).items():
             resources[key] = max(resources.get(key, 0), minimum)
         resources["elapsed_millis"] = max(resources.get("elapsed_millis", 0),
             _delivery_budget(policy, role)["max_elapsed_millis"])
@@ -344,13 +364,13 @@ def _delivery_permissions(policy: dict, role: str, permissions: dict) -> dict:
     return grants
 
 
-def _coder_worker_current(client, runtime: dict, policy: dict, image: str) -> bool:
+def _public_checks_worker_current(client, runtime: dict, policy: dict, image: str, role: str) -> bool:
     """A catalog entry is current only if its actual worker admits public checks."""
     ceiling = runtime["ceiling"]
     permissions = ceiling.get("permissions", {})
     resources = permissions.get("resources", {})
-    required = {**policy.get("coder_resources", {}),
-        "elapsed_millis": _delivery_budget(policy, "delivery-coder")["max_elapsed_millis"]}
+    required = {**policy.get("public_check_resources", {}),
+        "elapsed_millis": _delivery_budget(policy, role)["max_elapsed_millis"]}
     if any(resources.get(key, 0) < minimum for key, minimum in required.items()):
         return False
     if permissions.get("max_descendants", 0) < resources.get("process_count", 1) - 1:
@@ -364,7 +384,8 @@ def _coder_worker_current(client, runtime: dict, policy: dict, image: str) -> bo
 
 def delivery_models(catalog: dict, project_id: str, capture_tool: dict, write_directories: list[str], *,
                     code_build: dict, scoped_build: dict | None = None, author_build: dict | None = None,
-                    coder_build: dict | None = None, plugin: dict | None = None) -> dict:
+                    coder_build: dict | None = None, reviewer_build: dict | None = None,
+                    plugin: dict | None = None) -> dict:
     """Install reusable runtimes and keep any previously approved Coder scope."""
     catalog = copy.deepcopy(catalog)
     project, = (entry for entry in catalog["projects"] if entry["project_id"] == project_id)
@@ -409,10 +430,12 @@ def delivery_models(catalog: dict, project_id: str, capture_tool: dict, write_di
             selected_build = author_build or code_build
         elif alias == "delivery-coder":
             selected_build = coder_build or code_build
+        elif alias == "delivery-reviewer":
+            selected_build = reviewer_build or code_build
         grants = _delivery_permissions(policy, alias, permissions)
         plugin_changed = alias in runtimes and runtimes[alias]["ceiling"]["toolchain"]["plugin"] != selected_plugin
         budget_changed = alias in runtimes and runtimes[alias]["ceiling"].get("budget") != budget
-        coder_resources_changed = alias == "delivery-coder" and alias in runtimes and any(
+        public_check_resources_changed = alias in ("delivery-coder", "delivery-reviewer") and alias in runtimes and any(
             runtimes[alias]["ceiling"]["permissions"].get(field) != grants.get(field)
             for field in ("resources", "max_descendants"))
         cpu_changed = alias == TEST_VERIFIER_RUNTIME and alias in runtimes and (
@@ -420,13 +443,16 @@ def delivery_models(catalog: dict, project_id: str, capture_tool: dict, write_di
             < SCOPED_TESTER_CPU_MILLIS)
         instructions = RUNTIME_INSTRUCTIONS.get(alias)
         instructions_changed = alias in runtimes and not _runtime_instructions_current(catalog, runtimes[alias], alias)
-        if alias in runtimes and (plugin_changed or budget_changed or cpu_changed or instructions_changed or coder_resources_changed):
+        patch_changed = alias == "delivery-coder" and alias in runtimes and not _review_patch_current(catalog, runtimes[alias], policy)
+        if alias in runtimes and (plugin_changed or budget_changed or cpu_changed or instructions_changed or public_check_resources_changed or patch_changed):
             # Published profiles retain their exact compiler and guest. Install
             # a separate capability rather than silently replacing that binding.
             identity = {"plugin": selected_plugin, "budget": budget, "instructions": instructions,
                         "cpu_millis": SCOPED_TESTER_CPU_MILLIS if alias == TEST_VERIFIER_RUNTIME else None}
-            if alias == "delivery-coder":
+            if alias in ("delivery-coder", "delivery-reviewer"):
                 identity.update(resources=grants.get("resources"), max_descendants=grants.get("max_descendants"))
+            if alias == "delivery-coder":
+                identity["candidate_patch_max_bytes"] = policy["candidate_patch_max_bytes"]
             runtime_alias += "-" + hashlib.sha256(_json(identity)).hexdigest()[:12]
         if plugin is not None:
             grants["plugins"] = [selected_plugin]
@@ -472,8 +498,10 @@ def delivery_models(catalog: dict, project_id: str, capture_tool: dict, write_di
             _choice(project, "factory-scoped-validation", grants["tools"][0])
         elif purpose == "model":
             schema = _schema("candidate_capture_facts")
-            grants["outputs"]["kinds"].extend(["change-set.bundle", "change-set-manifest.json", CAPTURE_OUTPUT])
+            grants["outputs"]["kinds"].extend(["change-set.bundle", "change-set-manifest.json", "change-set.patch", CAPTURE_OUTPUT])
+            grants["outputs"]["max_artifact_count"] = max(5, grants["outputs"]["max_artifact_count"])
             entry["capture"] = {"tool": capture_tool, "instruction": {
+                "patch_max_bytes": policy["candidate_patch_max_bytes"],
                 "author_name": "OctaCity Factory", "author_email": "factory@octacity.local",
                 "committed_at": 1, "policy": {
                     "allowed_path_prefixes": sorted(set(write_directories)),
@@ -1027,7 +1055,9 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
             and all(any((alias == kind or re.fullmatch(re.escape(kind) + r"-[0-9a-f]{12}", alias))
                         and row.get("ceiling", {}).get("budget") == _delivery_budget(policy, kind)
                         and _runtime_instructions_current(catalog, row, kind)
-                        and (kind != "delivery-coder" or _coder_worker_current(client, row, policy, image))
+                        and (kind != "delivery-coder" or _review_patch_current(catalog, row, policy))
+                        and (kind not in ("delivery-coder", "delivery-reviewer")
+                             or _public_checks_worker_current(client, row, policy, image, kind))
                         for alias, row in runtimes.items()) for kind in budget_roles)
             and any(row.get("execution_mode") == "scoped_validation"
                     and row.get("instructions") == TEST_VERIFIER_INSTRUCTIONS
@@ -1071,6 +1101,10 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
             memory_bytes=coder_permissions["resources"].get("memory_bytes"))
     test_author_worker = install_worker(client, project, template, image, namespace, repository_id=repository_id,
         timeout_millis=_delivery_budget(policy, TESTER_PREPARE_MODE)["max_elapsed_millis"])
+    reviewer_permissions = _delivery_permissions(policy, "delivery-reviewer", template["project_permissions"])
+    reviewer_worker = install_worker(client, project, template, image, namespace, repository_id=repository_id,
+        timeout_millis=_delivery_budget(policy, "delivery-reviewer")["max_elapsed_millis"],
+        memory_bytes=reviewer_permissions["resources"].get("memory_bytes"))
     verification_worker = install_worker(client, project, template, image, namespace,
                                         repository_id=repository_id, pool_id=verification_pool)
     if packs:
@@ -1079,6 +1113,7 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
     catalog = delivery_models(catalog, project_id, capture, write_directories, code_build=worker["build_configuration"],
                               scoped_build=scoped_worker["build_configuration"],
                               coder_build=coder_worker["build_configuration"] if coder_worker else None,
+                              reviewer_build=reviewer_worker["build_configuration"],
                               author_build=test_author_worker["build_configuration"], plugin=installed_plugin)
     project, = (row for row in catalog["projects"] if row["project_id"] == project_id)
     tester, = (row for row in catalog["codex"] if row.get("protected_tests")

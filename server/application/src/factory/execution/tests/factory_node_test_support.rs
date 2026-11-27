@@ -552,7 +552,7 @@ fn document_kind_at(
     media_type: ArtifactMediaType::new("application/json").unwrap(),
     size_bytes: bytes.len() as u64,
     digest: ArtifactContentDigest::from_bytes(FactoryDigest::content_sha256(&bytes).as_bytes()),
-    retention: ArtifactRetentionPolicy::DeleteAfter(time(10000)),
+    retention: ArtifactRetentionPolicy::DeleteAfter(time(10000).max(time(builds.created_at.unix_millis() + 1000))),
   };
   let record = ArtifactRecord::pending(identity.clone(), builds.created_at).unwrap();
   let record = record

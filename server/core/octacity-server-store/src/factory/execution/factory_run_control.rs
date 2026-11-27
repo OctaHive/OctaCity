@@ -220,7 +220,6 @@ pub fn factory_node_response_contract(
   }
   if !snapshot.flow.runtime().is_current_cycle(attempt.workflow_cycle_id())
     || snapshot.run.state().is_terminal()
-    || at > attempt.deadline()
     || snapshot.lifecycle_checkpoints.iter().find(|row| row.id == snapshot.current.lifecycle_checkpoint_id).is_none_or(|row| row.cancellation_requested)
     || snapshot.flow.completions.iter().any(|row| row.node_attempt_id() == attempt_id)
     || snapshot.flow.attempts.iter().any(|row| row.flow_run_id() == attempt.flow_run_id() && row.workflow_cycle_id() == attempt.workflow_cycle_id() && row.node_key() == attempt.node_key() && row.number() > attempt.number())

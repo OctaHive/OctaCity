@@ -505,6 +505,7 @@ fn resolved_delivery_is_an_editable_ordinary_flow_with_no_implicit_activation() 
     let parameters = wire["action"]["parameters"].as_object_mut().unwrap();
     parameters.remove("valid_until");
     parameters.remove("review_valid_until");
+    parameters.remove("review_record");
     *publisher = serde_json::from_value(wire).unwrap();
     let inline = FlowDefinition::new(FlowDefinitionInput {
       id: FlowDefinitionId::generate(),
@@ -594,10 +595,12 @@ fn resolved_delivery_is_an_editable_ordinary_flow_with_no_implicit_activation() 
       ("expiry-out-of-range", "/action/parameters/valid_until"),
       ("expiry-literal", "/action/parameters/valid_until"),
       ("expiry-input-literal", "/action/parameters/valid_until"),
-      ("expiry-gate-literal", "/action/parameters/review_valid_until"),
+      ("expiry-gate-literal", "/action/parameters/review_record"),
       ("missing-validation-expiry", "/action/parameters/valid_until"),
-      ("missing-review-expiry", "/action/parameters/review_valid_until"),
-      ("review-expiry-type", "/action/parameters/review_valid_until"),
+      ("missing-review-proof", "/action/parameters/review_record"),
+      ("review-proof-type", "/action/parameters/review_record"),
+      ("review-record-literal", "/action/parameters/review_record"),
+      ("review-record-implementation", "/action/parameters/review_record"),
       ("metadata-type", "/action/parameters/review_metadata"),
       ("receipt-format", "/outcomes"),
     ] {
@@ -635,21 +638,33 @@ fn resolved_delivery_is_an_editable_ordinary_flow_with_no_implicit_activation() 
             serde_json::json!({"mapping":"constant","value":2000000000000_i64})
         }
         "expiry-gate-literal" => {
-          wire["input_binding"]["mapping"]["value"]["fields"]["fresh_until"] =
-            serde_json::json!({"mapping":"constant","value":2000000000000_i64})
+          wire["input_binding"]["mapping"]["value"] = serde_json::json!({"mapping":"object","fields":{
+            "request":{"mapping":"pointer","path":"/observation/request"},
+            "review":{"mapping":"pointer","path":"/observation/review"},
+            "report":{"mapping":"pointer","path":"/observation/report"},
+            "expected_input":{"mapping":"pointer","path":"/observation/expected_input"},
+            "fresh_until":{"mapping":"constant","value":2000000000000_i64}
+          }})
         }
-        "missing-validation-expiry" | "missing-review-expiry" => {
+        "missing-validation-expiry" | "missing-review-proof" => {
           wire["action"]["parameters"]
             .as_object_mut()
             .unwrap()
             .remove(if case == "missing-validation-expiry" {
               "valid_until"
             } else {
-              "review_valid_until"
+              "review_record"
             });
         }
-        "review-expiry-type" => {
-          wire["action"]["parameters"]["review_valid_until"]["value"]["path"] = serde_json::json!("/metadata/title")
+        "review-record-literal" => {
+          wire["action"]["parameters"]["review_record"] =
+            serde_json::json!({"value":{"mapping":"constant","value":"a".repeat(64)}});
+        }
+        "review-record-implementation" => {
+          wire["input_binding"]["sources"]["review_record"] = serde_json::json!({"source":"record","node":"implementation","outcome":"observed","view":"metadata","path":"/record_digest"});
+        }
+        "review-proof-type" => {
+          wire["action"]["parameters"]["review_record"]["value"]["path"] = serde_json::json!("/metadata/title")
         }
         "metadata-type" => {
           wire["action"]["parameters"]["review_metadata"]["value"]["path"] = serde_json::json!("/valid_until")
@@ -755,8 +770,10 @@ fn resolved_delivery_is_an_editable_ordinary_flow_with_no_implicit_activation() 
         "expiry-input-literal",
         "expiry-gate-literal",
         "missing-validation-expiry",
-        "missing-review-expiry",
-        "review-expiry-type",
+        "missing-review-proof",
+        "review-proof-type",
+        "review-record-literal",
+        "review-record-implementation",
         "metadata-type",
         "receipt-format"
       ],
@@ -793,7 +810,7 @@ fn resolved_delivery_is_an_editable_ordinary_flow_with_no_implicit_activation() 
     wire["action"]["parameters"]
       .as_object_mut()
       .unwrap()
-      .remove("review_valid_until");
+      .remove("review_record");
     *node = serde_json::from_value(wire).unwrap();
     let terminal = legacy_draft
       .root

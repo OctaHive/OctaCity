@@ -11,11 +11,11 @@ export function StepTask({
   onChange: (patch: Partial<Node>) => void;
 }) {
   const { t } = usePresentation();
-  if (node.kind !== 'reasoning') return null;
+  if (node.kind !== 'reasoning' && node.kind !== 'human_gate') return null;
   return (
     <InstructionFields
       legend={t('factory.stepTask')}
-      help={t('factory.stepTaskHelp')}
+      help={t(node.kind === 'human_gate' ? 'factoryActions.humanTaskHelp' : 'factory.stepTaskHelp')}
       label={t('factory.taskInstructions')}
       value={node.task ?? []}
       onChange={(task) => onChange({ task: task.length ? task : null })}

@@ -419,7 +419,7 @@ pub(crate) async fn claim_run<S: FactoryRunStore>(store: &S, run: FactoryRunId, 
     FactoryClaim::new(
       FactoryClaimFence::new(FactoryDigest::sha256("requirements.test.claim", &[&time.to_be_bytes()])),
       at(time),
-      at(2000),
+      at(2000.max(time + 1000)),
     )
     .unwrap(),
   );

@@ -106,6 +106,165 @@ function setup(configure?: (api: ReturnType<typeof actionsApi>) => void) {
   );
   return { api, router };
 }
+it('links the original producing attempt through a supported diagnostic collection', async () => {
+  setup((api) => {
+    api.observe.mockResolvedValue({
+      run_id: 'run-b',
+      node_attempt_id: 'gate-run-b',
+      run_version: 9,
+      state: 'waiting',
+      description: {
+        ...item('run-b', 9).action,
+        context: {
+          instructions: [],
+          review_checks: {},
+          sources: [
+            { record_digest: 'c'.repeat(64), node_attempt_id: 'original-review', node: 'review' },
+          ],
+        },
+      },
+      recorded_at: null,
+      recorded_version: null,
+      observed_at: 12,
+      accepted_candidate: false,
+    });
+  });
+  await userEvent.click(
+    within(await screen.findByRole('article', { name: 'legal_review · run-b' })).getByRole(
+      'button',
+      { name: 'Review action' },
+    ),
+  );
+  expect((await screen.findByRole('link', { name: /review · Open/ })).getAttribute('href')).toBe(
+    '/factory/run-b?diagnostic=node-attempts&diagnostic_id=original-review&node_attempt_id=original-review',
+  );
+});
+it('explains the frozen review and an abort-only action without offering approval', async () => {
+  setup((api) => {
+    const action = item('run-b', 9).action;
+    const description = {
+      ...action,
+      deadline: null,
+      context: {
+        instructions: ['Inspect the candidate and the public test result before responding.'],
+        review_checks: { public_tests: 'indeterminate' as const },
+        sources: [],
+      },
+      kind: {
+        ...action.kind,
+        kind: 'respond' as const,
+        binding: { operation: 'escalation' as const, outcomes: { abort: 'closed' } },
+        outcomes: [
+          {
+            key: 'closed',
+            kind: 'failure' as const,
+            schema: { identity: 'closure', version: 'v1', digest: 'd'.repeat(64) },
+          },
+        ],
+        schemas: [],
+      },
+    };
+    api.observe.mockResolvedValue({
+      run_id: 'run-b',
+      node_attempt_id: 'gate-run-b',
+      run_version: 9,
+      state: 'waiting',
+      description,
+      accepted_candidate: false,
+      recorded_at: null,
+      recorded_version: null,
+      observed_at: Date.now(),
+    });
+  });
+  await userEvent.click(
+    within(await screen.findByRole('article', { name: 'legal_review · run-b' })).getByRole(
+      'button',
+      { name: 'Review action' },
+    ),
+  );
+  expect(await screen.findByText('Public tests: could not establish a result')).toBeTruthy();
+  expect(
+    screen.getByText('Inspect the candidate and the public test result before responding.'),
+  ).toBeTruthy();
+  expect(
+    screen.getByText(
+      'This step only allows closing the Run. It does not approve the changes or continue execution.',
+    ),
+  ).toBeTruthy();
+  expect(
+    screen.getByText('Waiting for your decision or cancellation. No response deadline.'),
+  ).toBeTruthy();
+});
+it('offers explicit human code-review decisions and sends only the chosen outcome and remarks', async () => {
+  const { api } = setup((api) => {
+    const action = item('run-b', 9).action;
+    const response = {
+      identity: 'factory.ticket-delivery.human-code-review',
+      version: 'v1',
+      digest: 'd'.repeat(64),
+    };
+    api.observe.mockResolvedValue({
+      run_id: 'run-b',
+      node_attempt_id: 'gate-run-b',
+      run_version: 9,
+      state: 'waiting',
+      description: {
+        ...action,
+        deadline: null,
+        kind: {
+          kind: 'respond',
+          binding: null,
+          outcomes: [
+            { key: 'approved', kind: 'success', schema: response },
+            { key: 'changes_requested', kind: 'failure', schema: response },
+            { key: 'closed', kind: 'failure', schema: response },
+          ],
+          schemas: [
+            {
+              reference: response,
+              shape: {
+                type: 'object',
+                fields: {
+                  reason: {
+                    required: true,
+                    value: { type: 'string', min_bytes: 1, max_bytes: 2048 },
+                  },
+                },
+              },
+            },
+          ],
+        },
+      },
+      recorded_at: null,
+      recorded_version: null,
+      observed_at: Date.now(),
+      accepted_candidate: false,
+    });
+  });
+  await userEvent.click(
+    within(await screen.findByRole('article', { name: 'legal_review · run-b' })).getByRole(
+      'button',
+      { name: 'Review action' },
+    ),
+  );
+  expect(await screen.findByRole('button', { name: 'Approve review' })).toBeTruthy();
+  await userEvent.click(screen.getByRole('button', { name: 'Request changes' }));
+  await userEvent.type(
+    screen.getByRole('textbox', { name: 'Review remarks' }),
+    'Handle an empty response',
+  );
+  await userEvent.click(screen.getByRole('button', { name: 'Review HumanGate response' }));
+  await userEvent.click(
+    within(await screen.findByRole('dialog')).getByRole('button', { name: 'Confirm command' }),
+  );
+  await waitFor(() => expect(api.respondNode).toHaveBeenCalledTimes(1));
+  expect(api.respondNode).toHaveBeenCalledWith(
+    'run-b',
+    'gate-run-b',
+    { outcome: 'changes_requested', value: { reason: 'Handle an empty response' } },
+    expect.anything(),
+  );
+});
 it('answers only the reviewed exact Run and retains recorded feedback without calling it completed', async () => {
   const { api, router } = setup();
   await screen.findByRole('heading', { name: 'Execution actions' });

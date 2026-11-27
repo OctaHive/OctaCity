@@ -437,6 +437,32 @@ fn configuration(specified: bool, human_disposition: bool) -> (FactoryFlowConfig
     vec![root, base_definition, verification.definition, rollout.definition],
   )
   .unwrap();
+  // Expanded fixture catalogues contain unused sibling examples. Keep only the
+  // exact contracts referenced by this composed closure, within the ordinary bound.
+  let used = closure
+    .definitions()
+    .iter()
+    .flat_map(|definition| {
+      definition
+        .input_schema()
+        .into_iter()
+        .chain(definition.nodes().iter().flat_map(|node| {
+          node
+            .input_schema()
+            .into_iter()
+            .chain(node.outcomes().iter().map(|outcome| outcome.schema()))
+        }))
+        .chain(definition.terminals().iter().map(|terminal| terminal.schema()))
+        .chain(
+          definition
+            .nodes()
+            .iter()
+            .flat_map(|node| node.build_bindings())
+            .flat_map(|binding| binding.evidence.iter().map(|evidence| evidence.schema())),
+        )
+    })
+    .collect::<Vec<_>>();
+  schemas.retain(|schema| used.contains(&schema.reference()));
   (
     FactoryFlowConfiguration::new(
       closure,

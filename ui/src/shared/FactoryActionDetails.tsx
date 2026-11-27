@@ -1,0 +1,74 @@
+import { Link } from 'react-router-dom';
+import type { FactoryActionItem } from '../api/factoryActions';
+import { usePresentation } from '../app/presentation/PresentationProvider';
+import { FactoryActionMaterials } from './FactoryActionMaterials';
+import { useDraftRowKeys } from './useDraftRowKeys';
+
+const checks = ['correctness', 'maintainability', 'public_tests', 'security'] as const;
+
+/** Only the server's closed, frozen explanation enters this card; no input JSON or process logs. */
+export function FactoryActionDetails({
+  action,
+  association,
+}: {
+  action: FactoryActionItem['action'];
+  association?:
+    | {
+        project_id: string;
+        issue_id: string;
+        work_id: string;
+      }
+    | null
+    | undefined;
+}) {
+  const { t } = usePresentation();
+  const instructions = action.context?.instructions ?? [];
+  const instructionKeys = useDraftRowKeys(instructions);
+  if (action.kind.kind !== 'respond') return null;
+  return (
+    <section aria-label={t('factoryActions.explanation')}>
+      <h3>{t('factoryActions.explanation')}</h3>
+      <p>{t('factoryActions.noDeadline')}</p>
+      {instructions.map((instruction, index) => (
+        <p key={instructionKeys[index]}>{instruction}</p>
+      ))}
+      <ul>
+        {checks.map((check) => {
+          const status = action.context?.review_checks[check];
+          return status ? (
+            <li key={check}>
+              {t(`factoryActions.check.${check}`)}: {t(`factoryActions.checkStatus.${status}`)}
+            </li>
+          ) : null;
+        })}
+      </ul>
+      {action.context?.sources.length ? (
+        <>
+          <h4>{t('factoryActions.materials')}</h4>
+          <ul>
+            {action.context.sources.map((source) => (
+              <li key={source.record_digest}>
+                <Link
+                  to={`/factory/${encodeURIComponent(action.run_id)}?diagnostic=node-attempts&diagnostic_id=${encodeURIComponent(source.node_attempt_id)}&node_attempt_id=${encodeURIComponent(source.node_attempt_id)}`}
+                >
+                  {source.node} · {t('factoryActions.openSource')}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+      {association && action.context && action.context.sources.length > 0 ? (
+        <FactoryActionMaterials
+          key={`${action.run_id}:${action.node_attempt_id}`}
+          projectId={association.project_id}
+          issueId={association.issue_id}
+          workId={action.work_id}
+          records={action.context.sources.map((source) => source.record_digest)}
+          codeReview={Object.keys(action.context.review_checks).length > 0}
+          candidate={action.candidate}
+        />
+      ) : null}
+    </section>
+  );
+}

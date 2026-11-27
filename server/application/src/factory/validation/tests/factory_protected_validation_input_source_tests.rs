@@ -985,12 +985,16 @@ fn completed_validation_materialization_covers_real_read_time_without_renewing_p
       fixture.materialized.wire_inputs(&[]).unwrap()
     );
     clock.now.store(1865, Ordering::SeqCst);
+    let after_guarantee = fixture
+      .source
+      .materialization(&fixture.intent)
+      .await
+      .expect("crossing the minimum guarantee does not delete retained publications");
+    assert_eq!(after_guarantee, fixture.materialized);
+    clock.now.store(9965, Ordering::SeqCst);
     assert!(
-      matches!(
-        fixture.source.materialization(&fixture.intent).await,
-        Err(ApplicationError::InvalidInput)
-      ),
-      "crossing the original private-test expiry during I/O must still reject"
+      fixture.source.materialization(&fixture.intent).await.is_err(),
+      "crossing actual artifact deletion during I/O must still reject"
     );
   });
 }

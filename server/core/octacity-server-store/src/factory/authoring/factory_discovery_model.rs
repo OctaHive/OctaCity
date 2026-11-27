@@ -228,6 +228,9 @@ pub const MAX_FACTORY_RUN_SUMMARY_NODES: usize = 32;
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FactoryRunSummaryDiagnostics {
+  /// Bounded unanswered human decisions, with the same safe context as the action queue.
+  #[serde(default)]
+  pub human_actions: Vec<crate::FactoryNodeActionDescription>,
   /// Safe historical execution coordinates and resource ceilings for the failure.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub failure_context: Option<crate::FactoryExecutionFailureContext>,
@@ -287,10 +290,13 @@ impl FactoryRunCompletionSummary {
   /// and unrecognized status/reason text never enter the public summary.
   #[must_use]
   pub fn with_observation(mut self, schema_identity: &FactoryKey, payload: &serde_json::Value) -> Self {
-    let command_status = (schema_identity.as_str() == "factory.command-observation")
-      .then(|| payload.get("status").cloned())
-      .flatten()
-      .and_then(|status| serde_json::from_value(status).ok());
+    let command_status = matches!(
+      schema_identity.as_str(),
+      "factory.command-observation" | "factory.review-environment"
+    )
+    .then(|| payload.get("status").cloned())
+    .flatten()
+    .and_then(|status| serde_json::from_value(status).ok());
     let preparation_failure = (command_status == Some(FactoryRunCommandStatus::EnvironmentUnavailable))
       .then(|| payload.get("preparation_failure").cloned())
       .flatten()
@@ -578,6 +584,24 @@ impl FactoryRunSummaryDiagnostics {
           })
       });
     Ok(Self {
+      human_actions: snapshot
+        .flow
+        .attempts
+        .iter()
+        .filter(|attempt| attempt.node_kind() == octacity_server_factory::FlowNodeKind::HumanGate)
+        .filter_map(|attempt| {
+          crate::FactoryNodeActionDescription::from_snapshot(
+            snapshot,
+            attempt.id(),
+            snapshot
+              .lifecycle_checkpoints
+              .iter()
+              .find(|row| row.id == snapshot.current.lifecycle_checkpoint_id)?
+              .recorded_at,
+          )
+        })
+        .take(MAX_FACTORY_RUN_SUMMARY_NODES)
+        .collect(),
       failure_context,
       execution_failure,
       input_rejection: snapshot

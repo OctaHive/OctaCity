@@ -41,6 +41,7 @@ pub struct FactoryProtectedValidationMaterialization {
   candidate: ChangeSet,
   capture: FactoryCandidateMaterialization,
   tests: ProtectedTestBundle,
+  tests_retained_until: Option<Timestamp>,
   inputs: Vec<ProtectedInputV3>,
   deliverable_contract: Option<FactoryDigest>,
 }
@@ -207,6 +208,10 @@ pub fn factory_protected_validation_materialization(
     candidate: request.candidate.clone(),
     capture,
     tests: request.tests.clone(),
+    tests_retained_until: super::factory_protected_tests::protected_test_retention(
+      request.test_manifest,
+      request.test_files,
+    ),
     inputs,
     deliverable_contract,
   };
@@ -285,7 +290,7 @@ impl FactoryProtectedValidationMaterialization {
       self.input.digest().map_err(|_| ApplicationError::invalid())?,
     ) || facts.fresh_until <= at
       || facts.fresh_until > fresh_until
-      || facts.fresh_until > self.retained_until()
+      || self.retained_until().is_some_and(|until| facts.fresh_until > until)
     {
       return Err(ApplicationError::invalid());
     }
@@ -297,26 +302,13 @@ impl FactoryProtectedValidationMaterialization {
   pub(crate) fn candidate(&self) -> &ChangeSet {
     &self.candidate
   }
-  pub(crate) fn retained_until(&self) -> Timestamp {
+  pub(crate) fn retained_until(&self) -> Option<Timestamp> {
     self
-      .tests
-      .retained_until()
-      .min(
-        self
-          .capture
-          .bundle
-          .retention
-          .delete_after()
-          .unwrap_or(self.tests.retained_until()),
-      )
-      .min(
-        self
-          .capture
-          .manifest
-          .retention
-          .delete_after()
-          .unwrap_or(self.tests.retained_until()),
-      )
+      .tests_retained_until
+      .into_iter()
+      .chain(self.capture.bundle.retention.delete_after())
+      .chain(self.capture.manifest.retention.delete_after())
+      .min()
   }
   pub(crate) fn artifact_inputs(&self) -> Result<Vec<FactoryArtifactReference>, ApplicationError> {
     self

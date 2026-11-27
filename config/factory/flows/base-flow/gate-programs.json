@@ -266,11 +266,13 @@
                           }
                         },
                         {
-                          "operation": "exists",
-                          "operand": {
+                          "operation": "compare",
+                          "left": {
                             "source": "item",
-                            "path": "/assertions/0"
-                          }
+                            "path": ""
+                          },
+                          "comparison": "has_key",
+                          "right": {"source": "literal", "value": "assertions"}
                         }
                       ]
                     }

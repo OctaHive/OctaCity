@@ -13,6 +13,7 @@ import { usePresentation } from '../app/presentation/PresentationProvider';
 import { ConfirmedCommand } from './ConfirmedCommand';
 import { requireVersionedMutationHeaders } from './confirmedIntent';
 import { HumanGateResponse, OperatorRequest } from './FactoryNodeResponseFields';
+import { FactoryActionDetails } from './FactoryActionDetails';
 import { QueryBackgroundNotice, QueryFailureNotice, QueryLoadingNotice } from './QueryStateNotice';
 import styles from './FactoryActions.module.css';
 type Description = FactoryActionItem['action'];
@@ -67,7 +68,8 @@ function ActionQueue({ api, scope }: { api: FactoryActionsApi; scope: FactoryAct
     retry: false,
     refetchIntervalInBackground: false,
     refetchInterval: (q) =>
-      q.state.data?.state === 'recorded' && q.state.error === null
+      (q.state.data?.state === 'recorded' || q.state.data?.state === 'waiting') &&
+      q.state.error === null
         ? OPERATOR_ATTENTION_REFRESH_MILLISECONDS
         : false,
     queryFn: ({ signal }) => api.observe(run!, attempt!, signal, scope),
@@ -205,6 +207,23 @@ function ActionQueue({ api, scope }: { api: FactoryActionsApi; scope: FactoryAct
                   {run} · {attempt} · v{selected.data.run_version}
                 </p>
               </details>
+              {target ? (
+                <FactoryActionDetails
+                  action={target}
+                  association={
+                    scope.projectId && scope.issueId
+                      ? {
+                          project_id: scope.projectId,
+                          issue_id: scope.issueId,
+                          work_id: target.work_id,
+                        }
+                      : page.data?.items.find(
+                          (item) =>
+                            item.action.run_id === run && item.action.node_attempt_id === attempt,
+                        )?.association
+                  }
+                />
+              ) : null}
               {target ? (
                 <fieldset disabled={!fresh || review !== null}>
                   {target.kind.kind === 'retry' ? (

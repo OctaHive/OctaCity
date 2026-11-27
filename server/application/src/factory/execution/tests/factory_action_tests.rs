@@ -48,6 +48,135 @@ async fn pending(
 }
 
 #[test]
+fn human_action_explains_pinned_review_checks_without_publishing_private_prose() {
+  crate::factory_flow_tests::run_ready(async {
+    let source: serde_json::Value = serde_json::from_str(include_str!(
+      "../../../../../../config/factory/flows/base-flow/schemas/code_review.json"
+    ))
+    .unwrap();
+    let schema = FlowDataSchema::new(
+      key("factory.base.code_review"),
+      key("v1"),
+      serde_json::from_value(source["schemas"]["code_review"]["shape"].clone()).unwrap(),
+    )
+    .unwrap();
+    let admission = human_fixture_support::human_fixture_with_input(
+      FlowDataSchema::new(key("operator.response"), key("v1"), FlowValueSchema::Boolean).unwrap(),
+      None,
+      false,
+      schema,
+      serde_json::json!({"candidate_revision":"candidate", "candidate_digest":"a".repeat(64),
+        "input_digest":"b".repeat(64), "quality":{"correctness":"satisfied", "maintainability":"satisfied",
+          "public_tests":"indeterminate", "security":"satisfied"},
+        "findings":["PRIVATE protected test code and credentials must not appear"]}),
+      Some(
+        FactoryInstructions::new(vec![
+          "Inspect the candidate and the public test result before responding.".into(),
+        ])
+        .unwrap(),
+      ),
+    );
+    let (_, snapshot) = pending(admission).await;
+    let action =
+      crate::FactoryNodeActionDescription::from_snapshot(&snapshot, snapshot.flow.attempts[0].id(), at(12)).unwrap();
+    let wire = serde_json::to_value(action).unwrap();
+    assert_eq!(
+      wire["context"]["instructions"],
+      serde_json::json!(["Inspect the candidate and the public test result before responding."])
+    );
+    assert_eq!(wire["context"]["review_checks"]["public_tests"], "indeterminate");
+    assert_eq!(wire["candidate"]["candidate_revision"], "candidate");
+    assert_eq!(wire["candidate"]["changeset_digest"], "a".repeat(64));
+    assert!(!wire.to_string().contains("PRIVATE"));
+    assert!(!wire.to_string().contains("findings"));
+    assert!(wire["context"]["sources"].as_array().unwrap().is_empty());
+    let summary = octacity_server_store::FactoryRunSummaryDiagnostics::from_snapshot(&snapshot).unwrap();
+    let summarized = serde_json::to_value(summary).unwrap();
+    assert_eq!(
+      summarized["human_actions"][0], wire,
+      "Run details must retain the same explanation"
+    );
+  });
+}
+
+#[test]
+fn retained_human_gate_accepts_one_response_after_its_old_execution_deadline() {
+  crate::factory_flow_tests::run_ready(async {
+    let (store, waiting) = pending(human_fixture()).await;
+    let attempt = &waiting.flow.attempts[0];
+    let expired = attempt.deadline().unix_millis() + 1;
+    let action = crate::FactoryNodeActionDescription::from_snapshot(&waiting, attempt.id(), at(expired))
+      .expect("human decisions wait until response or cancellation, including old Runs");
+    assert_eq!(action.deadline, None);
+    FactoryControlHandlers::new(store.clone())
+      .execute_management_command(
+        &context(),
+        &ManagementAuthorizationGrant::new(ManagementVisibility::all()),
+        crate::SubmitFactoryNodeResponseCommand {
+          run_id: waiting.run.id(),
+          node_attempt_id: attempt.id(),
+          outcome: key("approved"),
+          value: serde_json::json!(true),
+          expected_version: waiting.run.version(),
+          idempotency_key: IdempotencyKey::new("late-human-response").unwrap(),
+          requested_at: at(expired),
+        },
+      )
+      .await
+      .unwrap();
+    let responded = store.factory_run_snapshot(waiting.run.id()).await.unwrap();
+    let ownership = FactoryRunClaimRecord::new(
+      waiting.run.id(),
+      key("human.owner"),
+      FactoryClaim::new(
+        FactoryClaimFence::new(FactoryDigest::from_bytes([99; 32])),
+        at(expired),
+        at(expired + 100),
+      )
+      .unwrap(),
+    );
+    store
+      .claim_factory_run(ClaimFactoryRun {
+        run_id: waiting.run.id(),
+        expected_version: responded.run.version(),
+        record: ownership.clone(),
+        audit: FactoryAuditFact::new(
+          waiting.run.id(),
+          AuditActorKind::Worker,
+          None,
+          key("factory.claimed"),
+          FactoryDigest::from_bytes([99; 32]),
+          key("accepted"),
+          at(expired),
+        ),
+      })
+      .await
+      .unwrap();
+    let owner = FactoryFlowRunner::new(
+      store.clone(),
+      Arc::new(NoExternalEffects),
+      Arc::new(Inputs),
+      crate::factory_node_test_support::clock(),
+    );
+    owner
+      .reconcile_flow(waiting.run.id(), ownership.id, at(expired))
+      .await
+      .unwrap();
+    let completed = store.factory_run_snapshot(waiting.run.id()).await.unwrap();
+    assert_eq!(completed.flow.data.records.len(), 1);
+    assert_eq!(completed.flow.data.records[0].outcome(), &key("approved"));
+    assert!(completed.flow.data.stops.is_empty());
+    owner
+      .reconcile_flow(waiting.run.id(), ownership.id, at(expired + 1))
+      .await
+      .unwrap();
+    let resolved = store.factory_run_snapshot(waiting.run.id()).await.unwrap();
+    assert_eq!(resolved.run.state(), FactoryRunState::Completed);
+    assert_eq!(resolved.flow.data.records.len(), 1);
+  });
+}
+
+#[test]
 fn human_control_eligibility_preserves_original_time_and_recorded_intent_boundaries() {
   crate::factory_flow_tests::run_ready(async {
     let (store, snapshot) = pending(human_fixture()).await;
@@ -71,7 +200,7 @@ fn human_control_eligibility_preserves_original_time_and_recorded_intent_boundar
     assert!(validate_factory_node_response(&snapshot, attempt.id(), &key("approved"), &payload, at(9)).is_err());
     assert!(
       validate_factory_node_response(&snapshot, attempt.id(), &key("approved"), &payload, attempt.deadline()).is_ok(),
-      "the admitted deadline is inclusive"
+      "the former execution deadline does not expire a human decision"
     );
     assert!(
       validate_factory_node_response(
@@ -81,7 +210,7 @@ fn human_control_eligibility_preserves_original_time_and_recorded_intent_boundar
         &payload,
         at(attempt.deadline().unix_millis() + 1)
       )
-      .is_err()
+      .is_ok()
     );
     let command = crate::SubmitFactoryNodeResponseCommand {
       run_id: snapshot.run.id(),
@@ -168,7 +297,7 @@ fn issue_actions_describe_the_original_gate_contract_without_reserving_control()
     assert_eq!(action.input_digest, attempt.input_digest());
     assert_eq!(action.contract, snapshot.flow.runs[0].definition());
     assert_eq!(action.actionable_at, at(11));
-    assert_eq!(action.deadline, Some(attempt.deadline()));
+    assert_eq!(action.deadline, None);
     assert_eq!(action.candidate, None, "a task association cannot invent a candidate");
     let crate::FactoryNodeActionKind::Respond { outcomes, binding, .. } = &action.kind else {
       panic!("declared response");
@@ -238,6 +367,10 @@ fn action_descriptions_offer_only_original_policy_permitted_retries() {
       assert_eq!(serde_json::to_value(&description.kind).unwrap()["kind"], "retry");
       assert_eq!(description.node_attempt_id, attempt.id());
       assert_eq!(description.candidate, Some(candidate));
+      assert!(
+        serde_json::to_value(&description).unwrap()["context"].is_null(),
+        "retry descriptions must not expose an agent assignment as human instructions"
+      );
       assert_eq!(
         description.actionable_at,
         at(13),
@@ -365,7 +498,7 @@ fn bound_action_descriptions_offer_only_the_pinned_operation_choices() {
           attempt.id(),
           at(attempt.deadline().unix_millis() + 1)
         )
-        .is_none()
+        .is_some()
       );
     }
   });

@@ -21,10 +21,13 @@
       "required": true,
       "input_binding": {
         "sources": {
+          "review_decision": {"source": "predecessor", "view": "metadata", "path": "/record_digest"},
           "summary": {
-            "source": "predecessor",
-            "view": "payload",
-            "path": ""
+            "source": "record",
+            "node": "implementation",
+            "outcome": "observed",
+            "view": "input_payload",
+            "path": "/accepted"
           },
           "candidate": {
             "source": "record",
@@ -73,11 +76,18 @@
           "value": {
             "mapping": "object",
             "fields": {
+              "review_record": {"mapping": "pointer", "path": "/review_decision"},
               "summary": {
                 "mapping": "if_present",
                 "path": "/summary/summary",
-                "then": {"mapping": "pointer", "path": "/summary/summary"},
-                "otherwise": {"mapping": "pointer", "path": "/summary"}
+                "then": {
+                  "mapping": "pointer",
+                  "path": "/summary/summary"
+                },
+                "otherwise": {
+                  "mapping": "pointer",
+                  "path": "/summary"
+                }
               },
               "candidate_bundle": {
                 "mapping": "pointer",

@@ -12,9 +12,25 @@ pub(crate) fn human_fixture_with_contract(
   binding: Option<FlowHumanGateBinding>,
   restart: bool,
 ) -> PublishedFactoryAdmission {
+  human_fixture_with_input(
+    response,
+    binding,
+    restart,
+    FlowDataSchema::new(key("operator.confirmation"), key("v1"), FlowValueSchema::Boolean).unwrap(),
+    serde_json::json!(true),
+    None,
+  )
+}
+pub(crate) fn human_fixture_with_input(
+  response: FlowDataSchema,
+  binding: Option<FlowHumanGateBinding>,
+  restart: bool,
+  schema: FlowDataSchema,
+  value: serde_json::Value,
+  task: Option<FactoryInstructions>,
+) -> PublishedFactoryAdmission {
   let fixture = testing::factory_node_journal_contract_fixture();
   let work = fixture.admission.work;
-  let schema = FlowDataSchema::new(key("operator.confirmation"), key("v1"), FlowValueSchema::Boolean).unwrap();
   let node = FlowNodeDefinition::new(FlowNodeDefinitionInput {
     key: key("legal_review"),
     kind: FlowNodeKind::HumanGate,
@@ -33,14 +49,15 @@ pub(crate) fn human_fixture_with_contract(
   .with_input_binding(
     FlowInputBinding::new(
       Default::default(),
-      FlowDataMapping::new(FlowValueMapping::Constant {
-        value: serde_json::json!(true),
-      })
-      .unwrap(),
+      FlowDataMapping::new(FlowValueMapping::Constant { value }).unwrap(),
     )
     .unwrap(),
   )
   .unwrap();
+  let node = match task {
+    Some(task) => node.with_task(task).unwrap(),
+    None => node,
+  };
   let node = match binding {
     Some(binding) => node.with_operator_requests(binding).unwrap(),
     None => node,

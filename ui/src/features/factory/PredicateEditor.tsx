@@ -26,6 +26,7 @@ const operationLabels = {
 const comparisonLabels = {
   equal: 'factory.compare.equal',
   exact_value: 'factory.compare.exact_value',
+  has_key: 'factory.compare.has_key',
   repository_path_within: 'factory.compare.repository_path_within',
   repository_path_within_any: 'factory.compare.repository_path_within_any',
   greater: 'factory.compare.greater',

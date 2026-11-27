@@ -124,7 +124,14 @@ export function PublicationStep({
         <details>
           <summary>{t('factory.publicationInputs')}</summary>
           {(
-            ['bundle', 'manifest', 'valid_until', 'review_valid_until', 'review_metadata'] as const
+            [
+              'bundle',
+              'manifest',
+              'valid_until',
+              'review_valid_until',
+              'review_record',
+              'review_metadata',
+            ] as const
           ).map((field) => {
             const parameter = parameters[field];
             const pointer =

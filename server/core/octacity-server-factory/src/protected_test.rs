@@ -304,7 +304,8 @@ impl ProtectedTestBundle {
   pub const fn producer(&self) -> &EvidenceProducer {
     &self.producer
   }
-  /// Returns the exclusive retained byte deadline.
+  /// Returns the original verified retention guarantee. Later readers independently
+  /// revalidate the actual publications without changing this frozen bundle.
   pub const fn retained_until(&self) -> Timestamp {
     self.retained_until
   }

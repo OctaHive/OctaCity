@@ -73,7 +73,6 @@ pub fn factory_protected_test_materialization(
 ) -> Result<Vec<octacity_protocol::ProtectedInputV3>, ApplicationError> {
   let invalid = ApplicationError::invalid;
   if bundle.plan().subject().exact().map_err(|_| invalid())? != input.exact_resource().map_err(|_| invalid())?
-    || at >= bundle.retained_until()
     || input.context().is_none_or(|context| {
       !context.entries().iter().any(
         |entry| matches!(entry.source(),FactoryContextReference::Artifact(artifact) if artifact == bundle.artifact()),
@@ -284,7 +283,6 @@ pub fn restore_factory_protected_test_bundle(
     || identity.size_bytes != manifest.bytes.len() as u64
     || identity.digest.as_bytes() != FactoryDigest::content_sha256(&manifest.bytes).as_bytes()
     || proof.verified_at > at
-    || at >= plan.retain_until()
     || intent
       .input()
       .context()
@@ -306,4 +304,13 @@ pub fn restore_factory_protected_test_bundle(
     return Err(invalid());
   }
   Ok(bundle)
+}
+
+/// Actual deletion policy, independent of the original minimum authoring guarantee.
+/// `None` means every selected publication is kept; no lifetime is renewed here.
+pub(crate) fn protected_test_retention(manifest: &ArtifactRecord, files: &[ArtifactRecord]) -> Option<Timestamp> {
+  std::iter::once(manifest)
+    .chain(files)
+    .filter_map(|record| record.identity().retention.delete_after())
+    .min()
 }

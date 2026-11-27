@@ -41,11 +41,23 @@ export function OperatorRequest({
     new TextEncoder().encode(reason.trim()).length <= reasonMaximum;
   return (
     <section>
+      {binding.operation === 'escalation' && choices.length === 1 && choices[0] === 'abort' ? (
+        <p>{t('factoryActions.onlyClose')}</p>
+      ) : null}
       <SelectMenu
         ariaLabel={t('factory.operatorDisposition')}
         value={choice}
         onValueChange={setChoice}
-        options={choices.map((value) => ({ value, label: value }))}
+        options={choices.map((value) => ({
+          value,
+          label: t(
+            value === 'abort'
+              ? 'factoryActions.closeRun'
+              : value === 'resume'
+                ? 'factoryActions.resumeRun'
+                : 'factoryActions.confirmDisposition',
+          ),
+        }))}
       />
       <label>
         {t('factory.operatorReason')}
@@ -113,6 +125,33 @@ export function HumanGateResponse({
   const [value, setValue] = useState<unknown>(() =>
     schema ? initialFactoryValue(schema.shape) : undefined,
   );
+  if (
+    outcomes.length === 3 &&
+    ['approved', 'changes_requested', 'closed'].every((key) =>
+      outcomes.some(
+        (item) => item.key === key && item.kind === (key === 'approved' ? 'success' : 'failure'),
+      ),
+    ) &&
+    schemas.length === 1 &&
+    schemas.every(
+      (item) =>
+        item.reference.identity === 'factory.ticket-delivery.human-code-review' &&
+        item.reference.version === 'v1' &&
+        item.shape.type === 'object' &&
+        Object.keys(item.shape.fields).length === 1 &&
+        item.shape.fields.reason?.required === true &&
+        item.shape.fields.reason.value.type === 'string' &&
+        item.shape.fields.reason.value.min_bytes === 1 &&
+        item.shape.fields.reason.value.max_bytes === 2048 &&
+        outcomes.every(
+          (outcome) =>
+            outcome.schema.digest === item.reference.digest &&
+            outcome.schema.identity === item.reference.identity &&
+            outcome.schema.version === item.reference.version,
+        ),
+    )
+  )
+    return <HumanCodeReview outcomes={outcomes} schemas={schemas} onReview={onReview} />;
   return (
     <section>
       <SelectMenu
@@ -147,6 +186,56 @@ export function HumanGateResponse({
         onClick={(event) => {
           if (outcome && schema && validFactoryValue(schema.shape, value))
             onReview({ outcome: outcome.key, value: structuredClone(value) }, event.currentTarget);
+        }}
+      >
+        {t('factory.reviewHumanResponse')}
+      </button>
+    </section>
+  );
+}
+
+/** Standard review presentation over the same exact, server-validated generic response contract. */
+function HumanCodeReview({ outcomes, schemas, onReview }: Parameters<typeof HumanGateResponse>[0]) {
+  const { t } = usePresentation();
+  const [choice, setChoice] = useState('');
+  const [reason, setReason] = useState('');
+  const outcome = outcomes.find((item) => item.key === choice);
+  const schema = schemas.find((item) => item.reference.digest === outcome?.schema.digest);
+  const response = { reason: reason.trim() };
+  const labels = {
+    approved: 'factoryActions.approveReview',
+    changes_requested: 'factoryActions.requestChanges',
+    closed: 'factoryActions.closeRun',
+  } as const;
+  return (
+    <section>
+      <p>{t('factoryActions.reviewKeepsTests')}</p>
+      {(['approved', 'changes_requested', 'closed'] as const)
+        .filter((key) => outcomes.some((item) => item.key === key))
+        .map((key) => (
+          <button
+            key={key}
+            type="button"
+            aria-pressed={choice === key}
+            onClick={() => setChoice(key)}
+          >
+            {t(labels[key])}
+          </button>
+        ))}
+      <label>
+        {t('factoryActions.reviewRemarks')}
+        <textarea
+          value={reason}
+          autoComplete="off"
+          onChange={(event) => setReason(event.currentTarget.value)}
+        />
+      </label>
+      <button
+        type="button"
+        disabled={!outcome || !schema || !validFactoryValue(schema.shape, response)}
+        onClick={(event) => {
+          if (outcome && schema && validFactoryValue(schema.shape, response))
+            onReview({ outcome: outcome.key, value: response }, event.currentTarget);
         }}
       >
         {t('factory.reviewHumanResponse')}

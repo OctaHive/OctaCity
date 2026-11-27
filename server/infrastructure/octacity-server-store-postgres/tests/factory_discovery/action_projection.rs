@@ -90,6 +90,53 @@ async fn pending_gate(store: &PostgresStore, admission: &PublishedFactoryAdmissi
 
 #[tokio::test]
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn human_action_upgrade_rebuilds_old_deadlines_without_changing_run_authority() {
+  let database = TestDatabase::empty().await;
+  let before = sqlx::migrate::Migrator::with_migrations(
+    octacity_server_store_postgres::MIGRATOR
+      .iter()
+      .filter(|m| m.version < 128)
+      .cloned()
+      .collect(),
+  );
+  octacity_server_store_postgres::run_migrator(&database.pool, &before)
+    .await
+    .unwrap();
+  let admission = human::human_fixture_with_contract(
+    FlowDataSchema::new(key("operator.response"), key("v1"), FlowValueSchema::Boolean).unwrap(),
+    None,
+    false,
+  );
+  let (store, _) = seed_projection_admission(&database, &admission).await;
+  let attempt = pending_gate(&store, &admission).await;
+  let source = store.factory_run_snapshot(admission.run.id()).await.unwrap();
+  let work = store.factory_action_projection_work(1).await.unwrap().items[0];
+  store.refresh_factory_action_projection(work, time(12)).await.unwrap();
+  sqlx::query(
+    "UPDATE factory_action_items SET deadline_millis=100, description=jsonb_set(description,'{deadline}','100'::jsonb)",
+  )
+  .execute(&database.pool)
+  .await
+  .unwrap();
+  octacity_server_store_postgres::migrate(&database.pool).await.unwrap();
+  let query = || FactoryActionProjectionQuery::new(admission.run.id(), time(101), None, 1).unwrap();
+  assert_eq!(
+    store.read_factory_action_projection(query()).await.unwrap().coverage,
+    FactoryActionProjectionCoverage::Incomplete,
+    "old eligibility rules must be rebuilt after upgrade"
+  );
+  let work = store.factory_action_projection_work(1).await.unwrap().items[0];
+  store.refresh_factory_action_projection(work, time(101)).await.unwrap();
+  let page = store.read_factory_action_projection(query()).await.unwrap();
+  assert_eq!(page.items.len(), 1);
+  assert_eq!(page.items[0].node_attempt_id, attempt);
+  assert_eq!(page.items[0].deadline, None);
+  assert_eq!(store.factory_run_snapshot(admission.run.id()).await.unwrap(), source);
+  database.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn action_projection_recovers_publication_and_fences_source_versions_without_blocking_controls() {
   let database = TestDatabase::migrated().await;
   // Keep the current execution journal schema while qualifying only the original
@@ -159,7 +206,7 @@ async fn action_projection_recovers_publication_and_fences_source_versions_witho
   assert_eq!(page.items[0].run_id, admission.run.id());
   assert_eq!(page.items[0].work_id, admission.work.id());
   assert_eq!(page.items[0].actionable_at, time(11));
-  assert_eq!(page.items[0].deadline, Some(time(100)));
+  assert_eq!(page.items[0].deadline, None);
   assert_eq!(
     restarted
       .read_factory_action_projection(query(100))
@@ -169,13 +216,14 @@ async fn action_projection_recovers_publication_and_fences_source_versions_witho
       .len(),
     1
   );
-  assert!(
+  assert_eq!(
     restarted
       .read_factory_action_projection(query(101))
       .await
       .unwrap()
       .items
-      .is_empty()
+      .len(),
+    1
   );
   assert!(matches!(
     restarted.refresh_factory_action_projection(work, time(11)).await,
@@ -352,10 +400,10 @@ async fn shared_action_queue_filters_visibility_before_counts_cursors_and_covera
   query.project_id = Some(runs[0].0.work.subject().project_id());
   assert_eq!(store.read_factory_action_queue(query.clone()).await.unwrap().total, 1);
   query.observed_at = time(101);
-  let expired = store.read_factory_action_queue(query).await.unwrap();
-  assert_eq!(expired.total, 0);
-  assert!(expired.items.is_empty());
-  assert!(expired.next.is_none());
+  let waiting = store.read_factory_action_queue(query).await.unwrap();
+  assert_eq!(waiting.total, 1);
+  assert_eq!(waiting.items.len(), 1);
+  assert!(waiting.next.is_none());
   database.cleanup().await;
 }
 

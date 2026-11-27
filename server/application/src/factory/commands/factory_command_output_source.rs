@@ -410,7 +410,7 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
         return Err(Invalid);
       }
       let materialized = source.materialization(&intent).await.map_err(|_| Unavailable)?;
-      if materialized.input() != intent.input() || now >= materialized.retained_until() {
+      if materialized.input() != intent.input() || materialized.retained_until().is_some_and(|until| now >= until) {
         return Err(Invalid);
       }
       Some(materialized)
@@ -481,8 +481,8 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
       .fold(
         validation
           .as_ref()
-          .map(|proof| proof.retained_until())
-          .or_else(|| test_observation.as_ref().map(|proof| proof.retained_until()))
+          .and_then(|proof| proof.retained_until())
+          .or_else(|| test_observation.as_ref().and_then(|proof| proof.retained_until()))
           .map_or(intent.node().deadline(), |until| intent.node().deadline().min(until)),
         Timestamp::min,
       );
@@ -583,7 +583,7 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
       .is_some_and(|context| !context.is_retained_at(actual_now))
       || validation
         .as_ref()
-        .is_some_and(|proof| actual_now >= proof.retained_until())
+        .is_some_and(|proof| proof.retained_until().is_some_and(|until| actual_now >= until))
       || uploads.iter().any(|upload| {
         upload
           .artifact

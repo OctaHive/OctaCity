@@ -323,6 +323,36 @@ fn retained_protected_tests_restore_exact_selected_inventory_and_file_identities
     );
     assert_eq!(restored.manifest().identity().artifact_id, id.artifact_id);
     assert_eq!(bytes.reads.load(Ordering::SeqCst), 1);
+    let late = source
+      .read(&input, at(5000), at(5100))
+      .await
+      .expect("a long human wait must not expire private artifacts whose actual retention is Keep");
+    assert_eq!(
+      late.bundle().plan(),
+      fixture.bundle.plan(),
+      "revalidation must not rewrite the frozen authoring plan"
+    );
+    assert_eq!(
+      late.files()[0].identity().artifact_id,
+      fixture.file.record.identity().artifact_id
+    );
+    assert!(
+      reader.read_context(&input, at(5000), at(5100)).await.is_err(),
+      "late validation grants must never disclose protected tests to a model"
+    );
+    assert!(
+      restore_factory_protected_test_bundle(
+        &fixture.record,
+        &fixture.intent,
+        &fixture.execution,
+        &fixture.manifest,
+        fixture.bundle.plan(),
+        &fixture.requirement,
+        at(10001)
+      )
+      .is_err(),
+      "an actual DeleteAfter deadline remains binding after a human wait"
+    );
     let legacy = FactoryStoredProtectedTestContextSource::new(
       store.clone(),
       reader.clone(),
@@ -342,7 +372,7 @@ fn retained_protected_tests_restore_exact_selected_inventory_and_file_identities
     assert!(legacy.read(&input, at(33), at(899)).await.is_err());
     assert_eq!(
       bytes.reads.load(Ordering::SeqCst),
-      1,
+      2,
       "legacy verifier must reject an extra suite before reading it"
     );
     let restarted = FactoryStoredProtectedTestContextSource::new(
@@ -357,7 +387,7 @@ fn retained_protected_tests_restore_exact_selected_inventory_and_file_identities
     assert_eq!(again.files(), restored.files());
     assert_eq!(
       bytes.reads.load(Ordering::SeqCst),
-      2,
+      3,
       "new owner restores immutable inventory from retained bytes"
     );
   });

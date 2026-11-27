@@ -6,6 +6,7 @@
       "shape": {
         "type": "object",
         "fields": {
+          "review_record": {"required": false, "value": {"type": "string", "min_bytes": 64, "max_bytes": 64}},
           "summary": {
             "required": true,
             "value": {

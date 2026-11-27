@@ -373,6 +373,87 @@ impl IssueArtifactReader for PreviewArtifacts {
   }
 }
 #[test]
+fn retained_change_patch_previews_as_inert_text_through_the_authorized_issue_boundary() {
+  run_ready(async {
+    let (store, factory, issue, fixture) = associated_journal().await;
+    let policy = Arc::new(TrustedNetworkManagementPolicy);
+    let executions = Arc::new(IssueExecutionHandlers::new(store, factory, policy.clone()));
+    let patch = b"diff --git a/ui/example.ts b/ui/example.ts\n-old\n+<script>inert()</script>\n";
+    let queries = AuthorizedQueryHandler::new(
+      policy.clone(),
+      Arc::new(IssueArtifactHandlers::new(
+        executions,
+        Arc::new(PreviewArtifacts {
+          media_type: "text/x-diff",
+          bytes: patch.to_vec(),
+        }),
+        Arc::new(FixedPanelClock),
+        policy,
+      )),
+    );
+    let preview = queries
+      .handle_query(
+        &context(),
+        ReadIssueArtifactContentQuery {
+          execution: GetIssueWorkExecutionQuery {
+            project_id: issue.project_id,
+            issue_id: issue.id,
+            work_id: fixture.admission.work.id(),
+          },
+          artifact_id: fixture.admission.work.artifacts().task().artifact_id(),
+          mode: IssueArtifactReadMode::Preview,
+        },
+      )
+      .await
+      .unwrap();
+    assert_eq!(preview.media_type, "text/plain; charset=utf-8");
+    assert_eq!(preview.bytes, patch);
+  });
+}
+
+#[test]
+fn issue_review_patch_preview_accepts_four_mib_but_rejects_larger_content() {
+  run_ready(async {
+    for (size, allowed) in [(4_194_304, true), (4_194_305, false)] {
+      let (store, factory, issue, fixture) = associated_journal().await;
+      let policy = Arc::new(TrustedNetworkManagementPolicy);
+      let executions = Arc::new(IssueExecutionHandlers::new(store, factory, policy.clone()));
+      let queries = AuthorizedQueryHandler::new(
+        policy.clone(),
+        Arc::new(IssueArtifactHandlers::new(
+          executions,
+          Arc::new(PreviewArtifacts {
+            media_type: "text/x-diff",
+            bytes: vec![b'+'; size],
+          }),
+          Arc::new(FixedPanelClock),
+          policy,
+        )),
+      );
+      let result = queries
+        .handle_query(
+          &context(),
+          ReadIssueArtifactContentQuery {
+            execution: GetIssueWorkExecutionQuery {
+              project_id: issue.project_id,
+              issue_id: issue.id,
+              work_id: fixture.admission.work.id(),
+            },
+            artifact_id: fixture.admission.work.artifacts().task().artifact_id(),
+            mode: IssueArtifactReadMode::Preview,
+          },
+        )
+        .await;
+      assert_eq!(result.is_ok(), allowed, "patch bytes: {size}");
+      if let Ok(content) = result {
+        assert_eq!(content.media_type, "text/plain; charset=utf-8");
+        assert_eq!(content.bytes.len(), size);
+      }
+    }
+  });
+}
+
+#[test]
 fn issue_artifact_preview_decodes_raster_and_rejects_executable_or_disguised_bytes() {
   run_ready(async {
     let (store, factory, issue, fixture) = associated_journal().await;

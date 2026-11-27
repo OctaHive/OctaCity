@@ -2,8 +2,10 @@
 use super::*;
 /// Existing retained Artifact reader download ceiling, shared with HTTP documentation.
 pub use octacity_artifact_store::MAX_ARTIFACT_READ_BYTES as MAX_ISSUE_ARTIFACT_DOWNLOAD_BYTES;
-/// Hard encoded preview ceiling; raw downloads retain the existing reader bound.
-pub const MAX_ISSUE_ARTIFACT_PREVIEW_BYTES: u64 = crate::artifacts::raster_preview::MAX_RASTER_BYTES;
+/// Bounded text previews admit the same public diff ceiling as candidate capture.
+pub const MAX_ISSUE_ARTIFACT_PREVIEW_BYTES: u64 = octacity_protocol::MAX_CHANGE_SET_PATCH_BYTES;
+/// Raster decoding keeps its independent encoded/output ceiling.
+pub const MAX_ISSUE_ARTIFACT_RASTER_PREVIEW_BYTES: u64 = crate::artifacts::raster_preview::MAX_RASTER_BYTES;
 /// Explicit safe expansion mode; there is no arbitrary URL or executable preview mode.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -90,7 +92,7 @@ impl<S: IssueExecutionStore + IssueStore, F: FactoryDiscoveryStore + octacity_se
     if artifact.encoded_size() > maximum_bytes {
       return Err(ApplicationError::capability_unavailable());
     }
-    let request = ReadFactoryArtifact {
+    let mut request = ReadFactoryArtifact {
       project_id: association.project_id,
       artifact,
       maximum_bytes,
@@ -104,6 +106,19 @@ impl<S: IssueExecutionStore + IssueStore, F: FactoryDiscoveryStore + octacity_se
     if metadata.availability != IssueArtifactAvailability::Available {
       return Err(ApplicationError::unavailable());
     }
+    let maximum_bytes = if query.mode == IssueArtifactReadMode::Preview
+      && !matches!(
+        metadata.media_type.as_str(),
+        "text/plain" | "application/json" | "text/markdown" | "text/x-diff"
+      ) {
+      MAX_ISSUE_ARTIFACT_RASTER_PREVIEW_BYTES
+    } else {
+      maximum_bytes
+    };
+    if request.artifact.encoded_size() > maximum_bytes {
+      return Err(ApplicationError::capability_unavailable());
+    }
+    request.maximum_bytes = maximum_bytes;
     let bytes = self.reader.content(request).await?;
     if bytes.len() as u64 > maximum_bytes {
       return Err(ApplicationError::unavailable());
@@ -148,7 +163,7 @@ impl<S: IssueExecutionStore + IssueStore, F: FactoryDiscoveryStore + octacity_se
 
 fn safe_preview(media_type: &str, bytes: Vec<u8>) -> Result<IssueArtifactContent, ApplicationError> {
   match media_type {
-    "text/plain" | "application/json" | "text/markdown" => {
+    "text/plain" | "application/json" | "text/markdown" | "text/x-diff" => {
       std::str::from_utf8(&bytes).map_err(|_| ApplicationError::unavailable())?;
       Ok(IssueArtifactContent {
         media_type: "text/plain; charset=utf-8".into(),

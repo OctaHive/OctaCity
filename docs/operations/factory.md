@@ -1730,3 +1730,92 @@ for prerequisites, document/criteria ownership, step inputs and first admission.
 See [authoring migration](../reference/factory-pipeline-authoring-migration.md)
 for legacy client compatibility, exact-version preservation and the common API
 contracts. New authoring requires no triage preset or previous Flow.
+
+## Human review and unavailable review environments
+
+HumanGate responses wait until an authorized response or Run cancellation. The
+original serialized attempt execution budget remains content-bound for historical
+restoration; it is not a human response timer. Existing waiting Runs can receive
+responses beyond their former deadline. Execution deadlines on agents, commands,
+profile selection and cancellation ownership remain unchanged. Migration 0128
+invalidates only the derived action index so old timed-out rows are rebuilt;
+it does not rewrite Flow versions, recorded responses or Run authority.
+
+Run overview and the action queue use the same frozen action description: public
+human instructions, closed standard review checks, and exact accepted source
+record digests. Arbitrary findings, process output and protected input bodies do
+not enter this description. Artifact preview/download independently authorize
+the exact Issue/Work membership and producer. Bytes load only on explicit request,
+render as inert text or validated raster, and leave memory on close/navigation.
+Historical missing diffs never fall back to another Run or a newer candidate.
+
+The Delivery preset verifies the report's candidate, input and freshness before
+checking review environment availability or selecting any business route.
+Unavailable public checks produce `blocked` with an environment
+diagnostic; known failing public checks route to rework. Content uncertainty can
+request human review with three outcomes: approve, request changes, or close.
+Approval still routes through independent protected validation. Changes requested
+by the operator become public remediation for the next implementation attempt;
+no protected test source is added to its Context. Already admitted Flows retain
+their original outcome vocabulary, including legacy abort-only escalations.
+
+Publication consumes an exact `review_record` selected through the validation
+input's accepted ancestry. Automatic approval retains the verified report's
+freshness cutoff; human approval is an authorized successful HumanGate record for
+the same candidate and a public-check report whose provenance is verified. A
+human decision has no response expiry and does not reuse the old report's cutoff.
+Independent protected validation must still be fresh before the PR is written.
+Historical `review_valid_until` bindings remain supported; the two review proof
+forms are mutually exclusive. Literal digests and unrelated source paths do not
+qualify as review approval.
+
+Automatic review resolves the original report and its cutoff through the declared
+freshness/provenance mappings. A gate may rename or rearrange its report field
+(for example, `review` to `assessment`) when its schema, mappings, predicates and
+consumers are updated together. Publication imposes no additional report-field
+name and does not extend the original review cutoff.
+
+Conditional mappings (`IfPresent`) qualify all declared alternatives, but unused
+reports contribute no publication deadline. For an automatic gate receipt, the
+qualified `fresh_until` input is the frozen result of that conditional projection;
+for a direct model report, its verified primary-output metadata supplies the cutoff.
+Choosing an expired report still blocks publication even if another report is fresh.
+
+The protected-test plan's `retain_until` is the original minimum storage guarantee,
+not an independent deletion policy. After a long wait the reader rechecks the exact
+inventory and files against actual Artifact retention and the consumer's window.
+`Keep` publications remain usable without rewriting their plan, inventory, digest
+or original timestamps. Actual `DeleteAfter`, expiry/deletion, unavailable bytes,
+identity mismatch and model-disclosure restrictions still reject the read. Facts
+and signed inputs remain bounded by actual retention and execution deadlines.
+
+Mixed passed/failed protected checks can return to development when every failed
+check carries its schema-validated, nonempty safe assertion feedback. Passing
+checks need no failure diagnostics. The declarative `has_key` comparison tests an
+object's field membership explicitly; unlike `exists` on a missing operand, an
+absent field is a known false result. Missing observations and invalid operand
+types still fail closed. Neither the gate nor remediation projects test source.
+
+The stand's read-only Reviewer uses the installed offline UI pack in its own
+scratch copy and shares `public_check_resources` with Coder (4 GiB, 256 processes
+including threads). Its five-minute and one-million-token budgets remain separate
+from Coder. Missing dependencies or exhausted thread resources are environment
+failures, not observed application defects. Installed profiles/workers are updated
+additively, preserving historical pins. Review the new compatible profiles and Flow
+before publishing the Configuration; a rebuild does not rewrite a running Run.
+
+Coder capture retains `change-set.patch`, bounded by `candidate_patch_max_bytes`
+(4 MiB), in addition to the verified bundle/manifest. The existing capture policy
+and secret-pattern checks also cover this diff. Its output grant and five-artifact
+allowance are installed together; old capture bindings remain immutable. The UI
+adds no runtime dependency. Bundle limits account for the shared action/material
+presentation and bilingual explanations while retaining entry and asset ceilings.
+
+Review materials select the exact candidate subject (Project, repository, base,
+revision and changeset digest). Earlier candidates cannot provide its missing
+diff. Artifact rows show the candidate and producing record; original Work inputs
+remain available. Text/diff previews admit the capture protocol's 4 MiB ceiling,
+while raster previews retain their separate 64 KiB encoded/output bound. Both are
+explicit authorized reads; text remains inert UTF-8. Customized outcomes or a
+different response schema use the generic human-response editor rather than
+losing controls to the standard three-button presentation.

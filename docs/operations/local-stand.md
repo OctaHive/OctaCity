@@ -733,13 +733,25 @@ fifteen-minute watchdog does not increase that separate token allowance. Cost
 and output limits retain their shared stage values.
 
 The writable Coder runs the project's public checks as part of implementation.
-Its `coder_resources` reserve 4 GiB of memory and 256 processes/threads; the
+Its `public_check_resources` reserve 4 GiB of memory and 256 processes/threads; the
 descendant ceiling is derived as 255. The installer carries these permissions
 through the Coder compiler, its ordinary Build's memory and timeout, the Agent
 policy and the offered Delivery access profile. These are stand defaults, not
 requirements imposed on a project's language or test framework. They address
 Node heap exhaustion and thread-start failures observed with the inherited
 1 GiB/64-process environment. Increasing time alone does not fix those failures.
+
+The read-only Reviewer shares these public-check resources and an independently
+qualified worker while keeping its five-minute stage budget. It prepares a
+scratch copy using the supplied offline UI pack before running public checks;
+the clean candidate snapshot intentionally contains no `node_modules`. Network
+package installation is not an environment preparation fallback. Public checks
+use installed `node_modules/.bin` or Node entry points directly, avoiding
+Corepack/package-manager bootstrap downloads. Read-only
+source permissions and independent protected validation remain in effect.
+The same policy file sets `candidate_patch_max_bytes` (4 MiB) for the retained
+review diff; capture installs its output grant and artifact-count allowance
+together and preserves older immutable capabilities.
 
 Startup detects stale budgets, resource declarations and smaller actual Build limits.
 It installs an additive Coder generation and preserves old Profile and Run pins;

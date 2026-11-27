@@ -46,7 +46,8 @@ it('clears the reasoning assignment when changing to an operator decision withou
   await userEvent.click(screen.getByRole('option', { name: 'Operator decision' }));
   expect(draft().root.nodes[0]!.kind).toBe('human_gate');
   expect(draft().root.nodes[0]!.task ?? null).toBeNull();
-  expect(screen.queryByRole('group', { name: 'Step task' })).toBeNull();
+  expect(screen.getByRole('group', { name: 'Step task' })).toBeTruthy();
+  expect(screen.queryByDisplayValue('Assess Project fit')).toBeNull();
   expect(draft().root.nodes[0]!.context_binding).toEqual(before.root.nodes[0]!.context_binding);
   expect(draft().root.nodes[1]).toEqual(before.root.nodes[1]);
 });

@@ -481,7 +481,19 @@ fn protected_materialization_requires_an_explicit_exact_selection_and_retained_f
   );
   assert!(factory_protected_test_materialization(&validator, &bundle, &manifest.record, &[], time(31)).is_err());
   assert!(
-    factory_protected_test_materialization(&validator, &bundle, &manifest.record, &[doc.record], time(901)).is_err()
+    factory_protected_test_materialization(
+      &validator,
+      &bundle,
+      &manifest.record,
+      std::slice::from_ref(&doc.record),
+      time(901)
+    )
+    .is_ok(),
+    "actual retained files remain usable beyond the minimum plan guarantee"
+  );
+  assert!(
+    factory_protected_test_materialization(&validator, &bundle, &manifest.record, &[doc.record], time(10001)).is_err(),
+    "the actual Artifact deletion policy still bounds every signed input"
   );
 }
 

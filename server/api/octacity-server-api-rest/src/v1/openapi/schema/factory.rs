@@ -479,6 +479,7 @@ pub(super) fn insert_factory_schemas(schemas: &mut Map<String, Value>) {
             &["node_attempt_id", "node", "build_id", "rejection"],
           )),
         ),
+        ("human_actions", json!({"type":"array","maxItems":octacity_server_application::MAX_FACTORY_RUN_SUMMARY_NODES,"items":schema_ref("FactoryNodeActionDescription")})),
         (
           "budget",
           object(

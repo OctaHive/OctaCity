@@ -8,6 +8,7 @@ type FactoryRun = Pick<
 > & { issue_association?: components['schemas']['IssueWorkAssociation'] | null };
 import { FactoryExecutionFailureDetails } from './FactoryExecutionFailureDetails';
 import { AccessProfileConflict } from './AccessProfileConflict';
+import { FactoryActionDetails } from './FactoryActionDetails';
 import styles from './FactoryRead.module.css';
 import notice from './QueryStateNotice.module.css';
 
@@ -55,6 +56,21 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
     <section className={styles.panel} aria-label={t('factory.runOverview')}>
       <h2>{t('factory.runOverview')}</h2>
       <p className={styles.supportingText}>{t('factory.authoritativeRun')}</p>
+      {diagnostics.human_actions?.map((action) => (
+        <div key={action.node_attempt_id} className={notice.notice}>
+          <p role="status">{t('factoryActions.waitingAt', { node: action.node_key })}</p>
+          <FactoryActionDetails action={action} association={association} />
+          <Link
+            to={
+              association
+                ? `/projects/${encodeURIComponent(association.project_id)}/issues/${encodeURIComponent(association.issue_id)}?section=actions&action_run=${encodeURIComponent(run.id)}&action_attempt=${encodeURIComponent(action.node_attempt_id)}`
+                : `/factory-actions?project_id=${encodeURIComponent(run.project_id)}&action_run=${encodeURIComponent(run.id)}&action_attempt=${encodeURIComponent(action.node_attempt_id)}`
+            }
+          >
+            {t('factoryActions.review')}
+          </Link>
+        </div>
+      ))}
       {(run.state === 'waiting' || run.state === 'running' || run.state === 'stopped') &&
       diagnostics.execution_unavailable ? (
         <div role="alert" className={`${notice.notice} ${notice.failure}`}>
