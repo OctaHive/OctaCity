@@ -315,7 +315,7 @@ class LocalStandBootstrapTests(unittest.TestCase):
                 self.assertEqual([call[1] for call in transport.calls if call[0] == "GET"], [bootstrap.READY_PATH])
                 self.assertFalse((self.root / "agent/credential").exists())
 
-    def test_rerun_reuses_stable_mutation_identities_and_enrollment(self):
+    def test_rerun_preserves_pending_enrollment_without_replaying_expired_issuance(self):
         first = FixtureTransport()
         second = FixtureTransport()
 
@@ -323,10 +323,7 @@ class LocalStandBootstrapTests(unittest.TestCase):
         result = self.run_bootstrap(second)
 
         self.assertEqual(result.state, "enrollment_installed")
-        self.assertEqual(
-            [call[2]["Idempotency-Key"] for call in first.calls[1:]],
-            [call[2]["Idempotency-Key"] for call in second.calls[1:]],
-        )
+        self.assertEqual(second.calls, [])
         self.assertEqual(
             (self.root / "agent/credential").read_text(encoding="ascii").strip(),
             ENROLLMENT,
@@ -421,7 +418,7 @@ class LocalStandBootstrapTests(unittest.TestCase):
                 home=Path.home(),
             )
 
-    def test_existing_enrollment_must_match_the_replayed_server_result(self):
+    def test_interrupted_renewal_is_preserved_until_startup_checks_its_pool(self):
         agent = self.root / "agent"
         agent.mkdir(mode=0o700)
         credential = agent / "credential"
@@ -429,8 +426,10 @@ class LocalStandBootstrapTests(unittest.TestCase):
         credential.write_text(f"{other}\n", encoding="ascii")
         credential.chmod(0o600)
 
-        with self.assertRaisesRegex(bootstrap.BootstrapError, "does not match"):
-            self.run_bootstrap(FixtureTransport())
+        transport = FixtureTransport()
+        result = self.run_bootstrap(transport)
+        self.assertEqual(result.state, "enrollment_installed")
+        self.assertEqual(transport.calls, [])
 
         self.assertEqual(credential.read_text(encoding="ascii").strip(), other)
 

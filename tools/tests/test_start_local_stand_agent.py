@@ -37,6 +37,15 @@ class AgentTransport:
 
     def request(self, method, path, headers, body, timeout_seconds):  # type: ignore[no-untyped-def]
         self.calls.append((method, path, dict(headers), timeout_seconds))
+        pool = "66666666-6666-4666-8666-666666666666"
+        agent_id = "77777777-7777-4777-8777-777777777777"
+        if path == "/api/v1/agents":
+            return response({"items":[{"id":agent_id, "name":starter.AGENT_NAME}], "next_cursor":None})
+        if path == f"/api/v1/agents/{agent_id}":
+            return response({"name":starter.AGENT_NAME, "pool_id":pool, "pool_version":1,
+                "enabled":True, "current_execution":None, "resources":{"registration_expires_at":8000000000000}})
+        if path == f"/api/v1/agent-pools/{pool}":
+            return response({"name":bootstrap.LOCAL_POOL_REQUEST["name"]})
         if body is not None or path != "/api/v1/agents?limit=100":
             raise AssertionError(f"unexpected request: {method} {path}")
         page = self.pages.pop(0) if len(self.pages) > 1 else self.pages[0]
@@ -161,9 +170,9 @@ class NativeAgentStartupTests(unittest.TestCase):
             "config": str(self.config),
             "state_root": str(self.state_root),
         }
-        from test_bootstrap_local_stand import ENROLLMENT
+        from test_bootstrap_local_stand import REGISTRATION
         credential = self.root / "agent/credential"
-        credential.write_text(ENROLLMENT + "\n", encoding="ascii")
+        credential.write_text(REGISTRATION + "\n", encoding="ascii")
         credential.chmod(0o600)
         self.online_page = {
             "items": [
@@ -263,6 +272,7 @@ class NativeAgentStartupTests(unittest.TestCase):
             return launch(*args, **kwargs)
         with mock.patch.object(owner, "launch", side_effect=require_fresh_enrollment):
             result, _, _ = self.start(owner, ExpiredTransport([self.online_page]))
+            owner.disposition = lifecycle.StartDisposition.ALREADY_RUNNING
             self.start(owner, ExpiredTransport([self.online_page]))
         self.assertEqual(result.state, "registered")
         self.assertEqual(mutations, [{"pool_id":pool, "pool_version":1,
@@ -356,8 +366,16 @@ class NativeAgentStartupTests(unittest.TestCase):
         image = self.root / "delivery-guest/image.json"
         image.write_text(json.dumps({"reference": "local.octacity/factory-delivery@sha256:" + "c" * 64}))
         image.chmod(0o600)
+        class WorkerTransport(AgentTransport):
+            def request(inner, method, path, headers, body, timeout_seconds):
+                if path == "/api/v1/agent-pools/validation-pool":
+                    return response({"id":"validation-pool", "version":1})
+                if path == bootstrap.ENROLLMENT_PATH:
+                    return response({"disposition":"applied", "credential":ENROLLMENT,
+                        "pool_id":"validation-pool", "pool_version":1, "expires_at_unix_ms":8000000000000})
+                return super().request(method, path, headers, body, timeout_seconds)
         with mock.patch("factory_delivery_ui.prepare", return_value="verified-ui-image"):
-            _, _, runner = self.start(owner, AgentTransport([self.online_page, page]))
+            _, _, runner = self.start(owner, WorkerTransport([self.online_page, page]))
         self.assertTrue(any("inspect" in call.args[0] and call.kwargs["env"]["MSB_HOME"] != str(self.state_root / "microsandbox")
                             for call in runner.call_args_list), "the independent worker must possess its pinned guest image")
         self.assertIn("agent-validation/config-", owner.launched[0][-1])

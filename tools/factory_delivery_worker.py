@@ -53,12 +53,6 @@ def start(root: Path, owner, plan, client, timeout_seconds: float) -> None:
     if set(receipt) != {"pool_id", "agent_name"} or receipt["agent_name"] != AGENT_NAME:
         raise starter.AgentStartupError("Delivery worker receipt is invalid")
     disposition = owner.reconcile_before_start(PROCESS_NAME)
-    if disposition is not lifecycle.StartDisposition.ALREADY_RUNNING:
-        try:
-            bootstrap.refresh_expired_agent_registration(root / "agent-validation/credential", client,
-                agent_name=AGENT_NAME, pool_id=receipt["pool_id"])
-        except (bootstrap.BootstrapError, ValueError, OSError) as cause:
-            raise starter.AgentStartupError(f"Delivery validation registration check failed: {cause}") from cause
     primary = tomllib.loads(state.read_regular_file(plan.configuration, "primary Agent configuration",
         max_bytes=4 * 1024**2, modes=frozenset({0o600})).decode())
     selected = configuration(root, primary)
@@ -68,6 +62,12 @@ def start(root: Path, owner, plan, client, timeout_seconds: float) -> None:
     triage.prepare_guest_image(root, plan.msb.parent.parent.parent, delivery=True,
         microsandbox_home=Path(tomllib.loads(selected.read_text())["state_root"]) / "microsandbox",
         execute=starter.subprocess.run)
+    if disposition is not lifecycle.StartDisposition.ALREADY_RUNNING:
+        try:
+            bootstrap.refresh_expired_agent_registration(root / "agent-validation/credential", client,
+                agent_name=AGENT_NAME, pool_id=receipt["pool_id"])
+        except (bootstrap.BootstrapError, ValueError, OSError) as cause:
+            raise starter.AgentStartupError(f"Delivery validation registration check failed: {cause}") from cause
     launched = False
     try:
         not_before = None

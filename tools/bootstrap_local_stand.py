@@ -412,11 +412,12 @@ def _existing_agent_credential(path: Path) -> tuple[str, str] | None:
 
 def refresh_expired_agent_registration(credential: Path, client: BootstrapClient, *,
         agent_name: str, pool_id: str | None = None, pool_name: str | None = None) -> None:
-    """Renew a stopped owned Agent only after the server confirms expiry, identity and idleness.
+    """Prepare a stopped owned Agent's credential using authoritative Pool metadata.
 
     Callers hold the launcher lock and check process ownership before entering.
-    Pending enrollment, valid registration, revocation and unavailable evidence
-    never cause a credential replacement.
+    Pending enrollment is reissued immediately before launch: an interrupted
+    preparation may outlive its one-time credential. Valid registration and
+    revocation are never replaced.
     """
     import tempfile
 
@@ -425,27 +426,42 @@ def refresh_expired_agent_registration(credential: Path, client: BootstrapClient
     previous = _existing_agent_credential(credential)
     if previous is None:
         raise ValueError("Agent credential is missing")
-    if previous[0] != "registration":
-        return
     page = client.get("/api/v1/agents")
     matches = [row for row in page["items"] if row.get("name") == agent_name]
-    if page.get("next_cursor") is not None or len(matches) != 1:
+    if (page.get("next_cursor") is not None or len(matches) > 1
+            or (not matches and previous[0] == "registration")):
         raise ValueError("Agent registration is unavailable; inspect the Agent in Console")
-    detail = client.get(f"/api/v1/agents/{matches[0]['id']}")
-    if detail.get("name") != agent_name or pool_id is not None and detail.get("pool_id") != pool_id:
-        raise ValueError("registration belongs to an unexpected Agent or Pool")
-    expires = (detail.get("resources") or {}).get("registration_expires_at")
-    if type(expires) is not int or expires <= 0:
-        raise ValueError("Agent registration is unavailable or revoked; inspect the Agent in Console")
-    if pool_name is not None:
-        pool_id = _canonical_uuid(detail.get("pool_id"), "Agent Pool identity")
-        if client.get(f"{POOL_PATH}/{pool_id}").get("name") != pool_name:
+    if matches:
+        detail = client.get(f"/api/v1/agents/{matches[0]['id']}")
+        if detail.get("name") != agent_name or pool_id is not None and detail.get("pool_id") != pool_id:
             raise ValueError("registration belongs to an unexpected Agent or Pool")
-    if expires > time.time_ns() // 1000000:
-        return
-    if detail.get("enabled") is not True or detail.get("current_execution") is not None:
-        raise ValueError("registration cannot renew a disabled or busy Agent")
-    version = _positive_integer(detail.get("pool_version"), "Agent Pool version")
+        expires = (detail.get("resources") or {}).get("registration_expires_at")
+        if type(expires) is not int or expires <= 0:
+            raise ValueError("Agent registration is unavailable or revoked; inspect the Agent in Console")
+        if pool_name is not None:
+            pool_id = _canonical_uuid(detail.get("pool_id"), "Agent Pool identity")
+            if client.get(f"{POOL_PATH}/{pool_id}").get("name") != pool_name:
+                raise ValueError("registration belongs to an unexpected Agent or Pool")
+        if previous[0] == "registration" and expires > time.time_ns() // 1000000:
+            return
+        if detail.get("enabled") is not True or detail.get("current_execution") is not None:
+            raise ValueError("registration cannot renew a disabled or busy Agent")
+        version = _positive_integer(detail.get("pool_version"), "Agent Pool version")
+    else:
+        # First registration may also follow a long or interrupted image build.
+        # Reuse an existing owned Pool; never recreate missing server state here.
+        if pool_id is not None:
+            pool = client.get(f"{POOL_PATH}/{pool_id}")
+            if pool.get("id") != pool_id:
+                raise ValueError("enrollment belongs to an unexpected Pool")
+        else:
+            pools = client.get(f"{POOL_PATH}?limit=100")
+            matches = [row for row in pools["items"] if row.get("name") == pool_name]
+            if pools.get("next_cursor") is not None or len(matches) != 1:
+                raise ValueError("Agent Pool is unavailable; inspect the Pool in Console")
+            pool = matches[0]
+            pool_id = _canonical_uuid(pool.get("id"), "Agent Pool identity")
+        version = _positive_integer(pool.get("version"), "Agent Pool version")
     document = client.post(ENROLLMENT_PATH, f"agent-renewal-{uuid.uuid4()}", {
         "pool_id": pool_id, "pool_version": version,
         "expected_platform": {"operating_system": "macos", "architecture": "arm64"},
@@ -606,8 +622,10 @@ def _converge(
         state.ensure_private_directory(agent_root)
     credential_path = agent_root / "credential"
     existing = _existing_agent_credential(credential_path)
-    if existing is not None and existing[0] == "registration":
-        return BootstrapResult("registered", credential_path)
+    if existing is not None:
+        # Startup validates ownership and refreshes pending one-time enrollment
+        # immediately before launch, after potentially slow image preparation.
+        return BootstrapResult("registered" if existing[0] == "registration" else "enrollment_installed", credential_path)
 
     if transport is None:
         try:
@@ -640,12 +658,7 @@ def _converge(
         pool_id,
         pool_version,
     )
-    if existing is not None:
-        if existing[1] != credential:
-            raise BootstrapError(
-                "existing Agent enrollment credential does not match the replayed server result"
-            )
-    elif not state.publish_exclusive_private_file(
+    if not state.publish_exclusive_private_file(
         credential_path, f"{credential}\n".encode("ascii")
     ):
         installed = _existing_agent_credential(credential_path)

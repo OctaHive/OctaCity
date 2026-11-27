@@ -895,7 +895,7 @@ registration or an already running worker is retained. Missing registration
 evidence, a revoked registration, a different Pool, or a disabled or busy Agent
 requires operator inspection in Console and does not trigger automatic enrollment.
 An API failure preserves the saved credential and reports a registration-check
-error before guest preparation or worker launch. This Agent registration is
+error before worker launch. This Agent registration is
 separate from the Codex model session; no model login, Flow edit or data reset is
 needed to renew an expired validation Agent registration.
 
@@ -1956,13 +1956,23 @@ Registrations have a server-controlled lifetime. A stopped Agent can therefore
 retain an expired registration even when its database and host state are intact.
 The launcher renews server-confirmed expired registrations before process launch,
 using the same shared check for the primary and validation Agents. Run the usual
-`tools/factory-stand` command again from the updated checkout. Valid credentials,
-pending enrollment and an already running Agent are retained; failed checks leave
-the credential untouched and report a registration error before launch.
+`tools/factory-stand` command again from the updated checkout. Valid registrations
+and an already running Agent are retained. A saved one-time enrollment may have
+expired while images were prepared or after an interrupted startup. The shared
+startup check replaces it with fresh enrollment for the expected existing Pool,
+immediately before process launch and after validation guest image preparation.
+Bootstrap preserves pending enrollment locally instead of replaying its original,
+potentially expired issuance. Failed checks leave the credential untouched and
+report a registration error before launch.
 
-This recovery requires the existing enabled, idle Agent and its expected Pool.
-It does not reset volumes, rotate revoked credentials, recreate a missing Agent,
-or grant the Agent a different Pool policy.
+Registration recovery requires the existing enabled, idle Agent and its expected
+Pool. For pending first enrollment, when no Agent exists yet, the Pool must still
+exist and match the explicit validation receipt or standard primary Pool name.
+Ambiguous or incomplete discovery fails closed. This does not reset volumes,
+rotate revoked registrations, recreate a missing registered Agent, or grant a
+different Pool policy. If startup previously failed with `HTTP 401:
+credential_rejected` while the credential was still enrollment, rerun the usual
+command; do not delete credentials or edit pipeline bindings.
 
 ### Agent registration fails after Docker volumes were recreated
 
