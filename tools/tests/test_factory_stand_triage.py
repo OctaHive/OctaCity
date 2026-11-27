@@ -1,6 +1,6 @@
 """The stand publishes triage through ordinary public management contracts."""
 import copy
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, redirect_stderr
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -178,6 +178,54 @@ class FactoryStandTriageTests(unittest.TestCase):
                     "a missing historical archive must never rebuild its immutable guest")
                 self.assertEqual(receipt.read_bytes(), retained)
                 self.assertFalse(archive.exists(), "recovery must not publish a fabricated archive")
+
+    @unittest.skipUnless(os.name == "posix", "private image archives require POSIX ownership")
+    def test_unavailable_historical_guest_does_not_prevent_current_environment_startup(self):
+        import factory_triage_setup as setup
+        import types
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            stand.initializer.initialize(root)
+            calls = []
+            digest = "sha256:" + "c" * 64
+
+            def execute(arguments, **options):
+                calls.append(arguments)
+                if "pull" in arguments:
+                    raise subprocess.CalledProcessError(1, arguments, stderr="private-native-canary")
+                if "save" in arguments:
+                    Path(arguments[arguments.index("--output") + 1]).write_bytes(b"exact-current-image")
+                if "inspect" in arguments:
+                    reference = arguments[arguments.index("inspect") + 1]
+                    identity = reference.split("@", 1)[1] if "@sha256:" in reference else digest
+                    return types.SimpleNamespace(stdout=json.dumps({
+                        "digest":identity, "os":"linux", "architecture":"arm64"}))
+                return types.SimpleNamespace(stdout="")
+
+            previous_image = setup.prepare_guest_image(root, root / "native", execute=execute)
+            archive = next((root / "triage-guest").rglob("image.docker.tar"))
+            receipt = archive.with_name("image.json")
+            frozen_receipt = receipt.read_bytes()
+            archive.unlink()
+            certificate = root / "pki/local-ca.pem"
+            certificate.write_bytes(certificate.read_bytes() + b"\n# replacement public anchor\n")
+            digest = "sha256:" + "d" * 64
+            calls.clear()
+            diagnostics = io.StringIO()
+            with redirect_stderr(diagnostics):
+                current = setup.prepare_guest_image(root, root / "native", execute=execute)
+
+            self.assertEqual(current, "local.octacity/factory-triage@" + digest)
+            self.assertEqual(receipt.read_bytes(), frozen_receipt)
+            self.assertFalse(archive.exists(), "unavailable history must not acquire fabricated archive bytes")
+            self.assertEqual([command for command in calls if "pull" in command],
+                [[str(root / "native/microsandbox/bin/msb"), "image", "pull", previous_image]])
+            self.assertEqual(sum("build" in command for command in calls), 1)
+            self.assertFalse(any(str(archive.parent / "context") in command for command in calls if "build" in command))
+            self.assertFalse(any(previous_image in command for command in calls if "load" in command))
+            self.assertIn("historical", diagnostics.getvalue())
+            self.assertNotIn("private-native-canary", diagnostics.getvalue())
 
     @unittest.skipUnless(os.name == "posix", "private image archives require POSIX ownership")
     def test_missing_retained_archive_reports_unavailable_cache_without_exposing_native_output(self):

@@ -1808,9 +1808,13 @@ is missing, the retained guest can still be recovered from a complete native cac
 asks Microsandbox to resolve that exact pinned reference and verifies its original
 digest and Linux ARM64 platform. A catalog-only `inspect` is not sufficient. This
 does not rebuild the old guest or manufacture a replacement archive. If native
-resolution fails or times out, startup reports the missing archive path and exact
-image reference without copying native command output. An inconsistent image
-still fails; no replacement identity is selected.
+resolution fails or times out for a historical environment, startup reports its
+missing archive path without copying native command output and continues preparing
+the distinct current environment. Historical receipts and immutable references
+remain unchanged; an affected saved execution still needs its exact original image.
+If the missing environment is the current selected guest, startup stops with its
+archive path and exact image reference. An inconsistent image, invalid receipt or
+unsafe path still fails; no replacement identity is selected for a retained receipt.
 
 Guest archives are retained inputs, including those under older content-addressed
 directories. Do not delete them by age or keep only the latest few versions.

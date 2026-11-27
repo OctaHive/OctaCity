@@ -14,6 +14,7 @@ import secrets
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -32,6 +33,10 @@ POLICY = Path(__file__).resolve().parents[1] / "deployment/local-stand/factory-t
 # Installed identities are retained for compatibility with earlier stand publications.
 _INSTALLED_ADMISSION = "triage-admission"
 _INSTALLED_ACCESS_DEFAULT = "triage-ceiling"
+
+
+class _RetainedGuestUnavailable(ValueError):
+    """Neither the original archive nor complete exact native cache is available."""
 
 
 def prepare_guest_image(root: Path, native: Path, *, delivery: bool = False,
@@ -122,7 +127,7 @@ def prepare_guest_image(root: Path, native: Path, *, delivery: bool = False,
             try:
                 run([msb, "image", "pull", reference])
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-                raise ValueError(f"Retained guest archive is missing and exact cached image is unavailable: "
+                raise _RetainedGuestUnavailable(f"Retained guest archive is missing and exact cached image is unavailable: "
                     f"{archive}; restore this archive before restarting the stand (image={reference})") from None
         else:
             load(archive, reference)
@@ -130,13 +135,21 @@ def prepare_guest_image(root: Path, native: Path, *, delivery: bool = False,
             return reference
         raise ValueError("restored triage guest differs from its retained identity")
 
-    # The installer retains these archives for admitted Runs. Restore them in
-    # each Agent's own home; only importing today's guest strands older Runs.
+    # Restore available history in each Agent's home without changing admitted pins.
+    # Missing history cannot prevent installation of a distinct current environment.
+    unavailable = []
     for previous in sorted(work.parent.iterdir()):
         if previous != work and (previous / "image.json").exists():
             if previous.is_symlink() or not re.fullmatch(r"[0-9a-f]{64}", previous.name):
                 raise ValueError("retained guest directory is invalid")
-            restore(previous)
+            try:
+                restore(previous)
+            except _RetainedGuestUnavailable:
+                unavailable.append(str(previous / "image.docker.tar"))
+    if unavailable:
+        print(f"Unavailable historical {name} guest archives: {', '.join(unavailable)}. "
+              "Continuing current environment preparation; saved executions still require their exact image.",
+              file=sys.stderr)
     receipt = work / "image.json"
     archive = work / "image.docker.tar"
     if receipt.exists():
