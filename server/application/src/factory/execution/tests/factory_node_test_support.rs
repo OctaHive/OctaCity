@@ -193,6 +193,7 @@ pub(crate) async fn reconcile_admission_then_observe(
 }
 
 pub(crate) struct Builds {
+  pub(crate) admission_error: Mutex<Option<OrdinaryBuildApplicationError>>,
   pub(crate) origin_override: Mutex<Option<octacity_server_store::BuildOrigin>>,
   pub(crate) created_at: octacity_server_domain::Timestamp,
   pub(crate) requests: Mutex<Vec<CreateFactoryBuild>>,
@@ -209,6 +210,7 @@ impl Builds {
   }
   pub(crate) fn new_at(created_at: octacity_server_domain::Timestamp) -> Self {
     Self {
+      admission_error: Mutex::new(None),
       origin_override: Mutex::new(None),
       created_at,
       requests: Mutex::new(vec![]),
@@ -246,6 +248,9 @@ impl OrdinaryBuildApplication for Builds {
     &self,
     request: CreateFactoryBuild,
   ) -> Result<FactoryBuildAcceptance, OrdinaryBuildApplicationError> {
+    if let Some(error) = *self.admission_error.lock().unwrap() {
+      return Err(error);
+    }
     self.requests.lock().unwrap().push(request);
     if self.lose_response.swap(false, std::sync::atomic::Ordering::SeqCst) {
       return Err(OrdinaryBuildApplicationError::Unavailable);

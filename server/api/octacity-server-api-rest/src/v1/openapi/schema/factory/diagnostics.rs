@@ -137,6 +137,10 @@ pub(super) fn insert(schemas: &mut Map<String, Value>) {
     "FactoryNodeStopDiagnostic".to_owned(),
     object(
       [
+        (
+          "preparation_failure",
+          json!({"type":"string", "enum":octacity_server_application::FlowPreparationFailure::ALL}),
+        ),
         ("id", schema_ref("FactoryDigest")),
         ("node_attempt_id", non_empty_string()),
         (

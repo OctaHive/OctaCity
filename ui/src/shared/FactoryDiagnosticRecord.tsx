@@ -112,7 +112,15 @@ const RECORD_FIELDS = {
     'usage',
     'observed_at',
   ],
-  node_stop: ['id', 'node_attempt_id', 'reason', 'execution', 'usage', 'observed_at'],
+  node_stop: [
+    'id',
+    'node_attempt_id',
+    'reason',
+    'preparation_failure',
+    'execution',
+    'usage',
+    'observed_at',
+  ],
   call: ['node', 'profile'],
   domain_fact: [
     'id',

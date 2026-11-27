@@ -460,6 +460,7 @@ pub(super) fn insert_factory_schemas(schemas: &mut Map<String, Value>) {
           "execution_failure",
           nullable(object(
             [
+              ("preparation_failure", json!({"type":"string", "enum":octacity_server_application::FlowPreparationFailure::ALL})),
               ("execution_not_started", json!({"type":"boolean"})),
               ("access_conflict", schema_ref("FactoryAccessProfileConflict")),
               ("credential_check_failed", json!({"type":"boolean"})),

@@ -646,3 +646,85 @@ it('shows the retained image registry refusal in the Run without backend URLs or
   expect(alert.textContent).toContain('test_on_base');
   expect(alert.textContent).not.toContain('https://');
 });
+
+it.each([
+  ['build_request_invalid', 'Invalid Build request. Check settings/access.'],
+  ['build_configuration_invalid', 'Build/source mismatch. Update dependencies.'],
+  ['permissions_mismatch', 'Insufficient permissions. Check profile/access.'],
+] as const)('explains a pre-Build refusal %s without inventing a Job link', (reason, message) => {
+  const run = runFixture();
+  run.state = 'stopped';
+  run.diagnostics.execution_failure = {
+    node_attempt_id: 'implementation-attempt',
+    node: 'implementation',
+    build_id: null,
+    rejection: null,
+    preparation_failure: reason,
+  };
+  render(
+    <RouterProvider
+      router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+    />,
+  );
+  const alert = within(screen.getByRole('alert'));
+  expect(alert.getByText('Execution blocked')).toBeTruthy();
+  expect(alert.getByText(message)).toBeTruthy();
+  expect(screen.getByText('blocked · v2')).toBeTruthy();
+  expect(alert.getByRole('link', { name: 'Open failed step' }).getAttribute('href')).toContain(
+    'implementation-attempt',
+  );
+  expect(screen.queryByRole('link', { name: 'Open execution details' })).toBeNull();
+});
+
+it('restores the pre-Build timeout from Run details after reloading the view', async () => {
+  const fixture = runFixture();
+  const retained = {
+    ...fixture,
+    state: 'stopped',
+    diagnostics: {
+      ...fixture.diagnostics,
+      execution_failure: {
+        node_attempt_id: 'expired-implementation',
+        node: 'implementation',
+        build_id: null,
+        rejection: null,
+        preparation_failure: 'dispatch_deadline_exceeded',
+      },
+    },
+  };
+  let reads = 0;
+  const api = createManagementApiClient(async () => {
+    reads++;
+    return new Response(JSON.stringify(retained), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  });
+  const view = async () => {
+    const { data: run } = await api.GET('/api/v1/factory-runs/{factory_run_id}', {
+      params: { path: { factory_run_id: fixture.id } },
+    });
+    if (!run) throw new Error('Run details must be returned');
+    return (
+      <RouterProvider
+        router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+      />
+    );
+  };
+  const assertTimeout = () => {
+    const alert = within(screen.getByRole('alert'));
+    expect(alert.getByText('Execution blocked')).toBeTruthy();
+    expect(alert.getByText('Step deadline expired before Build creation.')).toBeTruthy();
+    expect(screen.getByText('blocked · v2')).toBeTruthy();
+    expect(alert.getByRole('link', { name: 'Open failed step' }).getAttribute('href')).toContain(
+      'expired-implementation',
+    );
+    expect(screen.queryByRole('link', { name: 'Open execution details' })).toBeNull();
+  };
+  const first = render(await view());
+  assertTimeout();
+  first.unmount();
+  render(await view());
+  assertTimeout();
+  expect(reads).toBe(2);
+});

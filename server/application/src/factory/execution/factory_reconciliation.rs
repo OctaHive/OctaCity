@@ -195,7 +195,13 @@ where
             FactoryReconciliationError::InvalidSnapshot => "invalid_snapshot",
             FactoryReconciliationError::InvalidBounds => "invalid_bounds",
           };
-          tracing::warn!(run_id = %run_id, error.class = class,
+          // Only the closed application classification is safe here. Formatting
+          // the original error could expose private validation or provider data.
+          let cause = match &error {
+            FactoryReconciliationError::Flow(error) => format!("{:?}", error.classification()),
+            _ => class.to_owned(),
+          };
+          tracing::warn!(run_id = %run_id, error.class = class, error.cause = cause.as_str(),
             "Factory Run reconciliation failed; retaining its claim until expiry");
         }
       }

@@ -707,6 +707,31 @@ has no delivered pull request. A confirmed failed candidate assertion follows
 the configured bounded rework route with numeric feedback and no protected test
 source; an unavailable environment must never masquerade as such an assertion.
 
+Before a Build exists, the Console still lists the active Flow attempt under
+Agent activity while execution details are pending.
+When the same attempt acquires a Job, its reported messages replace that status;
+absence of messages is not evidence that model execution has started.
+
+A definitive Build preparation refusal is retained in the existing technical
+stop journal and Run details as `execution_failure.preparation_failure`, even
+when there is no Build or Job to link. The Run becomes `stopped` (shown as
+blocked); no semantic failure outcome, replacement attempt or execution usage
+is invented. Diagnostics use closed causes for an invalid Build request, a
+mismatched Build configuration/source, or incompatible effective permissions. They contain no prompts, Context documents, protected tests,
+credentials or provider output. Temporary unavailability and ownership/version
+conflicts remain retryable; an unavailable acknowledgement is never proof that
+an ordinary Build was not accepted. The reconciler log preserves a safe failure
+classification rather than formatting the underlying private error.
+
+If a saved active attempt is recovered after its original deadline and no Build
+was accepted, its stop retains `dispatch_deadline_exceeded` in the same
+`execution_failure.preparation_failure` field. Run details and the Console show
+that the deadline expired before Build creation. Recovery keeps the original
+attempt/input/deadline, creates no Build and charges no execution consumption;
+repeated observation preserves the same cause. The lookup of an already accepted
+operation precedes this timeout check, so an existing Build is still observed
+under its retained identity, including recovery after a lost acknowledgement.
+
 The authoring step's deadline covers project inspection, generation and its own
 preflight, not only test execution. Reaching that deadline is retained as the
 ordinary Job's `timed_out` reason and fails its Build. A retryable HTTP 503 while

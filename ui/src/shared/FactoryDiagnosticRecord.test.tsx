@@ -278,3 +278,30 @@ it('preserves a free-form retained reason even when it equals a finite-choice ke
   expect(screen.getByText('critical')).toBeTruthy();
   expect(screen.queryByText('Critical')).toBeNull();
 });
+
+it('includes a retained pre-Build refusal in step diagnostics without private error text', () => {
+  render(
+    <DiagnosticRecordDetails
+      item={{
+        kind: 'node_stop',
+        record: {
+          id: 'stop',
+          node_attempt_id: 'implementation-attempt',
+          reason: { kind: 'execution_failed' },
+          usage: {
+            attempts: 0,
+            tokens: 0,
+            cost_micro_units: 0,
+            elapsed_millis: 0,
+            output_bytes: 0,
+          },
+          execution: null,
+          observed_at: 1000,
+          preparation_failure: 'permissions_mismatch',
+        },
+      }}
+    />,
+  );
+  expect(screen.getByText('preparation failure')).toBeTruthy();
+  expect(screen.getByText('permissions_mismatch')).toBeTruthy();
+});

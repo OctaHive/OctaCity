@@ -986,20 +986,15 @@ fn ownership_and_frozen_deadlines_are_checked_before_any_ordinary_dispatch() {
         ownership: successor,
         observed_at: time(101),
       })
-      .await
-      .unwrap();
-    assert_eq!(
-      step,
-      FactoryNodeExecutionStep::ExecutionStopped {
-        execution_not_started: false,
-        credential_check_failed: false,
-        credential_check_failure: None,
-        environment_failure: None,
-        rejection: None,
-        execution: None,
-        usage: BudgetUsage::default()
-      },
-      "an expired attempt without a Build must stop under the successor's fence"
+      .await;
+    assert!(
+      matches!(
+        step,
+        Err(ApplicationError::FactoryPreparationRejected(
+          FlowPreparationFailure::DispatchDeadlineExceeded
+        ))
+      ),
+      "an expired attempt without a Build must retain its timeout under the successor's fence"
     );
     assert!(builds.requests.lock().unwrap().is_empty());
   });

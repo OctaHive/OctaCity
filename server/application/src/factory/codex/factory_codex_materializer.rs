@@ -11,7 +11,7 @@ use octacity_server_domain::{PipelineNodeId, Timestamp};
 use octacity_server_factory::{
   AdmittedFlow, BuildConfigurationRef, FactoryClaimOwnership, FactoryCredentialConsumer, FactoryCredentialProfiles,
   FactoryCredentialPurpose, FactoryPermissionSet, FactoryTaskToolchain, FactoryText, FlowBuildIntent,
-  LocalPermissionCeiling,
+  FlowPreparationFailure, LocalPermissionCeiling,
 };
 use octacity_server_store::{AcceptFactoryBuild, FactoryExecutionInputStore};
 use std::{collections::BTreeMap, sync::Arc};
@@ -709,7 +709,13 @@ impl<
       )
       .await
       .map_err(|error| OrdinaryBuildApplicationError::from_execution_context(error, intent, admitted))?;
-    crate::factory::execution::factory_build_materialization::validate_factory_build_context(&context, intent)?;
+    crate::factory::execution::factory_build_materialization::validate_factory_build_context(&context, intent)
+      .map_err(|error| match error {
+        Invalid => {
+          OrdinaryBuildApplicationError::PreparationRejected(FlowPreparationFailure::BuildConfigurationInvalid)
+        }
+        other => other,
+      })?;
     let static_profile = if intent.selected_profile().is_none() {
       FactoryCodexBuildProfile::select_for_intent(&self.profiles, intent, None, self.candidate_context.as_deref())
         .await
@@ -785,9 +791,11 @@ impl<
       intent.permissions(),
       &profile.local_permissions,
     )
-    .map_err(|_| Invalid)?;
+    .map_err(|_| OrdinaryBuildApplicationError::PreparationRejected(FlowPreparationFailure::PermissionsMismatch))?;
     if &effective != intent.permissions() {
-      return Err(Invalid);
+      return Err(OrdinaryBuildApplicationError::PreparationRejected(
+        FlowPreparationFailure::PermissionsMismatch,
+      ));
     }
     if !profile
       .pipeline_contract()

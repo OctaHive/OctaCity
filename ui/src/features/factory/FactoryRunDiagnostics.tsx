@@ -84,13 +84,8 @@ export function FactoryRunDiagnostics({ api, run }: { api: FactoryApi; run: Fact
       (key) => key === selected,
     ) ?? 'node-attempts';
   const records = useFactoryDiagnostics(api, run.id, collection, params.get('diagnostic_after'));
-  const builds = useFactoryDiagnostics(
-    api,
-    run.id,
-    'builds',
-    null,
-    run.state === 'running' || run.state === 'waiting',
-  );
+  const active = run.state === 'running' || run.state === 'waiting';
+  const builds = useFactoryDiagnostics(api, run.id, 'builds', null, active);
   const nodes = useFactoryDiagnostics(api, run.id, 'node-attempts');
   const flows = useFactoryDiagnostics(api, run.id, 'flow-runs');
   const completions = useFactoryDiagnostics(api, run.id, 'node-completions');
@@ -162,6 +157,23 @@ export function FactoryRunDiagnostics({ api, run }: { api: FactoryApi; run: Fact
       <section className={styles.panel} aria-label={t('agentActivity.title')}>
         <h2>{t('agentActivity.title')}</h2>
         <p>{t('agentActivity.coverage')}</p>
+        {active
+          ? run.diagnostics.current_nodes
+              .filter(
+                (node) =>
+                  !builds.data?.pages.some((page) =>
+                    page.items.some(
+                      (item) => item.kind === 'build' && item.record.node_attempt_id === node.id,
+                    ),
+                  ),
+              )
+              .map((node) => (
+                <article key={node.id}>
+                  <h3>{node.node}</h3>
+                  <p role="status">{t('agentActivity.awaitingBuild')}</p>
+                </article>
+              ))
+          : null}
         <PagedExplorerBranch
           query={builds}
           empty={t('agentActivity.empty')}

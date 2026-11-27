@@ -39,11 +39,18 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
   const { diagnostics } = run;
   const association = run.issue_association;
   const failure = diagnostics.execution_failure;
+  const preparationFailure = failure?.preparation_failure;
+  const credentialFailure = failure?.credential_check_failure;
+  const unavailableExecution = diagnostics.execution_unavailable;
   const rejection = failure?.rejection;
   const environmentFailure = environmentPreparationMessage(failure?.environment_failure);
   const execution = diagnostics.failure_context;
   const inputRejection = diagnostics.input_rejection;
+  const blocked =
+    run.state === 'stopped' && (inputRejection || failure?.access_conflict || preparationFailure);
   const completion = run.state === 'completed' ? diagnostics.completion : null;
+  const stepHref = (id: string) =>
+    `/factory/${encodeURIComponent(run.id)}?diagnostic=node-attempts&diagnostic_id=${encodeURIComponent(id)}&node_attempt_id=${encodeURIComponent(id)}`;
   const selection = association
     ? new URLSearchParams({
         section: 'runs',
@@ -72,17 +79,13 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
         </div>
       ))}
       {(run.state === 'waiting' || run.state === 'running' || run.state === 'stopped') &&
-      diagnostics.execution_unavailable ? (
+      unavailableExecution ? (
         <div role="alert" className={`${notice.notice} ${notice.failure}`}>
           <div className={notice.content}>
             <strong>{t('factory.executionBlocked')}</strong>
             <p>{t('factory.retainedExecutionUnavailable')}</p>
-            <p>{t('factory.failureStep', { node: diagnostics.execution_unavailable.node })}</p>
-            <Link
-              to={`/factory/${encodeURIComponent(run.id)}?diagnostic=node-attempts&diagnostic_id=${encodeURIComponent(diagnostics.execution_unavailable.id)}&node_attempt_id=${encodeURIComponent(diagnostics.execution_unavailable.id)}`}
-            >
-              {t('factory.openStepDiagnostics')}
-            </Link>
+            <p>{t('factory.failureStep', { node: unavailableExecution.node })}</p>
+            <Link to={stepHref(unavailableExecution.id)}>{t('factory.openStepDiagnostics')}</Link>
           </div>
         </div>
       ) : null}
@@ -100,9 +103,7 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
                     ? t('factory.verificationNeedsInput')
                     : t('factory.terminalReached', { terminal: completion.terminal })}
             </p>
-            <Link
-              to={`/factory/${encodeURIComponent(run.id)}?diagnostic=node-attempts&diagnostic_id=${encodeURIComponent(execution?.node_attempt_id ?? completion.node_attempt_id)}&node_attempt_id=${encodeURIComponent(execution?.node_attempt_id ?? completion.node_attempt_id)}`}
-            >
+            <Link to={stepHref(execution?.node_attempt_id ?? completion.node_attempt_id)}>
               {t('factory.openStepDiagnostics')}
             </Link>
             {execution ? (
@@ -141,9 +142,7 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
           className={`${notice.notice} ${notice.failure}`}
         >
           <div className={notice.content}>
-            <strong>
-              {t(failure?.access_conflict ? 'factory.executionBlocked' : 'factory.failureHeading')}
-            </strong>
+            <strong>{t(blocked ? 'factory.executionBlocked' : 'factory.failureHeading')}</strong>
             <p role="status">{t('factory.runStopped')}</p>
             {execution || failure ? (
               <p>{t('factory.failureStep', { node: execution?.node ?? failure!.node })}</p>
@@ -164,33 +163,31 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
               </>
             ) : (
               <p className={notice.requestIdentity}>
-                {failure?.credential_check_failure
-                  ? t(`factory.credentialCheck.${failure.credential_check_failure}`)
-                  : failure?.credential_check_failed
-                    ? t('factory.credentialAccessFailed')
-                    : environmentFailure
-                      ? t(environmentFailure)
-                      : failure?.execution_not_started
-                        ? t('factory.executionEnvironmentNotStarted')
-                        : rejection?.kind === 'string_bytes'
-                          ? t('factory.failureStringBytes', {
-                              field: rejection.path,
-                              actual: rejection.actual,
-                              minimum: rejection.minimum,
-                              maximum: rejection.maximum,
-                            })
-                          : rejection?.kind === 'schema'
-                            ? t('factory.failureSchema')
-                            : t('factory.failureUnknown')}
+                {preparationFailure
+                  ? t(`factory.buildPreparation.${preparationFailure}`)
+                  : credentialFailure
+                    ? t(`factory.credentialCheck.${credentialFailure}`)
+                    : failure?.credential_check_failed
+                      ? t('factory.credentialAccessFailed')
+                      : environmentFailure
+                        ? t(environmentFailure)
+                        : failure?.execution_not_started
+                          ? t('factory.executionEnvironmentNotStarted')
+                          : rejection?.kind === 'string_bytes'
+                            ? t('factory.failureStringBytes', {
+                                field: rejection.path,
+                                actual: rejection.actual,
+                                minimum: rejection.minimum,
+                                maximum: rejection.maximum,
+                              })
+                            : rejection?.kind === 'schema'
+                              ? t('factory.failureSchema')
+                              : t('factory.failureUnknown')}
               </p>
             )}
             {execution ? <FactoryExecutionFailureDetails run={run} context={execution} /> : null}
             {failure ? (
-              <Link
-                to={`/factory/${encodeURIComponent(run.id)}?diagnostic=node-attempts&diagnostic_id=${encodeURIComponent(failure.node_attempt_id)}&node_attempt_id=${encodeURIComponent(failure.node_attempt_id)}`}
-              >
-                {t('factory.failureOpenStep')}
-              </Link>
+              <Link to={stepHref(failure.node_attempt_id)}>{t('factory.failureOpenStep')}</Link>
             ) : null}
           </div>
         </div>
@@ -209,7 +206,7 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
         <div>
           <dt>{t('factory.state')}</dt>
           <dd>
-            {inputRejection && run.state === 'stopped'
+            {blocked
               ? 'blocked'
               : completion
                 ? completion.outcome

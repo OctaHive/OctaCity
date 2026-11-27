@@ -591,6 +591,36 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
         at = self.current_time(at)?;
         attempt.verify_observer(&ownership, at).map_err(invalid)?;
         let step = match step {
+          Err(ApplicationError::FactoryPreparationRejected(failure)) => {
+            // This typed refusal is emitted only before ordinary Build acceptance.
+            // Never attach it to an execution already retained by this attempt.
+            if snapshot
+              .flow
+              .data
+              .build_executions
+              .iter()
+              .any(|row| row.node_attempt_id() == attempt.id())
+            {
+              return Err(ApplicationError::invalid());
+            }
+            append.flow.data.stops.push(
+              FlowNodeStop::new(
+                attempt,
+                ownership,
+                FlowNodeStopReason::ExecutionFailed,
+                at,
+                BudgetUsage::default(),
+                None,
+              )
+              .map_err(invalid)?
+              .with_preparation_failure(Some(failure))
+              .map_err(invalid)?,
+            );
+            self
+              .commit_progress(&snapshot, append, at, GraphDisposition::Waiting, vec![])
+              .await?;
+            return Ok(FactoryNodeStep::ExecutionStopped);
+          }
           Err(ApplicationError::RetainedExecutionUnavailable) => {
             self.retain_execution_wait(&snapshot, append, attempt.id(), at).await?;
             return Ok(FactoryNodeStep::Waiting);

@@ -242,3 +242,79 @@ it('keeps the active step ahead of retained history even when the Build journal 
     activity.getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent),
   ).toEqual(['implementation', 'node-a']);
 });
+
+it('shows the active step before Build creation and replaces preparation with its Job messages', async () => {
+  vi.useFakeTimers();
+  let created = false;
+  const run = runFixture();
+  run.state = 'running';
+  run.diagnostics.current_nodes = [
+    { ...run.diagnostics.current_nodes[0]!, id: 'implementation-attempt', node: 'implementation' },
+  ];
+  const api = {
+    ...factoryApi,
+    getConfiguration: vi.fn(async () => configurationFixture()),
+    getJob: vi.fn(async () => ({
+      id: 'implementation-job',
+      state: 'succeeded' as const,
+      terminal: null,
+      event_cursor: 1,
+    })),
+    getJobEvents: vi.fn(async () => ({
+      cursor: 1,
+      items: [
+        {
+          sequence: 1,
+          kind: 'runner',
+          occurred_at_unix_ms: 1000,
+          payload: {
+            source: 'runner',
+            event: {
+              category: 'execution',
+              data: { type: 'progress', progress: { message: 'Implementing the requested fix' } },
+            },
+          },
+        },
+      ],
+    })),
+    listDiagnostics: vi.fn<FactoryApi['listDiagnostics']>(async (_run, collection) => ({
+      next_cursor: null,
+      items:
+        collection === 'builds' && created
+          ? [
+              {
+                kind: 'build',
+                record: {
+                  id: 'implementation-build-record',
+                  node_attempt_id: 'implementation-attempt',
+                  build_id: 'implementation-build',
+                  attempt_id: 'attempt',
+                  operation_id: 'operation',
+                  jobs: ['implementation-job'],
+                },
+              },
+            ]
+          : [],
+    })),
+  };
+  const router = createMemoryRouter([
+    { path: '*', element: <FactoryRunDiagnostics api={api} run={run} /> },
+  ]);
+  render(
+    <QueryClientProvider client={createConsoleQueryClient()}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  await act(() => vi.advanceTimersByTimeAsync(100));
+  const activity = within(screen.getByRole('region', { name: 'Agent activity' }));
+  expect(activity.getByRole('heading', { name: 'implementation' })).toBeTruthy();
+  expect(activity.getByText('Waiting for execution details.')).toBeTruthy();
+  expect(api.getJob).not.toHaveBeenCalled();
+  created = true;
+  await act(() => vi.advanceTimersByTimeAsync(10000));
+  expect(activity.getAllByRole('heading', { name: 'implementation' })).toHaveLength(1);
+  expect(activity.queryByText('Waiting for execution details.')).toBeNull();
+  expect(activity.getByRole('list', { name: 'Agent message history' }).textContent).toContain(
+    'Implementing the requested fix',
+  );
+});

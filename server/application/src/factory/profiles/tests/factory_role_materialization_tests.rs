@@ -683,7 +683,10 @@ fn selected_repository_is_checked_before_reading_a_private_role_package() {
         Timestamp::from_unix_millis(41).unwrap(),
       )
       .await;
-    assert!(matches!(result, Err(OrdinaryBuildApplicationError::Invalid)));
+    assert_eq!(
+      result.err().unwrap().to_string(),
+      "Factory Build preparation was rejected (BuildConfigurationInvalid)"
+    );
     assert!(inputs.0.lock().unwrap().is_empty());
   });
 }
@@ -2721,3 +2724,28 @@ fn configured_mcp_materialization_recovers_exact_transport_after_runtime_replace
 
 #[path = "factory_compatible_execution_tests.rs"]
 mod compatible_execution;
+
+#[test]
+fn materialization_retains_permission_mismatch_without_publishing_private_inputs() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let (intent, admitted, mut installed, package, bytes) = fixture();
+    installed.local_permissions = LocalPermissionCeiling::fully_enforced(FactoryPermissionSet::deny_all());
+    let (materializer, published) = materializer_fixture(&intent, &installed, bytes);
+    let result = materializer
+      .with_role_invocation_source(Arc::new(RoleSource(
+        FactoryRoleInvocation::new(package, None, BTreeMap::new()).unwrap(),
+      )))
+      .materialize(
+        &intent,
+        &admitted,
+        FactoryClaimOwnership::new(intent.node().owner().clone(), intent.node().claim()),
+        Timestamp::from_unix_millis(41).unwrap(),
+      )
+      .await;
+    assert_eq!(
+      result.err().unwrap().to_string(),
+      "Factory Build preparation was rejected (PermissionsMismatch)"
+    );
+    assert!(published.0.lock().unwrap().is_empty());
+  });
+}

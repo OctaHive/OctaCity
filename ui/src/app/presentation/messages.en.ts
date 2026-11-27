@@ -3614,6 +3614,14 @@ export const enMessages = {
   'workspace.agentsIllustration': 'Agent capacity illustration',
   'workspace.buildsIllustration': 'Build pipeline illustration',
   'workspace.projectsIllustration': 'Project workspace illustration',
+  'factory.buildPreparation.build_request_invalid': 'Invalid Build request. Check settings/access.',
+  'factory.buildPreparation.build_configuration_invalid':
+    'Build/source mismatch. Update dependencies.',
+  'factory.buildPreparation.permissions_mismatch':
+    'Insufficient permissions. Check profile/access.',
+  'factory.buildPreparation.dispatch_deadline_exceeded':
+    'Step deadline expired before Build creation.',
+  'agentActivity.awaitingBuild': 'Waiting for execution details.',
 } as const;
 
 export type MessageKey = keyof typeof enMessages;

@@ -3631,4 +3631,10 @@ export const ruMessages = {
   'workspace.agentsIllustration': 'Иллюстрация ресурсов агентов',
   'workspace.buildsIllustration': 'Иллюстрация конвейера сборки',
   'workspace.projectsIllustration': 'Иллюстрация рабочей области проектов',
+  'factory.buildPreparation.build_request_invalid': 'Запрос Build отклонён. Проверьте доступы.',
+  'factory.buildPreparation.build_configuration_invalid':
+    'Не подходят Build/исходники. Обновите зависимости.',
+  'factory.buildPreparation.permissions_mismatch': 'Не хватает разрешений. Проверьте профиль.',
+  'factory.buildPreparation.dispatch_deadline_exceeded': 'Срок шага истёк до создания Build.',
+  'agentActivity.awaitingBuild': 'Ожидаются сведения о выполнении.',
 } as const satisfies MessageCatalog;

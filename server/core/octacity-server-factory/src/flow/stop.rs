@@ -66,6 +66,29 @@ impl EnvironmentPreparationFailure {
   ];
 }
 
+/// Definitive pre-Build failure. No provider prose, task or protected input is retained.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowPreparationFailure {
+  /// Ordinary Build admission rejected an invalid immutable request before accepting effects.
+  BuildRequestInvalid,
+  /// The immutable Build configuration, repository or source no longer matches the intent.
+  BuildConfigurationInvalid,
+  /// Effective Project, Flow, role or worker permissions differ from the frozen request.
+  PermissionsMismatch,
+  /// The original node deadline expired before any ordinary Build was accepted.
+  DispatchDeadlineExceeded,
+}
+impl FlowPreparationFailure {
+  /// Complete public vocabulary shared by discovery and the management API.
+  pub const ALL: [Self; 4] = [
+    Self::BuildRequestInvalid,
+    Self::BuildConfigurationInvalid,
+    Self::PermissionsMismatch,
+    Self::DispatchDeadlineExceeded,
+  ];
+}
+
 /// Technical reason for a stopped operation; it never selects a business outcome.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "kind", deny_unknown_fields)]
@@ -105,6 +128,8 @@ pub struct FlowNodeStop {
   access_conflict: Option<crate::FactoryAccessProfileConflict>,
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   usage_incomplete: bool,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  preparation_failure: Option<FlowPreparationFailure>,
 }
 impl FlowNodeStop {
   /// Binds a confirmed stop and its measured consumption to the current fenced observer.
@@ -145,6 +170,7 @@ impl FlowNodeStop {
       environment_failure: None,
       access_conflict: None,
       usage_incomplete: false,
+      preparation_failure: None,
     })
   }
   /// Restores canonical retained bytes against their exact attempt and execution link.
@@ -173,7 +199,8 @@ impl FlowNodeStop {
     .with_credential_check_failure(wire.credential_check_failure)?
     .with_environment_failure(wire.environment_failure)?
     .with_access_conflict(wire.access_conflict)?
-    .with_incomplete_usage(wire.usage_incomplete)?;
+    .with_incomplete_usage(wire.usage_incomplete)?
+    .with_preparation_failure(wire.preparation_failure)?;
     if value != serde_json::to_value(&restored).map_err(|_| invalid())? || restored.digest()? != expected {
       return Err(invalid());
     }
@@ -206,12 +233,34 @@ impl FlowNodeStop {
         || self.execution.is_some()
         || self.credential_check_failed
         || self.environment_failure.is_some()
-        || self.rejection.is_some())
+        || self.rejection.is_some()
+        || self.preparation_failure.is_some())
     {
       return Err(invalid());
     }
     self.access_conflict = conflict;
     Ok(self)
+  }
+  /// Records a terminal failure only when no ordinary execution was accepted.
+  pub fn with_preparation_failure(mut self, failure: Option<FlowPreparationFailure>) -> Result<Self, FactoryError> {
+    if failure.is_some()
+      && (self.reason != FlowNodeStopReason::ExecutionFailed
+        || self.execution.is_some()
+        || self.usage != BudgetUsage::default()
+        || self.rejection.is_some()
+        || self.access_conflict.is_some()
+        || self.execution_not_started
+        || self.credential_check_failed
+        || self.usage_incomplete)
+    {
+      return Err(invalid());
+    }
+    self.preparation_failure = failure;
+    Ok(self)
+  }
+  /// Safe cause of a pre-Build failure; absent for historical receipts.
+  pub const fn preparation_failure(&self) -> Option<FlowPreparationFailure> {
+    self.preparation_failure
   }
   /// Exact policy and missing execution identity, without private task or test data.
   #[must_use]
@@ -224,6 +273,7 @@ impl FlowNodeStop {
       self.reason != FlowNodeStopReason::ExecutionFailed
         || self.execution_not_started
         || self.access_conflict.is_some()
+        || self.preparation_failure.is_some()
         || !detail.is_valid()
     }) {
       return Err(invalid());
@@ -353,6 +403,53 @@ mod tests {
   fn time(value: i64) -> Timestamp {
     Timestamp::from_unix_millis(value).unwrap()
   }
+  #[test]
+  fn a_pre_build_timeout_restores_its_cause_and_identity_from_saved_bytes() {
+    let (_, _, _, _, attempt) = execution_fixture(crate::FlowNodeKind::Reasoning);
+    let deadline = attempt.deadline().unix_millis();
+    let ownership = FactoryClaimOwnership::new(
+      attempt.owner().clone(),
+      crate::FactoryClaim::new(
+        crate::FactoryClaimFence::new(FactoryDigest::from_bytes([65; 32])),
+        attempt.deadline(),
+        time(deadline + 100),
+      )
+      .unwrap(),
+    );
+    let receipt = FlowNodeStop::new(
+      &attempt,
+      ownership.clone(),
+      FlowNodeStopReason::ExecutionFailed,
+      time(deadline + 1),
+      BudgetUsage::default(),
+      None,
+    )
+    .unwrap()
+    .with_preparation_failure(Some(FlowPreparationFailure::DispatchDeadlineExceeded))
+    .unwrap();
+    let encoded = serde_json::to_vec(&receipt).unwrap();
+    let expected_digest = receipt.digest().unwrap();
+    let restored = FlowNodeStop::restore(&encoded, &attempt, None, expected_digest).unwrap();
+    assert_eq!(
+      restored.preparation_failure(),
+      Some(FlowPreparationFailure::DispatchDeadlineExceeded)
+    );
+    assert_eq!(restored.node_attempt_id(), attempt.id());
+    assert_eq!(restored.ownership(), &ownership);
+    assert_eq!(restored.observed_at(), time(deadline + 1));
+    assert_eq!(restored.usage(), BudgetUsage::default());
+    assert_eq!(restored.execution(), None);
+    assert_eq!(restored.digest().unwrap(), expected_digest);
+    assert_eq!(serde_json::to_vec(&restored).unwrap(), encoded);
+    let mut tampered = serde_json::from_slice::<serde_json::Value>(&encoded).unwrap();
+    assert_eq!(tampered["preparation_failure"], "dispatch_deadline_exceeded");
+    tampered["preparation_failure"] = serde_json::json!("permissions_mismatch");
+    assert!(
+      FlowNodeStop::restore(&serde_json::to_vec(&tampered).unwrap(), &attempt, None, expected_digest).is_err(),
+      "changing the saved cause must invalidate the original receipt digest"
+    );
+  }
+
   #[test]
   fn an_access_refusal_round_trips_without_claiming_a_completed_test_result() {
     let (_, _, _, _, attempt) = execution_fixture(crate::FlowNodeKind::Reasoning);

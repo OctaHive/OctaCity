@@ -21,6 +21,7 @@ use octacity_server_store::{
 
 mod access_profile_conflict;
 mod input_rejection;
+mod preparation_failure;
 
 pub(crate) fn key(value: &str) -> FactoryKey {
   FactoryKey::new(value).expect("fixture key is valid")

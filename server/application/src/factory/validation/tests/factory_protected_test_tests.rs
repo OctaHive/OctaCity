@@ -1399,14 +1399,10 @@ pub(crate) fn validation_fixture_with_flow(
     );
     assert!(
       matches!(
-        expired.observe(expired_request()).await.unwrap(),
-        FactoryNodeExecutionStep::ExecutionStopped {
-          execution_not_started: false,
-          credential_check_failed: false,
-          credential_check_failure: None,
-          environment_failure: None,
-          rejection: None, execution: None, usage
-        } if usage == BudgetUsage::default()
+        expired.observe(expired_request()).await,
+        Err(ApplicationError::FactoryPreparationRejected(
+          FlowPreparationFailure::DispatchDeadlineExceeded
+        ))
       ),
       "an undispatched expired verifier must settle without reading expired private inputs"
     );

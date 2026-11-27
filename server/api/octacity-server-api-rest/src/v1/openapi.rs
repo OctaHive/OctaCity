@@ -300,3 +300,33 @@ fn unique_array(items: Value) -> Value {
 fn string_map() -> Value {
   json!({"type": "object", "additionalProperties": {"type": "string"}})
 }
+
+#[cfg(test)]
+mod preparation_failure_contract_tests {
+  #[test]
+  fn openapi_retains_closed_pre_build_failure_codes_without_requiring_them_on_old_receipts() {
+    let document = super::openapi_document();
+    let schemas = &document["components"]["schemas"];
+    let expected = serde_json::json!([
+      "build_request_invalid",
+      "build_configuration_invalid",
+      "permissions_mismatch",
+      "dispatch_deadline_exceeded"
+    ]);
+    assert_eq!(
+      schemas["FactoryRunSummaryDiagnostics"]["properties"]["execution_failure"]["anyOf"][0]["properties"]["preparation_failure"]
+        ["enum"],
+      expected
+    );
+    assert_eq!(
+      schemas["FactoryNodeStopDiagnostic"]["properties"]["preparation_failure"]["enum"],
+      expected
+    );
+    assert!(
+      !schemas["FactoryNodeStopDiagnostic"]["required"]
+        .as_array()
+        .unwrap()
+        .contains(&serde_json::json!("preparation_failure"))
+    );
+  }
+}

@@ -820,7 +820,12 @@ pub(crate) async fn observe_build<B: OrdinaryBuildApplication + BuildQueryStore>
       let accepted = builds
         .create_factory_build(request.clone())
         .await
-        .map_err(build_error)?;
+        .map_err(|error| match error {
+          OrdinaryBuildApplicationError::Invalid => {
+            ApplicationError::FactoryPreparationRejected(FlowPreparationFailure::BuildRequestInvalid)
+          }
+          other => build_error(other),
+        })?;
       validate_acceptance(&accepted, request.effective_permissions.digest())?;
       // Admission can finish after this pass's observation time. Retain its
       // atomically verified receipt first; the next fenced owner pass observes
@@ -919,6 +924,9 @@ fn validate_acceptance(accepted: &FactoryBuildAcceptance, permissions: FactoryDi
 }
 pub(crate) fn build_error(error: OrdinaryBuildApplicationError) -> ApplicationError {
   match error {
+    OrdinaryBuildApplicationError::PreparationRejected(failure) => {
+      ApplicationError::FactoryPreparationRejected(failure)
+    }
     OrdinaryBuildApplicationError::RetainedExecutionUnavailable => ApplicationError::RetainedExecutionUnavailable,
     OrdinaryBuildApplicationError::Unavailable => ApplicationError::unavailable(),
     OrdinaryBuildApplicationError::Invalid | OrdinaryBuildApplicationError::Conflict => ApplicationError::invalid(),
@@ -996,15 +1004,9 @@ where
       .observe_or_dispatch(intent, request.admitted, schema, request.ownership, request.observed_at)
       .await?
     {
-      FactoryNodeBuildStep::DispatchExpired => Ok(crate::FactoryNodeExecutionStep::ExecutionStopped {
-        execution_not_started: false,
-        credential_check_failed: false,
-        credential_check_failure: None,
-        environment_failure: None,
-        rejection: None,
-        execution: None,
-        usage: BudgetUsage::default(),
-      }),
+      FactoryNodeBuildStep::DispatchExpired => Err(ApplicationError::FactoryPreparationRejected(
+        FlowPreparationFailure::DispatchDeadlineExceeded,
+      )),
       FactoryNodeBuildStep::Waiting(execution) => Ok(crate::FactoryNodeExecutionStep::Waiting {
         execution: Some(execution),
       }),

@@ -7,7 +7,9 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
-pub use flow::{CredentialCheckFailure, EnvironmentPreparationFailure, PUBLISH_CANDIDATE_ACTION};
+pub use flow::{
+  CredentialCheckFailure, EnvironmentPreparationFailure, FlowPreparationFailure, PUBLISH_CANDIDATE_ACTION,
+};
 pub use flow::{
   FlowIssueOutcomeLocation, FlowIssuePresentation, FlowIssuePresentationViolation, FlowIssueReferenceBinding,
   FlowIssueReferenceKind, FlowIssueSlot, FlowIssueSlotConflict, FlowResultRejection, ISSUE_OUTCOME_DUPLICATE_COVERAGE,

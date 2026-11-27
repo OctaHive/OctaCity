@@ -151,6 +151,9 @@ pub struct FactoryBuildAcceptance {
 /// Failure from the existing Build application boundary.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 pub enum OrdinaryBuildApplicationError {
+  /// Definitive preparation refusal, emitted before ordinary Build acceptance.
+  #[error("Factory Build preparation was rejected ({0:?})")]
+  PreparationRejected(octacity_server_factory::FlowPreparationFailure),
   /// A Run's exact admitted implementation is no longer installed; another version is not a retry target.
   #[error("the execution implementation retained by this Run is unavailable")]
   RetainedExecutionUnavailable,
@@ -214,6 +217,9 @@ pub trait OrdinaryBuildApplication: Send + Sync {
   ) -> Result<Option<FactoryBuildAcceptance>, OrdinaryBuildApplicationError>;
 
   /// Creates or observes the one ordinary Build for a stable operation.
+  /// `Invalid` and `PreparationRejected` confirm refusal without acceptance.
+  /// Ambiguous or unconfirmed outcomes must remain `Unavailable`, allowing
+  /// recovery to read the original operation instead of declaring a false stop.
   async fn create_factory_build(
     &self,
     request: CreateFactoryBuild,

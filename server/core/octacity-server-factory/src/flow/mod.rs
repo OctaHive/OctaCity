@@ -5,7 +5,9 @@ pub use discovery::{FlowDiscoveryFacts, FlowDiscoveryKind};
 mod rejection;
 mod stop;
 pub use rejection::FlowResultRejection;
-pub use stop::{CredentialCheckFailure, EnvironmentPreparationFailure, FlowNodeStop, FlowNodeStopReason};
+pub use stop::{
+  CredentialCheckFailure, EnvironmentPreparationFailure, FlowNodeStop, FlowNodeStopReason, FlowPreparationFailure,
+};
 mod action;
 mod template;
 mod template_manifest;
