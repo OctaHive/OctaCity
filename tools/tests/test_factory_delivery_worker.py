@@ -100,6 +100,7 @@ class DeliveryWorkerTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "private credentials require POSIX")
     def test_refresh_preserves_valid_and_unrecoverable_registrations(self):
         import factory_delivery_worker as worker
+        import bootstrap_local_stand as bootstrap
         from test_bootstrap_local_stand import REGISTRATION
 
         for overrides, error in [
@@ -123,9 +124,9 @@ class DeliveryWorkerTests(unittest.TestCase):
                     {"items": [{"id": "worker", "name": worker.AGENT_NAME}], "next_cursor": None}, detail]
                 if error:
                     with self.assertRaisesRegex(ValueError, error):
-                        worker.refresh_expired_registration(root, client, "pool")
+                        bootstrap.refresh_expired_agent_registration(credential, client, agent_name=worker.AGENT_NAME, pool_id="pool")
                 else:
-                    worker.refresh_expired_registration(root, client, "pool")
+                    bootstrap.refresh_expired_agent_registration(credential, client, agent_name=worker.AGENT_NAME, pool_id="pool")
                 self.assertEqual(credential.read_text(), REGISTRATION + "\n")
                 client.post.assert_not_called()
 

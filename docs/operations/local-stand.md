@@ -884,11 +884,12 @@ is sufficient. The stand retains a separate one-slot validation Agent and pool;
 each Agent has its own Microsandbox image installation. Additional AI analysis
 does not replace the mandatory frozen checks or their verdict.
 
-Before starting a stopped validation Agent, the launcher checks its saved
-registration against the management API. When the server confirms that the
+Before starting either stopped Agent (primary or validation), the launcher checks
+its saved registration against the management API. When the server confirms that the
 registration expired, the Agent is enabled and idle, and its name and Pool match
-the retained worker receipt, the launcher installs a fresh enrollment for that
-same Pool and version. The credential replacement is atomic and owner-only;
+the expected standard local Pool or retained validation-worker receipt, the
+launcher installs a fresh enrollment for that same Pool and version.
+The credential replacement is atomic and owner-only;
 the Agent exchanges the enrollment for a new registration on startup. A valid
 registration or an already running worker is retained. Missing registration
 evidence, a revoked registration, a different Pool, or a disabled or busy Agent
@@ -1944,6 +1945,20 @@ bootstrap looks up the existing `local-macos-microsandbox` pool and reuses its
 current ID and version only when its policy exactly matches the standard stand
 policy. It does not overwrite a customized pool or ignore other API failures.
 This allows an interrupted Factory startup to resume without resetting data.
+
+### Agent registration expired while the stand was stopped
+
+Registrations have a server-controlled lifetime. A stopped Agent can therefore
+retain an expired registration even when its database and host state are intact.
+The launcher renews server-confirmed expired registrations before process launch,
+using the same shared check for the primary and validation Agents. Run the usual
+`tools/factory-stand` command again from the updated checkout. Valid credentials,
+pending enrollment and an already running Agent are retained; failed checks leave
+the credential untouched and report a registration error before launch.
+
+This recovery requires the existing enabled, idle Agent and its expected Pool.
+It does not reset volumes, rotate revoked credentials, recreate a missing Agent,
+or grant the Agent a different Pool policy.
 
 ### Agent registration fails after Docker volumes were recreated
 

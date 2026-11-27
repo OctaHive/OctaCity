@@ -239,6 +239,11 @@ def _start_locked(
             registration_not_before = None
             result_state = "already_running"
         else:
+            try:
+                bootstrap.refresh_expired_agent_registration(root / "agent/credential", client,
+                    agent_name=AGENT_NAME, pool_name=bootstrap.LOCAL_POOL_REQUEST["name"])
+            except (bootstrap.BootstrapError, ValueError, OSError) as cause:
+                raise AgentStartupError(f"Agent registration check failed: {cause}") from cause
             registration_not_before = now_unix_ms
             environment = _child_environment()
             if plan.guest_agent is not None:

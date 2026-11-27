@@ -410,6 +410,61 @@ def _existing_agent_credential(path: Path) -> tuple[str, str] | None:
     return _credential_token(contents, "Agent credential")
 
 
+def refresh_expired_agent_registration(credential: Path, client: BootstrapClient, *,
+        agent_name: str, pool_id: str | None = None, pool_name: str | None = None) -> None:
+    """Renew a stopped owned Agent only after the server confirms expiry, identity and idleness.
+
+    Callers hold the launcher lock and check process ownership before entering.
+    Pending enrollment, valid registration, revocation and unavailable evidence
+    never cause a credential replacement.
+    """
+    import tempfile
+
+    if (pool_id is None) == (pool_name is None):
+        raise ValueError("expected Agent Pool selection is invalid")
+    previous = _existing_agent_credential(credential)
+    if previous is None:
+        raise ValueError("Agent credential is missing")
+    if previous[0] != "registration":
+        return
+    page = client.get("/api/v1/agents")
+    matches = [row for row in page["items"] if row.get("name") == agent_name]
+    if page.get("next_cursor") is not None or len(matches) != 1:
+        raise ValueError("Agent registration is unavailable; inspect the Agent in Console")
+    detail = client.get(f"/api/v1/agents/{matches[0]['id']}")
+    if detail.get("name") != agent_name or pool_id is not None and detail.get("pool_id") != pool_id:
+        raise ValueError("registration belongs to an unexpected Agent or Pool")
+    expires = (detail.get("resources") or {}).get("registration_expires_at")
+    if type(expires) is not int or expires <= 0:
+        raise ValueError("Agent registration is unavailable or revoked; inspect the Agent in Console")
+    if pool_name is not None:
+        pool_id = _canonical_uuid(detail.get("pool_id"), "Agent Pool identity")
+        if client.get(f"{POOL_PATH}/{pool_id}").get("name") != pool_name:
+            raise ValueError("registration belongs to an unexpected Agent or Pool")
+    if expires > time.time_ns() // 1000000:
+        return
+    if detail.get("enabled") is not True or detail.get("current_execution") is not None:
+        raise ValueError("registration cannot renew a disabled or busy Agent")
+    version = _positive_integer(detail.get("pool_version"), "Agent Pool version")
+    document = client.post(ENROLLMENT_PATH, f"agent-renewal-{uuid.uuid4()}", {
+        "pool_id": pool_id, "pool_version": version,
+        "expected_platform": {"operating_system": "macos", "architecture": "arm64"},
+    })
+    token = _enrollment(document, pool_id, version)
+    with tempfile.NamedTemporaryFile(dir=credential.parent, prefix=".credential-", delete=False) as output:
+        temporary = Path(output.name)
+        try:
+            os.fchmod(output.fileno(), state.PRIVATE_FILE_MODE)
+            output.write((token + "\n").encode("ascii"))
+            output.flush()
+            os.fsync(output.fileno())
+            if _existing_agent_credential(credential) != previous:
+                raise ValueError("Agent credential changed during renewal")
+            os.replace(temporary, credential)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
 def _stable_key(purpose: bytes) -> str:
     """Return a non-secret identity stable across ordinary stand restarts."""
 

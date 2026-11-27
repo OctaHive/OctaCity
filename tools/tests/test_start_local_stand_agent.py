@@ -161,6 +161,10 @@ class NativeAgentStartupTests(unittest.TestCase):
             "config": str(self.config),
             "state_root": str(self.state_root),
         }
+        from test_bootstrap_local_stand import ENROLLMENT
+        credential = self.root / "agent/credential"
+        credential.write_text(ENROLLMENT + "\n", encoding="ascii")
+        credential.chmod(0o600)
         self.online_page = {
             "items": [
                 {
@@ -226,6 +230,44 @@ class NativeAgentStartupTests(unittest.TestCase):
         page["items"][0]["inventory"]["factory_executions"] = [{"execution": {"mode": "virtualization"}, "enforcement": ["managed_octa_execution"]}]
         _, generate, _ = self.start(FakeLifecycle(self.root), AgentTransport([page]), factory_agent_profile=policy)
         self.assertEqual(generate.call_args.kwargs["factory_agent_profile"], policy)
+
+    def test_stopped_primary_agent_renews_confirmed_expiry_before_launch(self):
+        from test_bootstrap_local_stand import ENROLLMENT, REGISTRATION
+        credential = self.root / "agent/credential"
+        credential.write_text(REGISTRATION + "\n", encoding="ascii")
+        pool = self.online_page["items"][0]["pool_id"]
+        agent_id = self.online_page["items"][0]["id"]
+        mutations = []
+
+        class ExpiredTransport(AgentTransport):
+            def request(inner, method, path, headers, body, timeout_seconds):
+                if path == "/api/v1/agents":
+                    return response(self.online_page)
+                if path == f"/api/v1/agents/{agent_id}":
+                    return response({"name": starter.AGENT_NAME, "pool_id": pool, "pool_version": 1,
+                        "enabled": True, "current_execution": None, "resources": {"registration_expires_at": 1}})
+                if path == f"/api/v1/agent-pools/{pool}":
+                    return response({"name": bootstrap.LOCAL_POOL_REQUEST["name"]})
+                if path == bootstrap.ENROLLMENT_PATH:
+                    self.assertEqual(method, "POST")
+                    mutations.append(json.loads(body))
+                    return response({"disposition":"applied", "credential":ENROLLMENT, "pool_id":pool,
+                        "pool_version":1, "expires_at_unix_ms":8000000000000})
+                return super().request(method, path, headers, body, timeout_seconds)
+
+        owner = FakeLifecycle(self.root)
+        launch = owner.launch
+        def require_fresh_enrollment(*args, **kwargs):
+            self.assertEqual(credential.read_text().strip(), ENROLLMENT,
+                "expired registration must be replaced before the Agent attempts registration")
+            return launch(*args, **kwargs)
+        with mock.patch.object(owner, "launch", side_effect=require_fresh_enrollment):
+            result, _, _ = self.start(owner, ExpiredTransport([self.online_page]))
+            self.start(owner, ExpiredTransport([self.online_page]))
+        self.assertEqual(result.state, "registered")
+        self.assertEqual(mutations, [{"pool_id":pool, "pool_version":1,
+            "expected_platform":{"operating_system":"macos", "architecture":"arm64"}}])
+        self.assertEqual(credential.stat().st_mode & 0o777, 0o600)
 
     def test_factory_policy_cannot_treat_an_ordinary_only_registration_as_qualified(self):
         with self.assertRaisesRegex(starter.AgentStartupError, "Factory execution"):
