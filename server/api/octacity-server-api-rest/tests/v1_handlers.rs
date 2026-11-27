@@ -465,6 +465,8 @@ unavailable_command!(RenameProjectCommand, "rename_project");
 unavailable_command!(MoveProjectCommand, "move_project");
 unavailable_command!(DeleteProjectCommand, "delete_project");
 unavailable_query!(GetProjectQuery, "get_project");
+#[path = "v1_handlers/project_policy.rs"]
+mod project_policy;
 unavailable_query!(ListProjectsQuery, "list_projects");
 unavailable_command!(
   octacity_server_application::PublishProjectDocumentCommand,
@@ -1281,6 +1283,7 @@ fn management_contract_requests() -> Vec<Request<Body>> {
   let source = serde_json::json!({"installation":pin("installed-source"),"capability":pin("read"),"configuration":pin("scope"),"resource":pin("board")});
   let source_path = format!("/api/v1/projects/{project_id}/issues/{pipeline_id}");
   let mut requests = vec![
+    empty_request("GET", &format!("/api/v1/projects/{project_id}/policy"), None),
     empty_request("GET",&format!("{source_path}/source-link"),None),
     empty_request("GET",&format!("{source_path}/synchronization"),None),
     empty_request("GET",&format!("{source_path}/synchronization/projections?limit=1"),None),
@@ -1767,6 +1770,7 @@ async fn every_management_operation_is_allowed_before_application_dispatch() {
   assert_eq!(
     *application.calls.lock().unwrap(),
     [
+      "get_project_policy",
       "get_issue_synchronization",
       "get_issue_synchronization",
       "list_issue_source_projections",

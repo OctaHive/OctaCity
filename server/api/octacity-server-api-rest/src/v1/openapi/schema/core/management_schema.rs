@@ -123,6 +123,18 @@ pub(super) fn insert_project_schemas(schemas: &mut Map<String, Value>) {
     mutation_response("ProjectPolicyResource"),
   );
   schemas.insert(
+    "ProjectPolicySnapshot".to_owned(),
+    object(
+      [
+        ("project_id", non_empty_string()),
+        ("version", positive_integer()),
+        ("definition", json!({"type":"object","additionalProperties":true})),
+        ("effective", schema_ref("EffectiveProjectPolicy")),
+      ],
+      &["project_id", "version", "definition", "effective"],
+    ),
+  );
+  schemas.insert(
     "ProjectResource".to_owned(),
     object(
       [

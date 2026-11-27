@@ -410,8 +410,8 @@ pub use management::configuration_cqrs::{
   PublishRepositoryVersionCommand, RepositoryCommandOutcome,
 };
 pub use management::definition_cqrs::{
-  CreateTriggerDefinitionCommand, DefinitionHandlers, GetManualTriggerDefinitionQuery,
-  ManualTriggerDefinitionProjection, ProjectPolicyCommandOutcome, PublishProjectPolicyCommand,
+  CreateTriggerDefinitionCommand, DefinitionHandlers, GetManualTriggerDefinitionQuery, GetProjectPolicyQuery,
+  ManualTriggerDefinitionProjection, ProjectPolicyCommandOutcome, ProjectPolicySnapshot, PublishProjectPolicyCommand,
   TriggerDefinitionCommandOutcome,
 };
 pub use management::definition_discovery::{

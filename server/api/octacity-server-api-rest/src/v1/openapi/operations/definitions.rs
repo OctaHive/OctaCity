@@ -92,6 +92,20 @@ pub(super) const OPERATIONS: &[ManagementOperation] = &[
     false
   ),
   operation!(
+    octacity_server_application::GetProjectPolicyQuery,
+    "GET",
+    "/api/v1/projects/{project_id}/policy",
+    "getProjectPolicy",
+    "Projects",
+    "Read the current Project policy and its effective ceilings",
+    None,
+    "ProjectPolicySnapshot",
+    "200",
+    false,
+    false
+  )
+  .with_no_store_response(),
+  operation!(
     DeleteProjectCommand,
     "DELETE",
     "/api/v1/projects/{project_id}",

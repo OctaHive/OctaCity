@@ -518,6 +518,7 @@ fn registered_routes() -> ManagementRoutes {
       super::issue::materials::edit,
     )
     .get::<GetProjectQuery, _, _>("getProject", get_project)
+    .get::<octacity_server_application::GetProjectPolicyQuery, _, _>("getProjectPolicy", super::get_project_policy)
     .get::<octacity_server_application::ReadProjectInputDocumentQuery, _, _>(
       "readProjectInputDocument",
       super::project_documents::read,

@@ -304,6 +304,21 @@ fn string_map() -> Value {
 #[cfg(test)]
 mod preparation_failure_contract_tests {
   #[test]
+  fn current_project_policy_read_exposes_the_version_definition_and_effective_limits() {
+    let document = super::openapi_document();
+    let operation = &document["paths"]["/api/v1/projects/{project_id}/policy"]["get"];
+    assert_eq!(operation["operationId"], "getProjectPolicy");
+    assert_eq!(
+      operation["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+      "#/components/schemas/ProjectPolicySnapshot"
+    );
+    assert_eq!(
+      document["components"]["schemas"]["ProjectPolicySnapshot"]["required"],
+      serde_json::json!(["project_id", "version", "definition", "effective"])
+    );
+  }
+
+  #[test]
   fn openapi_exposes_pinned_build_limit_evidence_without_requiring_it_on_legacy_stops() {
     let document = super::openapi_document();
     let schemas = &document["components"]["schemas"];

@@ -63,6 +63,8 @@ type BuildCancel = dyn AuthorizedManagementCommandHandler<CancelBuildCommand, Er
 type BuildRetry = dyn AuthorizedManagementCommandHandler<RetryBuildCommand, Error = ApplicationError>;
 type ProjectPolicyPublish =
   dyn AuthorizedManagementCommandHandler<PublishProjectPolicyCommand, Error = ApplicationError>;
+type ProjectPolicyGet =
+  dyn AuthorizedManagementQueryHandler<octacity_server_application::GetProjectPolicyQuery, Error = ApplicationError>;
 type TriggerDefinitionCreate =
   dyn AuthorizedManagementCommandHandler<CreateTriggerDefinitionCommand, Error = ApplicationError>;
 type TriggerDefinitionList =
@@ -356,6 +358,7 @@ impl BuildManagementApplication {
 /// Type-erased policy and Trigger-definition handlers consumed by REST.
 pub struct DefinitionManagementApplication {
   pub(super) publish_project_policy: Arc<ProjectPolicyPublish>,
+  pub(super) get_project_policy: Arc<ProjectPolicyGet>,
   pub(super) create_trigger: Arc<TriggerDefinitionCreate>,
   pub(super) get_manual_trigger: Arc<ManualTriggerDefinitionGet>,
   pub(super) list_triggers: Arc<TriggerDefinitionList>,
@@ -429,10 +432,12 @@ impl DefinitionManagementApplication {
       + 'static,
     Q: AuthorizedManagementQueryHandler<ListProjectTriggerDefinitionsQuery, Error = ApplicationError>
       + AuthorizedManagementQueryHandler<GetManualTriggerDefinitionQuery, Error = ApplicationError>
+      + AuthorizedManagementQueryHandler<octacity_server_application::GetProjectPolicyQuery, Error = ApplicationError>
       + 'static,
   {
     Self {
       publish_project_policy: definitions.clone(),
+      get_project_policy: queries.clone(),
       create_trigger: definitions,
       get_manual_trigger: queries.clone(),
       list_triggers: queries,

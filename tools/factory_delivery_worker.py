@@ -90,11 +90,13 @@ def start(root: Path, owner, plan, client, timeout_seconds: float) -> None:
         raise
 
 
-def prepare(root: Path, client, project: str, repository: str, definition: dict, namespace) -> str:
+def prepare(root: Path, client, project: str, repository: str, definition: dict, namespace, *,
+            output_permissions: dict | None = None) -> str:
     """Install a distinct enrollment and extend only the known stand seed policy.
 
     The version precondition rejects a concurrently edited Project policy.
     Replays return the original publication, preserving later operator changes.
+    Output upgrades use a current policy read and a durable, version-fenced intent.
     """
     request = copy.deepcopy(bootstrap.LOCAL_POOL_REQUEST)
     request["name"] += "-delivery-validation"
@@ -104,14 +106,19 @@ def prepare(root: Path, client, project: str, repository: str, definition: dict,
     pool_id, version = pool["id"], pool["version"]
     policy = json.loads((Path(__file__).resolve().parents[1] / "deployment/local-stand/factory-triage.json").read_text())
     replace = lambda value: {"mode": "replace", "value": value}
-    client.post(f"/api/v1/projects/{project}/policy-versions", f"{namespace}-delivery-validation-capacity-v1", {"policy": {
+    seed = {
         "pools": replace(sorted(set(definition["allowed_pools"]) | {pool_id})),
         "repositories": replace([repository]), "secret_profiles": replace([]), "identity_profiles": replace([]),
         "runtimes": replace([definition["runtime"]["class"]]), "execution_targets": replace([integration._execution_target()]),
         "cache": replace({"namespaces": [], "read": False, "write": False, "max_bytes": 0}),
         "artifacts": replace(definition["artifacts"]), "retention": replace(policy["retention"]),
         "concurrency": replace({"active_builds": 2, "active_jobs": 2}),
-    }}, expected_version=1)
+    }
+    client.post(f"/api/v1/projects/{project}/policy-versions",
+        f"{namespace}-delivery-validation-capacity-v1", {"policy": seed}, expected_version=1)
+    if output_permissions is not None:
+        import factory_delivery_output_policy
+        factory_delivery_output_policy.reconcile(root, client, project, namespace, seed, output_permissions)
     directory = root / "agent-validation"
     with state.private_umask():
         state.ensure_private_directory(directory)

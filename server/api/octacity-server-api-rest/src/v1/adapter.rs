@@ -179,7 +179,8 @@ use operational::get_operational_metadata;
 use operator_attention::list_operator_attention;
 use pipeline::{create_pipeline, get_pipeline, publish_pipeline};
 use project::{
-  create_project, delete_project, get_project, list_projects, move_project, publish_project_policy, rename_project,
+  create_project, delete_project, get_project, get_project_policy, list_projects, move_project, publish_project_policy,
+  rename_project,
 };
 use representations::*;
 use resource_search::search_resources;

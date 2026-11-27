@@ -145,6 +145,13 @@ impl ManagementInputFactory {
     })
   }
 
+  /// Creates a separately authorized current Project-policy read.
+  pub fn get_project_policy(&self, id: &str) -> Result<crate::GetProjectPolicyQuery, ManagementInputError> {
+    Ok(crate::GetProjectPolicyQuery {
+      project_id: parse(id, "project id")?,
+    })
+  }
+
   /// Creates a typed bounded Project-list query.
   pub fn list_projects(
     &self,

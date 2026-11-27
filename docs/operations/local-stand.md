@@ -808,6 +808,47 @@ Build exists. Restart installs a separate worker configuration with sufficient
 capacity, preserves the old configuration and advances the compatible execution
 binding. This capacity-only repair does not change Flow permissions or require
 another dependency review when the five-artifact grant is already published.
+The ordinary Project policy is a separate ceiling: a five-artifact worker still
+fails before Build creation if that policy retains the four-artifact stand seed.
+This is reported as `build_configuration_invalid`, even though the worker itself
+has sufficient output capacity.
+
+Delivery startup reads the current policy through
+`GET /api/v1/projects/{project_id}/policy`, which requires Project-policy view
+permission and returns the local version, complete definition and resolved
+effective policy from one lineage snapshot, with `Cache-Control: no-store`.
+A replayed publication receipt is not used as evidence of current capacity.
+
+The output requirements still come from the same Coder settings, including the
+ordinary worker's individual-output ceiling. When capacity is insufficient,
+startup raises only fields that still equal their last managed values. It copies
+the current definition, preserving unrelated edits such as concurrency and any
+manually changed output limits. A sufficient manual ceiling is accepted without
+publication; an insufficient manual ceiling is rejected with the field,
+required value and actual value. A changed inheritance boundary requires manual
+review before automatic widening. The updater never adopts an unrelated manual
+output value merely because it appeared in another successful policy update.
+
+`agent-validation/output-policy.json` retains the exact pending publication,
+its base version and the output fields the stand owns. Keep this private file
+with the stand state. It is written atomically before publication under the
+existing lifecycle lock. If the response is lost, startup can replay that exact
+request to recover ownership. Before replacing the retained request with a later
+increase, startup settles it through its original idempotency key even when the
+current version still equals its base: the original request may still be running
+on the server. An unresolved transport error preserves that request for the next
+restart. After settlement, startup rereads the current effective policy, including
+any intervening manual changes, before calculating the next increase.
+Successive managed increases use the current version as their precondition; identical
+restarts publish no new version. A concurrent edit is fenced and reported;
+restarting preparation rereads current state rather than retrying without a
+version check. A missing ownership record never grants authority over a changed
+manual value.
+
+This reconciliation runs even when the catalog needs no changes. Existing
+profiles, Flow and Configuration publications need no dependency update for
+this ordinary-policy repair.
+
 An already stopped Run retains its original binding; cancel it before starting
 a new Run after updating the stand.
 

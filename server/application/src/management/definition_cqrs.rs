@@ -35,6 +35,85 @@ pub struct PublishProjectPolicyCommand {
   pub published_at: Timestamp,
 }
 
+/// Reads the current local definition and effective limits from one policy lineage snapshot.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GetProjectPolicyQuery {
+  /// Project whose current policy is requested.
+  pub project_id: ProjectId,
+}
+
+/// Current publication plus its inherited effective policy, never an old mutation receipt.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ProjectPolicySnapshot {
+  /// Project that owns the local definition.
+  pub project_id: ProjectId,
+  /// Exact local version for conditional publication.
+  pub version: ProjectPolicyVersion,
+  /// Complete local directives, including operator changes.
+  pub definition: ProjectPolicyDefinition,
+  /// Effective ceilings resolved from the same immutable lineage read.
+  pub effective: crate::EffectiveProjectPolicy,
+}
+
+impl Query for GetProjectPolicyQuery {
+  type Outcome = ProjectPolicySnapshot;
+}
+
+impl ManagementAuthorizationTarget for GetProjectPolicyQuery {
+  const AUTHORIZATION: ManagementAuthorizationMapping = ManagementAuthorizationMapping::owned_collection(
+    ManagementAction::View,
+    ManagementResourceKind::ProjectPolicy,
+    ManagementResourceKind::Project,
+  );
+
+  fn management_resource(&self) -> ManagementResourceResult {
+    owned_collection_resource(
+      ManagementResourceKind::ProjectPolicy,
+      ManagementResourceKind::Project,
+      self.project_id,
+    )
+  }
+}
+
+#[async_trait]
+impl<S: octacity_server_store::ProjectPolicyStore + 'static> crate::ManagementQueryUseCase<GetProjectPolicyQuery>
+  for DefinitionHandlers<S>
+{
+  type Error = ApplicationError;
+
+  async fn execute_management_query(
+    &self,
+    _: &crate::ManagementRequestContext,
+    _: &crate::ManagementAuthorizationGrant,
+    query: GetProjectPolicyQuery,
+  ) -> Result<ProjectPolicySnapshot, Self::Error> {
+    let layers = self
+      .store
+      .project_policy_lineage(query.project_id)
+      .await?
+      .into_iter()
+      .map(|document| {
+        Ok(crate::ProjectPolicyLayer {
+          project_id: document.project_id,
+          parent_id: document.parent_id,
+          version: document.version,
+          definition: serde_json::from_value(document.policy).map_err(|_| ApplicationError::unavailable())?,
+        })
+      })
+      .collect::<Result<Vec<_>, ApplicationError>>()?;
+    let current = layers
+      .last()
+      .filter(|row| row.project_id == query.project_id)
+      .ok_or_else(ApplicationError::unavailable)?;
+    Ok(ProjectPolicySnapshot {
+      project_id: current.project_id,
+      version: current.version,
+      definition: current.definition.clone(),
+      effective: crate::resolve_project_policy(&layers).map_err(|_| ApplicationError::unavailable())?,
+    })
+  }
+}
+
 /// Creates one immutable Trigger definition.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CreateTriggerDefinitionCommand {

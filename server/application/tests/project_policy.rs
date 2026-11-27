@@ -8,6 +8,67 @@ use octacity_server_application::{
 };
 use octacity_server_domain::{PoolId, ProjectId, ProjectPolicyVersion, RepositoryId};
 
+#[test]
+fn current_policy_query_reads_new_versions_and_effective_limits_from_one_snapshot() {
+  use octacity_server_application::{
+    AuthorizedQueryHandler, DefinitionHandlers, GetProjectPolicyQuery, ManagementRequestContext, ManagementRequestId,
+    TrustedNetworkManagementPolicy,
+  };
+  use std::sync::{Arc, Mutex};
+  struct Policies(Mutex<ProjectPolicyLayer>);
+  #[async_trait::async_trait]
+  impl octacity_server_store::ProjectPolicyStore for Policies {
+    async fn project_policy_lineage(
+      &self,
+      _: ProjectId,
+    ) -> Result<Vec<octacity_server_store::ProjectPolicyDocument>, octacity_server_store::StoreError> {
+      let mut value = self.0.lock().unwrap();
+      let document = octacity_server_store::ProjectPolicyDocument {
+        project_id: value.project_id,
+        parent_id: value.parent_id,
+        version: value.version,
+        policy: serde_json::to_value(&value.definition).unwrap(),
+      };
+      // Another publication becomes visible before a second read could occur.
+      value.version = value.version.next().unwrap();
+      Ok(vec![document])
+    }
+  }
+  let store = Arc::new(Policies(Mutex::new(root_policy())));
+  let handler = AuthorizedQueryHandler::new(
+    Arc::new(TrustedNetworkManagementPolicy),
+    Arc::new(DefinitionHandlers::new(store.clone())),
+  );
+  let context = ManagementRequestContext::trusted_network(ManagementRequestId::new(uuid::Uuid::new_v4()).unwrap());
+  let check = |version, count| {
+    let future = handler.handle_query(&context, GetProjectPolicyQuery { project_id: project(1) });
+    let mut future = std::pin::pin!(future);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    let std::task::Poll::Ready(result) = std::future::Future::poll(future.as_mut(), &mut cx) else {
+      panic!("policy read must finish")
+    };
+    let snapshot = result.unwrap();
+    assert_eq!(snapshot.project_id, project(1));
+    assert_eq!(snapshot.version.get(), version);
+    assert_eq!(snapshot.effective.sources[0].version, snapshot.version);
+    assert_eq!(snapshot.effective.policy.artifacts.artifact_count, count);
+    assert_eq!(
+      snapshot.definition.artifacts,
+      PolicyDirective::Replace(snapshot.effective.policy.artifacts)
+    );
+  };
+  check(1, 10);
+  {
+    let mut value = store.0.lock().unwrap();
+    value.version = ProjectPolicyVersion::new(2).unwrap();
+    let PolicyDirective::Replace(ref mut artifacts) = value.definition.artifacts else {
+      panic!("root policy")
+    };
+    artifacts.artifact_count = 2;
+  }
+  check(2, 2);
+}
+
 fn project(suffix: u8) -> ProjectId {
   ProjectId::from_str(&format!("00000000-0000-0000-0000-{suffix:012}")).unwrap()
 }

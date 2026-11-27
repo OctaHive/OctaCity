@@ -1055,6 +1055,17 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
     source_free = runtimes["triage-runtime"]["ceiling"]["build_configuration"] if source_free_image else None
     source_free_current = source_free is None or client.get(
         f"/api/v1/build-configurations/{source_free['id']}/versions/{source_free['version']}")["definition"]["runtime"]["immutable_image"] == source_free_image
+    # Even an unchanged catalog must reconcile the ordinary Project policy:
+    # compatible worker upgrades do not replace the old four-artifact seed.
+    def prepare_worker():
+        import factory_delivery_worker
+        seed = runtimes["triage-runtime"]["ceiling"]
+        original = seed["build_configuration"]
+        definition = client.get(f"/api/v1/build-configurations/{original['id']}/versions/{original['version']}")["definition"]
+        coder_outputs = (_delivery_permissions(policy, "delivery-coder", seed["permissions"])["outputs"]
+            if write_directories or "delivery-coder" in runtimes else None)
+        return factory_delivery_worker.prepare(root, client, project_id, repository_id,
+            definition, namespace, output_permissions=coder_outputs)
     if source_free_current and not (packs or write_directories or publication) and (
             {"delivery-reviewer", "delivery-devops", TEST_AUTHOR_RUNTIME, TEST_VERIFIER_RUNTIME,
              TESTER_PREPARE_MODE, TESTER_ANALYZE_MODE} <= runtimes.keys()
@@ -1084,6 +1095,7 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
                     and row["build_configuration"]["project_id"] == project_id)
             and any(_standard_verifiers_current(catalog, project_id, row["toolchain"]["model"])
                     for row in current_authors)):
+        prepare_worker()
         return {}
     agent_policy = agent.read_factory_agent_profile(installed["factory_agent_profile"])
     install_controller(root, agent_policy)
@@ -1097,10 +1109,7 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
     ceiling = runtimes["triage-runtime"]["ceiling"]
     template, = (row for row in catalog["codex"] if row["toolchain"] == ceiling["toolchain"]
                  and row["build_configuration"] == ceiling["build_configuration"] and row["credential_purpose"] == "evaluator")
-    import factory_delivery_worker
-    original = template["build_configuration"]
-    original_definition = client.get(f"/api/v1/build-configurations/{original['id']}/versions/{original['version']}")["definition"]
-    verification_pool = factory_delivery_worker.prepare(root, client, project_id, repository_id, original_definition, namespace)
+    verification_pool = prepare_worker()
     plugins = [triage._reference(name, octa["version"], digest) for name, digest in sorted(octa["plugin_digests"].items())]
     worker = install_worker(client, project, template, image, namespace, repository_id=repository_id)
     coder_worker = None

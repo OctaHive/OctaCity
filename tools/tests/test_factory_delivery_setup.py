@@ -143,6 +143,8 @@ class FactoryDeliverySetupTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "posix", "private stand installation requires POSIX ownership")
     def test_staged_coder_resources_reach_build_agent_and_project_ceiling(self):
+        import bootstrap_local_stand as bootstrap
+        from test_bootstrap_local_stand import ENROLLMENT
         import tempfile
         import tomllib
         import uuid
@@ -155,18 +157,35 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         agent_policy = {"factory_permissions": copy.deepcopy(grants),
             "factory_credential_profiles": {"triage-model": {"path": "/private/login"}}}
         original = {"runtime": {"immutable_image": "previous", "cpu_millis": 1000,
-            "memory_bytes": 1073741824, "timeout_seconds": 300}, "source": {"kind": "source_free_v1"},
+            "memory_bytes": 1073741824, "timeout_seconds": 300, "class": "virtualization"},
+            "allowed_pools": ["primary"], "source": {"kind": "source_free_v1"},
             "repository_id": None, "repository_version": None,
             "artifacts": {"artifact_count": 4, "artifact_bytes": 33554432,
                 "report_count": 4, "report_bytes": 33554432, "single_output_bytes": 33554432}}
         namespace = uuid.UUID(project_id)
         definitions = {}
+        policies = []
         class Client:
             def get(self, path):
+                if path == f"/api/v1/projects/{project_id}/policy":
+                    return {"project_id": project_id, "version": len(policies) + 1,
+                        "definition": copy.deepcopy(policies[-1]),
+                        "effective": {"sources": [{"project_id": project_id, "version": len(policies) + 1}],
+                            "policy": {"artifacts": copy.deepcopy(policies[-1]["artifacts"]["value"])}}}
                 if path.startswith("/api/v1/repositories/"):
                     return {"version": 1}
                 return {"definition": copy.deepcopy(original)}
-            def post(self, path, key, body):
+            def post(self, path, key, body, **kwargs):
+                if path == bootstrap.POOL_PATH:
+                    return {"resource": {"id": "66666666-6666-4666-8666-666666666666", "version": 1, **body}}
+                if path == bootstrap.ENROLLMENT_PATH:
+                    return {"disposition": "applied", "credential": ENROLLMENT,
+                        "pool_id": "66666666-6666-4666-8666-666666666666", "pool_version": 1,
+                        "expires_at_unix_ms": 8000000000000}
+                if path.endswith("/policy-versions"):
+                    self_outer.assertEqual(kwargs["expected_version"], len(policies) + 1)
+                    policies.append(copy.deepcopy(body["policy"]))
+                    return {"resource": {"project_id": project_id, "version": len(policies) + 1}}
                 self_outer.assertEqual(path, "/api/v1/build-configurations")
                 identity = str(uuid.uuid5(namespace, key))
                 definitions[identity] = copy.deepcopy(body["definition"])
@@ -184,7 +203,6 @@ class FactoryDeliverySetupTests(unittest.TestCase):
             with mock.patch.object(setup.triage, "prepare_guest_image", return_value="qualified-guest"), \
                     mock.patch.object(setup, "install_controller"), \
                     mock.patch.object(setup, "_capture_policy", return_value=capture), \
-                    mock.patch("factory_delivery_worker.prepare", return_value="verification-pool"), \
                     mock.patch("configure_local_stand_agent.read_factory_agent_profile", return_value=agent_policy):
                 result = setup.stage(root, output, {"factory_profiles": path,
                     "factory_agent_profile": root / "agent.toml"}, project_id, "repository", namespace,
@@ -199,6 +217,8 @@ class FactoryDeliverySetupTests(unittest.TestCase):
             self.assertEqual(coder["permissions"]["outputs"]["max_artifact_count"], 5)
             self.assertGreaterEqual(capacity["artifact_count"], 5,
                 "the real Coder profile must fit the registered Build output capacity")
+            self.assertGreaterEqual(policies[-1]["artifacts"]["value"]["artifact_count"], 5,
+                "the ordinary Project policy must also admit that same Coder capacity")
             self.assertEqual(capacity["single_output_bytes"], 33554432)
             self.assertEqual(original["artifacts"]["artifact_count"], 4,
                 "the retained ordinary configuration must stay immutable")
@@ -431,6 +451,9 @@ class FactoryDeliverySetupTests(unittest.TestCase):
             compilers[0]["capture"] = {"tool": capture, "instruction": {"patch_max_bytes": 4194304}}
             runtimes["delivery-coder"]["ceiling"]["permissions"]["outputs"] = {
                 "kinds": ["change-set.patch"], "max_artifact_count": 5}
+            runtimes["triage-runtime"] = {"ceiling": {
+                "build_configuration": {"id": "seed", "version": 1},
+                "permissions": {"outputs": {"max_artifact_count": 4}}}}
             catalog = {"projects": [{"project_id": "project", "role_profiles": runtimes, "references": [
                 {"kind": "permission_ceiling", "alias": "delivery-ceiling-existing"},
                 {"kind": "node_capability", "reference": capture}]}], "codex": compilers}
@@ -456,9 +479,12 @@ class FactoryDeliverySetupTests(unittest.TestCase):
                                    "project", "repository", None, native, Client(), [], [])
             with mock.patch.object(setup.triage, "prepare_guest_image", return_value="qualified-guest"), \
                     mock.patch.object(setup, "_standard_verifiers_current", return_value=True), \
+                    mock.patch("factory_delivery_worker.prepare", return_value="verification-pool") as prepare, \
                     mock.patch("configure_local_stand_agent.read_factory_agent_profile", return_value={}), \
                     mock.patch.object(setup, "install_controller", side_effect=RuntimeError("instruction upgrade selected")):
                 self.assertEqual(stage(), {}, "an unchanged installation must remain a no-op")
+                self.assertEqual(prepare.call_args.kwargs["output_permissions"]["max_artifact_count"], 5,
+                    "unchanged workers must still reconcile the ordinary Project ceiling")
                 retained = copy.deepcopy(catalog)
                 retained["projects"][0]["role_profiles"]["delivery-coder"]["ceiling"]["budget"]["max_tokens"] = 1000000
                 path.write_text(json.dumps(retained))
