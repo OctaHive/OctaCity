@@ -202,7 +202,37 @@ pub(crate) fn validate_factory_build_context(
     _ => return Err(Invalid),
   }
   definition.validate().map_err(|_| Invalid)?;
-  crate::builds::build_configuration_policy::validate_configuration_policy(context).map_err(|_| Invalid)
+  crate::builds::build_configuration_policy::validate_configuration_policy(context).map_err(|_| Invalid)?;
+  use octacity_server_factory::FactoryBuildOutputLimit::*;
+  let requested = intent.permissions().outputs();
+  let actual = definition.artifacts;
+  for (resource, required, available) in [
+    (
+      ArtifactCount,
+      u64::from(requested.max_artifact_count()),
+      u64::from(actual.artifact_count),
+    ),
+    (ArtifactBytes, requested.max_artifact_bytes(), actual.artifact_bytes),
+    (
+      ReportCount,
+      u64::from(requested.max_report_count()),
+      u64::from(actual.report_count),
+    ),
+    (ReportBytes, requested.max_report_bytes(), actual.report_bytes),
+  ] {
+    if required > available {
+      return Err(OrdinaryBuildApplicationError::BuildLimitConflict(Box::new(
+        octacity_server_factory::FactoryBuildLimitConflict {
+          configuration: selected.clone(),
+          name: octacity_server_factory::FactoryText::new(configuration.name.as_str()).map_err(|_| Invalid)?,
+          resource,
+          required,
+          available,
+        },
+      )));
+    }
+  }
+  Ok(())
 }
 
 /// Compiles the published DAG with an explicitly verified source plan.

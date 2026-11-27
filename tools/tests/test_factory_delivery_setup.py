@@ -156,7 +156,9 @@ class FactoryDeliverySetupTests(unittest.TestCase):
             "factory_credential_profiles": {"triage-model": {"path": "/private/login"}}}
         original = {"runtime": {"immutable_image": "previous", "cpu_millis": 1000,
             "memory_bytes": 1073741824, "timeout_seconds": 300}, "source": {"kind": "source_free_v1"},
-            "repository_id": None, "repository_version": None}
+            "repository_id": None, "repository_version": None,
+            "artifacts": {"artifact_count": 4, "artifact_bytes": 33554432,
+                "report_count": 4, "report_bytes": 33554432, "single_output_bytes": 33554432}}
         namespace = uuid.UUID(project_id)
         definitions = {}
         class Client:
@@ -193,6 +195,13 @@ class FactoryDeliverySetupTests(unittest.TestCase):
             runtime = definitions[coder["build_configuration"]["id"]]["runtime"]
             self.assertEqual(runtime["timeout_seconds"], 900)
             self.assertEqual(runtime["memory_bytes"], 4294967296)
+            capacity = definitions[coder["build_configuration"]["id"]]["artifacts"]
+            self.assertEqual(coder["permissions"]["outputs"]["max_artifact_count"], 5)
+            self.assertGreaterEqual(capacity["artifact_count"], 5,
+                "the real Coder profile must fit the registered Build output capacity")
+            self.assertEqual(capacity["single_output_bytes"], 33554432)
+            self.assertEqual(original["artifacts"]["artifact_count"], 4,
+                "the retained ordinary configuration must stay immutable")
             policy = tomllib.loads(result["factory_agent_profile"].read_text())
             ceiling = next(row["metadata"]["permission_declarations"] for row in reversed(project["references"])
                 if row["kind"] == "permission_ceiling")
@@ -430,11 +439,13 @@ class FactoryDeliverySetupTests(unittest.TestCase):
             author_timeout_seconds = 900
             coder_memory_bytes = 4294967296
             coder_timeout_seconds = 900
+            coder_artifact_count = 5
             class Client:
                 def get(self, path):
                     if "/delivery-coder/" in path:
                         return {"definition": {"runtime": {"immutable_image": "qualified-guest",
-                            "memory_bytes": coder_memory_bytes, "timeout_seconds": coder_timeout_seconds}}}
+                            "memory_bytes": coder_memory_bytes, "timeout_seconds": coder_timeout_seconds},
+                            "artifacts": {"artifact_count": coder_artifact_count}}}
                     if "/delivery-reviewer/" in path:
                         return {"definition": {"runtime": {"immutable_image": "qualified-guest",
                             "memory_bytes": 4294967296, "timeout_seconds": 300}}}
@@ -474,6 +485,11 @@ class FactoryDeliverySetupTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "instruction upgrade selected"):
                     stage()
                 coder_timeout_seconds = 900
+                coder_artifact_count = 4
+                with self.assertRaisesRegex(RuntimeError, "instruction upgrade selected"):
+                    stage()
+                coder_artifact_count = 5
+                self.assertEqual(stage(), {}, "a matching output capacity must not force another upgrade")
                 for index in (0, 1):
                     for stale in (None, "earlier retained instructions"):
                         with self.subTest(role=compilers[index]["build_configuration"]["id"], stale=stale):

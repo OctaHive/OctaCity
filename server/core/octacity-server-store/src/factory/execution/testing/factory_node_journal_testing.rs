@@ -31,6 +31,23 @@ pub fn factory_node_journal_contract_fixture() -> FactoryNodeJournalContractFixt
   factory_node_journal_contract_fixture_with_retries(0)
 }
 
+/// Retained node whose five-artifact request can exceed an ordinary worker ceiling.
+#[must_use]
+pub fn factory_output_capacity_journal_fixture() -> FactoryNodeJournalContractFixture {
+  let work = work();
+  let binding = binding(work.subject().project_id());
+  let mut requested = serde_json::to_value(FactoryPermissionSet::deny_all()).unwrap();
+  requested["outputs"] = serde_json::json!({"kinds":[binding.result_output.as_str()],
+    "max_artifact_count":5, "max_artifact_bytes":1024, "max_report_count":1, "max_report_bytes":1024});
+  journal_fixture(execution_fixture_with_permissions(
+    FlowNodeKind::Reasoning,
+    work,
+    binding,
+    None,
+    serde_json::from_value(requested).unwrap(),
+  ))
+}
+
 /// Historical admitted operation whose pinned Project ceiling excludes its plugin.
 /// This intentionally represents state accepted before access compatibility checks.
 #[must_use]

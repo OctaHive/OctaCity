@@ -215,7 +215,7 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
       let retained = self
         .role
         .as_ref()
-        .ok_or(missing_static_error)?
+        .ok_or(missing_static_error.clone())?
         .factory_role_invocation(intent.operation_id().map_err(|_| Invalid)?)
         .await
         .map_err(classify)?

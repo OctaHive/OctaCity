@@ -723,6 +723,28 @@ conflicts remain retryable; an unavailable acknowledgement is never proof that
 an ordinary Build was not accepted. The reconciler log preserves a safe failure
 classification rather than formatting the underlying private error.
 
+When the ordinary Build Configuration's output capacity is smaller than the
+frozen step request, preparation retains the first conflicting ceiling in
+`FlowNodeStop.build_limit_conflict`: artifact count, artifact bytes, report
+count or report bytes, in that order. It records the required and available
+values and the exact limiting configuration reference and public name. This
+check precedes private input reads and Build creation. The existing stop journal
+preserves this evidence across recovery without dispatching a replacement Build
+or charging execution usage.
+
+In Run details, the Console shows that conflict in the resource-limit table
+(`failure_context.limits`): **Requested**, **Available** and
+**Limiting setting**. For example, a request for five artifacts against a
+four-artifact configuration shows `5 / 4`, its name, version and ID. Here the
+effective value is available capacity, not measured consumption. Publish a Build
+Configuration with sufficient capacity or use **Review step executor** to open
+that step's executor field and choose a compatible executor. Stand-managed Coder
+capacity is repaired at startup as described below. No Build link is shown until
+a Build actually exists. Historical generic refusals without this retained
+evidence stay generic; the server does not reconstruct a cause from today's
+catalog. The diagnostic contains only public configuration metadata and scalar
+limits, never private inputs or protected test code.
+
 If a saved active attempt is recovered after its original deadline and no Build
 was accepted, its stop retains `dispatch_deadline_exceeded` in the same
 `execution_failure.preparation_failure` field. Run details and the Console show
@@ -777,6 +799,17 @@ source permissions and independent protected validation remain in effect.
 The same policy file sets `candidate_patch_max_bytes` (4 MiB) for the retained
 review diff; capture installs its output grant and artifact-count allowance
 together and preserves older immutable capabilities.
+
+The ordinary Coder Build Configuration derives its artifact/report counts and
+byte ceilings from those same role requirements. Startup also checks the actual
+installed capacity: a profile that already permits five artifacts must not keep
+a worker limited to four. That mismatch prevents JobSpec acceptance before any
+Build exists. Restart installs a separate worker configuration with sufficient
+capacity, preserves the old configuration and advances the compatible execution
+binding. This capacity-only repair does not change Flow permissions or require
+another dependency review when the five-artifact grant is already published.
+An already stopped Run retains its original binding; cancel it before starting
+a new Run after updating the stand.
 
 Startup detects stale budgets, resource declarations and smaller actual Build limits.
 It installs an additive Coder generation and preserves old Profile and Run pins;

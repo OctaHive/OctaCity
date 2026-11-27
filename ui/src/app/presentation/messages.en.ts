@@ -612,6 +612,7 @@ export const enMessages = {
   'factory.constraintResource': 'Resource',
   'factory.requestedLimit': 'Requested',
   'factory.effectiveLimit': 'Effective',
+  'factory.availableLimit': 'Available',
   'factory.constraintOrigins': 'Constraints from',
   'factory.costUnits': 'cost units',
   'factory.constraintProjectionUnavailable':
@@ -3622,6 +3623,13 @@ export const enMessages = {
   'factory.buildPreparation.dispatch_deadline_exceeded':
     'Step deadline expired before Build creation.',
   'agentActivity.awaitingBuild': 'Waiting for execution details.',
+  'factory.resourceArtifactCount': 'Artifact count',
+  'factory.resourceArtifactBytes': 'Artifact bytes',
+  'factory.resourceReportCount': 'Report count',
+  'factory.resourceReportBytes': 'Report bytes',
+  'factory.buildLimitConflict': 'Build Configuration limits cannot satisfy this step.',
+  'factory.buildLimitConflictAction':
+    'Publish a Build Configuration with a limit of at least {required}, or select a compatible executor.',
 } as const;
 
 export type MessageKey = keyof typeof enMessages;

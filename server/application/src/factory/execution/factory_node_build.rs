@@ -924,6 +924,9 @@ fn validate_acceptance(accepted: &FactoryBuildAcceptance, permissions: FactoryDi
 }
 pub(crate) fn build_error(error: OrdinaryBuildApplicationError) -> ApplicationError {
   match error {
+    OrdinaryBuildApplicationError::BuildLimitConflict(conflict) => {
+      ApplicationError::FactoryBuildLimitConflict(conflict)
+    }
     OrdinaryBuildApplicationError::PreparationRejected(failure) => {
       ApplicationError::FactoryPreparationRejected(failure)
     }

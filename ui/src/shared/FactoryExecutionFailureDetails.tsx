@@ -15,11 +15,18 @@ const resourceLabels = {
   process_count: 'factory.resourceProcesses',
   elapsed_millis: 'factory.resourceElapsed',
   max_descendants: 'factory.resourceDescendants',
+  artifact_count: 'factory.resourceArtifactCount',
+  artifact_bytes: 'factory.resourceArtifactBytes',
+  report_count: 'factory.resourceReportCount',
+  report_bytes: 'factory.resourceReportBytes',
 } as const;
 
-/** Displays frozen allocation evidence, without inferring the cause of a process failure. */
+/** Displays frozen allocations or a retained pre-Build capacity refusal, never measured usage. */
 export function FactoryExecutionFailureDetails({ run, context }: { run: Run; context: Context }) {
   const { t } = usePresentation();
+  const capacityConflict = context.limits.some((limit) =>
+    limit.sources.some((source) => source.kind === 'build_configuration'),
+  );
   const configuration = new URLSearchParams({
     project_id: run.project_id,
     configuration_id: run.configuration_id,
@@ -50,7 +57,9 @@ export function FactoryExecutionFailureDetails({ run, context }: { run: Run; con
                 <tr>
                   <th scope="col">{t('factory.resource')}</th>
                   <th scope="col">{t('factory.requestedLimit')}</th>
-                  <th scope="col">{t('factory.effectiveLimit')}</th>
+                  <th scope="col">
+                    {t(capacityConflict ? 'factory.availableLimit' : 'factory.effectiveLimit')}
+                  </th>
                   <th scope="col">{t('factory.limitingSetting')}</th>
                 </tr>
               </thead>
@@ -72,14 +81,26 @@ export function FactoryExecutionFailureDetails({ run, context }: { run: Run; con
                                     {t('factory.reviewAccessProfile')}
                                   </Link>
                                 </>
-                              ) : source.kind === 'role_profile' ? (
+                              ) : (
                                 <>
-                                  {source.name} · v{source.reference.version}{' '}
+                                  <span>
+                                    {source.name} · v{source.reference.version}
+                                  </span>{' '}
+                                  {source.kind === 'build_configuration' ? (
+                                    <>
+                                      <code>{source.reference.id}</code>
+                                      <p>
+                                        {t('factory.buildLimitConflictAction', {
+                                          required: limit.requested,
+                                        })}
+                                      </p>
+                                    </>
+                                  ) : null}
                                   <Link to={flowField(`/root/nodes/${context.node_index}/build`)}>
                                     {t('factory.reviewStepExecutor')}
                                   </Link>
                                 </>
-                              ) : null}
+                              )}
                             </li>
                           ))}
                         </ul>

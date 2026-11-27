@@ -149,8 +149,11 @@ pub struct FactoryBuildAcceptance {
 }
 
 /// Failure from the existing Build application boundary.
-#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
+#[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum OrdinaryBuildApplicationError {
+  /// A selected immutable ordinary configuration cannot fit the frozen output request.
+  #[error("Factory Build output limit conflicts with its configuration ({0:?})")]
+  BuildLimitConflict(Box<octacity_server_factory::FactoryBuildLimitConflict>),
   /// Definitive preparation refusal, emitted before ordinary Build acceptance.
   #[error("Factory Build preparation was rejected ({0:?})")]
   PreparationRejected(octacity_server_factory::FlowPreparationFailure),

@@ -355,7 +355,28 @@ pub(super) fn insert_factory_schemas(schemas: &mut Map<String, Value>) {
         ("reference", schema_ref("FactoryAccessProfileRef"))], &["name", "reference"]),
       tagged("kind", "role_profile", [("name", non_empty_string()),
         ("reference", schema_ref("FactoryRoleProfileReference"))], &["name", "reference"]),
+      tagged("kind", "build_configuration", [("name", non_empty_string()),
+        ("reference", schema_ref("FactoryBuildConfigurationReferenceResource"))], &["name", "reference"]),
     ]}),
+  );
+  schemas.insert(
+    "FactoryBuildLimitConflict".to_owned(),
+    object(
+      [
+        (
+          "configuration",
+          schema_ref("FactoryBuildConfigurationReferenceResource"),
+        ),
+        ("name", non_empty_string()),
+        (
+          "resource",
+          json!({"type":"string","enum":octacity_server_application::FactoryBuildOutputLimit::ALL}),
+        ),
+        ("required", non_negative_integer()),
+        ("available", non_negative_integer()),
+      ],
+      &["configuration", "name", "resource", "required", "available"],
+    ),
   );
   schemas.insert(
     "FactoryExecutionFailureContext".to_owned(),
@@ -374,7 +395,7 @@ pub(super) fn insert_factory_schemas(schemas: &mut Map<String, Value>) {
                 (
                   "resource",
                   json!({"type":"string", "enum":["cpu_millis","memory_bytes","disk_bytes",
-          "process_count","elapsed_millis","max_descendants"]}),
+          "process_count","elapsed_millis","max_descendants","artifact_count","artifact_bytes","report_count","report_bytes"]}),
                 ),
                 ("requested", non_negative_integer()),
                 ("effective", non_negative_integer()),
@@ -382,7 +403,7 @@ pub(super) fn insert_factory_schemas(schemas: &mut Map<String, Value>) {
               ],
               &["resource", "requested", "effective", "sources"],
             ),
-            6,
+            7,
           ),
         ),
       ],

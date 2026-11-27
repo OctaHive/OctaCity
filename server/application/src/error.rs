@@ -25,6 +25,9 @@ pub enum ApplicationFailure {
 /// Transport-independent failure from a typed application handler.
 #[derive(Debug, Error)]
 pub enum ApplicationError {
+  /// Exact public configuration and output ceiling that prevented Build acceptance.
+  #[error("Factory Build output limit conflicts with its configuration ({0:?})")]
+  FactoryBuildLimitConflict(Box<octacity_server_factory::FactoryBuildLimitConflict>),
   /// Positive, secret-free evidence of a terminal failure before ordinary Build acceptance.
   #[error("Factory Build preparation was rejected ({0:?})")]
   FactoryPreparationRejected(octacity_server_factory::FlowPreparationFailure),
@@ -119,9 +122,10 @@ impl ApplicationError {
       Self::SourceDependency { .. } | Self::SourcePredecessorSearchPending(_) | Self::RetainedExecutionUnavailable => {
         ApplicationFailure::Unavailable
       }
-      Self::FactoryPreparationRejected(_) | Self::InvalidInput | Self::FactoryValidation(_) => {
-        ApplicationFailure::Invalid
-      }
+      Self::FactoryBuildLimitConflict(_)
+      | Self::FactoryPreparationRejected(_)
+      | Self::InvalidInput
+      | Self::FactoryValidation(_) => ApplicationFailure::Invalid,
       Self::CapabilityUnavailable => ApplicationFailure::CapabilityUnavailable,
       Self::PreconditionFailed => ApplicationFailure::PreconditionFailed,
       Self::Store(StoreError::InvalidInput { .. }) => ApplicationFailure::Invalid,

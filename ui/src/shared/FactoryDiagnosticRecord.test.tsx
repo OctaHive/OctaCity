@@ -305,3 +305,42 @@ it('includes a retained pre-Build refusal in step diagnostics without private er
   expect(screen.getByText('preparation failure')).toBeTruthy();
   expect(screen.getByText('permissions_mismatch')).toBeTruthy();
 });
+
+it('shows the exact retained output conflict in the stop journal', () => {
+  render(
+    <DiagnosticRecordDetails
+      item={{
+        kind: 'node_stop',
+        record: {
+          id: 'stop',
+          node_attempt_id: 'implementation-attempt',
+          reason: { kind: 'execution_failed' },
+          observed_at: 1000,
+          execution: null,
+          usage: {
+            attempts: 0,
+            tokens: 0,
+            cost_micro_units: 0,
+            elapsed_millis: 0,
+            output_bytes: 0,
+          },
+          build_limit_conflict: {
+            configuration: {
+              id: 'coder-build',
+              project_id: 'project',
+              version: 1,
+              definition_digest: 'a'.repeat(64),
+            },
+            name: 'Delivery Coder',
+            resource: 'artifact_count',
+            required: 5,
+            available: 4,
+          },
+        },
+      }}
+    />,
+  );
+  expect(screen.getByText('build limit conflict')).toBeTruthy();
+  expect(screen.getByText('Delivery Coder')).toBeTruthy();
+  expect(screen.getByText('coder-build')).toBeTruthy();
+});

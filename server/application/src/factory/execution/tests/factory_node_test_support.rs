@@ -248,7 +248,7 @@ impl OrdinaryBuildApplication for Builds {
     &self,
     request: CreateFactoryBuild,
   ) -> Result<FactoryBuildAcceptance, OrdinaryBuildApplicationError> {
-    if let Some(error) = *self.admission_error.lock().unwrap() {
+    if let Some(error) = self.admission_error.lock().unwrap().clone() {
       return Err(error);
     }
     self.requests.lock().unwrap().push(request);

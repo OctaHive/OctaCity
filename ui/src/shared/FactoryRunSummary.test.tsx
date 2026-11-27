@@ -728,3 +728,91 @@ it('restores the pre-Build timeout from Run details after reloading the view', a
   assertTimeout();
   expect(reads).toBe(2);
 });
+
+it('shows a retained Build output conflict with required and available limits and a repair action', async () => {
+  const fixture = runFixture();
+  const raw = {
+    ...fixture,
+    state: 'stopped',
+    diagnostics: {
+      ...fixture.diagnostics,
+      execution_failure: {
+        node: 'implementation',
+        node_attempt_id: 'implementation-attempt',
+        build_id: null,
+        rejection: null,
+        preparation_failure: 'build_configuration_invalid',
+      },
+      failure_context: {
+        node: 'implementation',
+        node_attempt_id: 'implementation-attempt',
+        build_id: null,
+        definition: { id: 'flow', version: 3, digest: 'b'.repeat(64) },
+        node_index: 2,
+        limits: [
+          {
+            resource: 'artifact_count',
+            requested: 5,
+            effective: 4,
+            sources: [
+              {
+                kind: 'build_configuration',
+                name: 'Delivery Coder',
+                reference: {
+                  id: 'ordinary-coder-build',
+                  version: 1,
+                  project_id: fixture.project_id,
+                  definition_digest: 'a'.repeat(64),
+                },
+              },
+            ],
+          },
+        ],
+      },
+    },
+  };
+  const api = createManagementApiClient(
+    async () =>
+      new Response(JSON.stringify(raw), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+  );
+  const { data: run } = await api.GET('/api/v1/factory-runs/{factory_run_id}', {
+    params: { path: { factory_run_id: fixture.id } },
+  });
+  if (!run) throw new Error('Run details are required');
+  const view = () => (
+    <RouterProvider
+      router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+    />
+  );
+  const assertConflict = () => {
+    const alert = within(screen.getByRole('alert'));
+    expect(alert.getByText('Build Configuration limits cannot satisfy this step.')).toBeTruthy();
+    expect(alert.getByRole('columnheader', { name: 'Available' })).toBeTruthy();
+    const row = within(alert.getByRole('row', { name: /Artifact count/ }));
+    expect(row.getByRole('cell', { name: '5' })).toBeTruthy();
+    expect(row.getByRole('cell', { name: '4' })).toBeTruthy();
+    expect(row.getByText(/Delivery Coder.*v1/)).toBeTruthy();
+    expect(row.getByText('ordinary-coder-build')).toBeTruthy();
+    expect(
+      row.getByText(
+        'Publish a Build Configuration with a limit of at least 5, or select a compatible executor.',
+      ),
+    ).toBeTruthy();
+    const target = new URL(
+      row.getByRole('link', { name: 'Review step executor' }).getAttribute('href')!,
+      'http://console',
+    );
+    expect(target.searchParams.get('edit_flow')).toBe('flow');
+    expect(target.searchParams.get('focus_field')).toBe('/root/nodes/2/build');
+    expect(alert.queryByText('Build/source mismatch. Update dependencies.')).toBeNull();
+    expect(alert.queryByRole('link', { name: 'Open execution Build' })).toBeNull();
+  };
+  const first = render(view());
+  assertConflict();
+  first.unmount();
+  render(view());
+  assertConflict();
+});

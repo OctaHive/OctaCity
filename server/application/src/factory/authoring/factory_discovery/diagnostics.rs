@@ -279,6 +279,9 @@ pub struct FactoryVerifiedReportProjection {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FactoryNodeStopProjection {
+  /// Exact public configuration and ceilings retained before Build creation.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub build_limit_conflict: Option<octacity_server_factory::FactoryBuildLimitConflict>,
   /// Secret-free refusal before ordinary Build acceptance.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub preparation_failure: Option<octacity_server_factory::FlowPreparationFailure>,
@@ -337,6 +340,7 @@ impl TryFrom<&octacity_server_factory::FlowNodeStop> for FactoryNodeStopProjecti
   type Error = ApplicationError;
   fn try_from(row: &octacity_server_factory::FlowNodeStop) -> Result<Self, Self::Error> {
     Ok(Self {
+      build_limit_conflict: row.build_limit_conflict().cloned(),
       preparation_failure: row.preparation_failure(),
       access_conflict: row.access_conflict().cloned(),
       id: row.digest().map_err(|_| ApplicationError::invalid())?,

@@ -17,11 +17,11 @@ pub struct FactoryExecutionFailureContext {
   pub definition: octacity_server_factory::FlowDefinitionRef,
   /// Validated node position used to open its editor field.
   pub node_index: u32,
-  /// Frozen requested and admitted resource ceilings, never current defaults.
+  /// Frozen requested/admitted ceilings and retained pre-Build capacity conflicts.
   pub limits: Vec<FactoryExecutionResourceLimit>,
 }
 
-/// One scalar permission ceiling; it describes allocation, not measured usage.
+/// One scalar ceiling: admitted allocation or refused Build capacity, never measured usage.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FactoryExecutionResourceLimit {
@@ -29,9 +29,9 @@ pub struct FactoryExecutionResourceLimit {
   pub resource: FactoryExecutionResource,
   /// Request before admission-time policy narrowing.
   pub requested: u64,
-  /// Ceiling frozen for the accepted execution.
+  /// Admitted ceiling, or available configuration capacity for a pre-Build refusal.
   pub effective: u64,
-  /// Proven layers attaining a narrower ceiling; ties retain every source.
+  /// Proven limiting settings; ties retain every source for admitted allocations.
   pub sources: Vec<FactoryExecutionLimitSource>,
 }
 
@@ -51,9 +51,17 @@ pub enum FactoryExecutionResource {
   ElapsedMillis,
   /// Descendants excluding the execution root.
   MaxDescendants,
+  /// Maximum number of artifacts permitted by an ordinary configuration.
+  ArtifactCount,
+  /// Maximum aggregate artifact bytes.
+  ArtifactBytes,
+  /// Maximum number of reports.
+  ReportCount,
+  /// Maximum aggregate report bytes.
+  ReportBytes,
 }
 
-/// An immutable setting that demonstrably narrowed a resource request.
+/// An immutable setting that narrowed or could not satisfy a resource request.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FactoryExecutionLimitSource {
@@ -70,6 +78,13 @@ pub enum FactoryExecutionLimitSource {
     name: octacity_server_factory::FactoryText,
     /// Immutable role profile publication.
     reference: octacity_server_factory::FactoryRoleProfileRef,
+  },
+  /// Exact ordinary configuration whose capacity prevented Build acceptance.
+  BuildConfiguration {
+    /// Public name retained with the technical stop.
+    name: octacity_server_factory::FactoryText,
+    /// The immutable limiting publication, without a current-catalog lookup.
+    reference: octacity_server_factory::BuildConfigurationRef,
   },
 }
 
@@ -88,7 +103,7 @@ impl FactoryExecutionFailureContext {
     let definition = snapshot.admitted_flow.closure().definition(flow.definition())?;
     let node_index = definition.nodes().iter().position(|row| row.key() == node.node_key())?;
     let declared = &definition.nodes()[node_index];
-    let limits = snapshot
+    let mut limits: Vec<_> = snapshot
       .flow
       .data
       .build_intents
@@ -142,6 +157,30 @@ impl FactoryExecutionFailureContext {
           .collect()
       })
       .unwrap_or_default();
+    if let Some(conflict) = snapshot
+      .flow
+      .data
+      .stops
+      .iter()
+      .find(|stop| stop.node_attempt_id() == attempt)
+      .and_then(|stop| stop.build_limit_conflict())
+    {
+      use octacity_server_factory::FactoryBuildOutputLimit;
+      limits.push(FactoryExecutionResourceLimit {
+        resource: match conflict.resource {
+          FactoryBuildOutputLimit::ArtifactCount => FactoryExecutionResource::ArtifactCount,
+          FactoryBuildOutputLimit::ArtifactBytes => FactoryExecutionResource::ArtifactBytes,
+          FactoryBuildOutputLimit::ReportCount => FactoryExecutionResource::ReportCount,
+          FactoryBuildOutputLimit::ReportBytes => FactoryExecutionResource::ReportBytes,
+        },
+        requested: conflict.required,
+        effective: conflict.available,
+        sources: vec![FactoryExecutionLimitSource::BuildConfiguration {
+          name: conflict.name.clone(),
+          reference: conflict.configuration.clone(),
+        }],
+      });
+    }
     Some(Self {
       node_attempt_id: attempt,
       node: node.node_key().clone(),
@@ -178,6 +217,10 @@ impl FactoryExecutionResource {
       Self::ProcessCount => u64::from(resources.process_count()),
       Self::ElapsedMillis => resources.elapsed_millis(),
       Self::MaxDescendants => u64::from(permissions.max_descendants()),
+      Self::ArtifactCount => u64::from(permissions.outputs().max_artifact_count()),
+      Self::ArtifactBytes => permissions.outputs().max_artifact_bytes(),
+      Self::ReportCount => u64::from(permissions.outputs().max_report_count()),
+      Self::ReportBytes => permissions.outputs().max_report_bytes(),
     }
   }
 }

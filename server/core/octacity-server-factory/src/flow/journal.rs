@@ -390,6 +390,23 @@ impl FlowDataHistory {
     }
     let mut stopped = std::collections::BTreeSet::new();
     for receipt in &self.stops {
+      if let Some(conflict) = receipt.build_limit_conflict() {
+        let intent = self
+          .build_intents
+          .iter()
+          .find(|row| row.node().id() == receipt.node_attempt_id())
+          .ok_or_else(invalid)?;
+        let outputs = intent.permissions().outputs();
+        let required = match conflict.resource {
+          crate::FactoryBuildOutputLimit::ArtifactCount => u64::from(outputs.max_artifact_count()),
+          crate::FactoryBuildOutputLimit::ArtifactBytes => outputs.max_artifact_bytes(),
+          crate::FactoryBuildOutputLimit::ReportCount => u64::from(outputs.max_report_count()),
+          crate::FactoryBuildOutputLimit::ReportBytes => outputs.max_report_bytes(),
+        };
+        if conflict.configuration != intent.profile().build_configuration || conflict.required != required {
+          return Err(invalid());
+        }
+      }
       let attempt = history
         .attempts
         .iter()

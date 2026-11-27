@@ -590,37 +590,47 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
           .await;
         at = self.current_time(at)?;
         attempt.verify_observer(&ownership, at).map_err(invalid)?;
-        let step = match step {
-          Err(ApplicationError::FactoryPreparationRejected(failure)) => {
-            // This typed refusal is emitted only before ordinary Build acceptance.
-            // Never attach it to an execution already retained by this attempt.
-            if snapshot
-              .flow
-              .data
-              .build_executions
-              .iter()
-              .any(|row| row.node_attempt_id() == attempt.id())
-            {
-              return Err(ApplicationError::invalid());
-            }
-            append.flow.data.stops.push(
-              FlowNodeStop::new(
-                attempt,
-                ownership,
-                FlowNodeStopReason::ExecutionFailed,
-                at,
-                BudgetUsage::default(),
-                None,
-              )
-              .map_err(invalid)?
-              .with_preparation_failure(Some(failure))
-              .map_err(invalid)?,
-            );
-            self
-              .commit_progress(&snapshot, append, at, GraphDisposition::Waiting, vec![])
-              .await?;
-            return Ok(FactoryNodeStep::ExecutionStopped);
+        let preparation = match &step {
+          Err(ApplicationError::FactoryPreparationRejected(failure)) => Some((*failure, None)),
+          Err(ApplicationError::FactoryBuildLimitConflict(conflict)) => Some((
+            FlowPreparationFailure::BuildConfigurationInvalid,
+            Some(conflict.as_ref().clone()),
+          )),
+          _ => None,
+        };
+        if let Some((failure, conflict)) = preparation {
+          // This typed refusal is emitted only before ordinary Build acceptance.
+          // Never attach it to an execution already retained by this attempt.
+          if snapshot
+            .flow
+            .data
+            .build_executions
+            .iter()
+            .any(|row| row.node_attempt_id() == attempt.id())
+          {
+            return Err(ApplicationError::invalid());
           }
+          append.flow.data.stops.push(
+            FlowNodeStop::new(
+              attempt,
+              ownership,
+              FlowNodeStopReason::ExecutionFailed,
+              at,
+              BudgetUsage::default(),
+              None,
+            )
+            .map_err(invalid)?
+            .with_preparation_failure(Some(failure))
+            .map_err(invalid)?
+            .with_build_limit_conflict(conflict)
+            .map_err(invalid)?,
+          );
+          self
+            .commit_progress(&snapshot, append, at, GraphDisposition::Waiting, vec![])
+            .await?;
+          return Ok(FactoryNodeStep::ExecutionStopped);
+        }
+        let step = match step {
           Err(ApplicationError::RetainedExecutionUnavailable) => {
             self.retain_execution_wait(&snapshot, append, attempt.id(), at).await?;
             return Ok(FactoryNodeStep::Waiting);

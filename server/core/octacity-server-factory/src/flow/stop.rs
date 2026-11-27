@@ -130,6 +130,8 @@ pub struct FlowNodeStop {
   usage_incomplete: bool,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   preparation_failure: Option<FlowPreparationFailure>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  build_limit_conflict: Option<crate::FactoryBuildLimitConflict>,
 }
 impl FlowNodeStop {
   /// Binds a confirmed stop and its measured consumption to the current fenced observer.
@@ -171,6 +173,7 @@ impl FlowNodeStop {
       access_conflict: None,
       usage_incomplete: false,
       preparation_failure: None,
+      build_limit_conflict: None,
     })
   }
   /// Restores canonical retained bytes against their exact attempt and execution link.
@@ -200,7 +203,8 @@ impl FlowNodeStop {
     .with_environment_failure(wire.environment_failure)?
     .with_access_conflict(wire.access_conflict)?
     .with_incomplete_usage(wire.usage_incomplete)?
-    .with_preparation_failure(wire.preparation_failure)?;
+    .with_preparation_failure(wire.preparation_failure)?
+    .with_build_limit_conflict(wire.build_limit_conflict)?;
     if value != serde_json::to_value(&restored).map_err(|_| invalid())? || restored.digest()? != expected {
       return Err(invalid());
     }
@@ -243,6 +247,9 @@ impl FlowNodeStop {
   }
   /// Records a terminal failure only when no ordinary execution was accepted.
   pub fn with_preparation_failure(mut self, failure: Option<FlowPreparationFailure>) -> Result<Self, FactoryError> {
+    if self.build_limit_conflict.is_some() && failure != Some(FlowPreparationFailure::BuildConfigurationInvalid) {
+      return Err(invalid());
+    }
     if failure.is_some()
       && (self.reason != FlowNodeStopReason::ExecutionFailed
         || self.execution.is_some()
@@ -261,6 +268,25 @@ impl FlowNodeStop {
   /// Safe cause of a pre-Build failure; absent for historical receipts.
   pub const fn preparation_failure(&self) -> Option<FlowPreparationFailure> {
     self.preparation_failure
+  }
+  /// Attaches public scalar evidence only to a refused pre-Build configuration.
+  pub fn with_build_limit_conflict(
+    mut self,
+    conflict: Option<crate::FactoryBuildLimitConflict>,
+  ) -> Result<Self, FactoryError> {
+    if conflict.as_ref().is_some_and(|detail| {
+      self.preparation_failure != Some(FlowPreparationFailure::BuildConfigurationInvalid)
+        || detail.required <= detail.available
+        || detail.name.as_str().len() > crate::MAX_FACTORY_SAFE_TEXT_BYTES
+    }) {
+      return Err(invalid());
+    }
+    self.build_limit_conflict = conflict;
+    Ok(self)
+  }
+  /// Immutable limiting configuration and capacities; absent in historical records.
+  pub const fn build_limit_conflict(&self) -> Option<&crate::FactoryBuildLimitConflict> {
+    self.build_limit_conflict.as_ref()
   }
   /// Exact policy and missing execution identity, without private task or test data.
   #[must_use]
@@ -403,6 +429,69 @@ mod tests {
   fn time(value: i64) -> Timestamp {
     Timestamp::from_unix_millis(value).unwrap()
   }
+  #[test]
+  fn build_limit_conflict_round_trips_without_accepting_a_false_or_changed_ceiling() {
+    let (_, admitted, _, _, attempt) = execution_fixture(crate::FlowNodeKind::Reasoning);
+    let conflict = crate::FactoryBuildLimitConflict {
+      configuration: admitted.closure().definitions()[0].nodes()[0]
+        .build()
+        .unwrap()
+        .build_configuration
+        .clone(),
+      name: crate::FactoryText::new("Delivery Coder").unwrap(),
+      resource: crate::FactoryBuildOutputLimit::ArtifactCount,
+      required: 5,
+      available: 4,
+    };
+    let base = FlowNodeStop::new(
+      &attempt,
+      FactoryClaimOwnership::new(attempt.owner().clone(), attempt.claim()),
+      FlowNodeStopReason::ExecutionFailed,
+      time(15),
+      BudgetUsage::default(),
+      None,
+    )
+    .unwrap()
+    .with_preparation_failure(Some(FlowPreparationFailure::BuildConfigurationInvalid))
+    .unwrap();
+    let receipt = base.clone().with_build_limit_conflict(Some(conflict.clone())).unwrap();
+    let encoded = serde_json::to_vec(&receipt).unwrap();
+    let restored = FlowNodeStop::restore(&encoded, &attempt, None, receipt.digest().unwrap()).unwrap();
+    assert_eq!(restored.build_limit_conflict(), Some(&conflict));
+    assert_eq!(serde_json::to_vec(&restored).unwrap(), encoded);
+    let mut changed = serde_json::to_value(&receipt).unwrap();
+    changed["build_limit_conflict"]["available"] = serde_json::json!(3);
+    assert!(
+      FlowNodeStop::restore(
+        &serde_json::to_vec(&changed).unwrap(),
+        &attempt,
+        None,
+        receipt.digest().unwrap()
+      )
+      .is_err()
+    );
+    let mut false_conflict = conflict;
+    false_conflict.available = false_conflict.required;
+    assert!(base.clone().with_build_limit_conflict(Some(false_conflict)).is_err());
+    assert_eq!(
+      FlowNodeStop::restore(
+        &serde_json::to_vec(&base).unwrap(),
+        &attempt,
+        None,
+        base.digest().unwrap(),
+      )
+      .unwrap()
+      .build_limit_conflict(),
+      None,
+      "legacy receipts retain the absence of precise evidence"
+    );
+    assert!(
+      receipt
+        .with_preparation_failure(Some(FlowPreparationFailure::DispatchDeadlineExceeded))
+        .is_err()
+    );
+  }
+
   #[test]
   fn a_pre_build_timeout_restores_its_cause_and_identity_from_saved_bytes() {
     let (_, _, _, _, attempt) = execution_fixture(crate::FlowNodeKind::Reasoning);

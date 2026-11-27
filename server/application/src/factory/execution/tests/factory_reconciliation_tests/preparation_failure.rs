@@ -5,8 +5,21 @@ use octacity_server_factory::*;
 
 #[test]
 fn rejected_build_preparation_is_retained_as_blocked_in_run_details_without_a_build() {
+  assert_preparation_recovery(false);
+}
+
+#[test]
+fn build_limit_conflict_survives_reconciliation_and_recovery_in_run_details() {
+  assert_preparation_recovery(true);
+}
+
+fn assert_preparation_recovery(limited: bool) {
   run_to_completion(async {
-    let fixture = octacity_server_store::testing::factory_node_journal_contract_fixture();
+    let fixture = if limited {
+      octacity_server_store::testing::factory_output_capacity_journal_fixture()
+    } else {
+      octacity_server_store::testing::factory_node_journal_contract_fixture()
+    };
     let store = Arc::new(InMemoryFactoryConfigurationStore::new());
     store
       .seed_factory_admission(
@@ -20,7 +33,22 @@ fn rejected_build_preparation_is_retained_as_blocked_in_run_details_without_a_bu
       )
       .unwrap();
     let builds = Arc::new(Builds::new());
-    *builds.admission_error.lock().unwrap() = Some(crate::OrdinaryBuildApplicationError::Invalid);
+    let configuration = fixture.admission.flow.closure().definitions()[0].nodes()[0]
+      .build()
+      .unwrap()
+      .build_configuration
+      .clone();
+    *builds.admission_error.lock().unwrap() = Some(if limited {
+      crate::OrdinaryBuildApplicationError::BuildLimitConflict(Box::new(FactoryBuildLimitConflict {
+        configuration: configuration.clone(),
+        name: FactoryText::new("Delivery Coder").unwrap(),
+        resource: FactoryBuildOutputLimit::ArtifactCount,
+        required: 5,
+        available: 4,
+      }))
+    } else {
+      crate::OrdinaryBuildApplicationError::Invalid
+    });
     let worker = || {
       FactoryReconciler::with_clock(
         store.clone(),
@@ -69,8 +97,39 @@ fn rejected_build_preparation_is_retained_as_blocked_in_run_details_without_a_bu
     let wire = serde_json::to_value(&details.diagnostics).unwrap();
     assert_eq!(
       wire["execution_failure"]["preparation_failure"],
-      "build_request_invalid"
+      if limited {
+        "build_configuration_invalid"
+      } else {
+        "build_request_invalid"
+      }
     );
+    if limited {
+      let limit = wire["failure_context"]["limits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["resource"] == "artifact_count")
+        .expect("the conflict must reach Run details");
+      assert_eq!(limit["requested"], 5);
+      assert_eq!(limit["effective"], 4);
+      assert_eq!(
+        limit["sources"],
+        serde_json::json!([{
+          "kind":"build_configuration", "name":"Delivery Coder", "reference":configuration,
+        }])
+      );
+      let stop = &retained.flow.data.stops[0];
+      assert_eq!(
+        FlowNodeStop::restore(
+          &serde_json::to_vec(stop).unwrap(),
+          &retained.flow.attempts[0],
+          None,
+          stop.digest().unwrap(),
+        )
+        .unwrap(),
+        *stop
+      );
+    }
     assert_eq!(wire["execution_failure"]["build_id"], serde_json::Value::Null);
     assert_eq!(wire["execution_failure"]["node"], fixture.input.node().as_str());
     worker().run_once(time(10), time(20), &shutdown).await.unwrap();

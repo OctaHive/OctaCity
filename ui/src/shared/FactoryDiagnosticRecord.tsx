@@ -117,6 +117,7 @@ const RECORD_FIELDS = {
     'node_attempt_id',
     'reason',
     'preparation_failure',
+    'build_limit_conflict',
     'execution',
     'usage',
     'observed_at',
@@ -295,7 +296,7 @@ export function SafeFactoryMetadata({
   depth = 0,
 }: {
   value: unknown;
-  fields?: readonly string[];
+  fields?: readonly string[] | undefined;
   depth?: number;
 }) {
   if (value === null || value === undefined) return <span>—</span>;
@@ -314,7 +315,15 @@ export function SafeFactoryMetadata({
           <div key={key}>
             <dt>{key.replaceAll('_', ' ')}</dt>
             <dd>
-              <SafeFactoryMetadata value={record[key]} depth={depth + 1} />
+              <SafeFactoryMetadata
+                value={record[key]}
+                fields={
+                  key === 'build_limit_conflict'
+                    ? ['configuration', 'name', 'resource', 'required', 'available']
+                    : undefined
+                }
+                depth={depth + 1}
+              />
             </dd>
           </div>
         ))}

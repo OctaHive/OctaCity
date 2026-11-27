@@ -352,7 +352,7 @@ def _delivery_budget(policy: dict, role: str) -> dict:
 
 
 def _delivery_permissions(policy: dict, role: str, permissions: dict) -> dict:
-    """Public check resources apply to writable Coder and readonly Reviewer only."""
+    """Derive the role requirements shared by model grants and worker capacity."""
     grants = copy.deepcopy(permissions)
     if role in ("delivery-coder", "delivery-reviewer"):
         resources = grants.setdefault("resources", {})
@@ -361,6 +361,9 @@ def _delivery_permissions(policy: dict, role: str, permissions: dict) -> dict:
         resources["elapsed_millis"] = max(resources.get("elapsed_millis", 0),
             _delivery_budget(policy, role)["max_elapsed_millis"])
         grants["max_descendants"] = max(grants.get("max_descendants", 0), resources.get("process_count", 1) - 1)
+    if role == "delivery-coder":
+        # Trace/provenance plus the captured bundle, manifest and review patch.
+        grants["outputs"]["max_artifact_count"] = max(5, grants["outputs"]["max_artifact_count"])
     return grants
 
 
@@ -376,10 +379,13 @@ def _public_checks_worker_current(client, runtime: dict, policy: dict, image: st
     if permissions.get("max_descendants", 0) < resources.get("process_count", 1) - 1:
         return False
     build = ceiling["build_configuration"]
-    worker = client.get(f"/api/v1/build-configurations/{build['id']}/versions/{build['version']}")["definition"]["runtime"]
+    definition = client.get(f"/api/v1/build-configurations/{build['id']}/versions/{build['version']}")["definition"]
+    worker = definition["runtime"]
     return (worker["immutable_image"] == image
         and worker.get("memory_bytes", 0) >= resources.get("memory_bytes", 0)
-        and worker.get("timeout_seconds", 0) * 1000 >= required["elapsed_millis"])
+        and worker.get("timeout_seconds", 0) * 1000 >= required["elapsed_millis"]
+        and all(definition.get("artifacts", {}).get(field, 0) >= permissions.get("outputs", {}).get("max_" + field, 0)
+            for field in ("artifact_count", "artifact_bytes", "report_count", "report_bytes")))
 
 
 def delivery_models(catalog: dict, project_id: str, capture_tool: dict, write_directories: list[str], *,
@@ -499,7 +505,6 @@ def delivery_models(catalog: dict, project_id: str, capture_tool: dict, write_di
         elif purpose == "model":
             schema = _schema("candidate_capture_facts")
             grants["outputs"]["kinds"].extend(["change-set.bundle", "change-set-manifest.json", "change-set.patch", CAPTURE_OUTPUT])
-            grants["outputs"]["max_artifact_count"] = max(5, grants["outputs"]["max_artifact_count"])
             entry["capture"] = {"tool": capture_tool, "instruction": {
                 "patch_max_bytes": policy["candidate_patch_max_bytes"],
                 "author_name": "OctaCity Factory", "author_email": "factory@octacity.local",
@@ -810,7 +815,7 @@ def install_test_commands(catalog: dict, project: dict, worker: dict, plugins: l
 
 def install_worker(client, project: dict, worker: dict, image: str, namespace, *, repository_id: str | None = None,
                    pool_id: str | None = None, cpu_millis: int | None = None, timeout_millis: int | None = None,
-                   memory_bytes: int | None = None) -> dict:
+                   memory_bytes: int | None = None, output_permissions: dict | None = None) -> dict:
     """Create an ordinary Build bound to either no code or the selected Repository."""
     source = worker["build_configuration"]
     current = client.get(f"/api/v1/build-configurations/{source['id']}/versions/{source['version']}")
@@ -822,6 +827,11 @@ def install_worker(client, project: dict, worker: dict, image: str, namespace, *
         definition["runtime"]["cpu_millis"] = cpu_millis
     if memory_bytes is not None:
         definition["runtime"]["memory_bytes"] = memory_bytes
+    if output_permissions is not None:
+        outputs = definition.setdefault("artifacts", {})
+        for field in ("artifact_count", "artifact_bytes", "report_count", "report_bytes"):
+            if "max_" + field in output_permissions:
+                outputs[field] = max(outputs.get(field, 0), output_permissions["max_" + field])
     if pool_id is not None:
         definition["allowed_pools"] = [pool_id]
     name = "Factory Delivery checks"
@@ -1098,7 +1108,8 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
         coder_permissions = _delivery_permissions(policy, "delivery-coder", template["project_permissions"])
         coder_worker = install_worker(client, project, template, image, namespace, repository_id=repository_id,
             timeout_millis=_delivery_budget(policy, "delivery-coder")["max_elapsed_millis"],
-            memory_bytes=coder_permissions["resources"].get("memory_bytes"))
+            memory_bytes=coder_permissions["resources"].get("memory_bytes"),
+            output_permissions=coder_permissions["outputs"])
     test_author_worker = install_worker(client, project, template, image, namespace, repository_id=repository_id,
         timeout_millis=_delivery_budget(policy, TESTER_PREPARE_MODE)["max_elapsed_millis"])
     reviewer_permissions = _delivery_permissions(policy, "delivery-reviewer", template["project_permissions"])

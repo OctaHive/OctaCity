@@ -740,7 +740,7 @@ impl<
         self
           .role
           .as_ref()
-          .ok_or(missing_static_error)?
+          .ok_or(missing_static_error.clone())?
           .invocation(intent, at, intent.node().deadline())
           .await
           .map_err(|error| match error {

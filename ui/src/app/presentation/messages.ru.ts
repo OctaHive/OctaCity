@@ -621,6 +621,7 @@ export const ruMessages = {
   'factory.constraintResource': 'Ресурс',
   'factory.requestedLimit': 'Запрошено',
   'factory.effectiveLimit': 'Итог',
+  'factory.availableLimit': 'Доступно',
   'factory.constraintOrigins': 'Источники ограничений',
   'factory.costUnits': 'ден. единиц',
   'factory.constraintProjectionUnavailable':
@@ -3637,4 +3638,11 @@ export const ruMessages = {
   'factory.buildPreparation.permissions_mismatch': 'Не хватает разрешений. Проверьте профиль.',
   'factory.buildPreparation.dispatch_deadline_exceeded': 'Срок шага истёк до создания Build.',
   'agentActivity.awaitingBuild': 'Ожидаются сведения о выполнении.',
+  'factory.resourceArtifactCount': 'Количество артефактов',
+  'factory.resourceArtifactBytes': 'Объём артефактов, байт',
+  'factory.resourceReportCount': 'Количество отчётов',
+  'factory.resourceReportBytes': 'Объём отчётов, байт',
+  'factory.buildLimitConflict': 'Лимитов Build Configuration недостаточно для этого шага.',
+  'factory.buildLimitConflictAction':
+    'Опубликуйте Build Configuration с лимитом не меньше {required} или выберите совместимого исполнителя.',
 } as const satisfies MessageCatalog;

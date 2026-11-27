@@ -45,6 +45,9 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
   const rejection = failure?.rejection;
   const environmentFailure = environmentPreparationMessage(failure?.environment_failure);
   const execution = diagnostics.failure_context;
+  const buildLimitConflict = execution?.limits.some((limit) =>
+    limit.sources.some((source) => source.kind === 'build_configuration'),
+  );
   const inputRejection = diagnostics.input_rejection;
   const blocked =
     run.state === 'stopped' && (inputRejection || failure?.access_conflict || preparationFailure);
@@ -164,7 +167,11 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
             ) : (
               <p className={notice.requestIdentity}>
                 {preparationFailure
-                  ? t(`factory.buildPreparation.${preparationFailure}`)
+                  ? t(
+                      buildLimitConflict
+                        ? 'factory.buildLimitConflict'
+                        : `factory.buildPreparation.${preparationFailure}`,
+                    )
                   : credentialFailure
                     ? t(`factory.credentialCheck.${credentialFailure}`)
                     : failure?.credential_check_failed

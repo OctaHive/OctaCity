@@ -304,6 +304,32 @@ fn string_map() -> Value {
 #[cfg(test)]
 mod preparation_failure_contract_tests {
   #[test]
+  fn openapi_exposes_pinned_build_limit_evidence_without_requiring_it_on_legacy_stops() {
+    let document = super::openapi_document();
+    let schemas = &document["components"]["schemas"];
+    assert_eq!(
+      schemas["FactoryBuildLimitConflict"]["properties"]["resource"]["enum"],
+      serde_json::json!(["artifact_count", "artifact_bytes", "report_count", "report_bytes"])
+    );
+    assert_eq!(
+      schemas["FactoryNodeStopDiagnostic"]["properties"]["build_limit_conflict"]["$ref"],
+      "#/components/schemas/FactoryBuildLimitConflict"
+    );
+    assert!(
+      !schemas["FactoryNodeStopDiagnostic"]["required"]
+        .as_array()
+        .unwrap()
+        .contains(&serde_json::json!("build_limit_conflict"))
+    );
+    let sources = schemas["FactoryExecutionLimitSource"]["oneOf"].as_array().unwrap();
+    assert!(
+      sources
+        .iter()
+        .any(|source| source["properties"]["kind"]["const"] == "build_configuration")
+    );
+  }
+
+  #[test]
   fn openapi_retains_closed_pre_build_failure_codes_without_requiring_them_on_old_receipts() {
     let document = super::openapi_document();
     let schemas = &document["components"]["schemas"];

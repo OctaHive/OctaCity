@@ -639,6 +639,81 @@ impl FactoryExecutionClock for Clock {
 type TestMaterializer = FactoryCodexBuildMaterializer<Context, Inputs, Bytes>;
 
 #[test]
+fn build_output_conflict_is_reported_before_private_inputs_or_build_creation() {
+  struct PrivateRole;
+  #[async_trait::async_trait]
+  impl FactoryRoleInvocationSource for PrivateRole {
+    async fn invocation(
+      &self,
+      _: &FlowBuildIntent,
+      _: Timestamp,
+      _: Timestamp,
+    ) -> Result<Option<FactoryRoleInvocation>, ApplicationError> {
+      panic!("a known configuration limit conflict must not read private role inputs");
+    }
+  }
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let (intent, admitted, installed, _, bytes) = fixture_for_work_mode(
+      fixtures::work(),
+      |profile| {
+        let mut permissions = serde_json::to_value(&profile.permissions).unwrap();
+        permissions["outputs"]["max_artifact_count"] = json!(5);
+        profile.permissions = serde_json::from_value(permissions).unwrap();
+      },
+      BTreeMap::new(),
+      factory_role_task_digest,
+      true,
+    );
+    let mut context = managed_context(
+      &installed.build_configuration,
+      &installed.pipeline_node,
+      &installed.toolchain.plugin,
+      &intent,
+    );
+    context.configuration.definition.artifacts = octacity_server_store::ArtifactPolicy {
+      artifact_count: 4,
+      artifact_bytes: 1024,
+      report_count: 4,
+      report_bytes: 1024,
+      single_output_bytes: 1024,
+    };
+    context.effective_policy.policy.artifacts = context.configuration.definition.artifacts;
+    let configuration_name = context.configuration.name.as_str().to_owned();
+    let inputs = Arc::new(Inputs::default());
+    let materializer = FactoryCodexBuildMaterializer::new(
+      Arc::new(Context(context)),
+      Arc::new(FactoryExecutionInputPublisher::new(
+        inputs.clone(),
+        Arc::new(Bytes),
+        Arc::new(Clock),
+      )),
+      vec![installed],
+      Arc::new(ContextBytes(bytes)),
+      Arc::new(Clock),
+    )
+    .unwrap()
+    .with_role_invocation_source(Arc::new(PrivateRole));
+    let result = materializer
+      .materialize(
+        &intent,
+        &admitted,
+        FactoryClaimOwnership::new(intent.node().owner().clone(), intent.node().claim()),
+        Timestamp::from_unix_millis(41).unwrap(),
+      )
+      .await;
+    let OrdinaryBuildApplicationError::BuildLimitConflict(conflict) = result.unwrap_err() else {
+      panic!("retain the exact configuration and conflicting output allowance");
+    };
+    assert_eq!(conflict.configuration, intent.profile().build_configuration);
+    assert_eq!(conflict.name.as_str(), configuration_name);
+    assert_eq!(conflict.resource, FactoryBuildOutputLimit::ArtifactCount);
+    assert_eq!(conflict.required, 5);
+    assert_eq!(conflict.available, 4);
+    assert!(inputs.0.lock().unwrap().is_empty());
+  });
+}
+
+#[test]
 fn selected_repository_is_checked_before_reading_a_private_role_package() {
   struct PrivateRole;
   #[async_trait::async_trait]

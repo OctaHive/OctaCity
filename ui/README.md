@@ -53,15 +53,15 @@ external fonts, icon fonts, analytics integrations, and copied template assets. 
 the build reports any measured value that exceeds them. Task Source ownership authoring reuses
 shared Source references, row identities and Reporter effects, adding no runtime dependencies.
 The current Console includes live agent-message history, last-line status,
-retained history pagination, independently authorized Job reads and exact navigation
-to execution archives. It measures **1,688,338 JavaScript bytes** and **1,777,670
-total static bytes**. The reviewed ceilings are **1,689,600 JavaScript bytes** and
-**1,778,688 total static bytes**. Agent history adds **7,965 JavaScript bytes** and
-**8,364 static bytes** over the preceding environment-diagnostics Console.
-Entry (450 KiB), CSS (89 KiB), asset-count (59), network and persistence limits
-stay unchanged. No runtime dependency was added. The production-build test checks
-the actual bundle against this policy. Independent near-ceiling fixtures verify
-that another unplanned KiB exceeds both aggregate ceilings.
+retained history pagination, human-review materials and pre-Build limit conflicts.
+It measures **1,702,624 JavaScript bytes** and **1,792,174 total static bytes**.
+The aggregate ceilings are **1,703,936 JavaScript bytes** and **1,793,024 total
+static bytes**: this change adds 2 KiB to each ceiling for retained limit diagnostics
+and their translations. Entry (450 KiB), CSS (89 KiB), asset-count (59), network
+and persistence limits stay unchanged. No runtime dependency was added. The
+production-build test checks the actual bundle against this policy. Independent
+near-ceiling fixtures verify that another unplanned KiB exceeds both aggregate
+ceilings.
 
 Release packaging consumes this exact `dist/` directory without rebuilding the application:
 
