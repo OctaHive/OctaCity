@@ -380,7 +380,9 @@ def up(arguments: argparse.Namespace, *, before_agent: Callable[[], None] | None
     if arguments.factory_issue_mcp_readers is not None:
         server_configurator.preflight_issue_mcp_readers(arguments.factory_issue_mcp_readers)
     root = state.resolve_safe_root(arguments.root, REPOSITORY, Path.home())
+    import local_stand_rust_caches
     import local_stand_test_environments
+    local_stand_rust_caches.reclaim_rust_caches(REPOSITORY)
     local_stand_test_environments.reclaim_test_caches()
     origin = _resolved_origin(arguments)
     installed_agent_profile = root / "config/factory-agent-profile.toml"

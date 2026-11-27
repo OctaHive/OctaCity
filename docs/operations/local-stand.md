@@ -1792,9 +1792,38 @@ The startup fallback removes only `microsandbox/cache` from an inactive marked
 test home. It retains job state, pending assignment refusals, database records
 and evidence. Working stand homes and old unmarked directories are deliberately
 excluded: an old modification time alone is not proof that an environment is
-disposable. Retained guest archives, Docker volumes and Cargo build output are
-not part of this cleanup. Startup reports the number of reclaimed test caches;
+disposable. Retained guest archives and Docker volumes are not part of this
+image-cache cleanup. Startup reports the number of reclaimed test caches;
 unsafe candidates produce a warning without preventing startup.
+
+## Automatic cleanup of Rust build caches
+
+Both startup commands also reclaim inactive debug output in this checkout's
+`target/debug` and `target/<directory>/debug` before initialization and native
+image builds. Only invoking-user-owned, non-symbolic Cargo profiles containing
+`deps`, `.fingerprint` and a regular `.cargo-lock` are eligible. Unknown target
+directories and external `CARGO_TARGET_DIR` locations are left alone.
+
+The shared policy in `tools/local_stand_rust_caches.py` expires profiles whose
+newest output modification is at least 24 hours old. When eligible debug output
+exceeds 8 GiB in total, startup removes the oldest inactive profiles until it fits
+that budget, even if they were built today. Cleanup removes whole profile contents
+so Cargo can rebuild consistent fingerprints and dependencies. It retains the
+profile directory and the original `.cargo-lock` inode.
+
+A live Cargo, rustc, rustdoc, clippy-driver or executable in this checkout's target
+directory postpones cleanup. Each removal also holds Cargo's nonblocking exclusive
+build lock and checks processes again; another build either protects its output or
+waits for that same lock before writing. Busy or unsafe caches are skipped.
+Failed process inspection or filesystem errors are reported without preventing
+startup; an interrupted removal may leave partial build output for Cargo to
+rebuild. Protected caches may temporarily exceed the size budget.
+
+Release output, including `target/local-stand-native/release`, installed native
+tools, guest archives, image-recovery copies, Agent state, credentials, database
+volumes and Run evidence are preserved. No daemon, Cargo download-cache purge or
+Docker image pruning is involved. Startup reports how many debug caches it
+reclaimed; the next local Rust test/build can take longer after cleanup.
 
 ## Destructive reset
 

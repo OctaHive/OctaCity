@@ -120,7 +120,9 @@ def run_triage_stand(root: Path, source: str | None, revision: str | None, *,
     roles, immutable context, workflow inputs, Runs, step state and results.
     """
     root = state.resolve_safe_root(root, launcher.REPOSITORY, Path.home())
+    import local_stand_rust_caches
     import local_stand_test_environments
+    local_stand_rust_caches.reclaim_rust_caches(launcher.REPOSITORY)
     local_stand_test_environments.reclaim_test_caches()
     resources_file = root / "evidence/factory-triage-resources.json"
     assets_file = root / "evidence/factory-triage-assets.json"
