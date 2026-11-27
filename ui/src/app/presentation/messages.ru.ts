@@ -2872,6 +2872,7 @@ export const ruMessages = {
   'factory.descendants': 'Максимум дочерних процессов',
   'factory.resource': 'Ресурс',
   'factory.outputLimit': 'Лимит результата',
+  'factory.outputByteLimitsHelp': 'Лимиты — в байтах; число файлов ограничено окружением.',
   'factory.addNode': 'Добавить шаг',
   'factory.outcomes': 'Типизированные исходы',
   'factory.outcomeKind': 'Тип исхода',

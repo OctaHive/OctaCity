@@ -8,6 +8,53 @@ import { PermissionEditor } from './ResourceEditors';
 import { emptyFactoryPermissions } from './emptyFlowDraft';
 afterEach(cleanup);
 
+it('edits output byte budgets and derives technical file counts from the installed ceiling', async () => {
+  const ceiling = emptyFactoryPermissions();
+  ceiling.outputs = {
+    kinds: ['result'],
+    max_artifact_count: 4096,
+    max_artifact_bytes: 8192,
+    max_report_count: 4096,
+    max_report_bytes: 8192,
+  };
+  let observed = structuredClone(ceiling);
+  observed.outputs.max_artifact_count = 4;
+  observed.outputs.max_report_count = 4;
+  function Harness() {
+    const [value, setValue] = useState(observed);
+    return (
+      <PermissionEditor
+        value={value}
+        ceiling={ceiling}
+        choices={ceiling}
+        label="Access"
+        onChange={(next) => {
+          observed = next;
+          setValue(next);
+        }}
+      />
+    );
+  }
+  render(<Harness />);
+  expect(
+    screen.queryAllByRole('spinbutton', { name: /max_artifact_count|max_report_count/ }),
+  ).toHaveLength(0);
+  const artifacts = screen.getByRole('spinbutton', { name: 'Artifact bytes' });
+  await userEvent.clear(artifacts);
+  expect(observed.outputs.max_artifact_bytes).toBe(0);
+  expect(observed.outputs.max_artifact_count).toBe(0);
+  await userEvent.type(artifacts, '2048');
+  expect(observed.outputs.max_artifact_bytes).toBe(2048);
+  expect(observed.outputs.max_artifact_count).toBe(4096);
+  expect(observed.outputs.max_report_count).toBe(4);
+  const reports = screen.getByRole('spinbutton', { name: 'Report bytes' });
+  await userEvent.clear(reports);
+  await userEvent.type(reports, '4096');
+  expect(observed.outputs.max_report_bytes).toBe(4096);
+  expect(observed.outputs.max_report_count).toBe(4096);
+  expect(ceiling.outputs.max_artifact_bytes).toBe(8192);
+});
+
 it('keeps saved permissions outside suggestions without declaring them revoked', () => {
   const tool = { identity: 'saved-tool', version: 'v1', digest: 'a'.repeat(64) };
   const value = {

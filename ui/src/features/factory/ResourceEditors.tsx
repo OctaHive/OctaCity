@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { factoryFieldId } from './fieldFocus';
 import type { components } from '../../../.generated/api/schema';
 import { usePresentation } from '../../app/presentation/PresentationProvider';
@@ -23,6 +24,10 @@ const RESOURCE_CATEGORY = {
   disk_bytes: 'disk',
   elapsed_millis: 'elapsed_time',
   process_count: 'process_count',
+} as const;
+const OUTPUT_BYTE_FIELDS = {
+  max_artifact_bytes: { label: 'factory.resourceArtifactBytes', count: 'max_artifact_count' },
+  max_report_bytes: { label: 'factory.resourceReportBytes', count: 'max_report_count' },
 } as const;
 type PermissionChoices = readonly Choice[] | Pick<Permissions, ReferenceField | LogicalField>;
 
@@ -98,12 +103,15 @@ export function PermissionEditor({
   label,
   ceiling,
   fieldPath,
+  outputCountOwner = fieldPath ?? '',
   enforcement,
   limitNumbers = true,
 }: {
   value: Permissions;
   ceiling?: Permissions;
   fieldPath?: string;
+  /** Stable row identity within this mounted draft, independent of selection or node name. */
+  outputCountOwner?: string;
   enforcement?: readonly PermissionCategory[];
   limitNumbers?: boolean;
   choices: PermissionChoices;
@@ -111,6 +119,14 @@ export function PermissionEditor({
   label: string;
 }) {
   const { t } = usePresentation();
+  // Component lifetime scopes this editing memory to the draft; each row owns its counts.
+  const [outputCountsByOwner, setOutputCountsByOwner] = useState<
+    Record<string, Pick<Permissions['outputs'], 'max_artifact_count' | 'max_report_count'>>
+  >({});
+  const retainedOutputCounts = outputCountsByOwner[outputCountOwner] ?? {
+    max_artifact_count: value.outputs.max_artifact_count,
+    max_report_count: value.outputs.max_report_count,
+  };
   const supported = (...categories: PermissionCategory[]) =>
     !enforcement || categories.every((category) => enforcement.includes(category));
   const numericMaximum = (category: PermissionCategory, maximum: number | undefined) => {
@@ -174,13 +190,35 @@ export function PermissionEditor({
       ? !ceiling || ceiling.resources[key] > 0 || value.resources[key] > 0
       : value.resources[key] > 0,
   );
-  const outputFields = (Object.keys(value.outputs) as (keyof Permissions['outputs'])[]).filter(
-    (key) =>
-      key !== 'kinds' &&
-      (supported('outputs')
-        ? !ceiling || Number(ceiling.outputs[key]) > 0 || Number(value.outputs[key]) > 0
-        : Number(value.outputs[key]) > 0),
+  const outputFields = (
+    Object.keys(OUTPUT_BYTE_FIELDS) as (keyof typeof OUTPUT_BYTE_FIELDS)[]
+  ).filter((key) =>
+    supported('outputs')
+      ? !ceiling ||
+        Number(ceiling.outputs[key]) > 0 ||
+        Number(value.outputs[key]) > 0 ||
+        retainedOutputCounts[OUTPUT_BYTE_FIELDS[key].count] > 0
+      : Number(value.outputs[key]) > 0,
   );
+  function changeOutputBytes(key: keyof typeof OUTPUT_BYTE_FIELDS, bytes: number) {
+    const countField = OUTPUT_BYTE_FIELDS[key].count;
+    const installedCount = ceiling?.outputs[countField] ?? 0;
+    const count =
+      installedCount > 0
+        ? installedCount
+        : value.outputs[countField] || retainedOutputCounts[countField];
+    // Clearing bytes disables publication; keep its known count for reentry in this draft.
+    if (count > 0) {
+      setOutputCountsByOwner((previous) => ({
+        ...previous,
+        [outputCountOwner]: { ...retainedOutputCounts, [countField]: count },
+      }));
+    }
+    onChange({
+      ...value,
+      outputs: { ...value.outputs, [key]: bytes, [countField]: bytes > 0 ? count : 0 },
+    });
+  }
   const descendantsEditable = supported('descendant_processes')
     ? !ceiling || ceiling.max_descendants > 0 || value.max_descendants > 0
     : value.max_descendants > 0;
@@ -466,22 +504,18 @@ export function PermissionEditor({
       <div className={styles.numericGrid}>
         {outputFields.map((key) => (
           <label key={key}>
-            {t('factory.outputLimit')} · {key}
+            {t(OUTPUT_BYTE_FIELDS[key].label)}
             <input
               type="number"
               min={0}
               max={numericMaximum('outputs', ceiling ? Number(ceiling.outputs[key]) : undefined)}
               value={Number(value.outputs[key])}
-              onChange={(event) =>
-                onChange({
-                  ...value,
-                  outputs: { ...value.outputs, [key]: Number(event.target.value) },
-                })
-              }
+              onChange={(event) => changeOutputBytes(key, Number(event.target.value))}
             />
           </label>
         ))}
       </div>
+      {outputFields.length ? <p>{t('factory.outputByteLimitsHelp')}</p> : null}
     </fieldset>
   );
 }

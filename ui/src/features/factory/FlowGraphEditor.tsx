@@ -89,7 +89,7 @@ export function FlowGraphEditor({
       value.root.nodes.findIndex((node) => node.key === value.root.entry),
     ),
   );
-  const nodeKeys = useDraftRowKeys(value.root.nodes);
+  const nodeKeys = useDraftRowKeys(value.root.nodes, (node) => node.key);
   const [initialNodeKeys] = useState(() => new Set(nodeKeys));
   const [newFlow] = useState(value.root.nodes.length === 0);
   const [automaticBounds, setAutomaticBounds] = useState(newFlow);
@@ -555,6 +555,7 @@ export function FlowGraphEditor({
           <details>
             <summary>{t('factory.manualStepAccess')}</summary>
             <PermissionEditor
+              outputCountOwner={nodeKeys[selected]!}
               fieldPath={`/root/nodes/${selected}/permissions`}
               label={t('factory.nodePermissions')}
               value={node.permissions}

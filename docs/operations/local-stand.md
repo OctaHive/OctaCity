@@ -797,21 +797,65 @@ use installed `node_modules/.bin` or Node entry points directly, avoiding
 Corepack/package-manager bootstrap downloads. Read-only
 source permissions and independent protected validation remain in effect.
 The same policy file sets `candidate_patch_max_bytes` (4 MiB) for the retained
-review diff; capture installs its output grant and artifact-count allowance
-together and preserves older immutable capabilities.
+review diff; capture installs its output grant and preserves older immutable
+capabilities.
 
-The ordinary Coder Build Configuration derives its artifact/report counts and
-byte ceilings from those same role requirements. Startup also checks the actual
-installed capacity: a profile that already permits five artifacts must not keep
-a worker limited to four. That mismatch prevents JobSpec acceptance before any
-Build exists. Restart installs a separate worker configuration with sufficient
-capacity, preserves the old configuration and advances the compatible execution
-binding. This capacity-only repair does not change Flow permissions or require
-another dependency review when the five-artifact grant is already published.
-The ordinary Project policy is a separate ceiling: a five-artifact worker still
-fails before Build creation if that policy retains the four-artifact stand seed.
-This is reported as `build_configuration_invalid`, even though the worker itself
-has sufficient output capacity.
+New standard Delivery environments use byte budgets rather than tuning a file
+count for each step. `resources.disk_bytes` bounds writable workspace capacity;
+`outputs.max_artifact_bytes` and `outputs.max_report_bytes` bound aggregate
+published bytes in their respective categories. The ordinary worker also retains
+its individual-file byte ceiling. These storage budgets do not measure cumulative
+read/write traffic: rereading a file does not consume additional disk capacity.
+The permission editor exposes the two aggregate byte budgets and derives its
+technical counts from the selected environment; it has no file-count inputs.
+The installation selector in a Project access policy only filters editing
+suggestions. With no selected environment, editing a saved byte budget preserves
+its known positive technical count instead of treating the empty filter as a
+zero grant. Clearing bytes still disables the category and sets its count to
+zero; reentering bytes in that draft restores the known count, or uses a positive
+count from the selected environment. The cleared field stays visible for reentry.
+In a Flow draft, this restoration memory belongs to the stable editor identity of
+the individual node. Switching steps does not transfer counts or expose another
+step's cleared byte fields; returning to a step restores only its own counts.
+Removing a referenced runner clears that binding without assigning the removed
+runner's editing identity to its dependent steps, even when those steps are
+rebuilt during the same edit. Unique node keys reconcile these surviving rows;
+ordinary renames retain their existing editing identity. When a structural edit
+leaves ambiguous keys, an unmatched row gets fresh editing memory rather than
+borrowing a deleted row's counts.
+The memory exists only for the mounted editing draft and is discarded when that
+draft is closed, so reopening it does not restore counts absent from saved data.
+Server validation remains authoritative; the editor does not infer new execution
+authority from an unselected filter.
+
+`tools/local_stand_output_limits.py` owns the internal safety guard of 4096
+artifacts and 4096 reports per Job. It limits file/metadata overhead independently
+of bytes, without coupling capacity to the number of outputs a particular step
+currently emits. Zero bytes disables that category and sets its technical count
+to zero. The installer applies the same guard to new role grants, ordinary Build
+capacity and the Agent's general maximum; it merges role requirements into the
+local Factory Agent policy and the installed Delivery access ceiling. Count fields
+remain in signed/persisted contracts for compatibility; existing Run snapshots and
+published profiles retain their exact original values.
+
+Startup also checks actual installed worker capacity, including byte ceilings.
+It installs a separate sufficient worker configuration, preserves the old one
+and advances the compatible execution binding. The ordinary Project policy is
+another ceiling; insufficient capacity there is reported as
+`build_configuration_invalid` before Build creation. The local Factory Agent
+policy is independent again: a smaller local grant refuses signed execution
+before the model starts. Even when the catalog is unchanged, startup checks and
+stages an Agent-only installation update if these local requirements are stale.
+An identical restart causes no further update; larger existing local grants and
+unrelated Agent settings are retained. A smaller manually configured local byte
+ceiling is not widened: preparation reports its field, requested bytes and
+available bytes before publishing the Agent update. Review the role's byte
+budget or the installed local authority explicitly.
+This includes `factory_permissions.resources.disk_bytes` in both writable and
+read-only Delivery. Zero or an insufficient manual workspace ceiling fails
+preparation with `disk_bytes`, required bytes and available bytes; no replacement
+Agent profile is published. A sufficient manually configured ceiling, including
+one larger than the role requirement, is preserved unchanged.
 
 Delivery startup reads the current policy through
 `GET /api/v1/projects/{project_id}/policy`, which requires Project-policy view
@@ -848,6 +892,15 @@ manual value.
 This reconciliation runs even when the catalog needs no changes. Existing
 profiles, Flow and Configuration publications need no dependency update for
 this ordinary-policy repair.
+
+Adopting the byte-budget model in a previously published Flow is a distinct,
+one-time dependency change: rebuild the stand, review **Update pipeline
+dependencies**, publish the Flow and its Configuration, then start a new Run.
+Old Run/profile pins are not widened in place. The generated host Agent's old
+32-file maximum is recognized only as an exact previous generated configuration
+during an atomic installation update; unknown manual edits still fail before
+stopping the current installation. No manual count adjustment is required for
+the standard migration.
 
 An already stopped Run retains its original binding; cancel it before starting
 a new Run after updating the stand.

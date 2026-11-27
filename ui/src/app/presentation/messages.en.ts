@@ -2852,6 +2852,7 @@ export const enMessages = {
   'factory.descendants': 'Maximum descendants',
   'factory.resource': 'Resource',
   'factory.outputLimit': 'Output limit',
+  'factory.outputByteLimitsHelp': 'Byte limits; file counts follow the environment.',
   'factory.addNode': 'Add step',
   'factory.outcomes': 'Typed outcomes',
   'factory.outcomeKind': 'Outcome kind',

@@ -21,7 +21,8 @@ def model_installation_fixture():
     grants = {"mounts": [{"root": "/octacity/protected", "mode": "read_only"}],
               "resources": {"cpu_millis": 1000},
               "secret_profiles": ["triage-model", "triage-mcp"], "network_hosts": ["chatgpt.com", "issues.localhost"],
-              "outputs": {"kinds": ["codex-run-result"], "max_artifact_count": 4, "max_report_count": 4}}
+              "outputs": {"kinds": ["codex-run-result"], "max_artifact_count": 4, "max_report_count": 4,
+                          "max_artifact_bytes": 33554432, "max_report_bytes": 33554432}}
     triage = {"toolchain": toolchain, "build_configuration": build, "credentials": {
         "model": "triage-author", "evaluator": "triage-model", "source": "triage-source", "delivery": "triage-delivery"},
         "authentication": "native_login_file", "credential_purpose": "evaluator", "project_permissions": grants,
@@ -153,7 +154,8 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         catalog, project_id, capture, build, _ = model_installation_fixture()
         grants = catalog["codex"][0]["project_permissions"]
         grants.update(plugins=[], tools=[], max_descendants=63)
-        grants["resources"].update(memory_bytes=1073741824, process_count=64, elapsed_millis=300000)
+        grants["resources"].update(memory_bytes=1073741824, process_count=64, elapsed_millis=300000,
+            disk_bytes=1073741824)
         agent_policy = {"factory_permissions": copy.deepcopy(grants),
             "factory_credential_profiles": {"triage-model": {"path": "/private/login"}}}
         original = {"runtime": {"immutable_image": "previous", "cpu_millis": 1000,
@@ -214,10 +216,10 @@ class FactoryDeliverySetupTests(unittest.TestCase):
             self.assertEqual(runtime["timeout_seconds"], 900)
             self.assertEqual(runtime["memory_bytes"], 4294967296)
             capacity = definitions[coder["build_configuration"]["id"]]["artifacts"]
-            self.assertEqual(coder["permissions"]["outputs"]["max_artifact_count"], 5)
-            self.assertGreaterEqual(capacity["artifact_count"], 5,
+            self.assertEqual(coder["permissions"]["outputs"]["max_artifact_count"], 4096)
+            self.assertGreaterEqual(capacity["artifact_count"], 4096,
                 "the real Coder profile must fit the registered Build output capacity")
-            self.assertGreaterEqual(policies[-1]["artifacts"]["value"]["artifact_count"], 5,
+            self.assertGreaterEqual(policies[-1]["artifacts"]["value"]["artifact_count"], 4096,
                 "the ordinary Project policy must also admit that same Coder capacity")
             self.assertEqual(capacity["single_output_bytes"], 33554432)
             self.assertEqual(original["artifacts"]["artifact_count"], 4,
@@ -226,6 +228,11 @@ class FactoryDeliverySetupTests(unittest.TestCase):
             ceiling = next(row["metadata"]["permission_declarations"] for row in reversed(project["references"])
                 if row["kind"] == "permission_ceiling")
             for permissions in (coder["permissions"], policy["factory_permissions"], ceiling):
+                self.assertEqual(permissions["outputs"]["max_artifact_count"], 4096,
+                    "Coder, the installed Agent and the access ceiling must admit the same output contract")
+                self.assertEqual(permissions["outputs"]["max_report_count"], 4096)
+                self.assertEqual(permissions["outputs"]["max_artifact_bytes"], 33554432)
+                self.assertEqual(permissions["outputs"]["max_report_bytes"], 33554432)
                 self.assertEqual(permissions["resources"]["memory_bytes"], 4294967296)
                 self.assertEqual(permissions["resources"]["process_count"], 256)
                 self.assertEqual(permissions["resources"]["elapsed_millis"], 900000)
@@ -234,6 +241,56 @@ class FactoryDeliverySetupTests(unittest.TestCase):
             self.assertEqual(definitions[reviewer["build_configuration"]["id"]]["runtime"]["timeout_seconds"], 300)
             self.assertEqual(definitions[reviewer["build_configuration"]["id"]]["runtime"]["memory_bytes"], 4294967296)
             self.assertEqual(original["runtime"]["memory_bytes"], 1073741824)
+            readonly = root / "readonly"
+            readonly.mkdir(mode=0o700)
+            profiles = readonly / "catalog.json"
+            profiles.write_text(json.dumps(catalog)); profiles.chmod(0o600)
+            definitions.clear()
+            policies.clear()
+            with mock.patch.object(setup.triage, "prepare_guest_image", return_value="qualified-guest"), \
+                    mock.patch.object(setup, "install_controller"), \
+                    mock.patch.object(setup, "_capture_policy", return_value=capture), \
+                    mock.patch("configure_local_stand_agent.read_factory_agent_profile", return_value=copy.deepcopy(agent_policy)):
+                result = setup.stage(readonly, readonly, {"factory_profiles": profiles,
+                    "factory_agent_profile": readonly / "agent.toml"}, project_id, "repository", namespace,
+                    native, Client(), [], [])
+            readonly_catalog = json.loads(result["factory_profiles"].read_text())
+            selected = readonly_catalog["projects"][0]["role_profiles"]["delivery-coder-readonly"]["ceiling"]
+            self.assertEqual(selected["permissions"]["outputs"]["max_artifact_count"], 4096)
+            self.assertEqual(definitions[selected["build_configuration"]["id"]]["artifacts"]["artifact_count"], 4096)
+            self.assertEqual(policies[-1]["artifacts"]["value"]["artifact_count"], 4096,
+                "read-only Delivery must reconcile Project capacity too")
+            for mode, write_paths in (("writable", ["ui"]), ("readonly", [])):
+                for disk_bytes, refused in ((0, True), (134217728, True), (2147483648, False)):
+                    with self.subTest(delivery_mode=mode, manual_disk_bytes=disk_bytes):
+                        selected_root = root / f"{mode}-{disk_bytes}"
+                        selected_root.mkdir(mode=0o700)
+                        selected_profiles = selected_root / "catalog.json"
+                        selected_profiles.write_text(json.dumps(catalog)); selected_profiles.chmod(0o600)
+                        source_profile = selected_root / "agent.toml"
+                        source_profile.write_bytes(b"operator-owned Agent profile")
+                        before = source_profile.read_bytes()
+                        manual = copy.deepcopy(agent_policy)
+                        manual["factory_permissions"]["resources"]["disk_bytes"] = disk_bytes
+                        definitions.clear()
+                        policies.clear()
+                        with mock.patch.object(setup.triage, "prepare_guest_image", return_value="qualified-guest"), \
+                                mock.patch.object(setup, "install_controller"), \
+                                mock.patch.object(setup, "_capture_policy", return_value=capture), \
+                                mock.patch("configure_local_stand_agent.read_factory_agent_profile", side_effect=lambda _: copy.deepcopy(manual)):
+                            def prepare():
+                                return setup.stage(selected_root, selected_root, {"factory_profiles": selected_profiles,
+                                    "factory_agent_profile": source_profile}, project_id, "repository", namespace,
+                                    native, Client(), [], write_paths)
+                            if refused:
+                                with self.assertRaisesRegex(ValueError, rf"disk_bytes.*1073741824.*{disk_bytes}"):
+                                    prepare()
+                                self.assertFalse((selected_root / "delivery-agent.toml").exists())
+                            else:
+                                selected_policy = tomllib.loads(prepare()["factory_agent_profile"].read_text())
+                                self.assertEqual(selected_policy["factory_permissions"]["resources"]["disk_bytes"], 2147483648)
+                        self.assertEqual(source_profile.read_bytes(), before)
+                        self.assertEqual(manual["factory_permissions"]["resources"]["disk_bytes"], disk_bytes)
 
     def test_startup_detects_and_additively_upgrades_the_old_ui_process_ceiling(self):
         import tempfile
@@ -450,10 +507,25 @@ class FactoryDeliverySetupTests(unittest.TestCase):
             capture = _reference("git")
             compilers[0]["capture"] = {"tool": capture, "instruction": {"patch_max_bytes": 4194304}}
             runtimes["delivery-coder"]["ceiling"]["permissions"]["outputs"] = {
-                "kinds": ["change-set.patch"], "max_artifact_count": 5}
+                "kinds": ["change-set.patch"], "max_artifact_count": 4096,
+                "max_artifact_bytes": 33554432, "max_report_count": 4096, "max_report_bytes": 33554432}
+            for runtime in runtimes.values():
+                runtime["ceiling"].setdefault("permissions", {}).setdefault("outputs", {"kinds": []})
             runtimes["triage-runtime"] = {"ceiling": {
                 "build_configuration": {"id": "seed", "version": 1},
-                "permissions": {"outputs": {"max_artifact_count": 4}}}}
+                "toolchain": compilers[0]["toolchain"],
+                "permissions": {"outputs": {"kinds": [], "max_artifact_count": 4, "max_artifact_bytes": 33554432,
+                    "max_report_count": 4, "max_report_bytes": 33554432}}}}
+            compilers[0]["credentials"] = {"evaluator": "triage-model"}
+            agent_policy = {"factory_permissions": {
+                "secret_profiles": ["delivery-model"], "tools": [],
+                "mounts": [{"root": "/workspace/source", "mode": "read_write"}],
+                "plugins": [{"identity": "codex", "version": "v1", "sha256": "a" * 64}],
+                "max_descendants": 255,
+                "resources": {"memory_bytes": 4294967296, "process_count": 256, "elapsed_millis": 900000},
+                "outputs": copy.deepcopy(runtimes["delivery-coder"]["ceiling"]["permissions"]["outputs"])},
+                "factory_credential_profiles": {
+                    "triage-model": {"path": "/private/login"}, "delivery-model": {"path": "/private/login"}}}
             catalog = {"projects": [{"project_id": "project", "role_profiles": runtimes, "references": [
                 {"kind": "permission_ceiling", "alias": "delivery-ceiling-existing"},
                 {"kind": "node_capability", "reference": capture}]}], "codex": compilers}
@@ -462,13 +534,14 @@ class FactoryDeliverySetupTests(unittest.TestCase):
             author_timeout_seconds = 900
             coder_memory_bytes = 4294967296
             coder_timeout_seconds = 900
-            coder_artifact_count = 5
+            coder_artifact_count = 4096
             class Client:
                 def get(self, path):
                     if "/delivery-coder/" in path:
                         return {"definition": {"runtime": {"immutable_image": "qualified-guest",
                             "memory_bytes": coder_memory_bytes, "timeout_seconds": coder_timeout_seconds},
-                            "artifacts": {"artifact_count": coder_artifact_count}}}
+                            "artifacts": {"artifact_count": coder_artifact_count, "artifact_bytes": 33554432,
+                                "report_count": 4096, "report_bytes": 33554432}}}
                     if "/delivery-reviewer/" in path:
                         return {"definition": {"runtime": {"immutable_image": "qualified-guest",
                             "memory_bytes": 4294967296, "timeout_seconds": 300}}}
@@ -480,11 +553,42 @@ class FactoryDeliverySetupTests(unittest.TestCase):
             with mock.patch.object(setup.triage, "prepare_guest_image", return_value="qualified-guest"), \
                     mock.patch.object(setup, "_standard_verifiers_current", return_value=True), \
                     mock.patch("factory_delivery_worker.prepare", return_value="verification-pool") as prepare, \
-                    mock.patch("configure_local_stand_agent.read_factory_agent_profile", return_value={}), \
+                    mock.patch("configure_local_stand_agent.read_factory_agent_profile", return_value=agent_policy), \
                     mock.patch.object(setup, "install_controller", side_effect=RuntimeError("instruction upgrade selected")):
                 self.assertEqual(stage(), {}, "an unchanged installation must remain a no-op")
-                self.assertEqual(prepare.call_args.kwargs["output_permissions"]["max_artifact_count"], 5,
+                self.assertEqual(prepare.call_args.kwargs["output_permissions"]["max_artifact_count"], 4096,
                     "unchanged workers must still reconcile the ordinary Project ceiling")
+                import tomllib
+                for field, expected in (("max_artifact_count", 4096), ("max_report_count", 4096)):
+                    with self.subTest(stale_local_output=field):
+                        agent_policy["factory_permissions"]["outputs"][field] = 1
+                        repaired = stage()
+                        self.assertEqual(set(repaired), {"factory_agent_profile"},
+                            "an unchanged catalog must still repair the installed Agent's output limits")
+                        updated = tomllib.loads(repaired["factory_agent_profile"].read_text())
+                        self.assertEqual(updated["factory_permissions"]["outputs"][field], expected)
+                        agent_policy.clear()
+                        agent_policy.update(updated)
+                        self.assertEqual(stage(), {}, "the repaired Agent must not cause another installation update")
+                        repaired["factory_agent_profile"].unlink()
+                agent_policy["factory_permissions"]["outputs"]["max_artifact_count"] = 8192
+                self.assertEqual(stage(), {}, "a larger local output ceiling must remain unchanged")
+                for field in ("max_artifact_bytes", "max_report_bytes"):
+                    with self.subTest(manual_byte_limit=field):
+                        agent_policy["factory_permissions"]["outputs"][field] = 1
+                        before = copy.deepcopy(agent_policy)
+                        with self.assertRaisesRegex(ValueError, field + r".*33554432.*1"):
+                            stage()
+                        self.assertEqual(agent_policy, before, "startup must not overwrite a manual byte ceiling")
+                        agent_policy["factory_permissions"]["outputs"][field] = 33554432
+                retained = copy.deepcopy(catalog)
+                retained["projects"][0]["role_profiles"]["delivery-devops"]["ceiling"]["permissions"]["outputs"] = {
+                    "kinds": ["result"], "max_artifact_count": 4, "max_artifact_bytes": 1024,
+                    "max_report_count": 0, "max_report_bytes": 0}
+                path.write_text(json.dumps(retained))
+                with self.assertRaisesRegex(RuntimeError, "instruction upgrade selected"):
+                    stage()
+                path.write_text(json.dumps(catalog))
                 retained = copy.deepcopy(catalog)
                 retained["projects"][0]["role_profiles"]["delivery-coder"]["ceiling"]["budget"]["max_tokens"] = 1000000
                 path.write_text(json.dumps(retained))
@@ -514,7 +618,7 @@ class FactoryDeliverySetupTests(unittest.TestCase):
                 coder_artifact_count = 4
                 with self.assertRaisesRegex(RuntimeError, "instruction upgrade selected"):
                     stage()
-                coder_artifact_count = 5
+                coder_artifact_count = 4096
                 self.assertEqual(stage(), {}, "a matching output capacity must not force another upgrade")
                 for index in (0, 1):
                     for stale in (None, "earlier retained instructions"):
@@ -854,7 +958,9 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         catalog, project_id, _, build, _ = model_installation_fixture()
         project = catalog["projects"][0]
         retained = copy.deepcopy(catalog["codex"][0])
-        original = {"runtime": {"immutable_image": "guest-a"}, "source": {"kind": "source_free_v1"}}
+        original = {"runtime": {"immutable_image": "guest-a"}, "source": {"kind": "source_free_v1"},
+            "artifacts": {"artifact_count": 4, "artifact_bytes": 33554432, "report_count": 4,
+                "report_bytes": 33554432, "single_output_bytes": 33554432}}
         definitions = {build["id"]: original}
         class Client:
             def get(self, path):
@@ -871,6 +977,8 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         self.assertEqual(current["toolchain"], retained["toolchain"])
         self.assertEqual(project["role_profiles"]["triage-runtime"]["ceiling"]["build_configuration"], current["build_configuration"])
         self.assertEqual(definitions[current["build_configuration"]["id"]]["source"], {"kind": "source_free_v1"})
+        self.assertEqual(definitions[current["build_configuration"]["id"]]["artifacts"], original["artifacts"],
+            "an image-only bootstrap replacement must preserve the retained seed policy fingerprint")
         logical, = catalog["execution_contracts"]
         self.assertEqual(logical["identity"], "triage-runtime")
         self.assertEqual(logical["build_configuration"], current["build_configuration"])

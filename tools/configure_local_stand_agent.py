@@ -21,6 +21,7 @@ from typing import Any
 
 import init_local_stand as initializer
 import local_stand_state as state
+from local_stand_output_limits import with_internal_output_counts
 import verify_local_stand_context as build_context
 
 
@@ -79,13 +80,11 @@ LOCAL_AGENT_LIMITS = {
     "resource_sample_timeout_seconds": 1,
     "max_accounting_failures": 3,
 }
-LOCAL_OUTPUT_LIMITS = {
-    "artifact_count": 32,
+LOCAL_OUTPUT_LIMITS = with_internal_output_counts({
     "artifact_bytes": 1024**3,
-    "report_count": 32,
     "report_bytes": 256 * 1024**2,
     "single_output_bytes": 256 * 1024**2,
-}
+})
 LOCAL_CACHE_LIMITS = {
     "max_scopes": 4,
     "request_timeout_seconds": 30,
@@ -904,10 +903,18 @@ def generate_agent_configuration(
         if destination.exists() or destination.is_symlink():
             expected = contents
             if verify_previous_generation and staging_directory is None and factory_profile is not None:
-                previous = contents.replace(b"require_cached_images = true\n", b"", 1)
-                if _regular_file(destination, "generated Agent configuration", max_bytes=max(len(contents), 1),
-                    modes=frozenset({PRIVATE_FILE_MODE})) == previous:
-                    expected = previous
+                legacy_outputs = _toml_inline_integer_table({"artifact_count": 32, "artifact_bytes": 1024**3,
+                    "report_count": 32, "report_bytes": 256 * 1024**2, "single_output_bytes": 256 * 1024**2})
+                previous = contents.replace(
+                    f"max_output_limits = {_toml_inline_integer_table(LOCAL_OUTPUT_LIMITS)}".encode(),
+                    f"max_output_limits = {legacy_outputs}".encode(), 1)
+                generations = (contents, previous,
+                    contents.replace(b"require_cached_images = true\n", b"", 1),
+                    previous.replace(b"require_cached_images = true\n", b"", 1))
+                existing = _regular_file(destination, "generated Agent configuration",
+                    max_bytes=max(map(len, generations)), modes=frozenset({PRIVATE_FILE_MODE}))
+                if existing in generations:
+                    expected = existing
             _ensure_exact_private_file(destination, expected, "generated Agent configuration")
         else:
             descriptor, temporary_name = tempfile.mkstemp(

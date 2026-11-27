@@ -273,6 +273,10 @@ class LocalStandAgentConfigurationTests(unittest.TestCase):
         configuration_path = Path(receipt["config"])
         self.assertEqual(stat.S_IMODE(configuration_path.stat().st_mode), 0o600)
         configuration = tomllib.loads(configuration_path.read_text(encoding="utf-8"))
+        self.assertEqual(configuration["max_output_limits"]["artifact_count"], 4096)
+        self.assertEqual(configuration["max_output_limits"]["report_count"], 4096)
+        self.assertEqual(configuration["max_output_limits"]["artifact_bytes"], 1024**3)
+        self.assertEqual(configuration["max_output_limits"]["report_bytes"], 256 * 1024**2)
         self.assertFalse(configuration["require_cached_images"], "ordinary Agents retain their existing image pull policy")
         self.assertEqual(
             Path(configuration["state_root"]),
@@ -515,6 +519,41 @@ else:
                 self.assertTrue(current["require_cached_images"])
                 self.assertEqual(current["credential_file"], str(self.credential.resolve()))
 
+        self.assertEqual(self.credential.read_bytes(), credential)
+
+    def test_factory_update_migrates_previous_generated_output_counts_atomically(self):
+        import local_stand_installation_update as updates
+        import local_stand_lifecycle as lifecycle
+
+        self._factory_update_inputs()
+        configuration = self.root / "config/agent.toml"
+        current = configuration.read_bytes()
+        quota = next(line for line in current.splitlines() if line.startswith(b"max_output_limits ="))
+        legacy = CONFIGURATOR._toml_inline_integer_table({"artifact_count": 32, "artifact_bytes": 1024**3,
+            "report_count": 32, "report_bytes": 256 * 1024**2, "single_output_bytes": 256 * 1024**2})
+        previous = current.replace(quota, f"max_output_limits = {legacy}".encode())
+        configuration.write_bytes(previous)
+        policy = self.root / "config/factory-agent-profile.toml"
+        profiles = self.root / "config/server/factory-profiles.json"
+        credential = self.credential.read_bytes()
+        events = []
+
+        def preflight(candidate):
+            self.assertEqual(configuration.read_bytes(), previous)
+            parsed = tomllib.loads((candidate / "config/agent.toml").read_text())
+            self.assertEqual(parsed["max_output_limits"]["artifact_count"], 4096)
+            self.assertEqual(parsed["max_output_limits"]["report_count"], 4096)
+            self.assertEqual(parsed["max_output_limits"]["artifact_bytes"], 1024**3)
+            events.append("preflight")
+
+        with lifecycle.LifecycleState(self.root) as owner, mock.patch.object(CONFIGURATOR, "_require_apple_silicon"):
+            with updates.factory_installation_update(self.root, self.installation, owner=owner,
+                    factory_profiles=profiles, factory_agent_profile=policy,
+                    preflight=preflight, stop=lambda: events.append("stop")):
+                self.assertEqual(events, ["preflight", "stop"])
+                parsed = tomllib.loads(configuration.read_text())
+                self.assertEqual(parsed["max_output_limits"]["artifact_count"], 4096)
+                self.assertEqual(parsed["credential_file"], str(self.credential.resolve()))
         self.assertEqual(self.credential.read_bytes(), credential)
         self.assertFalse(list(self.root.glob(".factory-update-*")))
 

@@ -1,7 +1,7 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createConsoleQueryClient } from '../../app/query';
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -15,6 +15,191 @@ import { emptyFlowDraft } from './emptyFlowDraft';
 import { factoryIssueFieldsFixture } from '../../../tests/fixtures/factoryIssueFields';
 
 afterEach(cleanup);
+
+it.each([
+  { savedCount: 0, duplicate: false },
+  { savedCount: 3, duplicate: false },
+  { savedCount: 0, duplicate: true },
+])(
+  'keeps a dependent step’s own output counts after removing its runner ($savedCount, duplicate keys: $duplicate)',
+  async ({ savedCount, duplicate }) => {
+    const flow = configurationFixture().configuration.flow;
+    const { reference: _reference, ...root } = structuredClone(flow.closure.definitions[0]!);
+    void _reference;
+    const sample = root.nodes[0]!;
+    root.entry = 'runner';
+    root.execution.permissions.outputs = {
+      kinds: [],
+      max_artifact_count: 0,
+      max_artifact_bytes: 0,
+      max_report_count: 0,
+      max_report_bytes: 0,
+    };
+    root.nodes = ['runner', 'dependent'].map((key, index) => ({
+      ...structuredClone(sample),
+      key,
+      kind: index === 0 ? 'build_command' : 'reasoning',
+      scoped_validation_runner: index === 0 ? null : 'runner',
+      permissions: {
+        ...structuredClone(sample.permissions),
+        outputs: {
+          kinds: [],
+          max_artifact_count: index === 0 ? 7 : savedCount,
+          max_artifact_bytes: index === 0 ? 100 : savedCount > 0 ? 30 : 0,
+          max_report_count: index === 0 ? 11 : savedCount,
+          max_report_bytes: index === 0 ? 200 : savedCount > 0 ? 40 : 0,
+        },
+      },
+    }));
+    if (duplicate) root.nodes.push(structuredClone(root.nodes[1]!));
+    let observed = { root, limits: flow.limits, data_schemas: flow.data_schemas };
+    function Harness() {
+      const [value, setValue] = useState(observed);
+      return (
+        <FlowGraphEditor
+          value={value}
+          choices={[]}
+          subflows={[]}
+          onChange={(next) => {
+            observed = next;
+            setValue(next);
+          }}
+        />
+      );
+    }
+    render(<Harness />);
+    const user = userEvent.setup();
+    await user.click(screen.getByText('Manual step access'));
+    const step = () => within(screen.getByRole('group', { name: 'Step' }));
+    const editBytes = (name: string, bytes: number) =>
+      fireEvent.change(step().getByRole('spinbutton', { name }), {
+        target: { value: String(bytes) },
+      });
+    const selectStep = async (name: string) => {
+      await user.click(screen.getByRole('combobox', { name: 'Graph step' }));
+      await user.click(screen.getByRole('option', { name }));
+    };
+    if (savedCount > 0) {
+      await selectStep('dependent');
+      editBytes('Artifact bytes', 0);
+      editBytes('Report bytes', 0);
+      // Renaming must also retain the surviving step's editing identity.
+      const name = step().getByRole('textbox', { name: 'Step name' });
+      await user.clear(name);
+      await user.type(name, 'renamed');
+      await selectStep('runner');
+    }
+    editBytes('Artifact bytes', 0);
+    editBytes('Report bytes', 0);
+    await user.click(screen.getByRole('button', { name: 'Remove step' }));
+    expect(observed.root.nodes).toHaveLength(duplicate ? 2 : 1);
+    expect(observed.root.nodes[0]!.scoped_validation_runner).toBeNull();
+    for (const name of ['Artifact bytes', 'Report bytes']) {
+      if (savedCount === 0) {
+        expect(step().queryByRole('spinbutton', { name })).toBeNull();
+      } else {
+        editBytes(name, 50);
+      }
+    }
+    expect(observed.root.nodes[0]!.permissions.outputs).toEqual({
+      kinds: [],
+      max_artifact_count: savedCount,
+      max_artifact_bytes: savedCount > 0 ? 50 : 0,
+      max_report_count: savedCount,
+      max_report_bytes: savedCount > 0 ? 50 : 0,
+    });
+  },
+);
+
+it('retains cleared output counts only for their own step and editing draft', async () => {
+  const flow = configurationFixture().configuration.flow;
+  const { reference: _reference, ...root } = structuredClone(flow.closure.definitions[0]!);
+  void _reference;
+  const sample = root.nodes[0]!;
+  root.entry = 'first';
+  root.execution.permissions.outputs = {
+    kinds: [],
+    max_artifact_count: 0,
+    max_artifact_bytes: 0,
+    max_report_count: 0,
+    max_report_bytes: 0,
+  };
+  root.nodes = ['first', 'second', 'empty'].map((key, index) => ({
+    ...structuredClone(sample),
+    key,
+    permissions: {
+      ...structuredClone(sample.permissions),
+      outputs: {
+        kinds: [],
+        max_artifact_count: [7, 3, 0][index]!,
+        max_artifact_bytes: [100, 30, 0][index]!,
+        max_report_count: [11, 5, 0][index]!,
+        max_report_bytes: [200, 40, 0][index]!,
+      },
+    },
+  }));
+  let observed = { root, limits: flow.limits, data_schemas: flow.data_schemas };
+  function Harness() {
+    const [value, setValue] = useState(observed);
+    return (
+      <FlowGraphEditor
+        value={value}
+        choices={[]}
+        subflows={[]}
+        onChange={(next) => {
+          observed = next;
+          setValue(next);
+        }}
+      />
+    );
+  }
+  const user = userEvent.setup();
+  const view = render(<Harness />);
+  await user.click(screen.getByText('Manual step access'));
+  const permissions = () => within(screen.getByRole('group', { name: 'Step' }));
+  const editBytes = (label: string, bytes: number) =>
+    fireEvent.change(permissions().getByRole('spinbutton', { name: label }), {
+      target: { value: String(bytes) },
+    });
+  const selectStep = async (name: string) => {
+    await user.click(screen.getByRole('combobox', { name: 'Graph step' }));
+    await user.click(screen.getByRole('option', { name }));
+  };
+  editBytes('Artifact bytes', 0);
+  editBytes('Report bytes', 0);
+  await selectStep('second');
+  editBytes('Artifact bytes', 0);
+  editBytes('Report bytes', 0);
+  editBytes('Artifact bytes', 60);
+  editBytes('Report bytes', 80);
+  expect(observed.root.nodes[1]!.permissions.outputs).toEqual({
+    kinds: [],
+    max_artifact_count: 3,
+    max_artifact_bytes: 60,
+    max_report_count: 5,
+    max_report_bytes: 80,
+  });
+  await selectStep('empty');
+  expect(permissions().queryByRole('spinbutton', { name: 'Artifact bytes' })).toBeNull();
+  expect(permissions().queryByRole('spinbutton', { name: 'Report bytes' })).toBeNull();
+  await selectStep('first');
+  editBytes('Artifact bytes', 50);
+  editBytes('Report bytes', 90);
+  expect(observed.root.nodes[0]!.permissions.outputs).toMatchObject({
+    max_artifact_count: 7,
+    max_artifact_bytes: 50,
+    max_report_count: 11,
+    max_report_bytes: 90,
+  });
+  editBytes('Artifact bytes', 0);
+  editBytes('Report bytes', 0);
+  // Reopening the saved draft starts fresh, including for the same step names.
+  view.unmount();
+  render(<Harness />);
+  await user.click(screen.getByText('Manual step access'));
+  expect(permissions().queryByRole('spinbutton', { name: 'Artifact bytes' })).toBeNull();
+  expect(permissions().queryByRole('spinbutton', { name: 'Report bytes' })).toBeNull();
+});
 
 it('updates the connected completion when reconciling Issue fields without replacing unrelated contracts', async () => {
   const flow = configurationFixture().configuration.flow;

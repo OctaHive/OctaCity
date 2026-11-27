@@ -13,6 +13,7 @@ import uuid
 from urllib.parse import urlencode, urlsplit
 
 import local_stand_state as state
+from local_stand_output_limits import has_internal_output_counts, with_internal_output_counts
 
 import factory_triage_setup as triage
 import factory_execution_contracts as execution_contracts
@@ -140,7 +141,7 @@ def _review_patch_current(catalog: dict, runtime: dict, policy: dict) -> bool:
     """Old writable profiles keep their capture; new profiles retain a bounded code-review artifact."""
     ceiling = runtime["ceiling"]
     outputs = ceiling.get("permissions", {}).get("outputs", {})
-    return ("change-set.patch" in outputs.get("kinds", []) and outputs.get("max_artifact_count", 0) >= 5
+    return ("change-set.patch" in outputs.get("kinds", []) and has_internal_output_counts(outputs, prefix="max_")
         and any(row["toolchain"] == ceiling["toolchain"]
                 and row["build_configuration"] == ceiling["build_configuration"]
                 and row.get("capture", {}).get("instruction", {}).get("patch_max_bytes") == policy["candidate_patch_max_bytes"]
@@ -361,9 +362,7 @@ def _delivery_permissions(policy: dict, role: str, permissions: dict) -> dict:
         resources["elapsed_millis"] = max(resources.get("elapsed_millis", 0),
             _delivery_budget(policy, role)["max_elapsed_millis"])
         grants["max_descendants"] = max(grants.get("max_descendants", 0), resources.get("process_count", 1) - 1)
-    if role == "delivery-coder":
-        # Trace/provenance plus the captured bundle, manifest and review patch.
-        grants["outputs"]["max_artifact_count"] = max(5, grants["outputs"]["max_artifact_count"])
+    grants["outputs"] = with_internal_output_counts(grants["outputs"], prefix="max_")
     return grants
 
 
@@ -450,11 +449,14 @@ def delivery_models(catalog: dict, project_id: str, capture_tool: dict, write_di
         instructions = RUNTIME_INSTRUCTIONS.get(alias)
         instructions_changed = alias in runtimes and not _runtime_instructions_current(catalog, runtimes[alias], alias)
         patch_changed = alias == "delivery-coder" and alias in runtimes and not _review_patch_current(catalog, runtimes[alias], policy)
-        if alias in runtimes and (plugin_changed or budget_changed or cpu_changed or instructions_changed or public_check_resources_changed or patch_changed):
+        output_counts_changed = alias in runtimes and not has_internal_output_counts(
+            runtimes[alias]["ceiling"]["permissions"]["outputs"], prefix="max_")
+        if alias in runtimes and (plugin_changed or budget_changed or cpu_changed or instructions_changed or public_check_resources_changed or patch_changed or output_counts_changed):
             # Published profiles retain their exact compiler and guest. Install
             # a separate capability rather than silently replacing that binding.
             identity = {"plugin": selected_plugin, "budget": budget, "instructions": instructions,
-                        "cpu_millis": SCOPED_TESTER_CPU_MILLIS if alias == TEST_VERIFIER_RUNTIME else None}
+                        "cpu_millis": SCOPED_TESTER_CPU_MILLIS if alias == TEST_VERIFIER_RUNTIME else None,
+                        "output_counts": {key: value for key, value in grants["outputs"].items() if key.endswith("_count")}}
             if alias in ("delivery-coder", "delivery-reviewer"):
                 identity.update(resources=grants.get("resources"), max_descendants=grants.get("max_descendants"))
             if alias == "delivery-coder":
@@ -492,8 +494,6 @@ def delivery_models(catalog: dict, project_id: str, capture_tool: dict, write_di
                 "transcript": "codex-run-trace",
             }
             grants["outputs"]["kinds"].extend(["tester-checks", "protected_inventory", "protected_handoff"])
-            grants["outputs"]["max_artifact_count"] = max(4, grants["outputs"]["max_artifact_count"])
-            grants["outputs"]["max_report_count"] = max(2, grants["outputs"]["max_report_count"])
         if alias == TEST_VERIFIER_RUNTIME:
             resources = grants.setdefault("resources", {})
             resources["cpu_millis"] = max(resources.get("cpu_millis", 0), SCOPED_TESTER_CPU_MILLIS)
@@ -832,6 +832,7 @@ def install_worker(client, project: dict, worker: dict, image: str, namespace, *
         for field in ("artifact_count", "artifact_bytes", "report_count", "report_bytes"):
             if "max_" + field in output_permissions:
                 outputs[field] = max(outputs.get(field, 0), output_permissions["max_" + field])
+        definition["artifacts"] = with_internal_output_counts(definition["artifacts"])
     if pool_id is not None:
         definition["allowed_pools"] = [pool_id]
     name = "Factory Delivery checks"
@@ -850,7 +851,11 @@ def install_worker(client, project: dict, worker: dict, image: str, namespace, *
         separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
     _add(project["build_configurations"], lambda item: item["alias"],
          {"alias": f"delivery-checks-{identity[:12]}", "reference": build})
-    return {**worker, "build_configuration": build}
+    result = copy.deepcopy(worker)
+    if output_permissions is not None:
+        result["project_permissions"]["outputs"] = with_internal_output_counts(result["project_permissions"]["outputs"], prefix="max_")
+        result["local_permissions"]["grants"]["outputs"] = copy.deepcopy(result["project_permissions"]["outputs"])
+    return {**result, "build_configuration": build}
 
 
 def install_source_free_runtime(client, catalog: dict, project: dict, image: str, namespace) -> None:
@@ -932,14 +937,22 @@ def _extend_agent(agent_policy: dict, catalog: dict, project: dict, plugins: lis
     required += [profile["project_permissions"] for item in catalog.get("protected_validation", [])
                  for profile in item["profiles"] if profile["build_configuration"]["project_id"] == project["project_id"]]
     for permissions in required:
+        for field in ("max_artifact_bytes", "max_report_bytes"):
+            requested = permissions["outputs"].get(field, 0)
+            if field in grants["outputs"] and requested > grants["outputs"][field]:
+                raise ValueError(f"Delivery Agent output limit conflict: {field} requires {requested}, "
+                    f"available {grants['outputs'][field]}; review the configured byte budget")
         if "resources" in permissions:
             resources = grants.setdefault("resources", {})
+            requested_disk = permissions["resources"].get("disk_bytes", 0)
+            if "disk_bytes" in resources and requested_disk > resources["disk_bytes"]:
+                raise ValueError(f"Delivery Agent workspace limit conflict: disk_bytes requires {requested_disk}, "
+                    f"available {resources['disk_bytes']}; review the configured workspace byte budget")
             for key, value in permissions["resources"].items():
                 resources[key] = max(resources.get(key, 0), value)
         if "max_descendants" in permissions:
             grants["max_descendants"] = max(grants.get("max_descendants", 0), permissions["max_descendants"])
-    grants["outputs"]["kinds"] = sorted(set(grants["outputs"]["kinds"]).union(
-        *(item["outputs"]["kinds"] for item in required)))
+        grants["outputs"] = _merge_permissions(grants["outputs"], permissions["outputs"])
 
 
 def _merge_permissions(left, right):
@@ -955,6 +968,14 @@ def _merge_permissions(left, right):
             return [mounts[key] for key in sorted(mounts)]
         return [json.loads(value) for value in sorted({json.dumps(row, sort_keys=True) for row in left + right})]
     return max(left, right)
+
+
+def _stage_agent_profile(directory: Path, agent_policy: dict) -> Path:
+    import configure_local_stand_agent as agent
+    destination = directory / "delivery-agent.toml"
+    state.publish_exclusive_private_file(destination, ("\n".join(
+        f"{key} = {agent._toml_value(value)}" for key, value in agent_policy.items()) + "\n").encode())
+    return destination
 
 
 def provision_access_profile(client, project: str, namespace, catalog_path: Path) -> None:
@@ -1062,8 +1083,8 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
         seed = runtimes["triage-runtime"]["ceiling"]
         original = seed["build_configuration"]
         definition = client.get(f"/api/v1/build-configurations/{original['id']}/versions/{original['version']}")["definition"]
-        coder_outputs = (_delivery_permissions(policy, "delivery-coder", seed["permissions"])["outputs"]
-            if write_directories or "delivery-coder" in runtimes else None)
+        role = "delivery-coder" if write_directories or "delivery-coder" in runtimes else "delivery-coder-readonly"
+        coder_outputs = _delivery_permissions(policy, role, seed["permissions"])["outputs"]
         return factory_delivery_worker.prepare(root, client, project_id, repository_id,
             definition, namespace, output_permissions=coder_outputs)
     if source_free_current and not (packs or write_directories or publication) and (
@@ -1076,6 +1097,7 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
             and all(any((alias == kind or re.fullmatch(re.escape(kind) + r"-[0-9a-f]{12}", alias))
                         and row.get("ceiling", {}).get("budget") == _delivery_budget(policy, kind)
                         and _runtime_instructions_current(catalog, row, kind)
+                        and has_internal_output_counts(row["ceiling"]["permissions"].get("outputs", {}), prefix="max_")
                         and (kind != "delivery-coder" or _review_patch_current(catalog, row, policy))
                         and (kind not in ("delivery-coder", "delivery-reviewer")
                              or _public_checks_worker_current(client, row, policy, image, kind))
@@ -1096,7 +1118,12 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
             and any(_standard_verifiers_current(catalog, project_id, row["toolchain"]["model"])
                     for row in current_authors)):
         prepare_worker()
-        return {}
+        previous = agent.read_factory_agent_profile(installed["factory_agent_profile"])
+        agent_policy = copy.deepcopy(previous)
+        plugins = [triage._reference(name, octa["version"], digest) for name, digest in sorted(octa["plugin_digests"].items())]
+        _extend_agent(agent_policy, catalog, project, plugins)
+        return ({"factory_agent_profile": _stage_agent_profile(directory, agent_policy)}
+                if agent_policy != previous else {})
     agent_policy = agent.read_factory_agent_profile(installed["factory_agent_profile"])
     install_controller(root, agent_policy)
     capture = _capture_policy(root, agent_policy)
@@ -1111,7 +1138,9 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
                  and row["build_configuration"] == ceiling["build_configuration"] and row["credential_purpose"] == "evaluator")
     verification_pool = prepare_worker()
     plugins = [triage._reference(name, octa["version"], digest) for name, digest in sorted(octa["plugin_digests"].items())]
-    worker = install_worker(client, project, template, image, namespace, repository_id=repository_id)
+    ordinary_outputs = with_internal_output_counts(template["project_permissions"]["outputs"], prefix="max_")
+    worker = install_worker(client, project, template, image, namespace,
+        repository_id=repository_id, output_permissions=ordinary_outputs)
     coder_worker = None
     if write_directories or "delivery-coder" in runtimes:
         coder_permissions = _delivery_permissions(policy, "delivery-coder", template["project_permissions"])
@@ -1120,16 +1149,17 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
             memory_bytes=coder_permissions["resources"].get("memory_bytes"),
             output_permissions=coder_permissions["outputs"])
     test_author_worker = install_worker(client, project, template, image, namespace, repository_id=repository_id,
-        timeout_millis=_delivery_budget(policy, TESTER_PREPARE_MODE)["max_elapsed_millis"])
+        timeout_millis=_delivery_budget(policy, TESTER_PREPARE_MODE)["max_elapsed_millis"], output_permissions=ordinary_outputs)
     reviewer_permissions = _delivery_permissions(policy, "delivery-reviewer", template["project_permissions"])
     reviewer_worker = install_worker(client, project, template, image, namespace, repository_id=repository_id,
         timeout_millis=_delivery_budget(policy, "delivery-reviewer")["max_elapsed_millis"],
-        memory_bytes=reviewer_permissions["resources"].get("memory_bytes"))
+        memory_bytes=reviewer_permissions["resources"].get("memory_bytes"), output_permissions=reviewer_permissions["outputs"])
     verification_worker = install_worker(client, project, template, image, namespace,
-                                        repository_id=repository_id, pool_id=verification_pool)
+                                        repository_id=repository_id, pool_id=verification_pool, output_permissions=ordinary_outputs)
     if packs:
-        author = install_worker(client, project, template, image, namespace)
-    scoped_worker = install_worker(client, project, template, image, namespace, cpu_millis=SCOPED_TESTER_CPU_MILLIS)
+        author = install_worker(client, project, template, image, namespace, output_permissions=ordinary_outputs)
+    scoped_worker = install_worker(client, project, template, image, namespace,
+        cpu_millis=SCOPED_TESTER_CPU_MILLIS, output_permissions=ordinary_outputs)
     catalog = delivery_models(catalog, project_id, capture, write_directories, code_build=worker["build_configuration"],
                               scoped_build=scoped_worker["build_configuration"],
                               coder_build=coder_worker["build_configuration"] if coder_worker else None,
@@ -1159,11 +1189,8 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
     triage._publish(root / "evidence" / ("factory-runtime-catalog-" + hashlib.sha256(retained).hexdigest() + ".json"), catalog)
     catalog = current_runtime_catalog(catalog, plugins)
     profiles = directory / "delivery-profiles.json"
-    policy = directory / "delivery-agent.toml"
     state.publish_exclusive_private_file(profiles, _json(catalog))
-    state.publish_exclusive_private_file(policy, ("\n".join(
-        f"{key} = {agent._toml_value(value)}" for key, value in agent_policy.items()) + "\n").encode())
-    return {**result, "factory_profiles": profiles, "factory_agent_profile": policy}
+    return {**result, "factory_profiles": profiles, "factory_agent_profile": _stage_agent_profile(directory, agent_policy)}
 
 
 def _packaged_github() -> tuple[bytes, str]:
