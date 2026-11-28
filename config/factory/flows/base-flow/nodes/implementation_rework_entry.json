@@ -62,6 +62,13 @@
             "source": "predecessor",
             "view": "payload",
             "path": ""
+          },
+          "implementation_report": {
+            "source": "record",
+            "node": "implementation",
+            "outcome": "observed",
+            "view": "primary_artifact",
+            "path": ""
           }
         },
         "mapping": {
@@ -99,41 +106,49 @@
               },
               "remediation": {
                 "mapping": "if_present",
-                "path": "/operator/reason",
+                "path": "/failure/result/public_checks",
                 "then": {
-                  "mapping": "array",
-                  "items": [
-                    {
-                      "mapping": "pointer",
-                      "path": "/operator/reason"
-                    }
+                  "mapping": "constant",
+                  "value": [
+                    "Fix the failed public checks recorded in public_feedback and rerun the project's required checks."
                   ]
                 },
                 "otherwise": {
                   "mapping": "if_present",
-                  "path": "/failure/review",
+                  "path": "/operator/reason",
                   "then": {
-                    "mapping": "if_present",
-                    "path": "/failure/review/findings/0",
-                    "then": {
-                      "mapping": "pointer",
-                      "path": "/failure/review/findings"
-                    },
-                    "otherwise": {
-                      "mapping": "constant",
-                      "value": [
-                        "Address the violated code-review criteria"
-                      ]
-                    }
-                  },
-                  "otherwise": {
                     "mapping": "array",
                     "items": [
                       {
                         "mapping": "pointer",
-                        "path": "/failure/classification/remediation"
+                        "path": "/operator/reason"
                       }
                     ]
+                  },
+                  "otherwise": {
+                    "mapping": "if_present",
+                    "path": "/failure/review",
+                    "then": {
+                      "mapping": "if_present",
+                      "path": "/failure/review/findings/0",
+                      "then": {
+                        "mapping": "pointer",
+                        "path": "/failure/review/findings"
+                      },
+                      "otherwise": {
+                        "mapping": "constant",
+                        "value": ["Address the violated code-review criteria"]
+                      }
+                    },
+                    "otherwise": {
+                      "mapping": "array",
+                      "items": [
+                        {
+                          "mapping": "pointer",
+                          "path": "/failure/classification/remediation"
+                        }
+                      ]
+                    }
                   }
                 }
               },
@@ -159,6 +174,32 @@
                 "otherwise": {
                   "mapping": "constant",
                   "value": []
+                }
+              },
+              "public_feedback": {
+                "mapping": "if_present",
+                "path": "/failure/report",
+                "then": {
+                  "mapping": "array",
+                  "items": [
+                    {
+                      "mapping": "pointer",
+                      "path": "/failure/report"
+                    },
+                    {
+                      "mapping": "pointer",
+                      "path": "/implementation_report"
+                    }
+                  ]
+                },
+                "otherwise": {
+                  "mapping": "array",
+                  "items": [
+                    {
+                      "mapping": "pointer",
+                      "path": "/implementation_report"
+                    }
+                  ]
                 }
               }
             }

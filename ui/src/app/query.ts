@@ -61,7 +61,7 @@ export const queryKeys = {
   factoryAction: (
     run: string | null,
     attempt: string | null,
-    scope?: { projectId: string | null; issueId: string | null },
+    scope?: { projectId: string | null; issueId: string | null; runVersion?: number },
   ) => ['factory-action', run, attempt, ...(scope ? [scope] : [])] as const,
   issueExternalChecks: (project: string, issue: string, review: string, after: string | null) =>
     ['issues', project, issue, 'external-checks', review, after] as const,

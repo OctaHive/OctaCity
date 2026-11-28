@@ -36,6 +36,26 @@ def stage_fixture(source, tools):
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("node"), "requires Node and POSIX symlinks")
 class DeliveryUIEnvironmentTests(unittest.TestCase):
+    def test_prepared_workspaces_keep_tool_caches_separate_from_installed_dependencies(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, tools = root / "source", root / "tools"
+            stage_fixture(source, tools)
+            subprocess.run(["node", str(PREPARER), "freeze", str(tools), str(source)], check=True)
+            for name in ("first", "second"):
+                work = root / name
+                subprocess.run(["node", str(PREPARER), "prepare", str(tools), str(source), str(work)], check=True)
+                for cache in (".vite", ".vite-temp"):
+                    target = work / "ui/node_modules" / cache
+                    target.mkdir()
+                    (target / "build.log").write_text(name)
+                    self.assertFalse((tools / "node_modules" / cache).exists(),
+                                     "project tools must not write into installed dependencies")
+                result = subprocess.run(["node", "-e", "if(require('./ui/node_modules/test-tool/index.cjs') !== 'installed dependency')process.exit(1)"],
+                                        cwd=work, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse((source / "ui/node_modules").exists())
+
     @unittest.skipUnless(os.environ.get("OCTACITY_TEST_DELIVERY_UI_IMAGE"), "requires the built Linux UI verification image")
     def test_loading_and_verification_have_independent_fixed_scratch_paths(self):
         import hashlib

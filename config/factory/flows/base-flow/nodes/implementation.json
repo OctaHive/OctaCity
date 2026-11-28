@@ -118,6 +118,44 @@
               }
             },
             "when_present": "/original_acceptance"
+          },
+          "public_feedback_0": {
+            "source_kind": "evidence",
+            "source": {
+              "value": {
+                "mapping": "object",
+                "fields": {
+                  "kind": {
+                    "mapping": "constant",
+                    "value": "artifact"
+                  },
+                  "value": {
+                    "mapping": "pointer",
+                    "path": "/public_feedback/0"
+                  }
+                }
+              }
+            },
+            "when_present": "/public_feedback/0"
+          },
+          "public_feedback_1": {
+            "source_kind": "evidence",
+            "source": {
+              "value": {
+                "mapping": "object",
+                "fields": {
+                  "kind": {
+                    "mapping": "constant",
+                    "value": "artifact"
+                  },
+                  "value": {
+                    "mapping": "pointer",
+                    "path": "/public_feedback/1"
+                  }
+                }
+              }
+            },
+            "when_present": "/public_feedback/1"
           }
         }
       },

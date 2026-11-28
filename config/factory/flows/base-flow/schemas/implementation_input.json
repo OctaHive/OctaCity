@@ -99,6 +99,18 @@
               "type": "reference",
               "schema": "validation_feedback"
             }
+          },
+          "public_feedback": {
+            "required": false,
+            "value": {
+              "type": "array",
+              "min_items": 0,
+              "max_items": 2,
+              "item": {
+                "type": "reference",
+                "schema": "artifact_reference"
+              }
+            }
           }
         }
       }

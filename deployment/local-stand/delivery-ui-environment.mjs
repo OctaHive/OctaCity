@@ -57,7 +57,14 @@ export function prepare(toolchain, source, destination) {
   mkdirSync(destination, { mode: 0o700 });
   cpSync(source, destination, { recursive: true, dereference: false, filter: (path) =>
     !['.git', 'ui/node_modules', 'ui/.generated'].some((name) => resolve(path) === resolve(source, name)) });
-  symlinkSync(join(toolchain, 'node_modules'), join(destination, 'ui/node_modules'));
+  // Tools may create top-level caches (Vite's config bundle and transform cache).
+  // Keep those per workspace while sharing the immutable dependency packages.
+  const modules = join(destination, 'ui/node_modules');
+  mkdirSync(modules, { mode: 0o700 });
+  for (const name of readdirSync(join(toolchain, 'node_modules'))) {
+    if (name === '.vite' || name === '.vite-temp') continue;
+    symlinkSync(join(toolchain, 'node_modules', name), join(modules, name));
+  }
   symlinkSync(join(toolchain, 'generated'), join(destination, 'ui/.generated'));
 }
 

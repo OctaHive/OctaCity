@@ -314,20 +314,75 @@ classes in the installed test policy. Have the installed validation
 command run the selected repository checks against the candidate and report
 a result for each class. The gate requires a complete passing report.
 
+The Coder result includes `public_checks`: an array of the project's public
+commands and their observed `exit_code`. Zero means success, a positive value
+means failure, and `-1` means the required command could not run. The capture
+gate permits review only for a nonempty array of zero exits. Failed checks return
+to implementation; absent, empty or unavailable checks end at
+`implementation_checks_unavailable` with an unavailable-environment diagnostic.
+The model must inspect the project's commands, fix failures within its approved
+scope and rerun tests and applicable build/type/lint checks before submitting.
+This report records the developer's checks; independent review and protected
+validation remain mandatory for acceptance. A successful model turn alone is
+insufficient. Existing base failures must be reproduced and reported, never
+silently marked successful.
+The installed writable Coder captures an unchanged snapshot too: a missing
+dependency can prevent checks before the first source edit. This preserves the
+ordinary result and trusted capture facts, so `exit_code: -1` reaches the blocked
+gate instead of failing with an empty-change capture error. No artificial edit
+is required. Path, byte and secret checks still apply to capture; an unchanged
+snapshot does not establish acceptance or bypass review and protected validation.
+
 Review changes and confirmed implementation defects converge on the same
-rework edge. Its `max_repeats` defaults to one and counts both reasons
-together. The replacement gets the original accepted requirements, public
+rework edge. Its `max_repeats` defaults to four: the initial implementation
+and four replacements allow five complete implementation/review attempts.
+Public-check failures, review changes and protected-validation defects consume
+the same replacement allowance. The replacement gets the original accepted requirements, public
 coverage scope, exact prior candidate and a bounded list of remediation items.
-For a review failure it contains the review findings, or a single fallback
-when a violated criterion has no written finding. For a validation failure it
+For a review failure it contains the review findings and `public_feedback`
+references to the exact public review and prior implementation reports, including
+when there are no written findings. The Reviewer records failed or unavailable
+public checks in `public_check_failures`: the command, actual exit code (`-1`
+when unavailable), and a diagnostic of at most 2048 UTF-8 bytes identifying the
+test, public file location or missing dependency. It retains these details even
+for base failures with an empty `findings` array. The optional field allows old
+reports to remain readable; missing historical diagnostics are not invented.
+There are at most 32 entries. Credentials, environment values, private paths,
+source excerpts, raw logs and stack traces are excluded. These public inputs
+never include the protected inventory or source. For a validation failure it
 contains the classifier's remediation based on public class outcomes.
 Each replacement repeats review and
 validation with the original protected inventory.
 
-An indeterminate review or validation and exhausted rework wait in an
-operator gate with the exact findings or diagnostic input. An operator can
-close the review with a reason. The gate cannot authorize another automated
-rework or publication. Requirements and test defects end the automatic
+The repeat bound belongs to the Flow transition, not to the installed runtime.
+In the editor open **Flow settings → Control transitions**, find
+`implementation_rework_entry → implementation`, and set **Maximum repeats**.
+Four means five total implementation attempts; two means three. The Flow's
+admission repeat ceiling must allow the selected value. The full preset's total
+node-attempt budget is 128, covering the additional review and validation nodes;
+this is independent of the five implementation passes. Use the budget calculator
+or review the total allowance after increasing repeats. Manual budget ceilings
+remain authoritative and can stop the Run before its repeat allowance is used.
+Workspace
+`resources.disk_bytes` and aggregate result-byte limits remain editable through
+the Flow and step access settings; changing repeats does not rewrite these
+manual limits. Saved Runs keep their original graph and ceilings.
+
+
+Unavailable public checks stop automatic development with a blocked result.
+When public checks are available but the Reviewer is uncertain, human review
+can approve the exact candidate for protected validation, request changes, or
+close the Run. Indeterminate protected validation and exhausted rework wait in
+close-only operator gates with the retained diagnostic input. These close-only
+gates cannot authorize another automated rework or publication. The Run command
+form allows the operator reason for a pinned operator binding even when the
+Run summary contains no human-review description by reading the exact action's
+server eligibility. A recorded response disables further submissions for that
+attempt and shows that execution is awaiting its owner, including after reopening the card.
+The node selector remains available for other active or retryable steps. Returning
+to a recorded attempt keeps its response controls disabled.
+A binding alone never establishes that a response is still eligible; REST also
+checks the exact attempt and Run version. Requirements and test defects end the automatic
 branch for an explicit correction cycle. `verified_candidate` is the
 successful completion of this branch.
 

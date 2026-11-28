@@ -1,8 +1,8 @@
 import styles from './Factory.module.css';
 import { useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
-import { queryKeys } from '../../app/query';
+import { queryKeys, OPERATOR_ATTENTION_REFRESH_MILLISECONDS } from '../../app/query';
 import { usePresentation } from '../../app/presentation/PresentationProvider';
 import { ConfirmedCommand } from '../../shared/ConfirmedCommand';
 import { requireVersionedMutationHeaders } from '../../shared/confirmedIntent';
@@ -12,6 +12,7 @@ import { PendingProfileChoice } from './PendingProfileChoice';
 import { SelectMenu } from '../../shared/SelectMenu';
 import { HumanGateResponse, OperatorRequest } from '../../shared/FactoryNodeResponseFields';
 import { FactoryActionDetails } from '../../shared/FactoryActionDetails';
+import { QueryFailureNotice } from '../../shared/QueryStateNotice';
 
 export type FactoryAttempt = Extract<FactoryDiagnostic, { kind: 'node_attempt' }>['record'];
 export type FactoryFlowRun = Extract<FactoryDiagnostic, { kind: 'flow_run' }>['record'];
@@ -61,6 +62,7 @@ export function FactoryRunCommands({
   const { t } = usePresentation();
   const queryClient = useQueryClient();
   const [recordedProfiles, setRecordedProfiles] = useState<string[]>([]);
+  const [recordedNodes, setRecordedNodes] = useState<string[]>([]);
   const [review, setReview] = useState<Review | null>(null);
   const [params, setParams] = useSearchParams();
   const selectedId = params.get('node_attempt_id');
@@ -90,6 +92,34 @@ export function FactoryRunCommands({
   const humanAction = run.diagnostics.human_actions?.find(
     (action) => action.node_attempt_id === selected?.id,
   );
+  const locallyRecorded = recordedNodes.includes(`${run.id}:${selected?.id}`);
+  // A bounded summary may omit this gate. Observe its exact server eligibility,
+  // which also distinguishes a recorded response from a still-active attempt.
+  const needsAction =
+    !terminal &&
+    selected?.node_kind === 'human_gate' &&
+    !!node?.operator_requests &&
+    !humanAction &&
+    !locallyRecorded;
+  const action = useQuery({
+    queryKey: queryKeys.factoryAction(run.id, selected?.id ?? null, {
+      projectId: run.project_id,
+      issueId: null,
+      runVersion: run.version,
+    }),
+    enabled: needsAction,
+    retry: false,
+    refetchInterval: needsAction ? OPERATOR_ATTENTION_REFRESH_MILLISECONDS : false,
+    queryFn: ({ signal }) => api.observeNodeAction(run.id, selected!.id, signal),
+  });
+  const observedWaiting =
+    action.error === null &&
+    action.data?.state === 'waiting' &&
+    action.data.run_id === run.id &&
+    action.data.node_attempt_id === selected?.id &&
+    action.data.run_version === run.version &&
+    action.data.description?.kind.kind === 'respond';
+  const nodeRecorded = locallyRecorded || (needsAction && action.data?.state === 'recorded');
   const openReview = (request: Intent, returnFocus: HTMLElement, consequence: string) =>
     setReview({ request, returnFocus, consequence, version: run.version });
   return (
@@ -133,17 +163,10 @@ export function FactoryRunCommands({
           />
         ))}
       {current.length > 0 ? (
-        <fieldset
-          disabled={
-            terminal ||
-            review !== null ||
-            (selected?.node_kind === 'human_gate' &&
-              run.diagnostics.human_actions !== undefined &&
-              !humanAction)
-          }
-        >
+        <>
           <SelectMenu
             ariaLabel={t('factory.commandNode')}
+            disabled={terminal || review !== null}
             value={selected?.id ?? ''}
             onValueChange={(value) => {
               const next = new URLSearchParams(params);
@@ -155,77 +178,97 @@ export function FactoryRunCommands({
               label: `${attempt.node_key} · ${attempt.number} · ${attempt.cycle_id}`,
             }))}
           />
-          {humanAction ? (
-            <FactoryActionDetails action={humanAction} association={run.issue_association} />
-          ) : null}
-          {selected?.node_kind === 'human_gate' &&
-          selected.input_summary?.accepted_results.length ? (
-            <div>
-              <p>{t('factory.acceptedResults')}</p>
-              <ul>
-                {selected.input_summary.accepted_results.map(({ node, outcome, digest }) => (
-                  <li key={digest}>{`${node} · ${outcome}`}</li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
-          {selected && node?.kind === 'human_gate' && !node.operator_requests && configuration ? (
-            <HumanGateResponse
-              key={selected.id}
-              outcomes={node.outcomes}
-              schemas={configuration.configuration.flow.data_schemas}
-              onReview={(body, target) =>
-                openReview(
-                  { kind: 'response', runId: run.id, nodeId: selected.id, body },
-                  target,
-                  t('factory.nodeConsequence', {
-                    run: run.id,
-                    node: selected.node_key,
-                    flow: selected.flow_run_id,
-                    cycle: selected.cycle_id,
-                    version: run.version,
-                    outcome: body.outcome,
-                  }),
-                )
-              }
-            />
-          ) : null}
-          {selected && node?.kind === 'human_gate' && node.operator_requests ? (
-            <OperatorRequest
-              key={selected.id}
-              binding={node.operator_requests}
-              acceptedCandidate={acceptedCandidate}
-              onReview={(body, target) =>
-                openReview(
-                  { kind: 'operation', runId: run.id, nodeId: selected.id, body },
-                  target,
-                  `${t('factory.nodeConsequence', { run: run.id, node: selected.node_key, flow: selected.flow_run_id, cycle: selected.cycle_id, version: run.version, outcome: body.disposition })} · ${run.diagnostics.candidate?.exact.repository_id ?? ''} · ${run.diagnostics.base_revision} · ${run.diagnostics.candidate?.candidate_revision ?? ''}`,
-                )
-              }
-            />
-          ) : null}
-          {selected?.retryable ? (
-            <button
-              type="button"
-              onClick={(event) =>
-                openReview(
-                  { kind: 'retry', runId: run.id, nodeId: selected.id },
-                  event.currentTarget,
-                  t('factory.nodeConsequence', {
-                    run: run.id,
-                    node: selected.node_key,
-                    flow: selected.flow_run_id,
-                    cycle: selected.cycle_id,
-                    version: run.version,
-                    outcome: 'retry',
-                  }),
-                )
-              }
-            >
-              {t('factory.requestNodeRetry')}
-            </button>
-          ) : null}
-        </fieldset>
+          <fieldset
+            disabled={
+              terminal ||
+              review !== null ||
+              nodeRecorded ||
+              (selected?.node_kind === 'human_gate' &&
+                (run.diagnostics.human_actions !== undefined || !!node?.operator_requests) &&
+                !humanAction &&
+                !observedWaiting)
+            }
+          >
+            {humanAction ? (
+              <FactoryActionDetails action={humanAction} association={run.issue_association} />
+            ) : null}
+            {selected?.node_kind === 'human_gate' &&
+            selected.input_summary?.accepted_results.length ? (
+              <div>
+                <p>{t('factory.acceptedResults')}</p>
+                <ul>
+                  {selected.input_summary.accepted_results.map(({ node, outcome, digest }) => (
+                    <li key={digest}>{`${node} · ${outcome}`}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+            {selected && node?.kind === 'human_gate' && !node.operator_requests && configuration ? (
+              <HumanGateResponse
+                key={selected.id}
+                outcomes={node.outcomes}
+                schemas={configuration.configuration.flow.data_schemas}
+                onReview={(body, target) =>
+                  openReview(
+                    { kind: 'response', runId: run.id, nodeId: selected.id, body },
+                    target,
+                    t('factory.nodeConsequence', {
+                      run: run.id,
+                      node: selected.node_key,
+                      flow: selected.flow_run_id,
+                      cycle: selected.cycle_id,
+                      version: run.version,
+                      outcome: body.outcome,
+                    }),
+                  )
+                }
+              />
+            ) : null}
+            {selected && node?.kind === 'human_gate' && node.operator_requests ? (
+              <OperatorRequest
+                key={selected.id}
+                binding={node.operator_requests}
+                acceptedCandidate={acceptedCandidate}
+                onReview={(body, target) =>
+                  openReview(
+                    { kind: 'operation', runId: run.id, nodeId: selected.id, body },
+                    target,
+                    `${t('factory.nodeConsequence', { run: run.id, node: selected.node_key, flow: selected.flow_run_id, cycle: selected.cycle_id, version: run.version, outcome: body.disposition })} · ${run.diagnostics.candidate?.exact.repository_id ?? ''} · ${run.diagnostics.base_revision} · ${run.diagnostics.candidate?.candidate_revision ?? ''}`,
+                  )
+                }
+              />
+            ) : null}
+            {selected?.retryable ? (
+              <button
+                type="button"
+                onClick={(event) =>
+                  openReview(
+                    { kind: 'retry', runId: run.id, nodeId: selected.id },
+                    event.currentTarget,
+                    t('factory.nodeConsequence', {
+                      run: run.id,
+                      node: selected.node_key,
+                      flow: selected.flow_run_id,
+                      cycle: selected.cycle_id,
+                      version: run.version,
+                      outcome: 'retry',
+                    }),
+                  )
+                }
+              >
+                {t('factory.requestNodeRetry')}
+              </button>
+            ) : null}
+          </fieldset>
+        </>
+      ) : null}
+      {nodeRecorded ? <p role="status">{t('factoryActions.recorded')}</p> : null}
+      {needsAction && action.error ? (
+        <QueryFailureNotice
+          title={t('factory.runCommands')}
+          error={action.error}
+          onRetry={() => action.refetch()}
+        />
       ) : null}
       {review ? (
         <ConfirmedCommand
@@ -274,6 +317,11 @@ export function FactoryRunCommands({
             }
           }}
           onClose={() => setReview(null)}
+          onSucceeded={() => {
+            const request = review.request;
+            if (request.kind === 'operation' || request.kind === 'response')
+              setRecordedNodes((current) => [...current, `${request.runId}:${request.nodeId}`]);
+          }}
           onRefresh={onRefresh}
           renderSuccess={(result) => (
             <>

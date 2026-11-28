@@ -107,6 +107,8 @@
   "transitions": [
     {"predecessor": "implementation", "outcome": "observed", "target": {"kind": "node", "key": "implementation_result_gate"}, "max_repeats": 0, "exhausted_terminal": null},
     {"predecessor": "implementation_result_gate", "outcome": "continue", "target": {"kind": "node", "key": "review"}, "max_repeats": 0, "exhausted_terminal": null},
+    {"predecessor": "implementation_result_gate", "outcome": "changes_required", "target": {"kind": "node", "key": "implementation_rework_entry"}, "max_repeats": 0, "exhausted_terminal": null},
+    {"predecessor": "implementation_result_gate", "outcome": "blocked", "target": {"kind": "terminal", "key": "implementation_checks_unavailable"}, "max_repeats": 0, "exhausted_terminal": null},
     {"predecessor": "implementation_result_gate", "outcome": "requirements_defect", "target": {"kind": "terminal", "key": "requirements_correction_needed"}, "max_repeats": 0, "exhausted_terminal": null},
     {"predecessor": "implementation_result_gate", "outcome": "invalid", "target": {"kind": "terminal", "key": "implementation_invalid"}, "max_repeats": 0, "exhausted_terminal": null},
     {"predecessor": "review", "outcome": "observed", "target": {"kind": "node", "key": "review_environment_gate"}, "max_repeats": 0, "exhausted_terminal": null},
@@ -127,7 +129,7 @@
     {"predecessor": "validation_classification_gate", "outcome": "invalid", "target": {"kind": "terminal", "key": "validation_classification_invalid"}, "max_repeats": 0, "exhausted_terminal": null},
     {"predecessor": "validation_failure_gate", "outcome": "classify", "target": {"kind": "node", "key": "validation_classification"}, "max_repeats": 0, "exhausted_terminal": null},
     {"predecessor": "validation_failure_gate", "outcome": "indeterminate", "target": {"kind": "node", "key": "validation_needs_human_input"}, "max_repeats": 0, "exhausted_terminal": null},
-    {"predecessor": "implementation_rework_entry", "outcome": "ready", "target": {"kind": "node", "key": "implementation"}, "max_repeats": 1, "exhausted_terminal": null, "exhausted_node": "implementation_rework_exhausted"},
+    {"predecessor": "implementation_rework_entry", "outcome": "ready", "target": {"kind": "node", "key": "implementation"}, "max_repeats": 4, "exhausted_terminal": null, "exhausted_node": "implementation_rework_exhausted"},
     {"predecessor": "code_review_needs_human_input", "outcome": "closed", "target": {"kind": "terminal", "key": "human_review_closed"}, "max_repeats": 0, "exhausted_terminal": null},
     {"predecessor": "validation_needs_human_input", "outcome": "closed", "target": {"kind": "terminal", "key": "development_review_closed"}, "max_repeats": 0, "exhausted_terminal": null},
     {"predecessor": "implementation_rework_exhausted", "outcome": "closed", "target": {"kind": "terminal", "key": "development_review_closed"}, "max_repeats": 0, "exhausted_terminal": null},
@@ -140,6 +142,7 @@
   ],
   "terminals": {
     "verified_candidate": "summary",
+    "implementation_checks_unavailable": "review_environment_diagnostic",
     "requirements_correction_needed": "summary",
     "implementation_invalid": "summary",
     "code_review_invalid": "summary",

@@ -953,6 +953,13 @@ it('edits the Flow entry, typed terminals and admission bounds independently of 
   await userEvent.type(repeats, '3');
   expect(observed.limits.max_repeat_count).toBe(3);
   expect(observed.root.nodes).toEqual(root.nodes);
+  const savedDisk = observed.limits.permissions.resources.disk_bytes;
+  const transition = screen.getAllByRole('spinbutton', { name: 'Maximum repeats' })[0]!;
+  await userEvent.clear(transition);
+  await userEvent.type(transition, '2');
+  expect(observed.root.transitions[0]!.max_repeats).toBe(2);
+  expect(observed.limits.permissions.resources.disk_bytes).toBe(savedDisk);
+  expect(observed.limits.max_repeat_count).toBe(3);
   await userEvent.click(screen.getByRole('button', { name: 'Add terminal' }));
   await userEvent.type(
     screen.getAllByRole('textbox', { name: 'Terminal name' }).at(-1)!,

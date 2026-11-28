@@ -825,6 +825,53 @@ fifteen-minute watchdog does not increase that separate token allowance. Cost
 and output limits retain their shared stage values.
 
 The writable Coder runs the project's public checks as part of implementation.
+On every attempt, including rework, it must run existing applicable tests,
+regression tests and the project's build, type and lint checks. For the installed
+UI toolchain it prepares a fresh scratch copy with `prepare.mjs`, checks that
+copy with installed tools, and copies only approved source changes back for
+capture. Dependency packages and generated API files are never copied into the
+candidate. Each prepared workspace has its own writable tool-cache directories;
+the installed packages and the original checkout remain unchanged.
+
+The structured `public_checks` array records commands and actual exit codes.
+Only a nonempty all-zero array permits independent review. A required check that
+could not run uses `-1`; a missing/empty array also blocks the branch. Positive
+exits return the candidate to implementation with its retained public report.
+The Coder captures unchanged snapshots as well, allowing an unavailable check
+to be reported before any edit. Empty source changes no longer mask `-1` behind
+a capture error. This does not bypass path/byte/secret policy, public-check
+gates, review or protected validation. Startup detects older Coder capture
+policies and installs an updated compiler capability; published historical
+bindings remain intact and a second startup is a no-op.
+Review rework receives both the public Reviewer result and previous Coder result
+as `public_feedback` artifacts. The Reviewer includes `public_check_failures`
+with the command, exit code and bounded diagnostic for each failed/unavailable
+public check, even when `findings` is empty or the failure predates the candidate.
+The field is optional for historical reports. Missing old diagnostics are not
+reconstructed from private traces. At most 32 diagnostics of 2048 UTF-8 bytes
+each are retained; they exclude credentials, environment values, private paths,
+source excerpts, raw logs and stack traces. Protected test code and inventory
+are excluded from this feedback.
+The standard Flow allows five implementation passes (four repeat transitions),
+editable in its transition settings. The full Delivery presets reserve 128 total
+node attempts so repeated implementation, review and protected validation fit;
+this is a separate editable Flow budget, not 128 Coder passes. A lower manual
+budget can stop execution earlier. Existing admitted Runs retain their original
+settings; a rebuild does not change their retry allowance.
+
+A Run waiting at an operator-bound close gate accepts **Operator reason** even
+when its summary has no `human_actions` entry. The pinned operator binding,
+active attempt and exact action observation govern the request. While that
+observation is loading or unavailable the selected response form stays disabled.
+After a response is recorded, that form stays disabled and explains that the command awaits the
+execution owner, including after reopening the Run before reconciliation.
+**Command target node** remains available so the operator can select another
+active or retryable step while the recorded decision awaits reconciliation.
+Returning to the recorded step does not permit submitting the decision again.
+Server-side version and eligibility checks remain authoritative.
+Use **Review escalation request** and confirm, or request cancellation of the
+Run. Closing records failure; it never approves code or bypasses validation.
+
 Its `public_check_resources` reserve 4 GiB of memory and 256 processes/threads; the
 descendant ceiling is derived as 255. The installer carries these permissions
 through the Coder compiler, its ordinary Build's memory and timeout, the Agent

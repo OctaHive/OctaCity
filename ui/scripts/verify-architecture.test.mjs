@@ -320,26 +320,26 @@ test('admits retained Flow failures within measured aggregate ceilings', async (
     '<script type="module" src="./assets/index.js"></script>'.padEnd(657, ' '),
   );
   await write(root, 'dist/assets/index.js', 'x'.repeat(305_570));
-  // Measured with retained Flow failure diagnostics: 1,704,886 JS and 1,794,436 static bytes.
-  await write(root, 'dist/assets/features.js', 'x'.repeat(1_399_316));
+  // Measured with exact Run close-action eligibility: 1,706,384 JS and 1,795,934 static bytes.
+  await write(root, 'dist/assets/features.js', 'x'.repeat(1_400_814));
   await write(root, 'dist/assets/styles.css', 'x'.repeat(88_893));
   assert.deepEqual(await verifyArchitecture(root, { distDirectory: 'dist' }), []);
   assert.deepEqual(policy.bundleBudgets, {
     entryJavaScriptBytes: 460_800,
-    totalJavaScriptBytes: 1_705_984,
+    totalJavaScriptBytes: 1_707_008,
     totalCssBytes: 91_136,
-    totalStaticBytes: 1_795_072,
+    totalStaticBytes: 1_796_096,
     assetCount: 59,
   });
   // Exercise both ceilings independently of the measured bundle's headroom:
-  // 1,705,472 JS bytes and 1,794,560 total bytes fit; one more KiB exceeds both.
+  // 1,706,496 JS bytes and 1,795,584 total bytes fit; one more KiB exceeds both.
   await write(
     root,
     'dist/index.html',
     '<script type="module" src="./assets/index.js"></script>'.padEnd(622, ' '),
   );
   await write(root, 'dist/assets/styles.css', 'x'.repeat(88_466));
-  await write(root, 'dist/assets/features.js', 'x'.repeat(1_399_902));
+  await write(root, 'dist/assets/features.js', 'x'.repeat(1_400_926));
   assert.deepEqual(await verifyArchitecture(root, { distDirectory: 'dist' }), []);
   await write(root, 'dist/assets/unplanned.js', 'x'.repeat(1_024));
   const rejected = await verifyArchitecture(root, { distDirectory: 'dist' });

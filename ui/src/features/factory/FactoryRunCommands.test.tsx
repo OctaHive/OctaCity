@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { useState } from 'react';
 import { QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen, within, fireEvent, act } from '@testing-library/react';
+import { cleanup, render, screen, within, fireEvent, act, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -10,6 +10,7 @@ import { createConsoleQueryClient } from '../../app/query';
 import { configurationFixture, runFixture } from '../../../tests/fixtures/factory';
 import { factoryApi, type FactoryApi } from './api';
 import { FactoryRunCommands } from './FactoryRunCommands';
+import type { FactoryActionsApi } from '../../api/factoryActions';
 
 afterEach(cleanup);
 
@@ -98,17 +99,20 @@ it.each([
   },
 );
 
-it.each(['escalation', 'delivery', 'promotion'] as const)(
+it.each(['escalation', 'delivery', 'promotion', 'abort'] as const)(
   'requests only the pinned %s disposition and keeps the private reason out of navigation',
-  async (operation) => {
+  async (selectedOperation) => {
+    const operation = selectedOperation === 'abort' ? 'escalation' : selectedOperation;
     const run = runFixture();
+    if (selectedOperation === 'abort') run.diagnostics.human_actions = [];
     const subject = {
       exact: { project_id: run.project_id, repository_id: 'repository', base_revision: 'base' },
       candidate_revision: 'verified-candidate',
       changeset_digest: 'a'.repeat(64),
     };
     run.diagnostics.candidate = subject;
-    run.diagnostics.latest_decision = { id: 'decision', outcome: 'accept', subject };
+    run.diagnostics.latest_decision =
+      selectedOperation === 'abort' ? null : { id: 'decision', outcome: 'accept', subject };
     const configuration = configurationFixture();
     const root = configuration.configuration.flow.closure.definitions[0]!;
     const node = root.nodes[0]!;
@@ -116,7 +120,11 @@ it.each(['escalation', 'delivery', 'promotion'] as const)(
     node.kind = 'human_gate';
     node.operator_requests =
       operation === 'escalation'
-        ? { operation, outcomes: { resume: 'operator_resumed' } }
+        ? {
+            operation,
+            outcomes:
+              selectedOperation === 'abort' ? { abort: 'closed' } : { resume: 'operator_resumed' },
+          }
         : { operation, outcomes: { confirm: 'operator_confirmed' } };
     const attempt = {
       id: 'node-a',
@@ -141,12 +149,42 @@ it.each(['escalation', 'delivery', 'promotion'] as const)(
       cancellation_requested: false,
       disposition: 'applied',
     }));
+    const observeNodeAction = vi.fn<FactoryApi['observeNodeAction']>().mockResolvedValue({
+      run_id: run.id,
+      node_attempt_id: attempt.id,
+      run_version: run.version,
+      state: 'waiting',
+      description: {
+        run_id: run.id,
+        node_attempt_id: attempt.id,
+        run_version: run.version,
+        work_id: run.work_id,
+        flow_run_id: attempt.flow_run_id,
+        cycle_id: attempt.cycle_id,
+        contract: root.reference,
+        node_key: node.key,
+        input_digest: attempt.input_digest,
+        candidate: subject,
+        actionable_at: 1,
+        deadline: null,
+        kind: {
+          kind: 'respond',
+          binding: node.operator_requests ?? null,
+          outcomes: node.outcomes,
+          schemas: [],
+        },
+      },
+      accepted_candidate: false,
+      recorded_version: null,
+      recorded_at: null,
+      observed_at: 3,
+    });
     const router = createMemoryRouter([
       {
         path: '*',
         element: (
           <FactoryRunCommands
-            api={{ ...factoryApi, requestNodeOperation }}
+            api={{ ...factoryApi, requestNodeOperation, observeNodeAction }}
             run={run}
             configuration={configuration}
             attempts={[attempt]}
@@ -178,16 +216,123 @@ it.each(['escalation', 'delivery', 'promotion'] as const)(
       'node-a',
       {
         operation,
-        disposition: operation === 'escalation' ? 'resume' : 'confirm',
+        disposition:
+          selectedOperation === 'abort'
+            ? 'abort'
+            : operation === 'escalation'
+              ? 'resume'
+              : 'confirm',
         reason: 'private operator reason',
       },
     ]);
     expect(router.state.location.search).toBe('');
     expect(JSON.stringify(localStorage)).not.toContain('private operator reason');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    expect(screen.getByRole('textbox', { name: 'Operator reason' }).matches(':disabled')).toBe(
+      true,
+    );
+    expect(screen.getByText('Command recorded; awaiting execution owner.')).toBeTruthy();
+    expect(requestNodeOperation).toHaveBeenCalledTimes(1);
   },
 );
 
-it('responds to an arbitrary pinned HumanGate using its declared typed outcome without raw JSON', async () => {
+it.each([
+  { state: 'recorded', hasSummary: true },
+  { state: 'waiting', hasSummary: true },
+  { state: 'recorded', hasSummary: false },
+] as const)(
+  'observes a $state close action after reopening a Run (human action summary: $hasSummary)',
+  async ({ state, hasSummary }) => {
+    const run = runFixture();
+    if (hasSummary) run.diagnostics.human_actions = [];
+    const configuration = configurationFixture();
+    const root = configuration.configuration.flow.closure.definitions[0]!;
+    const node = root.nodes[0]!;
+    node.kind = 'human_gate';
+    node.operator_requests = { operation: 'escalation', outcomes: { abort: 'closed' } };
+    const attempt = {
+      id: 'node-a',
+      factory_run_id: run.id,
+      flow_run_id: 'flow-a',
+      cycle_id: 'cycle-a',
+      node_key: node.key,
+      node_kind: 'human_gate' as const,
+      number: 1,
+      input_digest: 'a'.repeat(64),
+      execution: { kind: 'built_in' as const },
+      started_at: 1,
+      deadline: 100,
+      retry_of: null,
+      retryable: false,
+      active: true,
+    };
+    const observeNodeAction = vi.fn<FactoryActionsApi['observe']>().mockResolvedValue({
+      run_id: run.id,
+      node_attempt_id: attempt.id,
+      run_version: run.version,
+      state,
+      description:
+        state === 'recorded'
+          ? null
+          : {
+              run_id: run.id,
+              node_attempt_id: attempt.id,
+              run_version: run.version,
+              work_id: run.work_id,
+              flow_run_id: attempt.flow_run_id,
+              cycle_id: attempt.cycle_id,
+              contract: root.reference,
+              node_key: node.key,
+              input_digest: attempt.input_digest,
+              candidate: null,
+              actionable_at: 1,
+              deadline: null,
+              kind: {
+                kind: 'respond',
+                binding: node.operator_requests,
+                outcomes: node.outcomes,
+                schemas: [],
+              },
+            },
+      accepted_candidate: false,
+      recorded_version: state === 'recorded' ? run.version : null,
+      recorded_at: state === 'recorded' ? 2 : null,
+      observed_at: 3,
+    });
+    const requestNodeOperation = vi.fn<FactoryApi['requestNodeOperation']>();
+    const router = createMemoryRouter([
+      {
+        path: '*',
+        element: (
+          <FactoryRunCommands
+            api={{ ...factoryApi, observeNodeAction, requestNodeOperation }}
+            run={run}
+            configuration={configuration}
+            attempts={[attempt]}
+            flowRuns={[
+              { id: 'flow-a', factory_run_id: run.id, definition: root.reference, parent: null },
+            ]}
+            onRefresh={async () => {}}
+          />
+        ),
+      },
+    ]);
+    render(
+      <QueryClientProvider client={createConsoleQueryClient()}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(observeNodeAction).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(screen.getByRole('textbox', { name: 'Operator reason' }).matches(':disabled')).toBe(
+        state === 'recorded',
+      ),
+    );
+    expect(requestNodeOperation).not.toHaveBeenCalled();
+  },
+);
+
+it('keeps two available steps selectable after recording a pinned HumanGate response', async () => {
   const run = runFixture();
   const configuration = configurationFixture();
   const root = configuration.configuration.flow.closure.definitions[0]!;
@@ -202,6 +347,8 @@ it('responds to an arbitrary pinned HumanGate using its declared typed outcome w
       schema: configuration.configuration.flow.data_schemas[0]!.reference,
     },
   ];
+  const otherNode = { ...node, key: 'another_gate' };
+  root.nodes.push(otherNode);
   const attempt = {
     id: 'node-a',
     factory_run_id: run.id,
@@ -235,22 +382,36 @@ it('responds to an arbitrary pinned HumanGate using its declared typed outcome w
     cancellation_requested: false,
     disposition: 'applied',
   }));
+  function Commands() {
+    const [currentRun, setCurrentRun] = useState(run);
+    return (
+      <FactoryRunCommands
+        api={{
+          ...factoryApi,
+          respondNode: async (...args) => {
+            const result = await respondNode(...args);
+            setCurrentRun((current) => ({ ...current, version: result.version }));
+            return result;
+          },
+        }}
+        run={currentRun}
+        configuration={configuration}
+        attempts={[
+          { ...attempt, node_key: otherNode.key },
+          { ...attempt, id: 'node-selected' },
+        ]}
+        flowRuns={[
+          { id: 'flow-a', factory_run_id: run.id, definition: root.reference, parent: null },
+        ]}
+        onRefresh={async () => {}}
+      />
+    );
+  }
   const router = createMemoryRouter(
     [
       {
         path: '*',
-        element: (
-          <FactoryRunCommands
-            api={{ ...factoryApi, respondNode }}
-            run={run}
-            configuration={configuration}
-            attempts={[attempt, { ...attempt, id: 'node-selected' }]}
-            flowRuns={[
-              { id: 'flow-a', factory_run_id: run.id, definition: root.reference, parent: null },
-            ]}
-            onRefresh={async () => {}}
-          />
-        ),
+        element: <Commands />,
       },
     ],
     { initialEntries: ['/factory?node_attempt_id=node-selected'] },
@@ -273,6 +434,39 @@ it('responds to an arbitrary pinned HumanGate using its declared typed outcome w
   ]);
   expect(respondNode.mock.calls[0]?.[3]['If-Match']).toBe('"2"');
   expect(screen.queryByRole('textbox', { name: /JSON/ })).toBeNull();
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+  expect(screen.getByRole('checkbox', { name: 'Human response' }).matches(':disabled')).toBe(true);
+  const selectStep = async (name: string) => {
+    const selector = screen.getByRole('combobox', { name: 'Command target node' });
+    expect(selector.matches(':disabled')).toBe(false);
+    await userEvent.click(selector);
+    await userEvent.click(screen.getByRole('option', { name }));
+  };
+  await selectStep('another_gate · 1 · cycle-a');
+  expect(screen.getByRole('checkbox', { name: 'Human response' }).matches(':disabled')).toBe(false);
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Human response' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Review HumanGate response' }));
+  respondNode.mockResolvedValueOnce({
+    run_id: run.id,
+    version: 4,
+    state: 'waiting',
+    cancellation_requested: false,
+    disposition: 'applied',
+  });
+  const secondDialog = await screen.findByRole('dialog');
+  await userEvent.click(within(secondDialog).getByRole('button', { name: 'Confirm command' }));
+  expect(await within(secondDialog).findByText('Command recorded.')).toBeTruthy();
+  expect(respondNode).toHaveBeenCalledTimes(2);
+  expect(respondNode.mock.calls[1]?.slice(0, 3)).toEqual([
+    run.id,
+    'node-a',
+    { outcome: 'operator_outcome', value: true },
+  ]);
+  expect(respondNode.mock.calls[1]?.[3]['If-Match']).toBe('"3"');
+  await userEvent.click(within(secondDialog).getByRole('button', { name: 'Close' }));
+  await selectStep('operator_gate · 1 · cycle-a');
+  expect(screen.getByRole('checkbox', { name: 'Human response' }).matches(':disabled')).toBe(true);
+  expect(respondNode).toHaveBeenCalledTimes(2);
 });
 it('replays one frozen cancellation intent after a lost response with the original strong precondition', async () => {
   const run = runFixture();

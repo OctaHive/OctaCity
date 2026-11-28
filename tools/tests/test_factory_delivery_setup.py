@@ -40,6 +40,21 @@ def model_installation_fixture():
 
 
 class FactoryDeliverySetupTests(unittest.TestCase):
+    def test_coder_can_retain_check_diagnostics_before_any_source_edit(self):
+        import factory_delivery_setup as setup
+        catalog, project, capture, build, _ = model_installation_fixture()
+        installed = setup.delivery_models(catalog, project, capture, ["ui"],
+            code_build={**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"})
+        profile = installed["projects"][0]["role_profiles"]["delivery-coder"]["ceiling"]
+        compiler = next(row for row in installed["codex"] if row["toolchain"] == profile["toolchain"])
+        policy = compiler["capture"]["instruction"]["policy"]
+        self.assertTrue(policy["allow_empty"], "an unavailable public check must remain reportable without source edits")
+        self.assertEqual(policy["allowed_path_prefixes"], ["ui"])
+        self.assertEqual(policy["binary_policy"], "reject")
+        self.assertIn("open_ai_api_key", policy["forbidden_secret_patterns"])
+        self.assertEqual(setup.delivery_models(installed, project, capture, ["ui"],
+            code_build=compiler["build_configuration"]), installed)
+
     def test_coder_retains_a_bounded_review_patch_and_upgrades_the_old_capture_additively(self):
         import factory_delivery_setup as setup
         catalog, project, capture, build, _ = model_installation_fixture()
@@ -83,6 +98,24 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         self.assertIn("node_modules/.bin", compiler["instructions"])
         self.assertIn("Corepack", compiler["instructions"])
         self.assertEqual(profiles["delivery-devops"]["ceiling"]["permissions"]["resources"]["process_count"], 64)
+
+    def test_coder_is_installed_with_project_checks_and_offline_preparation_on_every_attempt(self):
+        import factory_delivery_setup as setup
+        catalog, project, capture, build, _ = model_installation_fixture()
+        installed = setup.delivery_models(catalog, project, capture, ["ui"],
+            code_build={**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"})
+        profile = installed["projects"][0]["role_profiles"]["delivery-coder"]["ceiling"]
+        compiler = next(row for row in installed["codex"] if row["toolchain"] == profile["toolchain"])
+        instruction = compiler["instructions"]
+        self.assertIn("On every attempt", instruction)
+        self.assertIn("/opt/octacity/ui-verification/prepare.mjs", instruction)
+        self.assertIn("public_checks", instruction)
+        self.assertIn("existing tests", instruction)
+        self.assertIn("type checks", instruction)
+        self.assertIn("Do not report passed", instruction)
+        self.assertIn("Copy only approved source edits back", instruction)
+        self.assertIn("Never install packages or fetch browsers", instruction)
+        self.assertIn("leave browser/server assertions to independent validation", instruction)
 
     def test_coder_public_checks_have_reviewed_resources_without_widening_other_roles(self):
         import factory_delivery_setup as setup
@@ -505,7 +538,8 @@ class FactoryDeliverySetupTests(unittest.TestCase):
             compilers[3]["protected_tests"] = {"files": []}
             compilers[4]["execution_mode"] = "scoped_validation"
             capture = _reference("git")
-            compilers[0]["capture"] = {"tool": capture, "instruction": {"patch_max_bytes": 4194304}}
+            compilers[0]["capture"] = {"tool": capture, "instruction": {
+                "patch_max_bytes": 4194304, "policy": {"allow_empty": True}}}
             runtimes["delivery-coder"]["ceiling"]["permissions"]["outputs"] = {
                 "kinds": ["change-set.patch"], "max_artifact_count": 4096,
                 "max_artifact_bytes": 33554432, "max_report_count": 4096, "max_report_bytes": 33554432}
@@ -556,6 +590,12 @@ class FactoryDeliverySetupTests(unittest.TestCase):
                     mock.patch("configure_local_stand_agent.read_factory_agent_profile", return_value=agent_policy), \
                     mock.patch.object(setup, "install_controller", side_effect=RuntimeError("instruction upgrade selected")):
                 self.assertEqual(stage(), {}, "an unchanged installation must remain a no-op")
+                stale_capture = copy.deepcopy(catalog)
+                stale_capture["codex"][0]["capture"]["instruction"]["policy"]["allow_empty"] = False
+                path.write_text(json.dumps(stale_capture))
+                with self.assertRaisesRegex(RuntimeError, "instruction upgrade selected"):
+                    stage()
+                path.write_text(json.dumps(catalog))
                 self.assertEqual(prepare.call_args.kwargs["output_permissions"]["max_artifact_count"], 4096,
                     "unchanged workers must still reconcile the ordinary Project ceiling")
                 import tomllib

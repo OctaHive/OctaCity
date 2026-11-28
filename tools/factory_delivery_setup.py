@@ -40,7 +40,26 @@ CODER_INSTRUCTIONS = (
     "On rework, use validation_feedback together with remediation and the original acceptance document. "
     "Each acceptance_line identifies a 1-based public acceptance line; comparison evaluates actual "
     "against expected (equal, greater or less_or_equal), with 1/0 for Boolean checks. "
-    "Fix the reported behavior and rerun public checks. Do not request or reconstruct private test source."
+    "Fix the reported behavior and rerun public checks. Do not request or reconstruct private test source. "
+    "On every attempt, including rework, inspect the project manifests and instructions, run existing tests "
+    "and relevant regression tests, build, type checks and lint using the project's tools. Fix failures and "
+    "rerun the affected checks before finishing; checking only the new test is insufficient. "
+    "When /opt/octacity/ui-verification/prepare.mjs is installed for this project, prepare a fresh disposable "
+    "working copy with node /opt/octacity/ui-verification/prepare.mjs prepare /opt/octacity/ui-verification "
+    "/workspace/source /workspace/scratch/ui-implementation. Edit and check that copy using its installed "
+    "node_modules/.bin executables or direct Node entry points; do not bootstrap Corepack. "
+    "Copy only approved source edits back to /workspace/source, preserving the exact files that were checked; "
+    "never copy dependencies, generated API files or tool caches. Never install packages or fetch browsers "
+    "for that installed offline toolchain. Its native shell denies TCP listeners: run the available public "
+    "unit/script checks and leave browser/server assertions to independent validation; never claim those "
+    "deferred assertions passed. Otherwise follow the project's supported environment and commands; "
+    "do not impose a language or framework. Inspect the complete command exit status, without masking failures "
+    "behind a later successful command. Report public_checks as an array of commands and their actual exit_code. Use -1 when a required check "
+    "could not run; an empty or missing array blocks review. Do not report passed when a required check "
+    "failed, was skipped or could not run. Compare suspected pre-existing failures against the original base "
+    "under the same checks, retain the evidence and report the unresolved failure or blocker explicitly. "
+    "For rework, read the public_feedback reports with their exact check results and review criteria; preserve the "
+    "original acceptance. Never include secrets or protected test source in public check reports."
 )
 REVIEWER_INSTRUCTIONS = (
     "Review the selected read-only candidate snapshot under /workspace/source against the accepted task. "
@@ -54,6 +73,11 @@ REVIEWER_INSTRUCTIONS = (
     "Python and ripgrep are not installed in the standard guest. Report only checks actually observed; "
     "the field findings contains actionable defects only. Return an empty findings array when no defects "
     "were found; successful observations are not findings. Keep unavailable checks indeterminate. "
+    "For every failed or unavailable public check, include public_check_failures with its command, actual "
+    "exit_code (-1 if it could not run), and a short diagnostic identifying the failing test, public file "
+    "location or missing dependency. Keep these entries even when findings is empty or the failure "
+    "predates the candidate. Remove credentials, environment values and private paths; never include "
+    "source excerpts, raw logs, stack traces or protected test code. The report is shared with the developer. "
     "missing Git metadata alone does not make the retained candidate or its public checks unavailable. "
     "For the installed offline UI toolchain, first prepare a disposable candidate copy with "
     "node /opt/octacity/ui-verification/prepare.mjs prepare /opt/octacity/ui-verification "
@@ -125,6 +149,8 @@ RUNTIME_INSTRUCTIONS = {
 # Microsandbox allocates whole vCPUs to each isolated VM.
 READER_CPU_MILLIS = 1000
 SCOPED_TESTER_CPU_MILLIS = 2 * READER_CPU_MILLIS
+# Coder diagnostics can precede any source edit; acceptance still requires the Flow gates.
+CODER_CAPTURE_ALLOW_EMPTY = True
 
 
 def _runtime_instructions_current(catalog: dict, runtime: dict, alias: str) -> bool:
@@ -137,14 +163,15 @@ def _runtime_instructions_current(catalog: dict, runtime: dict, alias: str) -> b
         and row.get("instructions") == instructions for row in catalog["codex"])
 
 
-def _review_patch_current(catalog: dict, runtime: dict, policy: dict) -> bool:
-    """Old writable profiles keep their capture; new profiles retain a bounded code-review artifact."""
+def _coder_capture_current(catalog: dict, runtime: dict, policy: dict) -> bool:
+    """Check bounded review artifacts and diagnostic capture without mutating retained compilers."""
     ceiling = runtime["ceiling"]
     outputs = ceiling.get("permissions", {}).get("outputs", {})
     return ("change-set.patch" in outputs.get("kinds", []) and has_internal_output_counts(outputs, prefix="max_")
         and any(row["toolchain"] == ceiling["toolchain"]
                 and row["build_configuration"] == ceiling["build_configuration"]
                 and row.get("capture", {}).get("instruction", {}).get("patch_max_bytes") == policy["candidate_patch_max_bytes"]
+                and row.get("capture", {}).get("instruction", {}).get("policy", {}).get("allow_empty") is CODER_CAPTURE_ALLOW_EMPTY
                 for row in catalog["codex"]))
 
 
@@ -448,10 +475,10 @@ def delivery_models(catalog: dict, project_id: str, capture_tool: dict, write_di
             < SCOPED_TESTER_CPU_MILLIS)
         instructions = RUNTIME_INSTRUCTIONS.get(alias)
         instructions_changed = alias in runtimes and not _runtime_instructions_current(catalog, runtimes[alias], alias)
-        patch_changed = alias == "delivery-coder" and alias in runtimes and not _review_patch_current(catalog, runtimes[alias], policy)
+        capture_changed = alias == "delivery-coder" and alias in runtimes and not _coder_capture_current(catalog, runtimes[alias], policy)
         output_counts_changed = alias in runtimes and not has_internal_output_counts(
             runtimes[alias]["ceiling"]["permissions"]["outputs"], prefix="max_")
-        if alias in runtimes and (plugin_changed or budget_changed or cpu_changed or instructions_changed or public_check_resources_changed or patch_changed or output_counts_changed):
+        if alias in runtimes and (plugin_changed or budget_changed or cpu_changed or instructions_changed or public_check_resources_changed or capture_changed or output_counts_changed):
             # Published profiles retain their exact compiler and guest. Install
             # a separate capability rather than silently replacing that binding.
             identity = {"plugin": selected_plugin, "budget": budget, "instructions": instructions,
@@ -461,6 +488,7 @@ def delivery_models(catalog: dict, project_id: str, capture_tool: dict, write_di
                 identity.update(resources=grants.get("resources"), max_descendants=grants.get("max_descendants"))
             if alias == "delivery-coder":
                 identity["candidate_patch_max_bytes"] = policy["candidate_patch_max_bytes"]
+                identity["capture_allow_empty"] = CODER_CAPTURE_ALLOW_EMPTY
             runtime_alias += "-" + hashlib.sha256(_json(identity)).hexdigest()[:12]
         if plugin is not None:
             grants["plugins"] = [selected_plugin]
@@ -512,7 +540,10 @@ def delivery_models(catalog: dict, project_id: str, capture_tool: dict, write_di
                     "allowed_path_prefixes": sorted(set(write_directories)),
                     "forbidden_control_paths": [".github", ".octa", "Octafile.yml"],
                     "max_changed_paths": 32, "max_file_bytes": 1024 * 1024, "max_total_bytes": 4 * 1024 * 1024,
-                    "allow_empty": False, "binary_policy": "reject",
+                    # A check can be unavailable before the first edit. Capture
+                    # that unchanged snapshot too so its ordinary report reaches
+                    # the Flow gate; this never substitutes for review/validation.
+                    "allow_empty": CODER_CAPTURE_ALLOW_EMPTY, "binary_policy": "reject",
                     "forbidden_secret_patterns": ["pem_private_key", "aws_access_key_id", "git_hub_token", "open_ai_api_key"]},
                 "observation": {"name": CAPTURE_OUTPUT, "schema": {
                     **{key: value for key, value in schema.items() if key != "digest"},
@@ -1098,7 +1129,7 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
                         and row.get("ceiling", {}).get("budget") == _delivery_budget(policy, kind)
                         and _runtime_instructions_current(catalog, row, kind)
                         and has_internal_output_counts(row["ceiling"]["permissions"].get("outputs", {}), prefix="max_")
-                        and (kind != "delivery-coder" or _review_patch_current(catalog, row, policy))
+                        and (kind != "delivery-coder" or _coder_capture_current(catalog, row, policy))
                         and (kind not in ("delivery-coder", "delivery-reviewer")
                              or _public_checks_worker_current(client, row, policy, image, kind))
                         for alias, row in runtimes.items()) for kind in budget_roles)

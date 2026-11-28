@@ -724,6 +724,17 @@ an additional KiB near the aggregate ceilings. EN/RU and 390/1280 px qualificati
 Red/Green evidence and environment limits are recorded in
 [task 6.9 verification](../../openspec/changes/add-issue-classification-snapshots/verification-6.9.md).
 
+Exact eligibility reads for Run close actions use the existing action endpoint
+when the bounded Run summary omits the selected gate. Recorded decisions remain
+disabled through reconciliation and after reopening the Run. Only the selected
+attempt's response controls are disabled: the node selector remains available
+for other active or retryable steps, and returning to a recorded attempt never
+re-enables its response. The aggregate
+JavaScript/static ceilings gain 1 KiB for this behavior, reaching 1,667/1,754 KiB.
+The measured bundle is 1,706,384 JavaScript bytes and 1,795,934 static bytes;
+the entry, CSS and file-count ceilings are unchanged. Boundary tests continue
+to reject an additional KiB near the aggregate ceilings.
+
 ### Comment materials in Activity
 
 Use **Include comment … as Issue material** or **Remove comment … from Issue

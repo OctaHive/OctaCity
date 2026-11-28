@@ -76,6 +76,15 @@ fn git(git: &Path, root: &Path, args: &[&str]) -> String {
 }
 #[tokio::test]
 async fn trusted_capture_observation_is_a_schema_pinned_report_at_the_actual_freeze_boundary() {
+  assert_capture_report(false).await;
+}
+
+#[tokio::test]
+async fn unchanged_capture_preserves_published_facts_for_early_check_diagnostics() {
+  assert_capture_report(true).await;
+}
+
+async fn assert_capture_report(unchanged: bool) {
   let temp = tempfile::tempdir().unwrap();
   let root = temp.path().canonicalize().unwrap();
   let workspace = root.join("source");
@@ -93,7 +102,9 @@ async fn trusted_capture_observation_is_a_schema_pinned_report_at_the_actual_fre
   git(&executable, &workspace, &["add", "--all"]);
   git(&executable, &workspace, &["commit", "--quiet", "-m", "base"]);
   let base = git(&executable, &workspace, &["rev-parse", "HEAD"]);
-  fs::write(workspace.join("source.txt"), b"PRIVATE_CANDIDATE_BODY").unwrap();
+  if !unchanged {
+    fs::write(workspace.join("source.txt"), b"PRIVATE_CANDIDATE_BODY").unwrap();
+  }
   let captured = GitChangeSetCapturer::new(GitCaptureTool {
     identity: FactoryImmutableReferenceV3 {
       identity: "git".to_owned(),
@@ -114,14 +125,14 @@ async fn trusted_capture_observation_is_a_schema_pinned_report_at_the_actual_fre
         author_name: "Operator".to_owned(),
         author_email: "operator@example.test".to_owned(),
         committed_at: 1,
-        patch_max_bytes: None,
+        patch_max_bytes: unchanged.then_some(4096),
         policy: ChangeSetCapturePolicyV3 {
           allowed_path_prefixes: vec![".".to_owned()],
           forbidden_control_paths: vec![],
           max_changed_paths: 4,
           max_file_bytes: 1024,
           max_total_bytes: 4096,
-          allow_empty: false,
+          allow_empty: unchanged,
           binary_policy: ChangeSetBinaryPolicyV3::Reject,
           forbidden_secret_patterns: ChangeSetSecretPatternV3::ALL.to_vec(),
         },
@@ -143,6 +154,7 @@ async fn trusted_capture_observation_is_a_schema_pinned_report_at_the_actual_fre
   )
   .await
   .unwrap();
+  assert_eq!(captured.manifest.changed_paths.is_empty(), unchanged);
   let trusted = trusted_change_set_outputs(&captured).unwrap();
   let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
   let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -166,7 +178,7 @@ async fn trusted_capture_observation_is_a_schema_pinned_report_at_the_actual_fre
   )
   .unwrap();
   let mut limits = OutputLimits {
-    artifact_count: 2,
+    artifact_count: if unchanged { 3 } else { 2 },
     artifact_bytes: 1024 * 1024,
     report_count: 0,
     report_bytes: 0,
@@ -209,8 +221,9 @@ async fn trusted_capture_observation_is_a_schema_pinned_report_at_the_actual_fre
     .unwrap();
   let bodies = Arc::new(Mutex::new(Vec::new()));
   let received = bodies.clone();
+  let expected_outputs = if unchanged { 4 } else { 3 };
   let task = tokio::spawn(async move {
-    for _ in 0..3 {
+    for _ in 0..expected_outputs {
       let (mut stream, _) = listener.accept().await.unwrap();
       let mut bytes = Vec::new();
       let mut buffer = [0u8; 4096];
@@ -280,7 +293,15 @@ async fn trusted_capture_observation_is_a_schema_pinned_report_at_the_actual_fre
     .unwrap();
   task.await.unwrap();
   let metadata = uploads.metadata.lock().unwrap();
-  assert_eq!(metadata.len(), 3);
+  assert_eq!(metadata.len(), expected_outputs);
+  if unchanged {
+    assert_eq!(captured.manifest.patch.as_ref().unwrap().size_bytes, 0);
+    assert!(
+      metadata
+        .iter()
+        .any(|item| item.name == CHANGE_SET_PATCH_OUTPUT && item.size_bytes == 0)
+    );
+  }
   let index = metadata
     .iter()
     .position(|m| m.kind == OutputKind::Report)
