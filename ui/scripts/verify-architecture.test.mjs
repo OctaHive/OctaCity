@@ -309,7 +309,7 @@ test('admits bounded Agent diagnostics and retains the CSS ceiling', async (cont
   );
 });
 
-test('admits retained Flow failures within measured aggregate ceilings', async (context) => {
+test('admits distinct limits and consumption within measured aggregate ceilings', async (context) => {
   const policy = JSON.parse(
     await readFile(new URL('../architecture-policy.json', import.meta.url), 'utf8'),
   );
@@ -320,26 +320,26 @@ test('admits retained Flow failures within measured aggregate ceilings', async (
     '<script type="module" src="./assets/index.js"></script>'.padEnd(657, ' '),
   );
   await write(root, 'dist/assets/index.js', 'x'.repeat(305_570));
-  // Measured with exact Run close-action eligibility: 1,706,384 JS and 1,795,934 static bytes.
-  await write(root, 'dist/assets/features.js', 'x'.repeat(1_400_814));
+  // Measured with distinct limits/consumption: 1,707,155 JS and 1,796,705 static bytes.
+  await write(root, 'dist/assets/features.js', 'x'.repeat(1_401_585));
   await write(root, 'dist/assets/styles.css', 'x'.repeat(88_893));
   assert.deepEqual(await verifyArchitecture(root, { distDirectory: 'dist' }), []);
   assert.deepEqual(policy.bundleBudgets, {
     entryJavaScriptBytes: 460_800,
-    totalJavaScriptBytes: 1_707_008,
+    totalJavaScriptBytes: 1_708_032,
     totalCssBytes: 91_136,
-    totalStaticBytes: 1_796_096,
+    totalStaticBytes: 1_797_120,
     assetCount: 59,
   });
   // Exercise both ceilings independently of the measured bundle's headroom:
-  // 1,706,496 JS bytes and 1,795,584 total bytes fit; one more KiB exceeds both.
+  // 1,707,520 JS bytes and 1,796,608 total bytes fit; one more KiB exceeds both.
   await write(
     root,
     'dist/index.html',
     '<script type="module" src="./assets/index.js"></script>'.padEnd(622, ' '),
   );
   await write(root, 'dist/assets/styles.css', 'x'.repeat(88_466));
-  await write(root, 'dist/assets/features.js', 'x'.repeat(1_400_926));
+  await write(root, 'dist/assets/features.js', 'x'.repeat(1_401_950));
   assert.deepEqual(await verifyArchitecture(root, { distDirectory: 'dist' }), []);
   await write(root, 'dist/assets/unplanned.js', 'x'.repeat(1_024));
   const rejected = await verifyArchitecture(root, { distDirectory: 'dist' });

@@ -278,53 +278,55 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
           <dd>{diagnostics.delivery?.state ?? t('factory.noDelivery')}</dd>
         </div>
       </dl>
-      <h3>{t('factory.diag.budgets')}</h3>
-      <p className={styles.supportingText}>{t('factory.budgetUsageLimit')}</p>
-      <dl className={styles.budgetMetrics}>
-        {metrics.map(([used, limit, label]) => {
-          const amount = diagnostics.budget.usage[used];
-          return (
-            <div key={used}>
-              <dt>{t(label)}</dt>
-              <dd>
-                {diagnostics.budget.usage_incomplete && used !== 'attempts' ? (
-                  <>
-                    <span>{t('factory.costUnknown')}</span>
-                    <span> / {diagnostics.budget.limit[limit]}</span>
-                    {(typeof amount === 'number' ? amount : amount.known_micro_units) > 0 ? (
-                      <span>
-                        {' '}
-                        ·{' '}
-                        {t('factory.knownUsageSubtotal', {
-                          used: typeof amount === 'number' ? amount : amount.known_micro_units,
-                        })}
-                      </span>
-                    ) : null}
-                  </>
-                ) : typeof amount === 'number' ? (
-                  <>
-                    {amount} <span>/ {diagnostics.budget.limit[limit]}</span>
-                  </>
-                ) : (
-                  <>
-                    <span>{t('factory.costUnknown')}</span>
-                    {amount.known_micro_units > 0 ? (
-                      <span>
-                        {' '}
-                        ·{' '}
-                        {t('factory.knownCostSubtotal', {
-                          used: amount.known_micro_units,
-                          limit: diagnostics.budget.limit[limit],
-                        })}
-                      </span>
-                    ) : null}
-                  </>
-                )}
-              </dd>
-            </div>
-          );
-        })}
-      </dl>
+      <section aria-label={t('factory.actualConsumption')}>
+        <h3>{t('factory.actualConsumption')}</h3>
+        <p className={styles.supportingText}>{t('factory.budgetUsageLimit')}</p>
+        <dl className={styles.budgetMetrics}>
+          {metrics.map(([used, limit, label]) => {
+            const amount = diagnostics.budget.usage[used];
+            return (
+              <div key={used}>
+                <dt>{t(label)}</dt>
+                <dd>
+                  {diagnostics.budget.usage_incomplete && used !== 'attempts' ? (
+                    <>
+                      <span>{t('factory.costUnknown')}</span>
+                      <span> / {diagnostics.budget.limit[limit]}</span>
+                      {(typeof amount === 'number' ? amount : amount.known_micro_units) > 0 ? (
+                        <span>
+                          {' '}
+                          ·{' '}
+                          {t('factory.knownUsageSubtotal', {
+                            used: typeof amount === 'number' ? amount : amount.known_micro_units,
+                          })}
+                        </span>
+                      ) : null}
+                    </>
+                  ) : typeof amount === 'number' ? (
+                    <>
+                      {amount} <span>/ {diagnostics.budget.limit[limit]}</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>{t('factory.costUnknown')}</span>
+                      {amount.known_micro_units > 0 ? (
+                        <span>
+                          {' '}
+                          ·{' '}
+                          {t('factory.knownCostSubtotal', {
+                            used: amount.known_micro_units,
+                            limit: diagnostics.budget.limit[limit],
+                          })}
+                        </span>
+                      ) : null}
+                    </>
+                  )}
+                </dd>
+              </div>
+            );
+          })}
+        </dl>
+      </section>
     </section>
   );
 }

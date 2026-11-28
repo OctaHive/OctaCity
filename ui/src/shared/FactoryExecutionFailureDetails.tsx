@@ -24,9 +24,7 @@ const resourceLabels = {
 /** Displays frozen allocations or a retained pre-Build capacity refusal, never measured usage. */
 export function FactoryExecutionFailureDetails({ run, context }: { run: Run; context: Context }) {
   const { t } = usePresentation();
-  const capacityConflict = context.limits.some((limit) =>
-    limit.sources.some((source) => source.kind === 'build_configuration'),
-  );
+  const comparison = context.limits.some((limit) => limit.requested !== limit.effective);
   const configuration = new URLSearchParams({
     project_id: run.project_id,
     configuration_id: run.configuration_id,
@@ -56,10 +54,8 @@ export function FactoryExecutionFailureDetails({ run, context }: { run: Run; con
               <thead>
                 <tr>
                   <th scope="col">{t('factory.resource')}</th>
-                  <th scope="col">{t('factory.requestedLimit')}</th>
-                  <th scope="col">
-                    {t(capacityConflict ? 'factory.availableLimit' : 'factory.effectiveLimit')}
-                  </th>
+                  <th scope="col">{t(comparison ? 'factory.requestedLimit' : 'factory.limit')}</th>
+                  {comparison ? <th scope="col">{t('factory.limit')}</th> : null}
                   <th scope="col">{t('factory.limitingSetting')}</th>
                 </tr>
               </thead>
@@ -67,8 +63,19 @@ export function FactoryExecutionFailureDetails({ run, context }: { run: Run; con
                 {context.limits.map((limit) => (
                   <tr key={limit.resource}>
                     <th scope="row">{t(resourceLabels[limit.resource])}</th>
-                    <td>{limit.requested}</td>
-                    <td>{limit.effective}</td>
+                    <td colSpan={comparison && limit.requested === limit.effective ? 2 : 1}>
+                      {limit.requested}
+                    </td>
+                    {comparison && limit.requested !== limit.effective ? (
+                      <td>
+                        {t(
+                          limit.sources.some((source) => source.kind === 'build_configuration')
+                            ? 'factory.availableLimit'
+                            : 'factory.allowedLimit',
+                        )}
+                        : {limit.effective}
+                      </td>
+                    ) : null}
                     <td>
                       {limit.sources.length ? (
                         <ul>

@@ -789,3 +789,55 @@ separate from ordinary task editing; see [Issue lifetime](../reference/issues.md
 The PostgreSQL/browser pilots use the same generated clients with a real runtime,
 not fixture responses. Their disposable service requirements and exact commands
 are recorded in [section 8 verification](../../openspec/changes/archive/2026-10-22-add-factory-work-card/verification-8.md).
+
+## Execution limits and actual consumption
+
+The execution-failure resource table shows frozen allocations, not measurements.
+If every requested value equals its admitted value, it has one **Limit** column.
+If any value differs, it compares **Requested** with a neutral **Limit** column.
+Each differing row labels its value **Allowed** for an admitted allocation or
+**Available** for a pre-Build capacity refusal. That choice uses only the sources
+of the same row: an artifact-capacity refusal does not relabel admitted memory
+or elapsed-time limits. It does not depend on row order. Unchanged rows still
+show their value only once across the two numeric columns. Limiting-setting
+names and repair links retain the exact published source. Refused capacity has
+not been granted to an execution. An absent historical limit remains
+unavailable, rather than becoming zero.
+
+**Actual Run consumption** is a separate region outside the failure notice. It
+shows the existing recorded attempts, tokens, cost, elapsed time and result bytes
+against the admitted budget for the whole Run. These are Run accounting totals,
+not one step's CPU, memory or disk measurements. Active steps may not be included
+until consumption is reported; the console does not treat a requested ceiling
+as usage. Known zero usage is displayed as zero. Incomplete or unpriced usage
+remains **Unknown**, with its known subtotal when available.
+
+The regression tests exercised the rendered table with equal, narrowed, mixed
+and zero allocations, existing pre-Build refusal/repair links, and independent
+Run consumption with both complete and incomplete accounting. The first table
+and consumption-region assertions failed before implementation and passed after:
+
+```sh
+# ui/, Node 24
+node node_modules/vitest/vitest.mjs run src/shared/FactoryExecutionFailureDetails.test.tsx src/shared/FactoryRunSummary.test.tsx
+node --test scripts/verify-architecture.test.mjs
+```
+
+The initial production build for this display contained 1,707,155 JavaScript bytes and 1,796,705
+static bytes. The aggregate JS/static ceilings gain 1 KiB for this display,
+reaching 1,668/1,755 KiB; entry, CSS and asset-count ceilings stay unchanged.
+The production-budget regression failed at the old ceilings and passes with
+these bounded allowances. No dependency, API or Agent protocol changes are
+needed. No stand pipeline is launched by these tests.
+
+The row-specific label regression combines an access-profile memory narrowing
+(8 GiB requested, 4 GiB allowed), a Build Configuration artifact refusal
+(5 requested, 4 available), and an unchanged CPU allocation. Both forward and
+reversed order failed before the correction and passed after it. The assertions
+also retain the independent access-profile and executor repair links and ensure
+the unchanged allocation appears only once:
+
+```sh
+# ui/, Node 24; row-label regression: Red -> Green
+node node_modules/vitest/vitest.mjs run src/shared/FactoryExecutionFailureDetails.test.tsx -t 'labels granted and refused capacity per row'
+```

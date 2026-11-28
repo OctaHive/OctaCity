@@ -883,10 +883,10 @@ it('shows a retained Build output conflict with required and available limits an
   const assertConflict = () => {
     const alert = within(screen.getByRole('alert'));
     expect(alert.getByText('Build Configuration limits cannot satisfy this step.')).toBeTruthy();
-    expect(alert.getByRole('columnheader', { name: 'Available' })).toBeTruthy();
+    expect(alert.getByRole('columnheader', { name: 'Limit' })).toBeTruthy();
     const row = within(alert.getByRole('row', { name: /Artifact count/ }));
     expect(row.getByRole('cell', { name: '5' })).toBeTruthy();
-    expect(row.getByRole('cell', { name: '4' })).toBeTruthy();
+    expect(row.getByRole('cell', { name: 'Available: 4' })).toBeTruthy();
     expect(row.getByText(/Delivery Coder.*v1/)).toBeTruthy();
     expect(row.getByText('ordinary-coder-build')).toBeTruthy();
     expect(
@@ -909,3 +909,45 @@ it('shows a retained Build output conflict with required and available limits an
   render(view());
   assertConflict();
 });
+
+it.each([false, true])(
+  'separates recorded Run consumption from frozen step limits (incomplete: %s)',
+  (incomplete) => {
+    const run = { ...runFixture(), state: 'stopped' as const };
+    run.diagnostics.failure_context = {
+      node: 'implementation',
+      node_attempt_id: 'attempt',
+      node_index: 0,
+      definition: { id: 'flow', version: 1, digest: 'a'.repeat(64) },
+      build_id: 'build',
+      limits: [{ resource: 'elapsed_millis', requested: 900000, effective: 900000, sources: [] }],
+    };
+    run.diagnostics.budget.usage_incomplete = incomplete;
+    run.diagnostics.budget.limit.max_elapsed_millis = 3600000;
+    run.diagnostics.budget.usage.elapsed_millis = 12345;
+    run.diagnostics.budget.usage.tokens = 0;
+    render(
+      <RouterProvider
+        router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+      />,
+    );
+    const limits = screen.getByRole('table', { name: 'Execution resource limits' });
+    expect(limits.textContent).toContain('900000');
+    expect(limits.textContent).not.toContain('12345');
+    const consumption = screen.getByRole('region', { name: 'Actual Run consumption' });
+    expect(consumption.closest('[role="alert"]')).toBeNull();
+    expect(consumption.textContent).not.toContain('900000');
+    const elapsed = within(within(consumption).getByText('Elapsed, ms').closest('div')!);
+    const tokens = within(within(consumption).getByText('Tokens').closest('div')!);
+    if (incomplete) {
+      expect(elapsed.getByText('Unknown')).toBeTruthy();
+      expect(elapsed.getByText(/Known subtotal: 12345/)).toBeTruthy();
+      expect(tokens.getByText('Unknown')).toBeTruthy();
+      expect(tokens.queryByText('0')).toBeNull();
+    } else {
+      expect(elapsed.getByText('12345', { exact: false })).toBeTruthy();
+      expect(tokens.getByText('0')).toBeTruthy();
+    }
+    expect(within(consumption).getByText(/whole Run/)).toBeTruthy();
+  },
+);
