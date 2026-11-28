@@ -809,10 +809,12 @@ secrets cannot be identified automatically; configure sensitive values through
 secret bindings rather than hard-coding them into scripts. Oversized invocations
 are UTF-8 bounded at 64 KiB with an explicit truncation marker.
 
-This display needs the matching Codex adapter update in a published Octa release
-and an updated OctaCity release pin. The currently pinned Octa v0.10.0 emits only
-generic command boundaries; rebuilding OctaCity alone cannot recover invocation
-text missing from those older events. No local plugin replacement is required.
+The stand pins published Octa v0.11.0, whose Codex adapter supplies command text
+through this existing v5 event contract. Rebuild the stand to install the pinned
+runner and adapter together; no local plugin replacement is required. New Runs
+use the updated implementation. Already admitted Runs keep their original runtime,
+and history produced by Octa v0.10.0 retains its generic command boundaries: a
+rebuild cannot recover invocation text that those events never contained.
 
 Verification for this change used the existing native-process, private Job-event
 and rendered-console boundaries. Red/Green was observed for the Codex command

@@ -2383,7 +2383,7 @@ user Keychain. Never bypass certificate validation or trust the private key.
   production security review, disaster-recovery rehearsal, or release
   qualification.
 
-The native Factory stand uses published [Octa 0.10.0](https://github.com/OctaHive/octa/releases/tag/v0.10.0).
+The native Factory stand uses published [Octa 0.11.0](https://github.com/OctaHive/octa/releases/tag/v0.11.0).
 The pinned release archive, upstream source revision, checksums and GitHub build
 provenance form its installation identity. Event schema v5 retains sanitized,
 ordered model-message chunks for Agent activity history and private diagnostics.
