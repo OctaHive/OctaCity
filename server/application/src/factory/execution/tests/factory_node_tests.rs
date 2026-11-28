@@ -298,3 +298,91 @@ pub(crate) mod profile_selection;
 
 #[path = "factory_node_issue_fields_tests.rs"]
 mod issue_fields;
+
+#[test]
+fn execution_trace_refusal_survives_owner_recovery_and_run_details() {
+  struct FrozenTraceInput(FlowNodeInput);
+  #[async_trait]
+  impl FactoryFlowInputPreparer for FrozenTraceInput {
+    async fn prepare(&self, _: &FactoryRunSnapshot, _: &FactoryNodeTarget) -> Result<FlowNodeInput, ApplicationError> {
+      Ok(self.0.clone())
+    }
+  }
+  struct RejectedTrace;
+  #[async_trait]
+  impl FactoryNodeExecutor for RejectedTrace {
+    async fn observe(&self, _: FactoryNodeExecutionRequest<'_>) -> Result<FactoryNodeExecutionStep, ApplicationError> {
+      Err(crate::factory::execution::factory_node_build::build_error(
+        OrdinaryBuildApplicationError::ExecutionTraceInvalid,
+      ))
+    }
+    async fn cancel(
+      &self,
+      _: FactoryNodeExecutionRequest<'_>,
+      _: octacity_server_domain::Timestamp,
+    ) -> Result<FactoryNodeCancellationStep, ApplicationError> {
+      panic!("reading a rejected journal cannot cancel execution")
+    }
+  }
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let fixture = octacity_server_store::testing::factory_node_journal_contract_fixture();
+    let run = fixture.admission.run.id();
+    let (store, claim) = crate::factory::execution::factory_test_support::start_profile_run(
+      fixture.admission,
+      FactoryClaimOwnership::new(fixture.attempt.owner().clone(), fixture.attempt.claim()),
+    )
+    .await;
+    let runner = || {
+      FactoryFlowRunner::new(
+        store.clone(),
+        Arc::new(RejectedTrace),
+        Arc::new(FrozenTraceInput(fixture.input.clone())),
+        crate::factory_node_test_support::clock(),
+      )
+    };
+    for now in [11, 12] {
+      assert_eq!(
+        runner().reconcile_flow(run, claim.id, at(now)).await.unwrap(),
+        FactoryFlowStep::Advanced
+      );
+    }
+    let stopped = store.factory_run_snapshot(run).await.unwrap();
+    assert_eq!(stopped.run.state(), FactoryRunState::Stopped);
+    assert_eq!(stopped.flow.data.build_intents.len(), 1);
+    let failure = stopped
+      .lifecycle_checkpoints
+      .iter()
+      .find(|row| row.id == stopped.current.lifecycle_checkpoint_id)
+      .unwrap()
+      .flow_failure
+      .as_ref()
+      .unwrap();
+    let bytes = serde_json::to_vec(failure).unwrap();
+    let restored: FactoryFlowFailure = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(&restored, failure);
+    assert_eq!(
+      serde_json::to_value(&restored).unwrap()["reason"],
+      serde_json::json!({"kind":"execution_trace_invalid"})
+    );
+    let queries = crate::AuthorizedQueryHandler::new(
+      Arc::new(crate::TrustedNetworkManagementPolicy),
+      Arc::new(crate::FactoryDiscoveryHandlers::new(store.clone())),
+    );
+    let details = queries
+      .handle_query(
+        &crate::factory::admission::tests::factory_admission_tests::context(),
+        crate::GetFactoryRunQuery { run_id: run },
+      )
+      .await
+      .unwrap();
+    assert_eq!(
+      serde_json::to_value(details.diagnostics).unwrap()["flow_failure"]["reason"],
+      serde_json::json!({"kind":"execution_trace_invalid"})
+    );
+    assert_eq!(
+      runner().reconcile_flow(run, claim.id, at(13)).await.unwrap(),
+      FactoryFlowStep::Waiting
+    );
+    assert_eq!(stopped, store.factory_run_snapshot(run).await.unwrap());
+  });
+}

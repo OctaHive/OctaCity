@@ -924,6 +924,7 @@ fn validate_acceptance(accepted: &FactoryBuildAcceptance, permissions: FactoryDi
 }
 pub(crate) fn build_error(error: OrdinaryBuildApplicationError) -> ApplicationError {
   match error {
+    OrdinaryBuildApplicationError::ExecutionTraceInvalid => ApplicationError::FactoryExecutionTraceInvalid,
     OrdinaryBuildApplicationError::BuildLimitConflict(conflict) => {
       ApplicationError::FactoryBuildLimitConflict(conflict)
     }

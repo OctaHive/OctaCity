@@ -151,6 +151,9 @@ pub struct FactoryBuildAcceptance {
 /// Failure from the existing Build application boundary.
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum OrdinaryBuildApplicationError {
+  /// The retained execution journal failed verification; never includes its contents.
+  #[error("Factory execution journal failed verification")]
+  ExecutionTraceInvalid,
   /// A selected immutable ordinary configuration cannot fit the frozen output request.
   #[error("Factory Build output limit conflicts with its configuration ({0:?})")]
   BuildLimitConflict(Box<octacity_server_factory::FactoryBuildLimitConflict>),

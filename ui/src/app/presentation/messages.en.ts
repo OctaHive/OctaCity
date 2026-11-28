@@ -2869,6 +2869,8 @@ export const enMessages = {
     'The configured step input could not be prepared. Review its source bindings and saved results.',
   'factory.flowContextInvalid':
     'The configured context could not be prepared for the selected code resource. Review the context and source revision bindings.',
+  'factory.flowExecutionTraceInvalid':
+    'The execution journal failed verification. The step result was not accepted. Open the Build artifacts codex-run-trace and codex-run-provenance.',
   'factory.flowExecutionInvalid':
     'The step could not continue from its saved execution state. Review its profile selection and Flow diagnostics.',
   'factory.openFlowDiagnostics': 'Open Flow diagnostics',

@@ -371,7 +371,10 @@ it('shows a blocked terminal and its environment cause instead of presenting com
 
 it.each([
   ['dependency_mismatch', /dependencies differ.*update the verification environment/i],
-  ['generated_contract_mismatch', /API contracts or generators differ.*update the verification environment/i],
+  [
+    'generated_contract_mismatch',
+    /API contracts or generators differ.*update the verification environment/i,
+  ],
   ['toolchain_unavailable', /installed verification tools are missing or damaged/i],
   ['preparation_timed_out', /preparing the verification environment exceeded its time limit/i],
   ['check_execution_failed', /verification could not produce a trustworthy test result/i],
@@ -1036,4 +1039,44 @@ it('shows a Reviewer dependency failure as blocked and keeps the cause after rel
     expect(alert.textContent).not.toContain('Run outcome: completed');
     view.unmount();
   }
+});
+
+it('keeps a specific execution journal refusal visible after loading Run details', async () => {
+  const original = runFixture();
+  const retained = {
+    ...original,
+    state: 'stopped',
+    diagnostics: {
+      ...original.diagnostics,
+      flow_failure: {
+        flow_run_id: 'flow-instance',
+        cycle_id: 'cycle-instance',
+        node: 'implementation',
+        phase: 'node_execution',
+        reason: { kind: 'execution_trace_invalid' },
+      },
+    },
+  };
+  const api = createManagementApiClient(
+    async () =>
+      new Response(JSON.stringify(retained), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+  );
+  const { data: run } = await api.GET('/api/v1/factory-runs/{factory_run_id}', {
+    params: { path: { factory_run_id: original.id } },
+  });
+  if (!run) throw new Error('Run details must be returned');
+  render(
+    <RouterProvider
+      router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+    />,
+  );
+  const alert = screen.getByRole('alert');
+  expect(alert.textContent).toContain(
+    'The execution journal failed verification. The step result was not accepted.',
+  );
+  expect(alert.textContent).toContain('implementation');
+  expect(within(alert).getByText('Execution blocked')).toBeTruthy();
 });

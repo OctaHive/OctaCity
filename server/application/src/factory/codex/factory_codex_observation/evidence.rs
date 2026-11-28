@@ -18,7 +18,6 @@ use crate::factory::codex::factory_codex_contract::{
 const MAX_TRACE_RECORDS: usize = 100_000;
 const MAX_TRACE_DEPTH: usize = 16;
 const MAX_TRACE_NODES: usize = 8_192;
-const MAX_TRACE_STRING_BYTES: usize = 64 * 1024;
 const MAX_HARNESS_IDENTIFIERS: usize = 16;
 const MAX_USAGE_FIELDS: usize = 16;
 
@@ -319,9 +318,11 @@ fn valid_trace_value(value: &serde_json::Value, depth: usize, remaining: &mut us
     serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => true,
     serde_json::Value::String(value) => {
       // Tool output is data: JSON-escaped NULs and terminal sequences are valid.
-      // Event discriminators and field names remain control-free; framing,
-      // capture integrity, size limits and sensitive-material checks still apply.
-      value.len() <= MAX_TRACE_STRING_BYTES && !octacity_server_factory::contains_sensitive_material(value)
+      // The caller bounds and verifies the complete Artifact against the frozen
+      // result byte budget. A separate per-string UI bound must not reject a
+      // valid native command/MCP result in the retained execution journal.
+      // Discriminators, keys, structure, framing and integrity stay validated.
+      !octacity_server_factory::contains_sensitive_material(value)
     }
     serde_json::Value::Array(values) => values
       .iter()

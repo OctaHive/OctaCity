@@ -455,6 +455,7 @@ pub(super) fn insert_factory_schemas(schemas: &mut Map<String, Value>) {
           ("reason", nullable(json!({"oneOf":[
             tagged("kind", "context_input_invalid", [("input", key())], &["input"]),
             tagged("kind", "profile_selection_timed_out", [], &[]),
+            tagged("kind", "execution_trace_invalid", [], &[]),
           ]}))),
         ], &["flow_run_id", "cycle_id", "node", "phase"]))),
         ("active_node_count", non_negative_integer()),

@@ -1328,6 +1328,19 @@ Message bodies use the ordinary independently authorized Job-event reader; they
 are not projected into public Issue facts or added to Coder execution inputs.
 The existing secret redaction and stdout-silence policy apply to model text.
 
+The full native journal is governed by the frozen aggregate result-byte budget,
+not the 64 KiB presentation bound on a single Agent activity message. A command
+or MCP result larger than 64 KiB is not rejected merely for its string length,
+without truncating or rewriting the retained trace. Declared tool-response and
+semantic-result limits remain independent. Artifact sizes/digests, framing, event ordering,
+structure and sensitive-material checks still apply. A rejected execution journal
+retains the closed `execution_trace_invalid` reason through the Flow checkpoint,
+Run details and Console. The notice identifies the journal verification failure
+and directs the operator to `codex-run-trace` and `codex-run-provenance`; no command
+output or protected test source is copied into public diagnostics or Coder input.
+Older phase-only failures keep their historical diagnostics; a server update does
+not fabricate a detailed reason for them or restart their Run.
+
 ### Diagnostic archives and the full-trajectory boundary
 
 **Execution archives and artifacts** in each Job history opens that Build's

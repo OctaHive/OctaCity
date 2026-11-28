@@ -1041,6 +1041,7 @@ fn native_capture_handoff_rejects_unsupported_or_misbound_evidence() {
     "job",
     "profile",
     "window",
+    "budget",
     "count",
     "digest",
     "coverage",
@@ -1078,6 +1079,14 @@ fn native_capture_handoff_rejects_unsupported_or_misbound_evidence() {
     if mutation == "window" {
       contract.execution_window =
         Timestamp::from_unix_millis(1000).unwrap()..=Timestamp::from_unix_millis(1004).unwrap();
+    }
+    if mutation == "budget" {
+      contract.maximum_bytes = fixture
+        .documents
+        .iter()
+        .map(|document| document.identity.size_bytes)
+        .sum::<u64>()
+        - 1;
     }
     let expected = if mutation == "legacy" {
       ApplicationFailure::CapabilityUnavailable
@@ -1145,8 +1154,38 @@ fn native_capture_preserves_json_encoded_control_bytes_in_tool_results() {
   );
 }
 
+#[test]
+fn native_capture_accepts_large_tool_output_within_the_result_byte_budget() {
+  // A successful real command emitted 134,028 bytes; it is diagnostic content,
+  // independent of the schema limit on a semantic result or UI message.
+  let records = [
+    json!({"format_version":2,"sequence":0,"observed_at_unix_millis":1001,"event":{"type":"item.started","item":{"id":"command-1","type":"command_execution","command":"cargo test --workspace"}}}),
+    json!({"format_version":2,"sequence":1,"observed_at_unix_millis":1005,"event":{"type":"item.completed","item":{"id":"command-1","type":"command_execution","status":"completed","exit_code":0,"aggregated_output":"x".repeat(134_028)}}}),
+    json!({"format_version":2,"sequence":2,"observed_at_unix_millis":1009,"event":{"type":"turn.completed"}}),
+  ];
+  let fixture = with_native_capture(Fixture::successful(), &records);
+  let observed = observe_codex_implementation(
+    &fixture.envelope,
+    &fixture.build,
+    10,
+    &fixture.runner_events,
+    &fixture.documents,
+  );
+  assert_eq!(observed.status(), FactoryCodexObservationStatus::Succeeded);
+  let trace = fixture
+    .documents
+    .iter()
+    .find(|document| document.identity.logical_name.as_str() == "codex-run-trace")
+    .unwrap();
+  assert_eq!(observed.trace().unwrap().encoded_size(), trace.bytes.len() as u64);
+  assert_eq!(
+    observed.trace().unwrap().content_digest(),
+    FactoryDigest::content_sha256(&trace.bytes)
+  );
+}
+
 pub(crate) fn native_capture_fixture(result_text: &str) -> Fixture {
-  let mut fixture = Fixture::successful();
+  let fixture = Fixture::successful();
   let item = json!({"id":"call-1","type":"mcp_tool_call","server":"issues","tool":"lookup",
     "arguments":{"query":"candidate"},"status":"in_progress","result":null,"error":null});
   let mut completed = item.clone();
@@ -1157,6 +1196,10 @@ pub(crate) fn native_capture_fixture(result_text: &str) -> Fixture {
     json!({"format_version":2,"sequence":1,"observed_at_unix_millis":1005,"event":{"type":"item.completed","item":completed}}),
     json!({"format_version":2,"sequence":2,"observed_at_unix_millis":1009,"event":{"type":"turn.completed"}}),
   ];
+  with_native_capture(fixture, &records)
+}
+
+fn with_native_capture(mut fixture: Fixture, records: &[Value]) -> Fixture {
   let trace = records
     .iter()
     .flat_map(|record| {
@@ -1641,4 +1684,35 @@ fn manual_model_cannot_reuse_another_models_exact_token_prices() {
     execution_window: Timestamp::from_unix_millis(1000).unwrap()..=Timestamp::from_unix_millis(1010).unwrap(),
   };
   assert!(verify_codex_node_run(expected, &fixture.documents).is_err());
+}
+
+#[test]
+fn invalid_native_trace_keeps_a_safe_specific_failure_class() {
+  let (_, profile, schema) = node_observation_fixture();
+  let mut fixture = native_capture_fixture("facts");
+  fixture.replace_document_bytes("codex-run-trace", b"{invalid trace}\n".to_vec());
+  let error = crate::verify_codex_node_run(
+    crate::FactoryCodexNodeRunContract {
+      model_identifier: None,
+      usage_policy: &crate::FactoryCodexUsagePolicy::ReportedCost,
+      profile: &profile,
+      schema: &schema,
+      prompt_digest: fixture.envelope.digests().prompt_provenance,
+      source_revision: Some(fixture.envelope.subject().exact().unwrap().base_revision()),
+      budget: fixture.envelope.budget(),
+      execution_window: Timestamp::from_unix_millis(1000).unwrap()..=Timestamp::from_unix_millis(1010).unwrap(),
+    },
+    &fixture.documents,
+  )
+  .err()
+  .expect("invalid trace cannot authorize a result");
+  assert_eq!(error.to_string(), "Factory execution journal failed verification");
+  let native_error =
+    crate::verify_codex_native_capture(native_capture_contract(&fixture, &profile), &fixture.documents)
+      .err()
+      .expect("invalid native capture cannot be accepted");
+  assert_eq!(
+    native_error.to_string(),
+    "Factory execution journal failed verification"
+  );
 }

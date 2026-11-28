@@ -134,9 +134,11 @@ pub fn verify_codex_native_capture(
     .ok_or_else(ApplicationError::capability_unavailable)?;
   if !valid_provenance_identity(expected.provenance, &record)
     || !valid_provenance_window(&record, &expected.execution_window)
-    || !valid_trace(&trace.bytes, &record)
   {
     return Err(invalid());
+  }
+  if !valid_trace(&trace.bytes, &record) {
+    return Err(ApplicationError::FactoryExecutionTraceInvalid);
   }
   Ok(FactoryCodexNativeCapture {
     toolchain,

@@ -25,6 +25,10 @@ pub enum ApplicationFailure {
 /// Transport-independent failure from a typed application handler.
 #[derive(Debug, Error)]
 pub enum ApplicationError {
+  /// A native execution journal failed bounded format, safety or integrity checks.
+  /// Contains no rejected transcript, command, protected output or credentials.
+  #[error("Factory execution journal failed verification")]
+  FactoryExecutionTraceInvalid,
   /// Exact public configuration and output ceiling that prevented Build acceptance.
   #[error("Factory Build output limit conflicts with its configuration ({0:?})")]
   FactoryBuildLimitConflict(Box<octacity_server_factory::FactoryBuildLimitConflict>),
@@ -127,6 +131,7 @@ impl ApplicationError {
       }
       Self::FactoryBuildLimitConflict(_)
       | Self::FactoryPreparationRejected(_)
+      | Self::FactoryExecutionTraceInvalid
       | Self::FactoryProfileSelectionTimedOut
       | Self::InvalidInput
       | Self::FactoryValidation(_) => ApplicationFailure::Invalid,

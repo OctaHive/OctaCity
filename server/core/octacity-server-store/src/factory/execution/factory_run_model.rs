@@ -133,6 +133,8 @@ pub enum FactoryFlowFailurePhase {
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FactoryFlowFailureReason {
+  /// Native execution evidence was rejected; private trace bytes are never persisted here.
+  ExecutionTraceInvalid,
   /// The frozen profile-selection/dispatch window has expired.
   ProfileSelectionTimedOut,
   /// A declared Context input failed validation; its logical name is safe to display.

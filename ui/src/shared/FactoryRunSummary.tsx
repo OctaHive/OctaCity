@@ -155,7 +155,9 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
                 ? t('factory.flowContextInputInvalid', { input: flowFailure.reason.input })
                 : flowFailure.reason?.kind === 'profile_selection_timed_out'
                   ? t('factory.flowProfileSelectionTimedOut')
-                  : t(flowFailureMessages[flowFailure.phase])}
+                  : flowFailure.reason?.kind === 'execution_trace_invalid'
+                    ? t('factory.flowExecutionTraceInvalid')
+                    : t(flowFailureMessages[flowFailure.phase])}
             </p>
             <Link
               to={`/factory/${encodeURIComponent(run.id)}?${new URLSearchParams({
