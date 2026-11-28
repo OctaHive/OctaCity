@@ -55,6 +55,17 @@ class FactoryDeliveryUIBuildTests(unittest.TestCase):
             self.assertEqual(set(cache), {first, second}, "saved Runs must recover their own retained image; rebuilding only the current guest leaves them unusable")
             self.assertEqual(len(builds), 2, "recovery must import the retained bytes without rebuilding")
 
+    @unittest.skipUnless(os.environ.get("OCTACITY_TEST_DELIVERY_UI_IMAGE"), "requires the built Linux UI verification image")
+    def test_ui_guest_can_run_project_checks_that_spawn_python(self):
+        result = subprocess.run(["docker", "run", "--rm", "--network", "none", "--read-only",
+            "--entrypoint", "node", os.environ["OCTACITY_TEST_DELIVERY_UI_IMAGE"], "-e",
+            "const {spawnSync}=require('node:child_process');"
+            "const result=spawnSync('python3',['-c','import json; print(json.dumps({\"checked\": True}))'],{encoding:'utf8'});"
+            "if(result.error){console.error(result.error.code);process.exit(1)}"
+            "if(result.status!==0||JSON.parse(result.stdout).checked!==true)process.exit(2)"],
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     @unittest.skipUnless(os.environ.get("OCTACITY_TEST_DELIVERY_UI_IMAGE")
                          and os.environ.get("OCTACITY_CONTRACT_OCTA_RELEASE_ROOT"),
                          "requires the built UI guest and packaged Linux Octa release")

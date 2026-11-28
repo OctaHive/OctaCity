@@ -279,6 +279,25 @@ struct CandidateReview {
   input_digest: FactoryDigest,
   quality: ReviewQuality,
   findings: Vec<serde_json::Value>,
+  #[serde(default)]
+  preparation_failure: Option<octacity_server_factory::CommandPreparationFailure>,
+  #[serde(default)]
+  public_check_failures: Vec<ReviewPublicCheck>,
+}
+
+#[derive(Deserialize)]
+struct ReviewPublicCheck {
+  exit_code: i16,
+}
+
+impl CandidateReview {
+  // A reported environment/code failure cannot be overridden by the aggregate
+  // quality flag or a human approval in an operator-authored Flow.
+  fn public_checks_passed(&self) -> bool {
+    self.quality.public_tests == AssessmentOutcome::Satisfied
+      && self.preparation_failure.is_none()
+      && self.public_check_failures.iter().all(|check| check.exit_code == 0)
+  }
 }
 
 #[derive(Deserialize)]
@@ -303,12 +322,12 @@ fn code_review_passed(record: &FlowNodeRecord, candidate: &CandidateSubject) -> 
     && [
       report.quality.correctness,
       report.quality.maintainability,
-      report.quality.public_tests,
       report.quality.security,
     ]
     .into_iter()
     .all(|outcome| outcome == AssessmentOutcome::Satisfied)
     && report.findings.is_empty()
+    && report.public_checks_passed()
 }
 
 /// Uses the same projection walk at authoring and publication. At publication,
@@ -765,7 +784,7 @@ impl<P> FactoryCandidatePublicationAction<P> {
             .context()
             .and_then(|context| context.subject().candidate())
             != Some(candidate)
-          || review.quality.public_tests != AssessmentOutcome::Satisfied
+          || !review.public_checks_passed()
         {
           return Err(mismatch());
         }

@@ -46,7 +46,7 @@
         "type": "object",
         "fields": {
           "status": {"required": true, "value": {"type": "enum", "values": ["environment_unavailable"]}},
-          "preparation_failure": {"required": true, "value": {"type": "enum", "values": ["check_execution_failed"]}}
+          "preparation_failure": {"required": true, "value": {"type": "enum", "values": ["dependency_mismatch", "generated_contract_mismatch", "toolchain_unavailable", "preparation_timed_out", "check_execution_failed", "check_timed_out", "check_output_limit_exceeded", "check_dependency_unavailable", "check_browser_unavailable", "assertion_result_missing"]}}
         }
       }
     }
@@ -115,6 +115,23 @@
           ]
         },
         "rules": [
+          {"when": {"operation": "exists", "operand": {"source": "path", "path": "/review/preparation_failure"}}, "outcome": "blocked"},
+          {
+            "when": {"operation": "all", "predicates": [
+              {"operation": "exists", "operand": {"source": "path", "path": "/review/public_check_failures"}},
+              {"operation": "for_each", "collection": {"source": "path", "path": "/review/public_check_failures"}, "quantifier": "any",
+                "predicate": {"operation": "compare", "left": {"source": "item", "path": "/exit_code"}, "comparison": "equal", "right": {"source": "literal", "value": -1}}}
+            ]},
+            "outcome": "blocked"
+          },
+          {
+            "when": {"operation": "all", "predicates": [
+              {"operation": "exists", "operand": {"source": "path", "path": "/review/public_check_failures"}},
+              {"operation": "for_each", "collection": {"source": "path", "path": "/review/public_check_failures"}, "quantifier": "any",
+                "predicate": {"operation": "compare", "left": {"source": "item", "path": "/exit_code"}, "comparison": "greater", "right": {"source": "literal", "value": 0}}}
+            ]},
+            "outcome": "changes_required"
+          },
           {
             "when": {
               "operation": "compare",
@@ -138,7 +155,12 @@
         "fallback": "invalid",
         "default_output": {"value": {"mapping": "pointer", "path": ""}},
         "outputs": {
-          "blocked": {"value": {"mapping": "constant", "value": {"status": "environment_unavailable", "preparation_failure": "check_execution_failed"}}},
+          "blocked": {"value": {"mapping": "object", "fields": {
+            "status": {"mapping": "constant", "value": "environment_unavailable"},
+            "preparation_failure": {"mapping": "if_present", "path": "/review/preparation_failure",
+              "then": {"mapping": "pointer", "path": "/review/preparation_failure"},
+              "otherwise": {"mapping": "constant", "value": "check_execution_failed"}}
+          }}},
           "changes_required": {"value": {"mapping": "pointer", "path": "/request/summary"}},
           "invalid": {"value": {"mapping": "pointer", "path": "/request/summary"}}
         }

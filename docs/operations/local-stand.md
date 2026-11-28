@@ -912,6 +912,82 @@ package installation is not an environment preparation fallback. Public checks
 use installed `node_modules/.bin` or Node entry points directly, avoiding
 Corepack/package-manager bootstrap downloads. Read-only
 source permissions and independent protected validation remain in effect.
+The UI verification guest also installs Python 3 and its standard library at
+image build time. Project tests may spawn `python3` from Node; runtime package
+installation and network access are not required. The image build checks the
+interpreter alongside Git and the namespace tools. This supplies a dependency
+needed by the repository's public checks; it does not choose a test framework for
+other projects. Reviewer instructions describe these installed tools accurately
+and run the project checks sequentially within the assigned CPU/process budget.
+They distinguish runner timeouts and process/thread exhaustion from code defects
+instead of asking development to fix an overloaded test environment.
+
+The offline pack's version-3 manifest freezes the OpenAPI exporter's in-repository
+compiler inputs from Cargo's `export_openapi.d`, alongside the UI dependency and
+JavaScript generator inputs. The same build exports the OpenAPI document and its
+dep-info: the verifier does not maintain a list of Rust source directories.
+Transitive application/domain constants, operations, parameter definitions and
+files loaded through `include_str!`/`include_bytes!` are covered. Participating
+package manifests, the workspace manifest, `Cargo.lock` and `rust-toolchain.toml`
+are also checked. External dependencies and the compiler remain supplied by the
+pinned verification image; the candidate does not install or compile them.
+
+A changed or missing producer input fails preparation with `ui_schema_mismatch`
+before copying the candidate or attaching generated API files. The verification
+runner retains `generated_contract_mismatch`; Reviewer reports the same closed
+cause. This prevents an installed contract from producing a false TypeScript or
+constraint failure against another source revision. This is conservative source
+evidence, not a semantic comparison of exported schemas: even a compatible Rust
+implementation edit within the exporter's compiled dependency closure requires
+a matching pack. UI edits and files outside that closure/generator input set
+remain permitted. Version-1/2 packs must be rebuilt; a missing or unusable dep-info
+cannot silently fall back to checking only `openapi/schema`.
+
+The build freezes these fingerprints from a read-only source mount, retaining
+relative paths and digests without adding the Rust sources to the guest image.
+Rebuilding from newer producer inputs does not make a pack compatible with an
+older target branch. Use a pack built for that branch's inputs, or explicitly
+update the selected project revision; do not change correct UI code to fit an
+unrelated installed API schema.
+
+Reviewer reports may include the optional closed `preparation_failure` field,
+using the same reason vocabulary as command verification. Examples are
+`toolchain_unavailable`, `check_dependency_unavailable`,
+`generated_contract_mismatch` and `check_timed_out`. Code, type, lint and assertion
+failures do not set that field: they report their positive exit code in
+`public_check_failures`, set `public_tests` to `violated`, and retain a bounded
+public diagnostic even if the defect predates the candidate or `findings` is
+empty. Unavailable checks use exit code -1 and `indeterminate`.
+
+The current Delivery `review_environment_gate` first validates the exact review
+input, candidate identity and freshness. An explicit environment cause or an
+unavailable check takes precedence and ends with `blocked`; the closed cause is
+copied into Run details and rendered by the Console. A recorded positive check
+exit returns to `implementation_rework_entry`, even if the agent incorrectly
+labelled its aggregate `public_tests` as `indeterminate` or `satisfied`. The
+existing public report artifact reaches Coder as `public_feedback`; protected
+test source and inventory remain excluded. Other genuinely uncertain review
+criteria can still request a human decision after public checks succeed.
+The trusted publisher separately checks the original review's environment cause
+and per-check exits before creating a PR, including after human approval. A
+hand-authored gate or an inconsistent aggregate `satisfied` flag cannot suppress
+those recorded failures. Historical reports without these optional fields retain
+their original quality checks.
+Historical reports without a specific reason keep the generic unavailable-check
+explanation; private traces are not mined to fabricate public diagnostics.
+
+An environment rebuild stages a new immutable Reviewer capability and profile.
+Adopt that profile and its output schema through the dependency preview before
+publishing a new Flow/Configuration. The preview updates bindings and schemas;
+it does not replace operator-owned graph topology. A saved Flow that still
+routes `review` directly to `code_review_gate` must adopt the current Ticket
+Delivery graph with `review_environment_gate` between those steps. Resolve the
+current preset into a reviewed draft, retain the selected repository, access
+restrictions and other manual settings, then publish its Flow and Configuration.
+Already admitted Runs keep their pinned graph; rebuilding or updating profiles
+cannot reroute a Run already waiting at an old human gate. No current Run is
+started, approved, cancelled or rewritten by these code changes.
+
 The same policy file sets `candidate_patch_max_bytes` (4 MiB) for the retained
 review diff; capture installs its output grant and preserves older immutable
 capabilities.

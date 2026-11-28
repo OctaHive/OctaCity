@@ -14,7 +14,9 @@ PREPARER = Path(__file__).resolve().parents[2] / "deployment/local-stand/deliver
 def stage_fixture(source, tools):
     for name, body in {
         "Cargo.toml": "[workspace]\n", "Cargo.lock": "version = 4\n",
+        "rust-toolchain.toml": '[toolchain]\nchannel = "1.99"\n',
         "server/schema.rs": "// exact API schema\n", "shared/types.rs": "// shared types\n",
+        "server/api/octacity-server-api-rest/src/v1/openapi/schema/factory.rs": "// public API resources\n",
         "config/factory/input.json": "{}\n", "ui/package.json": '{"name":"ui"}',
         "ui/pnpm-lock.yaml": "lockfileVersion: '9.0'\n", "ui/scripts/generate-api.mjs": "// generator\n",
         "ui/scripts/issue-constraints.mjs": "// constraints\n",
@@ -26,6 +28,7 @@ def stage_fixture(source, tools):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(body)
     for name, body in {
+        "openapi.d": "export_openapi: " + str(source / "server/api/octacity-server-api-rest/src/v1/openapi/schema/factory.rs").replace(" ", "\\ ") + "\n",
         "node_modules/test-tool/index.cjs": "module.exports = 'installed dependency';\n",
         "generated/api/constraints.ts": "export const version = 1;\n",
     }.items():
@@ -605,6 +608,113 @@ JS
             report = json.loads((output / "validation.json").read_text())
             self.assertEqual(report["classes"], [{"class": "acceptance", "outcome": "indeterminate",
                                               "preparation_failure": "dependency_mismatch"}])
+
+    def test_missing_producer_evidence_and_old_manifests_cannot_attach_generated_contracts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, tools = root / "source", root / "tools"
+            stage_fixture(source, tools)
+            (tools / "openapi.d").unlink()
+            frozen = subprocess.run(["node", str(PREPARER), "freeze", str(tools), str(source)],
+                                    capture_output=True, text=True)
+            self.assertEqual(frozen.returncode, 2)
+            self.assertFalse((tools / "manifest.json").exists())
+            (tools / "manifest.json").write_text(json.dumps({"version": 2, "inputs": {}}))
+            prepared = subprocess.run(["node", str(PREPARER), "prepare", str(tools), str(source), str(root / "work")],
+                                      capture_output=True, text=True)
+            self.assertEqual(prepared.returncode, 2)
+            self.assertEqual(prepared.stderr.strip(), "ui_toolchain_unavailable")
+            self.assertFalse((root / "work").exists())
+
+    def test_changed_imported_api_limit_is_rejected_before_attaching_generated_contracts(self):
+        with tempfile.TemporaryDirectory(prefix="api inputs ") as directory:
+            root = Path(directory)
+            source, tools = root / "source", root / "tools"
+            stage_fixture(source, tools)
+            imported = source / "server/application/src/issues/issue_workflow.rs"
+            imported.parent.mkdir(parents=True)
+            imported.write_text("pub const MAX_ISSUE_WORKFLOW_NAME_BYTES: usize = 256;\n")
+            dependency_file = root / "export_openapi.d"
+            # Cargo's exporter dep-info includes transitive local Rust inputs.
+            dependencies = ["server/api/octacity-server-api-rest/src/v1/openapi/schema/factory.rs",
+                            "server/application/src/issues/issue_workflow.rs"]
+            dependency_file.write_text("export_openapi: " + " ".join(
+                str(source / name).replace(" ", "\\ ") for name in dependencies) + "\n")
+            frozen = subprocess.run(["node", str(PREPARER), "freeze", str(tools), str(source), str(dependency_file)],
+                                    capture_output=True, text=True)
+            self.assertEqual(frozen.returncode, 0, frozen.stderr)
+            imported.write_text("pub const MAX_ISSUE_WORKFLOW_NAME_BYTES: usize = 1024;\n")
+            rejected = subprocess.run(["node", str(PREPARER), "prepare", str(tools), str(source), str(root / "changed")],
+                                      capture_output=True, text=True)
+            self.assertEqual(rejected.returncode, 2)
+            self.assertEqual(rejected.stderr.strip(), "ui_schema_mismatch")
+            self.assertFalse((root / "changed").exists())
+            self.assertFalse((source / "ui/.generated").exists())
+
+    def test_api_producer_operations_includes_and_build_resolution_are_all_checked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, tools = root / "source", root / "tools"
+            stage_fixture(source, tools)
+            producers = {
+                "server/api/octacity-server-api-rest/src/v1/openapi/parameters.rs": "// path parameter types\n",
+                "server/api/octacity-server-api-rest/src/v1/operations.rs": "// exported operations\n",
+                "server/core/octacity-server-domain/src/resource.rs": "// imported domain bounds\n",
+                "server/api/octacity-server-api-rest/fixtures/v1/integration-contracts.json": "{}\n",
+                "config/factory/input.json": "{}\n",
+            }
+            manifests = {
+                "server/api/octacity-server-api-rest/Cargo.toml": '[package]\nname = "api"\n',
+                "server/core/octacity-server-domain/Cargo.toml": '[package]\nname = "domain"\n',
+            }
+            for name, content in {**producers, **manifests}.items():
+                path = source / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content)
+            (tools / "openapi.d").write_text("export_openapi: " + " \\\n ".join(
+                str(source / name) for name in producers) + "\n")
+            frozen = subprocess.run(["node", str(PREPARER), "freeze", str(tools), str(source)],
+                                    capture_output=True, text=True)
+            self.assertEqual(frozen.returncode, 0, frozen.stderr)
+            for index, name in enumerate([*producers, *manifests, "Cargo.toml", "Cargo.lock", "rust-toolchain.toml"]):
+                with self.subTest(input=name):
+                    path = source / name
+                    original = path.read_text()
+                    path.write_text(original + "changed producer input\n")
+                    destination = root / str(index)
+                    rejected = subprocess.run(["node", str(PREPARER), "prepare", str(tools), str(source), str(destination)],
+                                              capture_output=True, text=True)
+                    self.assertEqual(rejected.returncode, 2)
+                    self.assertEqual(rejected.stderr.strip(), "ui_schema_mismatch")
+                    self.assertFalse(destination.exists())
+                    path.write_text(original)
+
+    def test_changed_rust_api_declarations_are_rejected_before_attaching_newer_generated_types(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, tools = root / "source", root / "tools"
+            stage_fixture(source, tools)
+            frozen = subprocess.run(["node", str(PREPARER), "freeze", str(tools), str(source)],
+                                    capture_output=True, text=True)
+            self.assertEqual(frozen.returncode, 0, frozen.stderr)
+            (source / "server/schema.rs").write_text("// compatible service implementation change\n")
+            compatible = subprocess.run(["node", str(PREPARER), "prepare", str(tools), str(source), str(root / "compatible")],
+                                        capture_output=True, text=True)
+            self.assertEqual(compatible.returncode, 0, compatible.stderr)
+            producer = source / "server/api/octacity-server-api-rest/src/v1/openapi/schema/factory.rs"
+            producer.write_text("// the API enum now includes artifact_count\n")
+            rejected = subprocess.run(["node", str(PREPARER), "prepare", str(tools), str(source), str(root / "incompatible")],
+                                      capture_output=True, text=True)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn("ui_schema_mismatch", rejected.stderr)
+            self.assertFalse((root / "incompatible").exists())
+            self.assertFalse((source / "ui/.generated").exists())
+            shutil.rmtree(producer.parent)
+            missing = subprocess.run(["node", str(PREPARER), "prepare", str(tools), str(source), str(root / "missing-api")],
+                                     capture_output=True, text=True)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("ui_schema_mismatch", missing.stderr)
+            self.assertFalse((root / "missing-api").exists())
 
     def test_installed_ui_tools_prepare_an_offline_copy_without_changing_the_selected_source(self):
         with tempfile.TemporaryDirectory() as directory:

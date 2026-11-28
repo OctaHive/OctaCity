@@ -2260,7 +2260,7 @@ export const enMessages = {
   'factory.preparationDependencyMismatch':
     'The source dependencies differ from the installed toolchain. Update the verification environment for the selected lockfile.',
   'factory.preparationContractMismatch':
-    'The source API generators differ from the installed contracts. Update the verification environment for this source version.',
+    'The source API contracts or generators differ from the installed verification environment. Update the verification environment for this source version.',
   'factory.preparationToolchainUnavailable':
     'The installed verification tools are missing or damaged. Reinstall the verification environment and select the updated commands.',
   'factory.checkExecutionFailed':

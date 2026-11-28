@@ -874,3 +874,19 @@ bytes and 1797186 total static bytes. JavaScript, entry, CSS and asset-count
 ceilings remain unchanged. The static ceiling increases by 1 KiB to 1798144;
 the measured production fixture failed before this bounded adjustment and
 passes after it, while the independent extra-KiB overflow still fails.
+
+
+### Public checks during code review
+
+A Delivery review environment failure ends as **blocked**. The Run outcome
+notice displays the retained closed preparation reason, such as an unavailable
+dependency, rather than requesting human approval of an unverified check. That
+reason survives a Run-details reload. A public code/type/lint/assertion failure
+returns to development with the public command, exit code and bounded diagnostic
+in the existing feedback artifact; a human cannot turn the failed public check
+into a passing review. The protected test source remains private.
+
+The Run's pinned Flow must contain the current `review_environment_gate`. An
+older Flow going directly from `review` to `code_review_gate` keeps its old
+routing until a reviewed replacement Flow/Configuration is published; profile
+dependency updates alone do not add missing graph steps.

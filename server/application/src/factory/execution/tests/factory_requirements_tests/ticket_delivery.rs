@@ -1143,10 +1143,10 @@ fn ticket_delivery_profiled_implementation_reworks_review_feedback_in_a_new_gene
 }
 
 #[test]
-fn ticket_delivery_rework_retains_public_check_error_without_review_findings() {
+fn ticket_delivery_retains_the_review_environment_cause_until_run_details() {
   crate::factory_flow_tests::run_ready(async {
     let checks = TicketDeliveryChecks {
-      review: ["public_checks_failed", "satisfied"],
+      review: ["missing_public_dependency", "satisfied"],
       repository: ["passed"; 2],
       candidates: Mutex::default(),
       review_ttl_millis: None,
@@ -1154,56 +1154,108 @@ fn ticket_delivery_rework_retains_public_check_error_without_review_findings() {
     };
     let (snapshot, terminal, _) =
       ticket_delivery_development_snapshot(delivery_development_template(), checks, None).await;
-    assert_eq!(terminal, key("verified_candidate"));
-    let review = snapshot
-      .flow
-      .data
-      .records
-      .iter()
-      .find(|record| {
-        record.input().node() == &key("review") && record.payload().value()["quality"]["public_tests"] == "violated"
-      })
-      .unwrap();
-    assert_eq!(review.payload().value()["findings"], json!([]));
-    assert_eq!(
-      review.payload().value()["public_check_failures"],
-      json!([{
-        "command":"node_modules/.bin/tsc --noEmit", "exit_code":2,
-        "diagnostic":"src/public.ts:12: TS7053: index expression has type string"
-      }])
-    );
-    let report = review
-      .build_provenance()
-      .unwrap()
-      .outputs()
-      .iter()
-      .find(|output| output.name == key("codex-run-result"))
-      .unwrap();
-    let replacement = snapshot
-      .flow
-      .data
-      .build_intents
-      .iter()
-      .find(|intent| intent.input().node() == &key("implementation") && intent.input().generation() == 1)
-      .unwrap();
-    assert_eq!(
-      replacement.input().payload().value()["public_feedback"][0],
-      json!(report.artifact)
-    );
+    assert_eq!(terminal, key("review_environment_unavailable"));
     assert!(
-      replacement
-        .input()
-        .context()
-        .unwrap()
-        .entries()
+      !snapshot
+        .flow
+        .attempts
         .iter()
-        .any(|entry| entry.source() == &FactoryContextReference::Artifact(report.artifact.clone()))
+        .any(|a| a.node_kind() == FlowNodeKind::HumanGate)
     );
-    assert!(
-      !serde_json::to_string(replacement.input())
+    assert_eq!(
+      snapshot
+        .flow
+        .data
+        .build_intents
+        .iter()
+        .filter(|i| i.input().node() == &key("implementation"))
+        .count(),
+      1
+    );
+    let summary = FactoryRunSummaryDiagnostics::from_snapshot(&snapshot).unwrap();
+    let completion = summary.completion.unwrap();
+    assert_eq!(
+      completion.command_status,
+      Some(FactoryRunCommandStatus::EnvironmentUnavailable)
+    );
+    assert_eq!(
+      completion.preparation_failure,
+      Some(octacity_server_factory::CommandPreparationFailure::CheckDependencyUnavailable)
+    );
+    let wire = serde_json::to_string(&completion).unwrap();
+    assert!(!wire.contains("private-environment-canary"));
+  });
+}
+
+#[test]
+fn ticket_delivery_rework_retains_public_check_error_without_review_findings() {
+  crate::factory_flow_tests::run_ready(async {
+    for state in [
+      "public_checks_failed",
+      "ambiguous_public_failure",
+      "false_public_success",
+    ] {
+      let checks = TicketDeliveryChecks {
+        review: [state, "satisfied"],
+        repository: ["passed"; 2],
+        candidates: Mutex::default(),
+        review_ttl_millis: None,
+        validation_ttl_millis: None,
+      };
+      let (snapshot, terminal, _) =
+        ticket_delivery_development_snapshot(delivery_development_template(), checks, None).await;
+      assert_eq!(terminal, key("verified_candidate"));
+      let review = snapshot
+        .flow
+        .data
+        .records
+        .iter()
+        .find(|record| {
+          record.input().node() == &key("review")
+            && record.payload().value()["public_check_failures"][0]["exit_code"] == 2
+        })
+        .unwrap();
+      assert_eq!(review.payload().value()["findings"], json!([]));
+      assert_eq!(
+        review.payload().value()["public_check_failures"],
+        json!([{
+          "command":"node_modules/.bin/tsc --noEmit", "exit_code":2,
+          "diagnostic":"src/public.ts:12: TS7053: index expression has type string"
+        }])
+      );
+      let report = review
+        .build_provenance()
         .unwrap()
-        .contains("protected_inventory")
-    );
+        .outputs()
+        .iter()
+        .find(|output| output.name == key("codex-run-result"))
+        .unwrap();
+      let replacement = snapshot
+        .flow
+        .data
+        .build_intents
+        .iter()
+        .find(|intent| intent.input().node() == &key("implementation") && intent.input().generation() == 1)
+        .unwrap();
+      assert_eq!(
+        replacement.input().payload().value()["public_feedback"][0],
+        json!(report.artifact)
+      );
+      assert!(
+        replacement
+          .input()
+          .context()
+          .unwrap()
+          .entries()
+          .iter()
+          .any(|entry| entry.source() == &FactoryContextReference::Artifact(report.artifact.clone()))
+      );
+      assert!(
+        !serde_json::to_string(replacement.input())
+          .unwrap()
+          .contains("protected_inventory")
+      );
+    }
   });
 }
 
@@ -1531,12 +1583,23 @@ impl FactoryTestOutputBuilder for TicketDeliveryChecks {
             candidates.len() - 1
           });
         let state = self.review[index.min(self.review.len() - 1)];
-        let correctness = if matches!(state, "environment_unavailable" | "public_checks_failed") {
+        let correctness = if matches!(
+          state,
+          "environment_unavailable"
+            | "missing_public_dependency"
+            | "public_checks_failed"
+            | "ambiguous_public_failure"
+            | "false_public_success"
+            | "false_public_environment"
+        ) {
           "satisfied"
         } else {
           state
         };
-        let public_tests = if state == "environment_unavailable" {
+        let public_tests = if matches!(
+          state,
+          "environment_unavailable" | "missing_public_dependency" | "ambiguous_public_failure"
+        ) {
           "indeterminate"
         } else if state == "public_checks_failed" {
           "violated"
@@ -1550,7 +1613,17 @@ impl FactoryTestOutputBuilder for TicketDeliveryChecks {
           "indeterminate" => vec!["Could not verify response status for a missing fixture"],
           _ => vec![],
         }});
-        if state == "public_checks_failed" {
+        if matches!(state, "missing_public_dependency" | "false_public_environment") {
+          report["preparation_failure"] = json!("check_dependency_unavailable");
+          report["public_check_failures"] = json!([{
+            "command":"python3 -m unittest", "exit_code":-1,
+            "diagnostic":"python3 executable is unavailable: private-environment-canary"
+          }]);
+        }
+        if matches!(
+          state,
+          "public_checks_failed" | "ambiguous_public_failure" | "false_public_success"
+        ) {
           report["public_check_failures"] = json!([{
             "command":"node_modules/.bin/tsc --noEmit", "exit_code":2,
             "diagnostic":"src/public.ts:12: TS7053: index expression has type string"
@@ -2772,8 +2845,25 @@ fn ticket_delivery_blocks_a_replacement_candidate_without_its_own_checks() {
 #[test]
 fn ticket_delivery_blocks_publication_with_a_negative_review_or_validation_report() {
   crate::factory_flow_tests::run_ready(async {
-    for (review, validation) in [("violated", "passed"), ("satisfied", "failed")] {
+    for (review, validation) in [
+      ("violated", "passed"),
+      ("satisfied", "failed"),
+      ("false_public_success", "passed"),
+      ("false_public_environment", "passed"),
+    ] {
       let (mut template, _, _) = pull_request_template();
+      // Publication checks the original review even when an operator's graph bypasses the gate.
+      let environment = template
+        .nodes
+        .iter_mut()
+        .find(|n| n.key == key("review_environment_gate"))
+        .unwrap();
+      let mut gate = serde_json::to_value(environment.gate.as_ref().unwrap()).unwrap();
+      let rules = gate["rules"].as_array_mut().unwrap();
+      let ready = rules.iter().position(|r| r["outcome"] == "ready").unwrap();
+      let ready = rules.remove(ready);
+      rules.insert(0, ready);
+      environment.gate = Some(serde_json::from_value(gate).unwrap());
       // A hand-authored gate can route a completed report regardless of its verdict.
       for (node, outcome) in [
         ("code_review_gate", "accepted"),

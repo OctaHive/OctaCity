@@ -97,6 +97,10 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         self.assertIn("Never install packages or fetch browsers", compiler["instructions"])
         self.assertIn("node_modules/.bin", compiler["instructions"])
         self.assertIn("Corepack", compiler["instructions"])
+        self.assertIn("preparation_failure", compiler["instructions"])
+        self.assertIn("sequentially", compiler["instructions"])
+        self.assertIn("violated", compiler["instructions"])
+        self.assertNotIn("Python and ripgrep are not installed", compiler["instructions"])
         self.assertEqual(profiles["delivery-devops"]["ceiling"]["permissions"]["resources"]["process_count"], 64)
 
     def test_coder_is_installed_with_project_checks_and_offline_preparation_on_every_attempt(self):

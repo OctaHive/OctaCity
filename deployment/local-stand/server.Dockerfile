@@ -82,7 +82,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/workspace/octacity/target,sharing=locked \
     set -eu; \
     mkdir -p /out; \
-    cargo run --quiet --locked -p octacity-server-api-rest --example export_openapi > /out/openapi.json
+    cargo run --quiet --locked -p octacity-server-api-rest --example export_openapi > /out/openapi.json; \
+    cp target/debug/examples/export_openapi.d /out/openapi.d
 
 FROM ${NODE_IMAGE} AS ui-builder
 WORKDIR /workspace/ui
@@ -124,18 +125,17 @@ CMD ["-g", "daemon off;"]
 FROM ui-builder AS ui-verification
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/octacity/ui-verification/browsers
 COPY deployment/local-stand/delivery-ui-environment.mjs /opt/octacity/ui-verification/prepare.mjs
-WORKDIR /verification-inputs
-COPY ui/package.json ui/pnpm-lock.yaml ./ui/
-COPY ui/scripts/ ./ui/scripts/
+COPY --from=openapi-builder /out/openapi.d /tmp/octacity-openapi.d
 WORKDIR /workspace/ui
-RUN set -eu; \
+RUN --mount=type=bind,target=/workspace/octacity \
+    set -eu; \
     corepack pnpm exec playwright install --with-deps --only-shell chromium; \
-    apt-get update; apt-get install --no-install-recommends -y git ca-certificates; \
+    apt-get update; apt-get install --no-install-recommends -y git ca-certificates python3; \
     rm -rf /var/lib/apt/lists/*; \
     mv node_modules /opt/octacity/ui-verification/node_modules; \
     mv .generated /opt/octacity/ui-verification/generated; \
-    node /opt/octacity/ui-verification/prepare.mjs freeze /opt/octacity/ui-verification /verification-inputs; \
-    /usr/bin/unshare --version; /usr/bin/mount --version; git --version; \
+    node /opt/octacity/ui-verification/prepare.mjs freeze /opt/octacity/ui-verification /workspace/octacity /tmp/octacity-openapi.d; \
+    /usr/bin/unshare --version; /usr/bin/mount --version; git --version; python3 --version; \
     chmod -R a-w /opt/octacity/ui-verification; \
-    rm -rf /workspace /verification-inputs
+    rm -rf /workspace/ui /tmp/octacity-openapi.d
 WORKDIR /
