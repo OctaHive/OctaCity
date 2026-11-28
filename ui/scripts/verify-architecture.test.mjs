@@ -309,7 +309,7 @@ test('admits bounded Agent diagnostics and retains the CSS ceiling', async (cont
   );
 });
 
-test('admits distinct limits and consumption within measured aggregate ceilings', async (context) => {
+test('admits limits and measured budget diagnostics within aggregate ceilings', async (context) => {
   const policy = JSON.parse(
     await readFile(new URL('../architecture-policy.json', import.meta.url), 'utf8'),
   );
@@ -320,25 +320,25 @@ test('admits distinct limits and consumption within measured aggregate ceilings'
     '<script type="module" src="./assets/index.js"></script>'.padEnd(657, ' '),
   );
   await write(root, 'dist/assets/index.js', 'x'.repeat(305_570));
-  // Measured with distinct limits/consumption: 1,707,155 JS and 1,796,705 static bytes.
-  await write(root, 'dist/assets/features.js', 'x'.repeat(1_401_585));
+  // Measured with budget diagnostics: 1,707,636 JS and 1,797,186 static bytes.
+  await write(root, 'dist/assets/features.js', 'x'.repeat(1_402_066));
   await write(root, 'dist/assets/styles.css', 'x'.repeat(88_893));
   assert.deepEqual(await verifyArchitecture(root, { distDirectory: 'dist' }), []);
   assert.deepEqual(policy.bundleBudgets, {
     entryJavaScriptBytes: 460_800,
     totalJavaScriptBytes: 1_708_032,
     totalCssBytes: 91_136,
-    totalStaticBytes: 1_797_120,
+    totalStaticBytes: 1_798_144,
     assetCount: 59,
   });
   // Exercise both ceilings independently of the measured bundle's headroom:
-  // 1,707,520 JS bytes and 1,796,608 total bytes fit; one more KiB exceeds both.
+  // 1,707,520 JS bytes and 1,797,632 total bytes fit; one more KiB exceeds both.
   await write(
     root,
     'dist/index.html',
     '<script type="module" src="./assets/index.js"></script>'.padEnd(622, ' '),
   );
-  await write(root, 'dist/assets/styles.css', 'x'.repeat(88_466));
+  await write(root, 'dist/assets/styles.css', 'x'.repeat(89_490));
   await write(root, 'dist/assets/features.js', 'x'.repeat(1_401_950));
   assert.deepEqual(await verifyArchitecture(root, { distDirectory: 'dist' }), []);
   await write(root, 'dist/assets/unplanned.js', 'x'.repeat(1_024));

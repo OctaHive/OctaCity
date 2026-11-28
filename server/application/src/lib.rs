@@ -611,11 +611,12 @@ pub use factory::authoring::factory_discovery::{
 };
 pub use management::management_input::factory::{FactoryNodeControlInput, FactoryRunListInput};
 pub use octacity_server_factory::{
-  CommandPreparationFailure, CredentialCheckFailure, EnvironmentPreparationFailure, FactoryBuildLimitConflict,
-  FactoryBuildOutputLimit, FlowIssueReferenceKind, FlowPreparationFailure, ISSUE_OUTCOME_DUPLICATE_COVERAGE,
-  ISSUE_OUTCOME_REVIEW_VERDICTS, ISSUE_OUTCOME_TRIAGE_DECISIONS, MAX_DECISION_ASSESSMENTS, MAX_DECISION_REASONS,
-  MAX_DECISION_SIGNAL_RECEIPTS, MAX_FACTORY_SAFE_TEXT_BYTES, MAX_ISSUE_OUTCOME_CONCLUSION_BYTES,
-  MAX_ISSUE_OUTCOME_REFERENCES, MAX_ISSUE_OUTCOME_TITLE_BYTES, MAX_WORK_PRIORITY, flow_issue_builtin_contracts,
+  BudgetResource, CommandPreparationFailure, CredentialCheckFailure, EnvironmentPreparationFailure,
+  FactoryBuildLimitConflict, FactoryBuildOutputLimit, FlowIssueReferenceKind, FlowPreparationFailure,
+  ISSUE_OUTCOME_DUPLICATE_COVERAGE, ISSUE_OUTCOME_REVIEW_VERDICTS, ISSUE_OUTCOME_TRIAGE_DECISIONS,
+  MAX_DECISION_ASSESSMENTS, MAX_DECISION_REASONS, MAX_DECISION_SIGNAL_RECEIPTS, MAX_FACTORY_SAFE_TEXT_BYTES,
+  MAX_ISSUE_OUTCOME_CONCLUSION_BYTES, MAX_ISSUE_OUTCOME_REFERENCES, MAX_ISSUE_OUTCOME_TITLE_BYTES, MAX_WORK_PRIORITY,
+  flow_issue_builtin_contracts,
 };
 pub use octacity_server_store::{
   FactoryRunPage as FactoryRunPageProjection, FactoryRunSummary as FactoryRunSummaryProjection,

@@ -14,7 +14,8 @@ pub const MAX_FACTORY_COST_MICRO_UNITS: u64 = 1_000_000_000_000;
 pub const MAX_FACTORY_OUTPUT_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
 
 /// Independently enforced category in a Factory hard budget.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum BudgetResource {
   /// Stage or call attempts.
   Attempts,
@@ -29,6 +30,14 @@ pub enum BudgetResource {
 }
 
 impl BudgetResource {
+  /// Closed vocabulary shared by enforcement and the public diagnostic contract.
+  pub const ALL: [Self; 5] = [
+    Self::Attempts,
+    Self::ElapsedTime,
+    Self::Tokens,
+    Self::Cost,
+    Self::OutputBytes,
+  ];
   /// Returns the canonical stable representation used by durable action identities.
   #[must_use]
   pub const fn as_str(self) -> &'static str {
@@ -51,6 +60,18 @@ pub struct BudgetCeilingViolation {
   pub requested: u64,
   /// Applicable enclosing maximum, without normalization.
   pub maximum: u64,
+}
+
+/// Measured overrun of an immutable execution budget, in the resource's native unit.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BudgetUsageExceeded {
+  /// First exceeded dimension, in the same order used by enforcement.
+  pub resource: BudgetResource,
+  /// Verified consumption; unknown monetary cost contributes only its known subtotal.
+  pub actual: u64,
+  /// Frozen execution limit, including any selected-profile narrowing.
+  pub limit: u64,
 }
 
 /// Immutable hard limits for one bounded Factory scope.
@@ -238,24 +259,44 @@ impl BudgetUsage {
     })
   }
 
+  /// Explains the first measured overrun using the same comparison as enforcement.
+  #[must_use]
+  pub fn first_exceeded(self, limit: BudgetLimit) -> Option<BudgetUsageExceeded> {
+    [
+      (
+        BudgetResource::Attempts,
+        u64::from(self.attempts),
+        u64::from(limit.max_attempts),
+      ),
+      (
+        BudgetResource::ElapsedTime,
+        self.elapsed_millis,
+        limit.max_elapsed_millis,
+      ),
+      (BudgetResource::Tokens, self.tokens, limit.max_tokens),
+      (
+        BudgetResource::Cost,
+        self.cost_micro_units.known_micro_units(),
+        limit.max_cost_micro_units,
+      ),
+      (BudgetResource::OutputBytes, self.output_bytes, limit.max_output_bytes),
+    ]
+    .into_iter()
+    .find_map(|(resource, actual, limit)| {
+      (actual > limit).then_some(BudgetUsageExceeded {
+        resource,
+        actual,
+        limit,
+      })
+    })
+  }
+
   /// Validates usage against every hard limit.
   pub fn validate(self, limit: BudgetLimit) -> Result<Self, FactoryError> {
-    for (exceeded, resource) in [
-      (self.attempts > limit.max_attempts, BudgetResource::Attempts),
-      (
-        self.elapsed_millis > limit.max_elapsed_millis,
-        BudgetResource::ElapsedTime,
-      ),
-      (self.tokens > limit.max_tokens, BudgetResource::Tokens),
-      (
-        self.cost_micro_units.known_micro_units() > limit.max_cost_micro_units,
-        BudgetResource::Cost,
-      ),
-      (self.output_bytes > limit.max_output_bytes, BudgetResource::OutputBytes),
-    ] {
-      if exceeded {
-        return Err(FactoryError::BudgetExceeded { resource });
-      }
+    if let Some(exceeded) = self.first_exceeded(limit) {
+      return Err(FactoryError::BudgetExceeded {
+        resource: exceeded.resource,
+      });
     }
     Ok(self)
   }
@@ -303,6 +344,47 @@ mod tests {
       Err(FactoryError::BudgetExceeded {
         resource: BudgetResource::Attempts,
       })
+    );
+  }
+
+  #[test]
+  fn explains_measured_overrun_using_the_same_comparison_as_enforcement() {
+    let ceiling = BudgetLimit::new(1, 3_600_000, 3_000_000, 20, 30).unwrap();
+    let usage = BudgetUsage {
+      tokens: 3_200_093,
+      cost_micro_units: crate::BudgetCost::unknown(),
+      ..Default::default()
+    };
+    let excess = usage.first_exceeded(ceiling).unwrap();
+    assert_eq!(
+      serde_json::to_value(excess).unwrap(),
+      serde_json::json!({
+        "resource": "tokens", "actual": 3_200_093, "limit": 3_000_000
+      })
+    );
+    assert_eq!(
+      usage.validate(ceiling),
+      Err(FactoryError::BudgetExceeded {
+        resource: excess.resource
+      })
+    );
+    assert!(
+      BudgetUsage {
+        tokens: 3_000_000,
+        ..usage
+      }
+      .first_exceeded(ceiling)
+      .is_none()
+    );
+    assert_eq!(
+      BudgetUsage {
+        elapsed_millis: 3_600_001,
+        ..usage
+      }
+      .first_exceeded(ceiling)
+      .unwrap()
+      .resource,
+      BudgetResource::ElapsedTime
     );
   }
 

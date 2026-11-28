@@ -345,6 +345,26 @@ mod preparation_failure_contract_tests {
   }
 
   #[test]
+  fn openapi_exposes_optional_measured_budget_overruns_without_changing_old_receipts() {
+    let document = super::openapi_document();
+    let failure =
+      &document["components"]["schemas"]["FactoryRunSummaryDiagnostics"]["properties"]["execution_failure"]["anyOf"][0];
+    let excess = &failure["properties"]["budget_exceeded"];
+    assert_eq!(excess["required"], serde_json::json!(["resource", "actual", "limit"]));
+    assert_eq!(
+      excess["properties"]["resource"]["enum"],
+      serde_json::json!(["attempts", "elapsed_time", "tokens", "cost", "output_bytes"])
+    );
+    assert_eq!(excess["properties"]["actual"]["minimum"], 0);
+    assert!(
+      !failure["required"]
+        .as_array()
+        .unwrap()
+        .contains(&serde_json::json!("budget_exceeded"))
+    );
+  }
+
+  #[test]
   fn openapi_retains_closed_pre_build_failure_codes_without_requiring_them_on_old_receipts() {
     let document = super::openapi_document();
     let schemas = &document["components"]["schemas"];

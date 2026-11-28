@@ -336,6 +336,9 @@ pub enum FactoryRunCommandStatus {
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FactoryRunFailureSummary {
+  /// Verified stopped usage compared with the frozen execution budget, never the current catalog.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub budget_exceeded: Option<octacity_server_factory::BudgetUsageExceeded>,
   /// Definitive pre-Build refusal, without private input or backend diagnostics.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub preparation_failure: Option<octacity_server_factory::FlowPreparationFailure>,
@@ -532,6 +535,17 @@ impl FactoryRunSummaryDiagnostics {
       })
       .max_by_key(|(attempt, stop)| (stop.observed_at(), attempt.id()))
       .map(|(attempt, stop)| FactoryRunFailureSummary {
+        // Stops already retain the verified counters. Derive the safe explanation
+        // without changing historical stop bytes or their canonical identities.
+        budget_exceeded: stop.usage().first_exceeded(
+          snapshot
+            .flow
+            .data
+            .build_intents
+            .iter()
+            .find(|intent| intent.node().id() == attempt.id())
+            .map_or_else(|| attempt.budget(), |intent| intent.budget()),
+        ),
         preparation_failure: stop.preparation_failure(),
         access_conflict: stop.access_conflict().cloned(),
         credential_check_failed: stop.credential_check_failed(),

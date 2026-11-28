@@ -841,3 +841,36 @@ the unchanged allocation appears only once:
 # ui/, Node 24; row-label regression: Red -> Green
 node node_modules/vitest/vitest.mjs run src/shared/FactoryExecutionFailureDetails.test.tsx -t 'labels granted and refused capacity per row'
 ```
+
+
+### Measured execution budget overruns
+
+A stopped step whose verified consumption exceeded its execution budget shows
+the resource, recorded consumption and frozen limit in the failure notice. For
+example, Coder consuming 3200093 tokens against 3000000 reports that specific
+excess rather than a generic execution failure. The step diagnostic link opens
+the affected attempt. Increase the step budget and any limiting role profile
+before starting a new execution; an admitted Run keeps its original allowance.
+The separate **Actual Run consumption** region still contains the whole Run's
+accounting totals, not the failed step's counters.
+
+`execution_failure.budget_exceeded` is optional and contains only `resource`,
+`actual` and `limit`. Its resource comparison is shared with budget enforcement.
+Run details derive it from persisted stop consumption and the exact saved Build
+intent budget (including a narrower selected profile), or the retained node
+budget when no Build intent exists. It does not consult the current catalog,
+re-run the agent, change historical journal bytes, or expose prompts, commands,
+secrets or protected test source. Old stopped Runs with this evidence receive the
+same explanation after recovery. Unknown monetary totals contribute only their
+known subtotal; unavailable counters are not fabricated.
+
+Regression coverage includes the installer budget and additive profile upgrade,
+measured overrun enforcement, canonical stop-byte restoration and owner restart,
+the optional OpenAPI contract, and Run-details JSON rendered as a concrete token
+failure in the console.
+
+The production build with the budget explanation measures 1707636 JavaScript
+bytes and 1797186 total static bytes. JavaScript, entry, CSS and asset-count
+ceilings remain unchanged. The static ceiling increases by 1 KiB to 1798144;
+the measured production fixture failed before this bounded adjustment and
+passes after it, while the independent extra-KiB overflow still fails.

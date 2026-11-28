@@ -813,16 +813,34 @@ not the published Flow contract or its frozen step budgets.
 The standard Delivery test author has a fifteen-minute watchdog. Its single
 configuration source is `test_author_budget.max_elapsed_millis` in
 `deployment/local-stand/factory-delivery.json` (900000 ms). The writable Coder
-has a separate fifteen-minute `coder_budget`; short review stages and the
+has a separate one-hour `coder_budget.max_elapsed_millis` (3600000 ms);
+short review stages and the
 read-only Coder inherit the five-minute `stage_budget`. The installer derives the author capability,
 its ordinary Job timeout and the Agent's elapsed-time permission ceiling from
 that value. Repeated startup detects an older ordinary Job ceiling even if
 the author profile already advertises the longer budget. The writable Coder's
-token ceiling is separately set by `coder_budget.max_tokens` to 3000000; the
+token ceiling is separately set by `coder_budget.max_tokens` to 12000000; the
 test author and other roles retain the shared 1000000-token stage ceiling.
 Token usage sums input and output tokens across the step's model calls; a
-fifteen-minute watchdog does not increase that separate token allowance. Cost
-and output limits retain their shared stage values.
+longer watchdog does not increase that separate token allowance. This raises the
+writable Coder's previous 3000000-token allowance fourfold for the hour-long
+implementation and its public checks. Cost and output limits retain their shared
+stage values. Startup stages an additive profile when only the token budget has
+changed; repeating startup remains a no-op. Existing published profiles, manually
+configured Flow budgets and admitted Runs are not rewritten. Select the new
+compatible Coder profile in the dependency preview and publish the Flow and its
+Configuration to adopt the allowance for new Runs.
+
+The one-hour Coder value also derives the ordinary Job timeout (3600 seconds),
+its elapsed-time permissions and the installed Agent/Project access ceilings.
+Startup detects an older fifteen-minute worker and stages an additive update;
+repeating startup with the matching settings is a no-op. Published profiles and
+already admitted Runs keep their frozen budgets. To adopt the longer budget in
+an existing saved Delivery Flow, review **Update pipeline dependencies**, select
+the compatible hour-long Coder profile, publish the Flow and its referencing
+Configuration, and start a new Run. Rebuilding alone cannot extend an admitted
+Run's deadline. Test generation remains at fifteen minutes; Reviewer, DevOps and
+read-only Coder stages retain their five-minute budgets.
 
 The writable Coder runs the project's public checks as part of implementation.
 On every attempt, including rework, it must run existing applicable tests,

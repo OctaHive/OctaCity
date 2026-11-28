@@ -358,6 +358,29 @@ fn a_confirmed_budget_overrun_releases_the_node_and_preserves_actual_consumption
       .usage;
     assert_eq!(spent.tokens, fixture.admission.flow.limits().budget().max_tokens() + 1);
     assert!(!spent.cost_micro_units.is_known());
+    // Old stop bytes contain usage, not a newly synthesized diagnostic field.
+    let stop = &stopped.flow.data.stops[0];
+    let bytes = serde_json::to_vec(stop).unwrap();
+    assert!(
+      serde_json::from_slice::<serde_json::Value>(&bytes)
+        .unwrap()
+        .get("budget_exceeded")
+        .is_none()
+    );
+    let restored =
+      octacity_server_factory::FlowNodeStop::restore(&bytes, &stopped.flow.attempts[0], None, stop.digest().unwrap())
+        .unwrap();
+    let mut recovered = stopped.clone();
+    recovered.flow.data.stops[0] = restored;
+    let diagnostics =
+      serde_json::to_value(octacity_server_store::FactoryRunSummaryDiagnostics::from_snapshot(&recovered).unwrap())
+        .unwrap();
+    assert_eq!(
+      diagnostics["execution_failure"]["budget_exceeded"],
+      serde_json::json!({
+        "resource": "tokens", "actual": 1001, "limit": 100
+      })
+    );
     let restarted = FactoryNodeRunner::new(
       store.clone(),
       Arc::new(RecoveredExecution),

@@ -166,8 +166,8 @@ pub use assessment::{
   AssessmentProvenance, MAX_ASSESSMENT_EVIDENCE_REFERENCES, MAX_ASSESSMENT_FINDINGS,
 };
 pub use budget::{
-  BudgetCeilingViolation, BudgetLimit, BudgetResource, BudgetUsage, MAX_FACTORY_ATTEMPTS, MAX_FACTORY_COST_MICRO_UNITS,
-  MAX_FACTORY_ELAPSED_MILLIS, MAX_FACTORY_OUTPUT_BYTES, MAX_FACTORY_TOKENS,
+  BudgetCeilingViolation, BudgetLimit, BudgetResource, BudgetUsage, BudgetUsageExceeded, MAX_FACTORY_ATTEMPTS,
+  MAX_FACTORY_COST_MICRO_UNITS, MAX_FACTORY_ELAPSED_MILLIS, MAX_FACTORY_OUTPUT_BYTES, MAX_FACTORY_TOKENS,
 };
 pub use configuration::{
   BuildConfigurationRef, DecisionSignalProfile, DecisionSignalProfileDefinition, EvaluationPolicy,

@@ -951,3 +951,46 @@ it.each([false, true])(
     expect(within(consumption).getByText(/whole Run/)).toBeTruthy();
   },
 );
+
+it('shows verified step token consumption and the frozen execution limit from Run details', async () => {
+  const original = runFixture();
+  const retained = {
+    ...original,
+    state: 'stopped',
+    diagnostics: {
+      ...original.diagnostics,
+      execution_failure: {
+        node_attempt_id: 'coder-attempt',
+        node: 'implementation',
+        build_id: 'coder-build',
+        rejection: null,
+        budget_exceeded: { resource: 'tokens', actual: 3200093, limit: 3000000 },
+      },
+    },
+  };
+  const api = createManagementApiClient(
+    async () =>
+      new Response(JSON.stringify(retained), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+  );
+  const { data: run } = await api.GET('/api/v1/factory-runs/{factory_run_id}', {
+    params: { path: { factory_run_id: original.id } },
+  });
+  if (!run) throw new Error('Run details must be returned');
+  render(
+    <RouterProvider
+      router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+    />,
+  );
+  const alert = screen.getByRole('alert');
+  expect(alert.textContent).toContain(
+    'Budget exceeded: Tokens. Recorded: 3200093; limit: 3000000.',
+  );
+  expect(alert.textContent).toContain('implementation');
+  expect(
+    within(alert).getByRole('link', { name: 'Open failed step' }).getAttribute('href'),
+  ).toContain('coder-attempt');
+  expect(alert.textContent).not.toContain('Detailed rejection metadata was not retained');
+});

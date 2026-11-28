@@ -25,6 +25,14 @@ const preparationMessages = {
   assertion_result_missing: 'factory.assertionResultMissing',
 } as const;
 
+const budgetResourceMessages = {
+  attempts: 'factory.budgetAttempts',
+  elapsed_time: 'factory.budgetTime',
+  tokens: 'factory.budgetTokens',
+  cost: 'factory.budgetCost',
+  output_bytes: 'factory.budgetOutput',
+} as const;
+
 const metrics = [
   ['attempts', 'max_attempts', 'factory.budgetAttempts'],
   ['tokens', 'max_tokens', 'factory.budgetTokens'],
@@ -43,6 +51,7 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
   const credentialFailure = failure?.credential_check_failure;
   const unavailableExecution = diagnostics.execution_unavailable;
   const rejection = failure?.rejection;
+  const budgetExceeded = failure?.budget_exceeded;
   const environmentFailure = environmentPreparationMessage(failure?.environment_failure);
   const execution = diagnostics.failure_context;
   const buildLimitConflict = execution?.limits.some((limit) =>
@@ -198,30 +207,36 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
               </>
             ) : (
               <p className={notice.requestIdentity}>
-                {preparationFailure
-                  ? t(
-                      buildLimitConflict
-                        ? 'factory.buildLimitConflict'
-                        : `factory.buildPreparation.${preparationFailure}`,
-                    )
-                  : credentialFailure
-                    ? t(`factory.credentialCheck.${credentialFailure}`)
-                    : failure?.credential_check_failed
-                      ? t('factory.credentialAccessFailed')
-                      : environmentFailure
-                        ? t(environmentFailure)
-                        : failure?.execution_not_started
-                          ? t('factory.executionEnvironmentNotStarted')
-                          : rejection?.kind === 'string_bytes'
-                            ? t('factory.failureStringBytes', {
-                                field: rejection.path,
-                                actual: rejection.actual,
-                                minimum: rejection.minimum,
-                                maximum: rejection.maximum,
-                              })
-                            : rejection?.kind === 'schema'
-                              ? t('factory.failureSchema')
-                              : t('factory.failureUnknown')}
+                {budgetExceeded
+                  ? t('factory.executionBudgetExceeded', {
+                      resource: t(budgetResourceMessages[budgetExceeded.resource]),
+                      actual: budgetExceeded.actual,
+                      limit: budgetExceeded.limit,
+                    })
+                  : preparationFailure
+                    ? t(
+                        buildLimitConflict
+                          ? 'factory.buildLimitConflict'
+                          : `factory.buildPreparation.${preparationFailure}`,
+                      )
+                    : credentialFailure
+                      ? t(`factory.credentialCheck.${credentialFailure}`)
+                      : failure?.credential_check_failed
+                        ? t('factory.credentialAccessFailed')
+                        : environmentFailure
+                          ? t(environmentFailure)
+                          : failure?.execution_not_started
+                            ? t('factory.executionEnvironmentNotStarted')
+                            : rejection?.kind === 'string_bytes'
+                              ? t('factory.failureStringBytes', {
+                                  field: rejection.path,
+                                  actual: rejection.actual,
+                                  minimum: rejection.minimum,
+                                  maximum: rejection.maximum,
+                                })
+                              : rejection?.kind === 'schema'
+                                ? t('factory.failureSchema')
+                                : t('factory.failureUnknown')}
               </p>
             )}
             {execution ? <FactoryExecutionFailureDetails run={run} context={execution} /> : null}

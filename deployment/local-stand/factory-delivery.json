@@ -2,8 +2,8 @@
   "ui_verification_process_count": 256,
   "candidate_patch_max_bytes": 4194304,
   "coder_budget": {
-    "max_elapsed_millis": 900000,
-    "max_tokens": 3000000
+    "max_elapsed_millis": 3600000,
+    "max_tokens": 12000000
   },
   "public_check_resources": {
     "memory_bytes": 4294967296,

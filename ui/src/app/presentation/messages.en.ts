@@ -2250,6 +2250,8 @@ export const enMessages = {
     'Credential access check failed before task startup. Verify provider availability and sign in to the selected executor again if the session was revoked. The task was not started.',
   'factory.stoppedUsageUnavailable':
     'Execution stopped after its jobs failed. Aggregate usage is unavailable; recorded values are known subtotals, not zero consumption.',
+  'factory.executionBudgetExceeded':
+    'Budget exceeded: {resource}. Recorded: {actual}; limit: {limit}. Review the step and profile budgets.',
   'factory.failureUnknown':
     'The step execution failed. Detailed rejection metadata was not retained; open the step to inspect its execution.',
   'factory.failureOpenStep': 'Open failed step',
