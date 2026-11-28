@@ -3,6 +3,114 @@ use super::*;
 use crate::factory_node_test_support::{Builds, Outputs};
 use octacity_server_factory::*;
 
+struct InvalidInputs(Option<FactoryKey>);
+#[async_trait]
+impl crate::FactoryFlowInputPreparer for InvalidInputs {
+  async fn prepare(
+    &self,
+    _: &FactoryRunSnapshot,
+    _: &crate::FactoryNodeTarget,
+  ) -> Result<FlowNodeInput, crate::ApplicationError> {
+    Err(match &self.0 {
+      Some(input) => crate::ApplicationError::ContextInputUnavailable {
+        input: input.clone(),
+        failure: crate::ApplicationFailure::Invalid,
+      },
+      None => crate::ApplicationError::invalid(),
+    })
+  }
+}
+
+#[test]
+fn invalid_flow_preparation_is_retained_as_blocked_in_run_details_without_an_attempt() {
+  assert_invalid_flow_preparation(None);
+}
+
+#[test]
+fn invalid_context_input_retains_its_safe_name_in_run_details_after_recovery() {
+  assert_invalid_flow_preparation(Some(key("candidate_manifest")));
+}
+
+fn assert_invalid_flow_preparation(input: Option<FactoryKey>) {
+  run_to_completion(async {
+    let fixture = octacity_server_store::testing::factory_node_journal_contract_fixture();
+    let run = fixture.admission.run.id();
+    let node = fixture.input.node().clone();
+    let store = Arc::new(InMemoryFactoryConfigurationStore::new());
+    store
+      .seed_factory_admission(
+        fixture.admission.clone(),
+        octacity_server_store::FactoryWorkSourceScope {
+          source: key("manual"),
+          security_scope: octacity_server_store::ManagementSecurityScope::trusted_network(),
+        },
+        digest(48),
+        octacity_server_store::testing::management_mutation_with_request((), "invalid-flow-input").audit(),
+      )
+      .unwrap();
+    let worker = |now| {
+      FactoryReconciler::with_clock(
+        store.clone(),
+        key("worker.invalid-flow"),
+        1,
+        1,
+        Arc::new(FixedClock(time(now))),
+        Arc::new(crate::FactoryFlowRunner::new(
+          store.clone(),
+          Arc::new(crate::FactoryNodeBuildAdapter::new(
+            Arc::new(Builds::new()),
+            Arc::new(Outputs(None)),
+          )),
+          Arc::new(InvalidInputs(input.clone())),
+          Arc::new(FixedClock(time(now))),
+        )),
+      )
+      .unwrap()
+    };
+    let shutdown = FactoryReconciliationShutdown::new();
+    let batch = worker(11).run_once(time(10), time(20), &shutdown).await.unwrap();
+    assert_eq!(
+      batch.failed, 0,
+      "permanent Invalid must not be retried until claim expiry"
+    );
+    let blocked = store.factory_run_snapshot(run).await.unwrap();
+    assert_eq!(blocked.run.state(), FactoryRunState::Stopped);
+    assert!(blocked.flow.attempts.is_empty());
+    assert!(blocked.flow.data.build_intents.is_empty());
+    let queries = crate::AuthorizedQueryHandler::new(
+      Arc::new(crate::TrustedNetworkManagementPolicy),
+      Arc::new(crate::FactoryDiscoveryHandlers::new(store.clone())),
+    );
+    let details = queries
+      .handle_query(
+        &crate::factory::admission::tests::factory_admission_tests::context(),
+        crate::GetFactoryRunQuery { run_id: run },
+      )
+      .await
+      .unwrap();
+    let wire = serde_json::to_value(details.diagnostics).unwrap();
+    assert_eq!(wire["flow_failure"]["node"], node.as_str());
+    assert_eq!(wire["flow_failure"]["phase"], "input_preparation");
+    if input.is_some() {
+      assert_eq!(
+        wire["flow_failure"]["reason"],
+        serde_json::json!({
+          "kind":"context_input_invalid", "input":"candidate_manifest"
+        })
+      );
+    }
+    assert_eq!(
+      worker(22).run_once(time(21), time(31), &shutdown).await.unwrap().failed,
+      0
+    );
+    let restored = store.factory_run_snapshot(run).await.unwrap();
+    assert_eq!(restored.run, blocked.run);
+    assert_eq!(restored.flow, blocked.flow);
+    assert_eq!(restored.lifecycle_checkpoints, blocked.lifecycle_checkpoints);
+    assert_eq!(restored.budgets, blocked.budgets);
+  });
+}
+
 #[test]
 fn rejected_build_preparation_is_retained_as_blocked_in_run_details_without_a_build() {
   assert_preparation_recovery(false);

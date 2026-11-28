@@ -134,6 +134,8 @@ struct LifecycleDocument {
   unavailable_executions: Vec<NodeAttemptId>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   input_rejection: Option<octacity_server_store::FactoryFlowInputRejection>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  flow_failure: Option<octacity_server_store::FactoryFlowFailure>,
 }
 
 #[derive(FromRow)]
@@ -270,6 +272,7 @@ fn decode_locked_run(run_id: FactoryRunId, row: LockedRunRow) -> Result<LockedRu
     awaiting_terminal_usage,
     unavailable_executions,
     input_rejection,
+    flow_failure,
   } = row.lifecycle.0;
   Ok(LockedRun {
     work,
@@ -291,6 +294,7 @@ fn decode_locked_run(run_id: FactoryRunId, row: LockedRunRow) -> Result<LockedRu
       awaiting_terminal_usage,
       unavailable_executions,
       input_rejection,
+      flow_failure,
       cancellation_requested: row.cancellation_requested,
       recorded_at: timestamp(row.lifecycle_recorded_at_millis)?,
     },

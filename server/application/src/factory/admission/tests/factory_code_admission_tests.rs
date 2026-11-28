@@ -95,6 +95,24 @@ async fn code_fixture_for_execution(
   context_binding: Option<octacity_server_factory::FlowContextBinding>,
   consumer_build: bool,
 ) -> CodeFixture {
+  code_fixture_for_execution_with_base_context(
+    revision,
+    scope,
+    candidate_consumer,
+    context_binding,
+    consumer_build,
+    false,
+  )
+  .await
+}
+async fn code_fixture_for_execution_with_base_context(
+  revision: octacity_server_factory::FlowCodeRevision,
+  scope: octacity_server_factory::FlowCodeScope,
+  candidate_consumer: bool,
+  context_binding: Option<octacity_server_factory::FlowContextBinding>,
+  consumer_build: bool,
+  base_context: bool,
+) -> CodeFixture {
   let project = ProjectId::generate();
   let id = FactoryConfigurationId::generate();
   let repositories = Arc::new(InMemoryConfigurationStore::new());
@@ -165,8 +183,15 @@ async fn code_fixture_for_execution(
         if let Some(binding) = &context_binding {
           wire["context_binding"] = serde_json::to_value(binding).unwrap();
         }
-        wire["code"]["revision"] =
-          serde_json::json!({"kind":"accepted_candidate","node":root.entry(),"outcome":"succeeded"});
+        if !base_context {
+          wire["code"]["revision"] =
+            serde_json::json!({"kind":"accepted_candidate","node":root.entry(),"outcome":"succeeded"});
+        } else {
+          wire["input_binding"] = serde_json::json!({
+            "sources":{"accepted":{"source":"record","node":root.entry(),"outcome":"succeeded","view":"payload","path":""}},
+            "mapping":{"value":{"mapping":"pointer","path":"/accepted"}}
+          });
+        }
       }
       serde_json::from_value(wire).unwrap()
     })

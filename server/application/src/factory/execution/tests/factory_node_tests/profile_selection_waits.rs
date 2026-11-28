@@ -2,7 +2,7 @@
 use super::*;
 
 #[test]
-fn expired_profile_wait_is_non_actionable_without_renewing_its_input_or_budget() {
+fn expired_profile_wait_is_blocked_without_renewing_its_input_or_budget() {
   crate::factory::admission::tests::factory_admission_tests::run_ready(async {
     let (admission, input, ownership) = fixture(None);
     let run = admission.run.id();
@@ -38,12 +38,49 @@ fn expired_profile_wait_is_non_actionable_without_renewing_its_input_or_budget()
         FactoryFlowStep::Waiting
       );
     }
-    let error = owner
-      .reconcile_flow(run, claim.id, at(1011))
+    assert_eq!(
+      owner.reconcile_flow(run, claim.id, at(1011)).await.unwrap(),
+      FactoryFlowStep::Advanced
+    );
+    let stopped = store.factory_run_snapshot(run).await.unwrap();
+    assert_eq!(stopped.run.state(), FactoryRunState::Stopped);
+    assert_eq!(pending.flow, stopped.flow);
+    assert_eq!(
+      pending.budgets.last().unwrap().usage,
+      stopped.budgets.last().unwrap().usage
+    );
+    let failure = stopped
+      .lifecycle_checkpoints
+      .iter()
+      .find(|checkpoint| checkpoint.id == stopped.current.lifecycle_checkpoint_id)
+      .unwrap()
+      .flow_failure
+      .as_ref()
+      .unwrap();
+    assert_eq!(
+      failure.phase,
+      octacity_server_store::FactoryFlowFailurePhase::NodeExecution
+    );
+    let queries = crate::AuthorizedQueryHandler::new(
+      Arc::new(crate::TrustedNetworkManagementPolicy),
+      Arc::new(crate::FactoryDiscoveryHandlers::new(store.clone())),
+    );
+    let details = queries
+      .handle_query(
+        &crate::factory::admission::tests::factory_admission_tests::context(),
+        crate::GetFactoryRunQuery { run_id: run },
+      )
       .await
-      .expect_err("expired selection cannot remain actionable");
-    assert_eq!(error.classification(), ApplicationFailure::Invalid);
-    assert_eq!(pending, store.factory_run_snapshot(run).await.unwrap());
+      .unwrap();
+    assert_eq!(
+      serde_json::to_value(details.diagnostics).unwrap()["flow_failure"]["reason"],
+      serde_json::json!({"kind":"profile_selection_timed_out"})
+    );
+    assert_eq!(
+      owner.reconcile_flow(run, claim.id, at(1012)).await.unwrap(),
+      FactoryFlowStep::Waiting
+    );
+    assert_eq!(stopped, store.factory_run_snapshot(run).await.unwrap());
     assert_eq!(inputs.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
   });
 }
@@ -95,12 +132,40 @@ fn exhausted_run_budget_cannot_create_a_profile_wait_or_take_a_reserve() {
     };
     assert!(
       owner
-        .run_once(run, claim.id, target, Some(input), at(12))
+        .run_once(run, claim.id, target, Some(input.clone()), at(12))
         .await
         .is_err(),
       "an exhausted hard budget cannot be turned into a reserve choice or actionable wait"
     );
     assert_eq!(exhausted, store.factory_run_snapshot(run).await.unwrap());
+    let flow = FactoryFlowRunner::new(
+      store.clone(),
+      Arc::new(NoExecution),
+      Arc::new(FrozenInput {
+        input,
+        calls: std::sync::atomic::AtomicUsize::new(0),
+      }),
+      crate::factory_node_test_support::clock(),
+    );
+    assert_eq!(
+      flow.reconcile_flow(run, claim.id, at(12)).await.unwrap(),
+      FactoryFlowStep::Advanced
+    );
+    let queries = crate::AuthorizedQueryHandler::new(
+      Arc::new(crate::TrustedNetworkManagementPolicy),
+      Arc::new(crate::FactoryDiscoveryHandlers::new(store.clone())),
+    );
+    let details = queries
+      .handle_query(
+        &crate::factory::admission::tests::factory_admission_tests::context(),
+        crate::GetFactoryRunQuery { run_id: run },
+      )
+      .await
+      .unwrap();
+    assert!(
+      serde_json::to_value(details.diagnostics).unwrap()["flow_failure"]["reason"].is_null(),
+      "exhausted budget must not be labelled as an expired profile deadline"
+    );
   });
 }
 
@@ -242,11 +307,16 @@ fn expired_profile_choices_cannot_wait_in_or_reenter_the_phase_pool() {
       FactoryFlowStep::Ready(_)
     ));
     let before = store.factory_run_snapshot(run).await.unwrap();
-    assert!(
-      owner.reconcile_flow(run, claim.id, at(1011)).await.is_err(),
-      "queue publication cannot keep an expired choice actionable"
+    assert_eq!(
+      owner.reconcile_flow(run, claim.id, at(1011)).await.unwrap(),
+      FactoryFlowStep::Advanced
     );
-    assert_eq!(before, store.factory_run_snapshot(run).await.unwrap());
+    let stopped = store.factory_run_snapshot(run).await.unwrap();
+    assert_eq!(stopped.run.state(), FactoryRunState::Stopped);
+    assert_eq!(
+      before.flow, stopped.flow,
+      "queue publication cannot renew an expired choice"
+    );
     let leased = store
       .select_phase_ready(SelectPhasePool {
         policy_digest: policy.digest(),
@@ -420,79 +490,137 @@ fn profile_revalidation_cannot_allocate_an_attempt_after_its_deadline() {
   }
   crate::factory::admission::tests::factory_admission_tests::run_ready(async {
     for manual_response in [false, true] {
-      let (admission, input, ownership) = fixture(if manual_response { None } else { Some("specialized") });
-      let profile = admission.flow.closure().definitions()[0].nodes()[0]
-        .profile_selection()
-        .unwrap()
-        .candidates[&key("specialized")]
-        .profile
-        .reference()
-        .clone();
-      let run = admission.run.id();
-      let project = admission.work.subject().project_id();
-      let choices = testing::factory_profile_selection_capabilities(&admission.flow);
-      let ownership = FactoryClaimOwnership::new(
-        ownership.owner().clone(),
-        FactoryClaim::new(ownership.claim().fence(), at(10), at(2000)).unwrap(),
-      );
-      let (store, mut claim) = start(admission, ownership).await;
-      store.seed_project(project).unwrap();
-      store.enable_project(project, choices).unwrap();
-      let target = FactoryNodeTarget {
-        flow_run_id: input.flow_run_id(),
-        cycle_id: input.cycle_id(),
-        node: input.node().clone(),
-      };
-      let initial = FactoryNodeRunner::new(
-        store.clone(),
-        Arc::new(NoExecution),
-        crate::factory_node_test_support::clock(),
-      );
-      initial
-        .run_once(run, claim.id, target.clone(), Some(input.clone()), at(11))
-        .await
-        .unwrap();
-      if manual_response {
-        let pending = store.factory_run_snapshot(run).await.unwrap();
-        store
-          .apply_factory_run_control(testing::management_mutation_with_request(
-            ApplyFactoryRunControl {
-              run_id: run,
-              expected_version: pending.run.version(),
-              idempotency_key: IdempotencyKey::new("deadline-choice").unwrap(),
-              requested_at: at(12),
-              intent: FactoryRunControlIntent::SelectProfile {
-                input_digest: input.digest().unwrap(),
-                profile,
-              },
-            },
-            "deadline-choice",
-          ))
+      for expired_before_node_entry in [false, true] {
+        let (admission, input, ownership) = fixture(if manual_response { None } else { Some("specialized") });
+        let profile = admission.flow.closure().definitions()[0].nodes()[0]
+          .profile_selection()
+          .unwrap()
+          .candidates[&key("specialized")]
+          .profile
+          .reference()
+          .clone();
+        let run = admission.run.id();
+        let project = admission.work.subject().project_id();
+        let choices = testing::factory_profile_selection_capabilities(&admission.flow);
+        let ownership = FactoryClaimOwnership::new(
+          ownership.owner().clone(),
+          FactoryClaim::new(ownership.claim().fence(), at(10), at(2000)).unwrap(),
+        );
+        let (store, mut claim) = start(admission, ownership).await;
+        store.seed_project(project).unwrap();
+        store.enable_project(project, choices).unwrap();
+        let target = FactoryNodeTarget {
+          flow_run_id: input.flow_run_id(),
+          cycle_id: input.cycle_id(),
+          node: input.node().clone(),
+        };
+        let initial = FactoryNodeRunner::new(
+          store.clone(),
+          Arc::new(NoExecution),
+          crate::factory_node_test_support::clock(),
+        );
+        initial
+          .run_once(run, claim.id, target.clone(), Some(input.clone()), at(11))
           .await
           .unwrap();
-        claim = store
-          .claim_factory_runs(ClaimFactoryRuns::new(key("deadline-owner"), at(13), at(2000), 1).unwrap())
+        if manual_response {
+          let pending = store.factory_run_snapshot(run).await.unwrap();
+          store
+            .apply_factory_run_control(testing::management_mutation_with_request(
+              ApplyFactoryRunControl {
+                run_id: run,
+                expected_version: pending.run.version(),
+                idempotency_key: IdempotencyKey::new("deadline-choice").unwrap(),
+                requested_at: at(12),
+                intent: FactoryRunControlIntent::SelectProfile {
+                  input_digest: input.digest().unwrap(),
+                  profile,
+                },
+              },
+              "deadline-choice",
+            ))
+            .await
+            .unwrap();
+          claim = store
+            .claim_factory_runs(ClaimFactoryRuns::new(key("deadline-owner"), at(13), at(2000), 1).unwrap())
+            .await
+            .unwrap()
+            .remove(0)
+            .record;
+        }
+        let before = store.factory_run_snapshot(run).await.unwrap();
+        let owner = FactoryNodeRunner::new(
+          store.clone(),
+          Arc::new(NoExecution),
+          Arc::new(DeadlineClock(std::sync::atomic::AtomicBool::new(
+            expired_before_node_entry,
+          ))),
+        )
+        .with_profile_catalog(store.clone());
+        assert!(
+          owner.run_once(run, claim.id, target, None, at(1000)).await.is_err(),
+          "catalog revalidation cannot commit a new execution at the exclusive deadline"
+        );
+        assert_eq!(
+          before,
+          store.factory_run_snapshot(run).await.unwrap(),
+          "the expired result spends no attempt or reservation"
+        );
+        let flow = FactoryFlowRunner::new(
+          store.clone(),
+          Arc::new(NoExecution),
+          Arc::new(FrozenInput {
+            input: input.clone(),
+            calls: std::sync::atomic::AtomicUsize::new(0),
+          }),
+          Arc::new(DeadlineClock(std::sync::atomic::AtomicBool::new(
+            expired_before_node_entry,
+          ))),
+        )
+        .with_profile_catalog(store.clone());
+        assert_eq!(
+          flow.reconcile_flow(run, claim.id, at(1000)).await.unwrap(),
+          FactoryFlowStep::Advanced
+        );
+        let blocked = store.factory_run_snapshot(run).await.unwrap();
+        assert_eq!(blocked.run.state(), FactoryRunState::Stopped);
+        assert_eq!(
+          blocked.flow, before.flow,
+          "late revalidation must not create a Build or attempt"
+        );
+        let queries = crate::AuthorizedQueryHandler::new(
+          Arc::new(crate::TrustedNetworkManagementPolicy),
+          Arc::new(crate::FactoryDiscoveryHandlers::new(store.clone())),
+        );
+        let details = queries
+          .handle_query(
+            &crate::factory::admission::tests::factory_admission_tests::context(),
+            crate::GetFactoryRunQuery { run_id: run },
+          )
           .await
-          .unwrap()
-          .remove(0)
-          .record;
+          .unwrap();
+        let wire = serde_json::to_value(details.diagnostics).unwrap();
+        assert_eq!(wire["flow_failure"]["node"], input.node().as_str());
+        assert_eq!(
+          wire["flow_failure"]["reason"],
+          serde_json::json!({"kind":"profile_selection_timed_out"}),
+          "the concrete deadline cause must survive the late publication rejection"
+        );
+        let restarted = FactoryFlowRunner::new(
+          store.clone(),
+          Arc::new(NoExecution),
+          Arc::new(FrozenInput {
+            input: input.clone(),
+            calls: std::sync::atomic::AtomicUsize::new(0),
+          }),
+          crate::factory_node_test_support::clock(),
+        );
+        assert_eq!(
+          restarted.reconcile_flow(run, claim.id, at(1012)).await.unwrap(),
+          FactoryFlowStep::Waiting
+        );
+        assert_eq!(store.factory_run_snapshot(run).await.unwrap(), blocked);
       }
-      let before = store.factory_run_snapshot(run).await.unwrap();
-      let owner = FactoryNodeRunner::new(
-        store.clone(),
-        Arc::new(NoExecution),
-        Arc::new(DeadlineClock(std::sync::atomic::AtomicBool::new(false))),
-      )
-      .with_profile_catalog(store.clone());
-      assert!(
-        owner.run_once(run, claim.id, target, None, at(1000)).await.is_err(),
-        "catalog revalidation cannot commit a new execution at the exclusive deadline"
-      );
-      assert_eq!(
-        before,
-        store.factory_run_snapshot(run).await.unwrap(),
-        "the expired result spends no attempt or reservation"
-      );
     }
   });
 }

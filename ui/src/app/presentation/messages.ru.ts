@@ -2873,6 +2873,19 @@ export const ruMessages = {
   'factory.resource': 'Ресурс',
   'factory.outputLimit': 'Лимит результата',
   'factory.outputByteLimitsHelp': 'Лимиты — в байтах; число файлов ограничено окружением.',
+  'factory.flowContextInputInvalid':
+    'Обязательный вход контекста «{input}» не прошёл проверку. Проверьте его привязку и сохранённый артефакт.',
+  'factory.flowProfileSelectionTimedOut':
+    'Истёк срок выбора профиля. Отмените этот Run, затем создайте новый и выберите профиль в течение настроенного срока.',
+  'factory.flowControlInvalid':
+    'История Flow не позволяет выбрать следующий шаг. Проверьте переходы и ограничения повторов.',
+  'factory.flowInputInvalid':
+    'Не удалось подготовить входные данные шага. Проверьте привязки источников и сохранённые результаты.',
+  'factory.flowContextInvalid':
+    'Не удалось подготовить контекст для выбранного исходника. Проверьте привязки контекста и ревизии исходников.',
+  'factory.flowExecutionInvalid':
+    'Не удалось продолжить шаг из сохранённого состояния исполнения. Проверьте выбор профиля и диагностику Flow.',
+  'factory.openFlowDiagnostics': 'Открыть диагностику Flow',
   'factory.addNode': 'Добавить шаг',
   'factory.outcomes': 'Типизированные исходы',
   'factory.outcomeKind': 'Тип исхода',

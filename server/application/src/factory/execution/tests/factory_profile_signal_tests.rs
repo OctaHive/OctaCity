@@ -384,6 +384,174 @@ fn project_access_removes_selector_credentials_before_reserving_a_provider_reque
 }
 
 #[test]
+fn decision_api_late_timeout_reaches_run_details_and_survives_recovery() {
+  use crate::*;
+  use octacity_server_store::FactoryRunStore;
+  use std::sync::atomic::AtomicBool;
+
+  struct CrossingClock {
+    first: AtomicBool,
+    before: Timestamp,
+    deadline: Timestamp,
+  }
+  impl FactoryExecutionClock for CrossingClock {
+    fn now(&self) -> Result<Timestamp, ApplicationError> {
+      Ok(if self.first.swap(false, Ordering::SeqCst) {
+        self.before
+      } else {
+        self.deadline
+      })
+    }
+  }
+  struct FrozenOnly;
+  #[async_trait]
+  impl FactoryFlowInputPreparer for FrozenOnly {
+    async fn prepare(
+      &self,
+      _: &octacity_server_store::FactoryRunSnapshot,
+      _: &FactoryNodeTarget,
+    ) -> Result<FlowNodeInput, ApplicationError> {
+      panic!("a retained selection must reuse its frozen input")
+    }
+  }
+
+  run_ready(async {
+    for scenario in ["prepare", "unavailable", "reserved"] {
+      let (admission, input, ownership, plan) = fixture();
+      let ownership = FactoryClaimOwnership::new(
+        ownership.owner().clone(),
+        FactoryClaim::new(
+          ownership.claim().fence(),
+          Timestamp::from_unix_millis(10).unwrap(),
+          Timestamp::from_unix_millis(2000).unwrap(),
+        )
+        .unwrap(),
+      );
+      let (store, claim) =
+        crate::factory::execution::tests::factory_node_tests::profile_selection::start(admission.clone(), ownership)
+          .await;
+      let run = input.factory_run_id();
+      let target = FactoryNodeTarget {
+        flow_run_id: input.flow_run_id(),
+        cycle_id: input.cycle_id(),
+        node: input.node().clone(),
+      };
+      let initial = FactoryNodeRunner::new(
+        store.clone(),
+        Arc::new(crate::factory::execution::tests::factory_node_tests::profile_selection::NoExecution),
+        crate::factory_node_test_support::clock(),
+      );
+      initial
+        .run_once(
+          run,
+          claim.id,
+          target,
+          Some(input.clone()),
+          Timestamp::from_unix_millis(11).unwrap(),
+        )
+        .await
+        .unwrap();
+      let before = store.factory_run_snapshot(run).await.unwrap();
+      let pending = before
+        .flow
+        .data
+        .current_profile_selection(input.digest().unwrap())
+        .unwrap();
+      let request = plan
+        .prepare_profile_selection(&input, &admission.flow, pending)
+        .unwrap();
+      let provider = Arc::new(CountingProvider::successful(&request, "specialized"));
+      let mut binding = selector_binding(plan, input.subject().project_id(), provider.clone());
+      if scenario == "unavailable" {
+        binding.project_id = ProjectId::generate();
+      }
+      let deadline = pending.deadline();
+      if scenario == "reserved" {
+        let prepared = pending
+          .prepare_signal(
+            &input,
+            &admission.flow,
+            request.clone(),
+            key("baseline"),
+            Timestamp::from_unix_millis(12).unwrap(),
+          )
+          .unwrap();
+        let reserved = prepared
+          .reserve_signal(Timestamp::from_unix_millis(12).unwrap())
+          .unwrap();
+        let mut freeze = store_testing::factory_flow_contract_transition(&before, &claim, 12);
+        freeze.append.flow.data.profile_selections.extend([prepared, reserved]);
+        store.commit_factory_run_transition(freeze).await.unwrap();
+      }
+      let before = store.factory_run_snapshot(run).await.unwrap();
+      let at = Timestamp::from_unix_millis(deadline.unix_millis() - 1).unwrap();
+      let clock = Arc::new(CrossingClock {
+        first: AtomicBool::new(true),
+        before: at,
+        deadline: Timestamp::from_unix_millis(deadline.unix_millis() + 1).unwrap(),
+      });
+      let driver = Arc::new(FactoryProfileSelectors::new(store.clone(), vec![binding], clock.clone()).unwrap());
+      let flow = FactoryFlowRunner::new(
+        store.clone(),
+        Arc::new(crate::factory::execution::tests::factory_node_tests::profile_selection::NoExecution),
+        Arc::new(FrozenOnly),
+        clock.clone(),
+      )
+      .with_profile_selectors(driver.clone());
+      assert_eq!(
+        flow.reconcile_flow(run, claim.id, at).await.unwrap(),
+        FactoryFlowStep::Advanced
+      );
+      let blocked = store.factory_run_snapshot(run).await.unwrap();
+      assert_eq!(blocked.run.state(), FactoryRunState::Stopped);
+      assert_eq!(
+        blocked.flow, before.flow,
+        "late publication cannot create a signal, Build or attempt"
+      );
+      assert_eq!(provider.dispatches(), 0);
+      let queries = AuthorizedQueryHandler::new(
+        Arc::new(TrustedNetworkManagementPolicy),
+        Arc::new(FactoryDiscoveryHandlers::new(store.clone())),
+      );
+      let details = queries
+        .handle_query(
+          &crate::factory::admission::tests::factory_admission_tests::context(),
+          GetFactoryRunQuery { run_id: run },
+        )
+        .await
+        .unwrap();
+      let wire = serde_json::to_value(details.diagnostics).unwrap();
+      assert_eq!(wire["flow_failure"]["node"], input.node().as_str());
+      assert_eq!(
+        wire["flow_failure"]["reason"],
+        serde_json::json!({"kind":"profile_selection_timed_out"}),
+        "late Decision API publication must retain the safe deadline cause (scenario={scenario})"
+      );
+      let restarted = FactoryFlowRunner::new(
+        store.clone(),
+        Arc::new(crate::factory::execution::tests::factory_node_tests::profile_selection::NoExecution),
+        Arc::new(FrozenOnly),
+        clock,
+      )
+      .with_profile_selectors(driver);
+      assert_eq!(
+        restarted
+          .reconcile_flow(
+            run,
+            claim.id,
+            Timestamp::from_unix_millis(deadline.unix_millis() + 1).unwrap()
+          )
+          .await
+          .unwrap(),
+        FactoryFlowStep::Waiting
+      );
+      assert_eq!(store.factory_run_snapshot(run).await.unwrap(), blocked);
+      assert_eq!(provider.dispatches(), 0);
+    }
+  });
+}
+
+#[test]
 fn profile_selection_runs_through_the_common_fenced_journal_before_execution() {
   use crate::*;
   use octacity_server_store::FactoryRunStore;

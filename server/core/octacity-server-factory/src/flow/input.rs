@@ -6,6 +6,8 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
+mod context_candidate;
+
 /// Exact append-only result selected as a source, without copying its producing input.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -109,6 +111,8 @@ pub struct FlowNodeInput {
   payload: FlowPayload,
   #[serde(skip_serializing_if = "Option::is_none")]
   context: Option<ContextManifest>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  context_candidate: Option<Box<crate::CandidateSubject>>,
   #[serde(skip_serializing_if = "Vec::is_empty")]
   retrieval: Vec<RetrievalReceipt>,
   #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -196,6 +200,9 @@ impl FlowNodeInput {
     .with_admission_profile(context.work, context.admitted, context.history)?;
     expected.incoming_digest = incoming_digest;
     expected.caller_input_digest = caller_input_digest;
+    if self.context_candidate.is_some() {
+      expected = expected.with_context_candidate(context.admitted, context.records, context.inputs)?;
+    }
     // Execution generation is checked against full attempt history by the store
     // and journal; historical data projection uses only its frozen source snapshot.
     expected.generation = self.generation;
@@ -242,6 +249,7 @@ impl FlowNodeInput {
     .with_admission_profile(context.work, context.admitted, context.history)?;
     input.incoming_digest = incoming_digest;
     input.caller_input_digest = caller_input_digest;
+    input = input.with_context_candidate(context.admitted, context.records, context.inputs)?;
     input.generation = input.preparation_generation(context.history)?;
     if input.bytes()?.len() > MAX_FLOW_DATA_BYTES {
       return Err(invalid());
@@ -461,6 +469,7 @@ impl FlowNodeInput {
       generation: 0,
       payload,
       context: None,
+      context_candidate: None,
       retrieval: vec![],
       sources: vec![],
       incoming_digest: None,
@@ -474,7 +483,8 @@ impl FlowNodeInput {
     Ok(input)
   }
   /// Freezes selected context and receipts under the selected task subject.
-  /// Explicit code bindings retain their full subject; historical inputs retain Work-base compatibility.
+  /// Explicit code bindings retain their resource authority; selected candidate Context
+  /// additionally requires provenance frozen from the configured input history.
   ///
   /// The Flow owner selects permitted context before persisting the input digest;
   /// the resulting manifest is not a provider-selected authority grant.
@@ -484,7 +494,7 @@ impl FlowNodeInput {
     mut retrieval: Vec<RetrievalReceipt>,
   ) -> Result<Self, FactoryError> {
     let subject_matches = if self.code.is_some() {
-      context.subject() == &self.task_subject()?
+      context.subject() == &self.context_subject()?
     } else {
       context.subject().exact()? == self.exact_resource()?
     };
@@ -670,6 +680,7 @@ impl FlowNodeInput {
     {
       return Err(invalid());
     }
+    self.verify_context_candidate(admitted)?;
     if let Some(binding) = admitted
       .closure()
       .definition(self.definition)
@@ -729,6 +740,10 @@ impl FlowNodeInput {
     if let Some(baseline) = wire.get("issue_field_baseline") {
       input = input.with_issue_field_baseline(serde_json::from_value(baseline.clone()).map_err(|_| invalid())?)?;
     }
+    input.context_candidate = wire
+      .get("context_candidate")
+      .map(|value| serde_json::from_value(value.clone()).map_err(|_| invalid()))
+      .transpose()?;
     if let Some(context) = wire.get("context") {
       let context = serde_json::from_value(context.clone()).map_err(|_| invalid())?;
       let retrieval = wire
@@ -797,7 +812,8 @@ impl FlowNodeInput {
       _ => None,
     }
   }
-  /// Exact task Context identity; Work correlation is explicitly non-repository for no-code steps.
+  /// Exact code/task identity; candidate Context is selected independently by `context_subject`.
+  /// Work correlation is explicitly non-repository for no-code steps.
   pub fn task_subject(&self) -> Result<crate::FactoryTaskSubject, FactoryError> {
     match self.code.as_deref() {
       None => Ok(crate::FactoryTaskSubject::Exact(self.subject.repository()?.clone())),

@@ -2853,6 +2853,19 @@ export const enMessages = {
   'factory.resource': 'Resource',
   'factory.outputLimit': 'Output limit',
   'factory.outputByteLimitsHelp': 'Byte limits; file counts follow the environment.',
+  'factory.flowContextInputInvalid':
+    'The required context input "{input}" failed validation. Review its binding and retained artifact.',
+  'factory.flowProfileSelectionTimedOut':
+    'The configured profile-selection deadline expired. Cancel this Run, then start a new one and select a profile within the configured time.',
+  'factory.flowControlInvalid':
+    'The saved Flow history cannot select the next step. Review its transitions and repeat limits.',
+  'factory.flowInputInvalid':
+    'The configured step input could not be prepared. Review its source bindings and saved results.',
+  'factory.flowContextInvalid':
+    'The configured context could not be prepared for the selected code resource. Review the context and source revision bindings.',
+  'factory.flowExecutionInvalid':
+    'The step could not continue from its saved execution state. Review its profile selection and Flow diagnostics.',
+  'factory.openFlowDiagnostics': 'Open Flow diagnostics',
   'factory.addNode': 'Add step',
   'factory.outcomes': 'Typed outcomes',
   'factory.outcomeKind': 'Outcome kind',

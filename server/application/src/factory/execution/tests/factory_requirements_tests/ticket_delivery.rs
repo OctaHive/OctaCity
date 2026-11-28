@@ -966,6 +966,44 @@ fn ticket_delivery_human_review_continues_validation_or_returns_safe_feedback_bu
 }
 
 #[test]
+fn ticket_delivery_profiled_implementation_reworks_review_feedback_in_a_new_generation() {
+  crate::factory_flow_tests::run_ready(async {
+    let outputs = TicketDeliveryChecks {
+      review: ["violated", "satisfied"],
+      repository: ["passed"; 2],
+      candidates: Mutex::default(),
+      review_ttl_millis: None,
+      validation_ttl_millis: None,
+    };
+    let (snapshot, terminal, _) =
+      ticket_delivery_development_snapshot(delivery_development_template(), outputs, None).await;
+    assert_eq!(terminal, key("verified_candidate"));
+    let mut inputs = snapshot
+      .flow
+      .data
+      .build_intents
+      .iter()
+      .filter(|intent| intent.input().node() == &key("implementation"))
+      .map(|intent| intent.input())
+      .collect::<Vec<_>>();
+    inputs.sort_by_key(|input| input.generation());
+    assert_eq!(inputs.len(), 2);
+    assert_eq!(inputs[0].generation(), 0);
+    assert_eq!(inputs[1].generation(), 1);
+    assert_eq!(
+      inputs[1].payload().value()["remediation"],
+      json!(["Preserve the response status", "Handle the empty response body"])
+    );
+    assert_ne!(inputs[0].digest().unwrap(), inputs[1].digest().unwrap());
+    assert!(
+      !serde_json::to_string(inputs[1])
+        .unwrap()
+        .contains("protected_inventory")
+    );
+  });
+}
+
+#[test]
 fn ticket_delivery_reviews_each_candidate_before_protected_validation() {
   crate::factory_flow_tests::run_ready(async {
     let template = delivery_development_template();
@@ -1373,9 +1411,6 @@ async fn ticket_delivery_development_after_wait(
     without_protected_test_pool(template),
     json!({"summary":summary,"priority_assessment":50}),
     |node, profile| {
-      if node.key == key("prepare_pull_request") {
-        pin_delivery_profile(node, profile);
-      }
       if node.key == key("replacement") {
         let schemas = crate::factory_node_test_support::fixtures::supplied_base_flow_template()
           .data_schemas()
@@ -1410,6 +1445,9 @@ async fn ticket_delivery_development_after_wait(
       ) {
         profile.result_output = key("codex-run-result");
         profile.evidence.clear();
+      }
+      if matches!(node.key.as_str(), "prepare_pull_request" | "implementation") {
+        pin_delivery_profile(node, profile);
       }
     },
   );

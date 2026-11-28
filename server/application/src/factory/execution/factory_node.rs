@@ -951,6 +951,24 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
       )
       .await
   }
+  /// Retains a permanent, payload-free Flow failure under the current claim.
+  pub(crate) async fn fail_flow(
+    &self,
+    snapshot: &FactoryRunSnapshot,
+    failure: FactoryFlowFailure,
+    at: Timestamp,
+  ) -> Result<(), ApplicationError> {
+    self
+      .commit_progress(
+        snapshot,
+        FactoryRunHistoryAppend::default(),
+        at,
+        GraphDisposition::FlowFailed(failure),
+        vec![],
+      )
+      .await
+  }
+
   /// Completes only the root Flow; the store independently verifies its terminal proof.
   pub(crate) async fn resolve(
     &self,
@@ -1158,7 +1176,7 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
         .iter()
         .any(|intent| intent.selected_profile().is_some() && publication_time >= intent.node().deadline())
     {
-      return Err(ApplicationError::invalid());
+      return Err(ApplicationError::FactoryProfileSelectionTimedOut);
     }
     let version = FactoryRunVersion::new(
       snapshot
@@ -1203,6 +1221,7 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
     checkpoint.progress = match &disposition {
       GraphDisposition::Running
       | GraphDisposition::InputRejected(_)
+      | GraphDisposition::FlowFailed(_)
       | GraphDisposition::Waiting
       | GraphDisposition::ExecutionUnavailable(_)
       | GraphDisposition::ExecutionAvailable(_) => FactoryLifecycleProgress::FlowRunning {
@@ -1218,7 +1237,11 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
     };
     match &disposition {
       GraphDisposition::InputRejected(reason) => checkpoint.input_rejection = Some(reason.clone()),
-      GraphDisposition::Cancelled => checkpoint.input_rejection = None,
+      GraphDisposition::FlowFailed(failure) => checkpoint.flow_failure = Some(failure.clone()),
+      GraphDisposition::Cancelled => {
+        checkpoint.input_rejection = None;
+        checkpoint.flow_failure = None;
+      }
       _ => {}
     }
     checkpoint.awaiting_terminal_usage = None;
@@ -1287,11 +1310,12 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
         match disposition {
           GraphDisposition::Resolved(_) => FactoryRunState::Completed,
           GraphDisposition::InputRejected(_) => FactoryRunState::Stopped,
+          GraphDisposition::FlowFailed(_) => FactoryRunState::Stopped,
           GraphDisposition::Running
           | GraphDisposition::Waiting
           | GraphDisposition::ExecutionUnavailable(_)
           | GraphDisposition::ExecutionAvailable(_)
-            if failed || checkpoint.input_rejection.is_some() =>
+            if failed || checkpoint.input_rejection.is_some() || checkpoint.flow_failure.is_some() =>
           {
             FactoryRunState::Stopped
           }
@@ -1340,6 +1364,7 @@ fn invalid(_: FactoryError) -> ApplicationError {
 }
 
 enum GraphDisposition {
+  FlowFailed(FactoryFlowFailure),
   Running,
   InputRejected(FactoryFlowInputRejection),
   Waiting,

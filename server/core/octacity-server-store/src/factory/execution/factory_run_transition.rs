@@ -247,6 +247,10 @@ pub fn validate_factory_transition(
     return Err(invalid());
   }
   canonical_lifecycle.input_rejection = request.lifecycle_checkpoint.input_rejection.clone();
+  if !valid_flow_failure(baseline, request, history) {
+    return Err(invalid());
+  }
+  canonical_lifecycle.flow_failure = request.lifecycle_checkpoint.flow_failure.clone();
   let canonical_audit = FactoryAuditFact::new(
     request.audit.run_id,
     request.audit.actor_kind,
@@ -404,10 +408,14 @@ fn lifecycle_transition_is_valid(
       && *root == baseline.admitted_flow.root_run().id()
       && match request.next_run.state() {
         FactoryRunState::Running => {
-          history.failed_node_attempts().next().is_none() && request.lifecycle_checkpoint.input_rejection.is_none()
+          history.failed_node_attempts().next().is_none()
+            && request.lifecycle_checkpoint.input_rejection.is_none()
+            && request.lifecycle_checkpoint.flow_failure.is_none()
         }
         FactoryRunState::Stopped => {
-          history.failed_node_attempts().next().is_some() || request.lifecycle_checkpoint.input_rejection.is_some()
+          history.failed_node_attempts().next().is_some()
+            || request.lifecycle_checkpoint.input_rejection.is_some()
+            || request.lifecycle_checkpoint.flow_failure.is_some()
         }
         // A technical stop can await operator disposition. A stop without
         // verified usage can also wait while retaining its reservation.
@@ -787,6 +795,59 @@ pub fn factory_profile_selection_roles(
         })
     })
     .collect()
+}
+
+/// Bind the trusted owner's closed failure observation to a current ready node
+/// or invalid control position, without authorizing execution or charging usage.
+fn valid_flow_failure(
+  baseline: &FactoryTransitionBaseline<'_>,
+  request: &CommitFactoryRunTransition,
+  history: FlowRuntimeHistory<'_>,
+) -> bool {
+  use crate::FactoryFlowFailurePhase;
+  use octacity_server_factory::{FactoryRunState, FlowInterpreter};
+  let Some(failure) = &request.lifecycle_checkpoint.flow_failure else {
+    return baseline.lifecycle.flow_failure.is_none() || request.next_run.state() == FactoryRunState::Cancelled;
+  };
+  if request.next_run.state() != FactoryRunState::Stopped || !request.outbox.is_empty() {
+    return false;
+  }
+  if let Some(previous) = &baseline.lifecycle.flow_failure {
+    return previous == failure
+      && (baseline.lifecycle.cancellation_requested
+        || (request.append.record_count() == 0 && request.budget.usage == baseline.budget.usage));
+  }
+  if request.append.record_count() != 0 || request.budget.usage != baseline.budget.usage {
+    return false;
+  }
+  let Some(flow) = baseline.flow_runs.get(&failure.flow_run_id) else {
+    return false;
+  };
+  let Some(cycle) = baseline.workflow_cycles.get(&failure.cycle_id) else {
+    return false;
+  };
+  if cycle.flow_run_id() != flow.id() || !history.is_current_cycle(cycle.id()) {
+    return false;
+  }
+  let Ok(validated) = baseline.admitted_flow.validated() else {
+    return false;
+  };
+  let interpreter = FlowInterpreter::new(&validated);
+  if failure.phase == FactoryFlowFailurePhase::Control {
+    return failure.node.is_none() && interpreter.progress(flow, cycle, history).is_err();
+  }
+  let Some(node) = failure.node.as_ref() else {
+    return false;
+  };
+  let Some(definition) = baseline.admitted_flow.closure().definition(flow.definition()) else {
+    return false;
+  };
+  interpreter
+    .ready_nodes(flow, cycle, history)
+    .is_ok_and(|ready| ready.contains(node))
+    && definition.node(node).is_some_and(|node| {
+      failure.phase != FactoryFlowFailurePhase::ContextPreparation || node.context_binding().is_some()
+    })
 }
 
 /// Prove an initial rejection under the aggregate lock; retain its exact coordinates

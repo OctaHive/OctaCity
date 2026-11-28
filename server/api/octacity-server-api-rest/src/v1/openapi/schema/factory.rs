@@ -447,6 +447,16 @@ pub(super) fn insert_factory_schemas(schemas: &mut Map<String, Value>) {
             &["flow_run_id", "cycle_id", "node", "schema"],
           )),
         ),
+        ("flow_failure", nullable(object([
+          ("flow_run_id", non_empty_string()),
+          ("cycle_id", non_empty_string()),
+          ("node", nullable(key())),
+          ("phase", json!({"type":"string","enum":["control","input_preparation","context_preparation","node_execution"]})),
+          ("reason", nullable(json!({"oneOf":[
+            tagged("kind", "context_input_invalid", [("input", key())], &["input"]),
+            tagged("kind", "profile_selection_timed_out", [], &[]),
+          ]}))),
+        ], &["flow_run_id", "cycle_id", "node", "phase"]))),
         ("active_node_count", non_negative_integer()),
         (
           "completion",

@@ -723,6 +723,51 @@ conflicts remain retryable; an unavailable acknowledgement is never proof that
 an ordinary Build was not accepted. The reconciler log preserves a safe failure
 classification rather than formatting the underlying private error.
 
+Review's `changes_required` outcome returns the candidate to implementation with
+safe findings, its accepted public bundle and the original acceptance contract.
+Each pass freezes a new input generation and its own profile selection. The
+admission-pinned base remains the source authority; explicitly selected Context
+may carry an independently accepted candidate overlay from that same resource.
+The Context candidate is frozen separately from code authority and proven only
+through the configured input’s content-bound accepted result history. An unrelated
+publication, a different repository or a substituted explicitly selected candidate
+is rejected. Restoration checks the same frozen selection and source identities. Protected
+test code is not forwarded to implementation.
+
+A permanent `flow: Invalid` no longer leaves the Run `running` without work.
+The current claim records a payload-free `flow_failure` checkpoint and changes
+the Run to `stopped`, displayed as **blocked**. Run details show the failed node,
+the phase (control, input preparation, Context preparation or node execution),
+and a link to the exact Flow diagnostics. A rejected Context input additionally
+retains its configured logical name as `context_input_invalid`, without copying
+its body, storage path or backend error. Historical phase-only checkpoints remain
+readable and keep their original fallback message. An expired profile-selection
+window records `profile_selection_timed_out`; the UI asks the operator to cancel
+that Run before starting a new one. Only an observed retained deadline produces
+this timeout reason; budget or clock refusals are never guessed to be a timeout.
+The same cause is retained when the deadline expires after asynchronous snapshot
+or catalog reads, including the final check before publishing a profile choice or
+selected-profile Build intent. Decision API journal publication uses the same
+`verify_wait` classification, including initial signal preparation and the
+unavailable-selector path. Recovery of a reserved request checks the same window
+before recording an unobservable result, so that transition cannot erase a late
+timeout either. The retained cause reaches Run details and survives owner recovery
+without another provider dispatch or a replacement signal.
+These late refusals create no attempt or Build;
+recovery retains the recorded cause instead of repeating selection.
+These details contain no provider output,
+Context bodies or protected test code. No synthetic attempt or Build is created,
+and usage is not charged. A control failure retains the actual owning Flow and
+current cycle even inside nested calls; parent calls cannot replace those
+coordinates with the root. The store independently verifies that exact failing
+control position. Recovery preserves this checkpoint without repeated diagnostics;
+cancellation remains available. Temporary store errors and stale ownership/version
+conflicts keep their normal retry behavior.
+Old running Runs are re-evaluated from their original history after a server
+upgrade: a repaired rework path continues, while a remaining permanent failure
+becomes blocked with its phase. This repair requires no pipeline dependency or
+permission change and never rewrites a retained Flow or Run input.
+
 When the ordinary Build Configuration's output capacity is smaller than the
 frozen step request, preparation retains the first conflicting ceiling in
 `FlowNodeStop.build_limit_conflict`: artifact count, artifact bytes, report

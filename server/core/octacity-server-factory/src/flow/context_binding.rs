@@ -368,7 +368,8 @@ impl FlowContextBinding {
       .candidate()
       .map(|candidate| candidate.candidate_revision());
     let matches = if input.code().is_some() {
-      context.subject() == &input.task_subject()? && requested.as_ref().is_none_or(|revision| Some(revision) == actual)
+      context.subject() == &input.context_subject()?
+        && requested.as_ref().is_none_or(|revision| Some(revision) == actual)
     } else {
       requested.as_ref() == actual
     };

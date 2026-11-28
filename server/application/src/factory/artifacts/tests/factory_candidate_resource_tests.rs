@@ -198,6 +198,106 @@ impl octacity_server_store::ProjectInputQueryStore for SelectedDocument {
   }
 }
 
+#[test]
+fn a_base_bound_step_can_receive_context_for_an_accepted_candidate_of_its_selected_resource() {
+  run_ready(async {
+    let document = artifact(147);
+    let binding = FlowContextBinding::new(
+      Some(
+        FlowDataMapping::new(FlowValueMapping::Constant {
+          value: serde_json::json!("retained-candidate"),
+        })
+        .unwrap(),
+      ),
+      [(
+        key("guidance"),
+        FlowContextSelection {
+          when_present: None,
+          source_kind: ContextSourceKind::Specification,
+          source: FlowDataMapping::new(FlowValueMapping::Constant {
+            value: serde_json::to_value(FactoryContextReference::Artifact(document.clone())).unwrap(),
+          })
+          .unwrap(),
+        },
+      )]
+      .into(),
+    )
+    .unwrap();
+    let fixture = candidate_fixture_for_base_context(Some(binding), true, true).await;
+    let input = FlowNodeInput::prepare(fixture.preparation()).unwrap();
+    let base = input.task_subject().unwrap();
+    assert_eq!(base.exact().unwrap(), fixture.candidate.exact());
+    assert!(base.candidate().is_none());
+    let candidate = FactoryTaskSubject::Candidate(fixture.candidate.clone());
+    let prepared = input.clone().with_context(
+      ContextManifest::new(
+        ContextManifestId::generate(),
+        candidate.clone(),
+        digest(145),
+        vec![
+          ContextManifestEntry::new(
+            ContextSourceKind::Specification,
+            key("guidance"),
+            candidate.clone(),
+            FactoryContextReference::Artifact(document.clone()),
+            document.content_digest(),
+            document.encoded_size(),
+            FactorySafeText::new("Selected public guidance").unwrap(),
+            digest(148),
+          )
+          .unwrap(),
+        ],
+      )
+      .unwrap(),
+      vec![],
+    );
+    assert!(
+      prepared.is_ok(),
+      "accepted rework Context must not change the selected base resource: {prepared:?}"
+    );
+    let prepared = prepared.unwrap();
+    assert_eq!(prepared.task_subject().unwrap(), base);
+    assert_eq!(prepared.context().unwrap().subject(), &candidate);
+    prepared.verify_preparation(fixture.preparation()).unwrap();
+    let restored = FlowNodeInput::restore(
+      &serde_json::to_vec(&prepared).unwrap(),
+      &fixture.snapshot.work,
+      &fixture.snapshot.admitted_flow,
+      fixture.snapshot.admitted_flow.root_run(),
+      fixture.snapshot.admitted_flow.initial_cycle(),
+      fixture.preparation().schema,
+      prepared.digest().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(restored, prepared);
+    restored.verify_preparation(fixture.preparation()).unwrap();
+    let mut wrong = fixture.candidate.clone();
+    wrong = CandidateSubject::new(
+      ExactSubject::new(
+        fixture.candidate.exact().project_id(),
+        RepositoryId::generate(),
+        "other-base".parse().unwrap(),
+      ),
+      wrong.candidate_revision().clone(),
+      wrong.changeset_digest(),
+    );
+    assert!(
+      input
+        .with_context(
+          ContextManifest::new(
+            ContextManifestId::generate(),
+            FactoryTaskSubject::Candidate(wrong),
+            digest(146),
+            vec![]
+          )
+          .unwrap(),
+          vec![],
+        )
+        .is_err()
+    );
+  });
+}
+
 struct CandidateFixture {
   snapshot: octacity_server_store::FactoryRunSnapshot,
   consumer: FactoryKey,
@@ -359,27 +459,37 @@ async fn candidate_fixture(context_binding: Option<FlowContextBinding>) -> Candi
   candidate_fixture_with_build(context_binding, false).await
 }
 async fn candidate_fixture_with_build(context_binding: Option<FlowContextBinding>, build: bool) -> CandidateFixture {
+  candidate_fixture_for_base_context(context_binding, build, false).await
+}
+async fn candidate_fixture_for_base_context(
+  context_binding: Option<FlowContextBinding>,
+  build: bool,
+  base_context: bool,
+) -> CandidateFixture {
   let CodeFixture {
     store,
     repositories,
     request,
     ..
-  } = code_fixture_for_execution(
+  } = code_fixture_for_execution_with_base_context(
     FlowCodeRevision::AdmittedBase,
     FlowCodeScope::Repository,
     true,
     context_binding,
     build,
+    base_context,
   )
   .await;
   let resolver = Arc::new(RecordingResolver::default());
   let handlers = FactoryAdmissionHandlers::new(store.clone(), resolver.clone()).with_repositories(repositories);
   let admission = admit(&handlers, request).await.unwrap();
-  assert_eq!(
-    resolver.call_count(),
-    1,
-    "accepted-candidate consumers must not resolve an unused default branch"
-  );
+  if !base_context {
+    assert_eq!(
+      resolver.call_count(),
+      1,
+      "accepted-candidate consumers must not resolve an unused default branch"
+    );
+  }
   let snapshot = store.factory_run_snapshot(admission.factory_run_id).await.unwrap();
   let flow = &snapshot.admitted_flow;
   let root = flow.closure().definition(flow.closure().root()).unwrap();
@@ -389,10 +499,7 @@ async fn candidate_fixture_with_build(context_binding: Option<FlowContextBinding
     .find(|node| {
       matches!(
         node.code(),
-        Some(FlowCodeBinding::Source {
-          revision: FlowCodeRevision::AcceptedCandidate { .. },
-          ..
-        })
+        Some(FlowCodeBinding::Source { source, .. }) if source.as_str() == "first"
       )
     })
     .unwrap();

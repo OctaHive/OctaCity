@@ -115,6 +115,50 @@ pub struct FactoryFlowInputRejection {
   pub schema: octacity_server_factory::ImmutableReference,
 }
 
+/// Closed, payload-free location of a permanent Flow reconciliation failure.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FactoryFlowFailurePhase {
+  /// The retained control history cannot select the next operation.
+  Control,
+  /// The configured input owner rejected preparation.
+  InputPreparation,
+  /// Declared Context could not be prepared for the selected resource.
+  ContextPreparation,
+  /// The node owner rejected its execution state.
+  NodeExecution,
+}
+
+/// Specific, closed explanation containing only owner-verified public identifiers.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FactoryFlowFailureReason {
+  /// The frozen profile-selection/dispatch window has expired.
+  ProfileSelectionTimedOut,
+  /// A declared Context input failed validation; its logical name is safe to display.
+  ContextInputInvalid {
+    /// Configured input alias, never an artifact body, path or provider diagnostic.
+    input: FactoryKey,
+  },
+}
+
+/// Safe coordinates, never provider diagnostics, input values or protected code.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FactoryFlowFailure {
+  /// Owning Flow and its exact current cycle.
+  pub flow_run_id: octacity_server_factory::FlowRunId,
+  /// Current cycle owning the failed control position.
+  pub cycle_id: octacity_server_factory::WorkflowCycleId,
+  /// Selected node, absent only for invalid control progression.
+  pub node: Option<FactoryKey>,
+  /// Closed preparation/control phase; never raw exception text.
+  pub phase: FactoryFlowFailurePhase,
+  /// Optional safe detail; historical checkpoints retain their phase-only encoding.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub reason: Option<FactoryFlowFailureReason>,
+}
+
 /// Immutable lifecycle checkpoint published for one aggregate version.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FactoryLifecycleCheckpoint {
@@ -133,6 +177,8 @@ pub struct FactoryLifecycleCheckpoint {
   pub unavailable_executions: Vec<NodeAttemptId>,
   /// Deterministic input rejection, retained until the Run is cancelled.
   pub input_rejection: Option<FactoryFlowInputRejection>,
+  /// Permanent reconciliation failure; retained until cancellation finishes.
+  pub flow_failure: Option<FactoryFlowFailure>,
   /// Whether durable cancellation intent has been accepted.
   pub cancellation_requested: bool,
   /// Authoritative commit time.
@@ -158,6 +204,7 @@ impl FactoryLifecycleCheckpoint {
       awaiting_terminal_usage: None,
       unavailable_executions: vec![],
       input_rejection: None,
+      flow_failure: None,
       cancellation_requested,
       recorded_at,
     }

@@ -85,6 +85,7 @@ async fn restore_snapshot(
       awaiting_terminal_usage: document.awaiting_terminal_usage,
       unavailable_executions: document.unavailable_executions,
       input_rejection: document.input_rejection,
+      flow_failure: document.flow_failure,
       cancellation_requested,
       recorded_at: timestamp(recorded_at)?,
     })

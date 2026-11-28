@@ -306,8 +306,10 @@ impl<S: FactoryRunStore + 'static> FactoryProfileSelectionDriver for FactoryProf
               .data
               .current_profile_selection(input.digest().map_err(|_| ApplicationError::invalid())?)
               .ok_or_else(ApplicationError::invalid)?;
+            let observed_at = journal.clock.now()?;
+            crate::factory::profiles::factory_profile_selection::verify_wait(&snapshot, input, observed_at)?;
             let uncertain = current
-              .mark_signal_unobservable(journal.clock.now()?)
+              .mark_signal_unobservable(observed_at)
               .map_err(|_| ApplicationError::invalid())?;
             journal.commit(&snapshot, uncertain).await?;
           }
@@ -372,9 +374,7 @@ impl<S: FactoryRunStore> ProfileSignalJournal<S> {
       .iter()
       .find(|input| input.digest().ok() == Some(selection.input_digest()))
       .ok_or_else(ApplicationError::invalid)?;
-    if !factory_profile_wait_is_open(snapshot, input, self.clock.now()?) {
-      return Err(ApplicationError::invalid());
-    }
+    crate::factory::profiles::factory_profile_selection::verify_wait(snapshot, input, self.clock.now()?)?;
     let mut append = FactoryRunHistoryAppend::default();
     append.flow.data.profile_selections.push(selection);
     FactoryNodeRunner::new(self.store.clone(), Arc::new(SelectionOnly), self.clock.clone())

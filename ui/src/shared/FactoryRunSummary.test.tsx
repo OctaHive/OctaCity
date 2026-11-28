@@ -9,6 +9,99 @@ import { createManagementApiClient } from '../api/client';
 
 afterEach(cleanup);
 
+it('shows a permanent Flow preparation failure as blocked without requiring a Build or attempt', () => {
+  const original = runFixture();
+  const run = {
+    ...original,
+    state: 'stopped' as const,
+    diagnostics: {
+      ...original.diagnostics,
+      active_node_count: 0,
+      current_nodes: [],
+      flow_failure: {
+        flow_run_id: 'flow-instance',
+        cycle_id: 'cycle-instance',
+        node: 'implementation',
+        phase: 'context_preparation' as const,
+      },
+    },
+  };
+  render(
+    <RouterProvider
+      router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+    />,
+  );
+  const alert = screen.getByRole('alert');
+  expect(within(alert).getByText('Execution blocked')).toBeTruthy();
+  expect(alert.textContent).toContain('implementation');
+  expect(alert.textContent).toContain(
+    'The configured context could not be prepared for the selected code resource. Review the context and source revision bindings.',
+  );
+  expect(
+    within(alert).getByRole('link', { name: 'Open Flow diagnostics' }).getAttribute('href'),
+  ).toContain('diagnostic_id=flow-instance');
+  expect(screen.queryByText(/Open Build/)).toBeNull();
+});
+
+it('identifies an invalid Context input without requiring a Build or exposing private error text', () => {
+  const original = runFixture();
+  const run = {
+    ...original,
+    state: 'stopped' as const,
+    diagnostics: {
+      ...original.diagnostics,
+      flow_failure: {
+        flow_run_id: 'child-flow',
+        cycle_id: 'child-cycle',
+        node: 'implementation',
+        phase: 'context_preparation' as const,
+        reason: { kind: 'context_input_invalid' as const, input: 'candidate_manifest' },
+      },
+    },
+  };
+  render(
+    <RouterProvider
+      router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+    />,
+  );
+  const alert = screen.getByRole('alert');
+  expect(alert.textContent).toContain(
+    'The required context input "candidate_manifest" failed validation.',
+  );
+  expect(
+    within(alert).getByRole('link', { name: 'Open Flow diagnostics' }).getAttribute('href'),
+  ).toContain('diagnostic_id=child-flow');
+  expect(screen.queryByText(/Open Build/)).toBeNull();
+});
+
+it('explains that the configured profile-selection deadline expired', () => {
+  const original = runFixture();
+  const run = {
+    ...original,
+    state: 'stopped' as const,
+    diagnostics: {
+      ...original.diagnostics,
+      flow_failure: {
+        flow_run_id: 'profile-flow',
+        cycle_id: 'profile-cycle',
+        node: 'implementation',
+        phase: 'node_execution' as const,
+        reason: { kind: 'profile_selection_timed_out' as const },
+      },
+    },
+  };
+  render(
+    <RouterProvider
+      router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+    />,
+  );
+  const alert = screen.getByRole('alert');
+  expect(alert.textContent).toContain('The configured profile-selection deadline expired.');
+  expect(alert.textContent).toContain(
+    'Cancel this Run, then start a new one and select a profile within the configured time.',
+  );
+});
+
 it('shows an access conflict as blocked with the pinned policy and a configuration repair link', () => {
   const original = runFixture();
   const run = {

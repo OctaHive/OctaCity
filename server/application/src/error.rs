@@ -31,6 +31,9 @@ pub enum ApplicationError {
   /// Positive, secret-free evidence of a terminal failure before ordinary Build acceptance.
   #[error("Factory Build preparation was rejected ({0:?})")]
   FactoryPreparationRejected(octacity_server_factory::FlowPreparationFailure),
+  /// The retained profile-selection window expired before node dispatch.
+  #[error("the profile selection deadline expired")]
+  FactoryProfileSelectionTimedOut,
   /// An admitted Run cannot resolve its exact retained native implementation.
   #[error("the execution implementation retained by this Run is unavailable")]
   RetainedExecutionUnavailable,
@@ -124,6 +127,7 @@ impl ApplicationError {
       }
       Self::FactoryBuildLimitConflict(_)
       | Self::FactoryPreparationRejected(_)
+      | Self::FactoryProfileSelectionTimedOut
       | Self::InvalidInput
       | Self::FactoryValidation(_) => ApplicationFailure::Invalid,
       Self::CapabilityUnavailable => ApplicationFailure::CapabilityUnavailable,

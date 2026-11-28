@@ -4,6 +4,29 @@ use octacity_server_domain::Timestamp;
 use octacity_server_factory::{FlowNodeInput, FlowProfileSelectionRecord};
 use octacity_server_store::{FactoryRunHistoryAppend, FactoryRunSnapshot};
 
+/// Classifies a refused wait consistently at Flow entry and after asynchronous store reads.
+/// Budget and clock refusals are not evidence that the retained deadline expired.
+pub(crate) fn verify_wait(
+  snapshot: &FactoryRunSnapshot,
+  input: &FlowNodeInput,
+  at: Timestamp,
+) -> Result<(), ApplicationError> {
+  if octacity_server_store::factory_profile_wait_is_open(snapshot, input, at) {
+    return Ok(());
+  }
+  let digest = input.digest().map_err(|_| ApplicationError::invalid())?;
+  if snapshot
+    .flow
+    .data
+    .current_profile_selection(digest)
+    .is_some_and(|selection| at >= selection.deadline())
+  {
+    Err(ApplicationError::FactoryProfileSelectionTimedOut)
+  } else {
+    Err(ApplicationError::invalid())
+  }
+}
+
 pub(crate) async fn prepare(
   snapshot: &FactoryRunSnapshot,
   target: &FactoryNodeTarget,
@@ -41,9 +64,7 @@ pub(crate) async fn prepare(
       .is_some_and(|reserve| reserve.build.execution_contract.is_none()),
     _ => false,
   };
-  if !octacity_server_store::factory_profile_wait_is_open(snapshot, &input, at) {
-    return Err(ApplicationError::invalid());
-  }
+  verify_wait(snapshot, &input, at)?;
   let digest = input.digest().map_err(|_| ApplicationError::invalid())?;
   if let Some(selection) = snapshot.flow.data.current_profile_selection(digest) {
     if let Some(control) = octacity_server_store::latest_factory_profile_control(&snapshot.controls, digest)

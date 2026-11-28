@@ -314,7 +314,7 @@ impl<S: FactoryRunStore + FactoryPhasePoolStore, E: FactoryNodeExecutor, I: Fact
         FactoryFlowStep::Waiting
       });
     }
-    if checkpoint.input_rejection.is_some() {
+    if checkpoint.input_rejection.is_some() || checkpoint.flow_failure.is_some() {
       return Ok(FactoryFlowStep::Waiting);
     }
     // Older servers retained confirmed failures as waiting. Reconcile their
@@ -329,6 +329,10 @@ impl<S: FactoryRunStore + FactoryPhasePoolStore, E: FactoryNodeExecutor, I: Fact
       return Ok(FactoryFlowStep::Advanced);
     }
     let target = match next(&snapshot)? {
+      Next::Blocked(failure) => {
+        self.nodes.fail_flow(&snapshot, failure, at).await?;
+        return Ok(FactoryFlowStep::Advanced);
+      }
       Next::Node(target) => target,
       Next::Terminal(terminal) => {
         self.nodes.resolve(&snapshot, terminal.clone(), at).await?;
@@ -361,6 +365,7 @@ impl<S: FactoryRunStore + FactoryPhasePoolStore, E: FactoryNodeExecutor, I: Fact
         return Ok(FactoryFlowStep::Advanced);
       }
     };
+    let mut phase = FactoryFlowFailurePhase::NodeExecution;
     let result = async {
       let definition = snapshot
         .flow
@@ -370,6 +375,14 @@ impl<S: FactoryRunStore + FactoryPhasePoolStore, E: FactoryNodeExecutor, I: Fact
         .and_then(|flow| snapshot.admitted_flow.closure().definition(flow.definition()))
         .ok_or_else(ApplicationError::invalid)?;
       let node = definition.node(&target.node).ok_or_else(ApplicationError::invalid)?;
+      let mut preparation_error = |error| {
+        phase = if node.context_binding().is_some() {
+          FactoryFlowFailurePhase::ContextPreparation
+        } else {
+          FactoryFlowFailurePhase::InputPreparation
+        };
+        error
+      };
       let retry_input =
         crate::factory::execution::factory_node::pending_node_retry(&snapshot, &target)?.map(|(_, input)| input);
       let pending = retry_input.is_none()
@@ -391,17 +404,19 @@ impl<S: FactoryRunStore + FactoryPhasePoolStore, E: FactoryNodeExecutor, I: Fact
               Some(frozen) => frozen.clone(),
               None => match retry_input.clone() {
                 Some(input) => input,
-                None => self.inputs.prepare(&snapshot, &target).await?,
+                None => self
+                  .inputs
+                  .prepare(&snapshot, &target)
+                  .await
+                  .map_err(&mut preparation_error)?,
               },
             },
           );
         }
         if node.profile_selection().is_some()
-          && input
-            .as_ref()
-            .is_some_and(|input| !factory_profile_wait_is_open(&snapshot, input, at))
+          && let Some(input) = input.as_ref()
         {
-          return Err(ApplicationError::invalid());
+          crate::factory::profiles::factory_profile_selection::verify_wait(&snapshot, input, at)?;
         }
         let selection_pending = retry_input.is_none()
           && node.profile_selection().is_some()
@@ -417,7 +432,11 @@ impl<S: FactoryRunStore + FactoryPhasePoolStore, E: FactoryNodeExecutor, I: Fact
           let Some(frozen) = frozen else {
             let input = match retry_input {
               Some(input) => input,
-              None => self.inputs.prepare(&snapshot, &target).await?,
+              None => self
+                .inputs
+                .prepare(&snapshot, &target)
+                .await
+                .map_err(&mut preparation_error)?,
             };
             let mut append = FactoryRunHistoryAppend::default();
             append.flow.data.inputs.push(input);
@@ -449,7 +468,11 @@ impl<S: FactoryRunStore + FactoryPhasePoolStore, E: FactoryNodeExecutor, I: Fact
         } else if input.is_none() && node.kind() != FlowNodeKind::DeterministicGate {
           input = Some(match retry_input {
             Some(input) => input,
-            None => self.inputs.prepare(&snapshot, &target).await?,
+            None => self
+              .inputs
+              .prepare(&snapshot, &target)
+              .await
+              .map_err(&mut preparation_error)?,
           });
         }
       }
@@ -493,11 +516,37 @@ impl<S: FactoryRunStore + FactoryPhasePoolStore, E: FactoryNodeExecutor, I: Fact
           .await?;
         Ok(FactoryFlowStep::Advanced)
       }
+      Err(error) if error.classification() == ApplicationFailure::Invalid => {
+        self
+          .nodes
+          .fail_flow(
+            &snapshot,
+            FactoryFlowFailure {
+              flow_run_id: target.flow_run_id,
+              cycle_id: target.cycle_id,
+              node: Some(target.node),
+              phase,
+              reason: match error {
+                ApplicationError::FactoryProfileSelectionTimedOut => {
+                  Some(FactoryFlowFailureReason::ProfileSelectionTimedOut)
+                }
+                ApplicationError::ContextInputUnavailable { input, .. } => {
+                  Some(FactoryFlowFailureReason::ContextInputInvalid { input })
+                }
+                _ => None,
+              },
+            },
+            at,
+          )
+          .await?;
+        Ok(FactoryFlowStep::Advanced)
+      }
       other => other,
     }
   }
 }
 enum Next {
+  Blocked(FactoryFlowFailure),
   Node(FactoryNodeTarget),
   Restart {
     cycle: WorkflowCycleId,
@@ -525,10 +574,21 @@ fn next_in_flow(snapshot: &FactoryRunSnapshot, flow: &FlowRun) -> Result<Next, A
     attempts: &snapshot.flow.attempts,
     completions: &snapshot.flow.completions,
   };
-  match FlowInterpreter::new(&validated)
-    .progress(flow, cycle, history)
-    .map_err(invalid)?
-  {
+  // Bind a control failure where it occurs, before recursive callers unwind.
+  // The store independently proves failure for these exact Flow/cycle coordinates.
+  let progress = match FlowInterpreter::new(&validated).progress(flow, cycle, history) {
+    Ok(progress) => progress,
+    Err(_) => {
+      return Ok(Next::Blocked(FactoryFlowFailure {
+        flow_run_id: flow.id(),
+        cycle_id: cycle.id(),
+        node: None,
+        phase: FactoryFlowFailurePhase::Control,
+        reason: None,
+      }));
+    }
+  };
+  match progress {
     FlowProgress::RestartCycle { source, .. } => Ok(Next::Restart {
       cycle: cycle.id(),
       source,

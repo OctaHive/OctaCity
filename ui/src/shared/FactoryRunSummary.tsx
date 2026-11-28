@@ -49,8 +49,16 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
     limit.sources.some((source) => source.kind === 'build_configuration'),
   );
   const inputRejection = diagnostics.input_rejection;
+  const flowFailure = diagnostics.flow_failure;
+  const flowFailureMessages = {
+    control: 'factory.flowControlInvalid',
+    input_preparation: 'factory.flowInputInvalid',
+    context_preparation: 'factory.flowContextInvalid',
+    node_execution: 'factory.flowExecutionInvalid',
+  } as const;
   const blocked =
-    run.state === 'stopped' && (inputRejection || failure?.access_conflict || preparationFailure);
+    run.state === 'stopped' &&
+    (flowFailure || inputRejection || failure?.access_conflict || preparationFailure);
   const completion = run.state === 'completed' ? diagnostics.completion : null;
   const stepHref = (id: string) =>
     `/factory/${encodeURIComponent(run.id)}?diagnostic=node-attempts&diagnostic_id=${encodeURIComponent(id)}&node_attempt_id=${encodeURIComponent(id)}`;
@@ -126,7 +134,31 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
           )}
         </p>
       ) : null}
-      {run.state === 'stopped' && inputRejection ? (
+      {run.state === 'stopped' && flowFailure ? (
+        <div role="alert" className={`${notice.notice} ${notice.failure}`}>
+          <div className={notice.content}>
+            <strong>{t('factory.executionBlocked')}</strong>
+            {flowFailure.node ? (
+              <p>{t('factory.failureStep', { node: flowFailure.node })}</p>
+            ) : null}
+            <p>
+              {flowFailure.reason?.kind === 'context_input_invalid'
+                ? t('factory.flowContextInputInvalid', { input: flowFailure.reason.input })
+                : flowFailure.reason?.kind === 'profile_selection_timed_out'
+                  ? t('factory.flowProfileSelectionTimedOut')
+                  : t(flowFailureMessages[flowFailure.phase])}
+            </p>
+            <Link
+              to={`/factory/${encodeURIComponent(run.id)}?${new URLSearchParams({
+                diagnostic: 'flow-runs',
+                diagnostic_id: flowFailure.flow_run_id,
+              })}`}
+            >
+              {t('factory.openFlowDiagnostics')}
+            </Link>
+          </div>
+        </div>
+      ) : run.state === 'stopped' && inputRejection ? (
         <div role="alert" className={`${notice.notice} ${notice.failure}`}>
           <div className={notice.content}>
             <strong>{t('factory.executionBlocked')}</strong>
