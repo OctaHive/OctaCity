@@ -729,7 +729,11 @@ when the bounded Run summary omits the selected gate. Recorded decisions remain
 disabled through reconciliation and after reopening the Run. Only the selected
 attempt's response controls are disabled: the node selector remains available
 for other active or retryable steps, and returning to a recorded attempt never
-re-enables its response. The aggregate
+re-enables its response. Late responses to old HumanGates also remain readable
+after PostgreSQL recovery: an old execution deadline does not invalidate a human
+decision that the server has accepted. An already recorded close request resumes
+reconciliation after the server is updated, without a second operator command.
+The aggregate
 JavaScript/static ceilings gain 1 KiB for this behavior, reaching 1,667/1,754 KiB.
 The measured bundle is 1,706,384 JavaScript bytes and 1,795,934 static bytes;
 the entry, CSS and file-count ceilings are unchanged. Boundary tests continue

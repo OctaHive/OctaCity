@@ -90,6 +90,89 @@ async fn pending_gate(store: &PostgresStore, admission: &PublishedFactoryAdmissi
 
 #[tokio::test]
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn late_human_response_remains_readable_after_recording_and_store_restart() {
+  let database = TestDatabase::migrated().await;
+  let admission = human::human_fixture_with_contract(
+    FlowDataSchema::new(key("operator.response"), key("v1"), FlowValueSchema::Boolean).unwrap(),
+    None,
+    false,
+  );
+  let (store, _) = seed_projection_admission(&database, &admission).await;
+  let attempt_id = pending_gate(&store, &admission).await;
+  let before = store.factory_run_snapshot(admission.run.id()).await.unwrap();
+  let attempt = before.flow.attempts.iter().find(|row| row.id() == attempt_id).unwrap();
+  let response_at = time(100_000);
+  assert!(response_at > attempt.deadline());
+  assert!(response_at > attempt.claim().expires_at());
+  let node = before
+    .admitted_flow
+    .closure()
+    .definition(before.flow.runs[0].definition())
+    .unwrap()
+    .node(attempt.node_key())
+    .unwrap();
+  let request = testing::management_mutation(ApplyFactoryRunControl {
+    run_id: admission.run.id(),
+    expected_version: before.run.version(),
+    idempotency_key: idempotency("late-human-response"),
+    intent: FactoryRunControlIntent::ResolveNode {
+      node_attempt_id: attempt_id,
+      outcome: key("approved"),
+      payload: FlowPayload::new(
+        before.admitted_flow.data_schema(node.outcomes()[0].schema()).unwrap(),
+        serde_json::json!(true),
+      )
+      .unwrap(),
+    },
+    requested_at: response_at,
+  });
+  let receipt = store.apply_factory_run_control(request.clone()).await.unwrap();
+  let restarted = PostgresStore::new(database.pool.clone());
+  let restored = restarted
+    .factory_run_snapshot(admission.run.id())
+    .await
+    .expect("an accepted late human response must not make the retained Run unavailable");
+  assert_eq!(restored.run.version(), receipt.version);
+  assert_eq!(
+    restored.flow.attempts, before.flow.attempts,
+    "old execution deadlines remain immutable"
+  );
+  assert_eq!(restored.controls.len(), 1);
+  assert_eq!(restored.controls[0].intent, request.mutation().intent);
+  assert_eq!(restored.controls[0].recorded_at, response_at);
+  assert!(
+    FactoryRunSummaryDiagnostics::from_snapshot(&restored)
+      .unwrap()
+      .human_actions
+      .is_empty()
+  );
+  for kind in [
+    FactoryRunDiagnosticKind::NodeAttempt,
+    FactoryRunDiagnosticKind::NodeAttemptCompletion,
+    FactoryRunDiagnosticKind::ProfileSelection,
+  ] {
+    restarted
+      .list_factory_run_diagnostics(ListFactoryRunDiagnostics::new(admission.run.id(), kind, None, 100).unwrap())
+      .await
+      .unwrap();
+  }
+  let replay = restarted.apply_factory_run_control(request).await.unwrap();
+  assert_eq!(replay.disposition, MutationDisposition::Replayed);
+  assert_eq!(replay.version, receipt.version);
+  assert_eq!(
+    restarted
+      .factory_run_snapshot(admission.run.id())
+      .await
+      .unwrap()
+      .controls
+      .len(),
+    1
+  );
+  database.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn human_action_upgrade_rebuilds_old_deadlines_without_changing_run_authority() {
   let database = TestDatabase::empty().await;
   let before = sqlx::migrate::Migrator::with_migrations(

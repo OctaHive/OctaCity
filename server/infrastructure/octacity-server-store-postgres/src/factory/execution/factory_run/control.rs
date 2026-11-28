@@ -194,10 +194,10 @@ pub(super) async fn read_controls(
           .and_then(|run| admitted.closure().definition(run.definition()))
           .and_then(|definition| definition.node(attempt.node_key()))
           .ok_or(StoreError::Unavailable)?;
-        if node.kind() != FlowNodeKind::HumanGate
-          || document.recorded_at < attempt.claim().claimed_at()
-          || document.recorded_at > attempt.deadline()
-        {
+        // Human decisions outlive retained execution deadlines. Reopening the
+        // journal must accept the same late responses as the control validator;
+        // exact identity, chronology, schema and audit proofs remain required.
+        if node.kind() != FlowNodeKind::HumanGate || document.recorded_at < attempt.claim().claimed_at() {
           return Err(StoreError::Unavailable);
         }
         let schema = node

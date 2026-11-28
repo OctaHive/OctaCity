@@ -869,6 +869,12 @@ execution owner, including after reopening the Run before reconciliation.
 active or retryable step while the recorded decision awaits reconciliation.
 Returning to the recorded step does not permit submitting the decision again.
 Server-side version and eligibility checks remain authoritative.
+Human responses remain valid after the execution and ownership deadlines stored
+on older steps. PostgreSQL recovery accepts those recorded responses while
+retaining their exact attempt, schema and audit proofs. Updating the server
+allows reconciliation to consume an already recorded close request; the operator
+does not need to resubmit it. A response receipt confirms recording, while the
+Run reaches its final state when the execution owner consumes that response.
 Use **Review escalation request** and confirm, or request cancellation of the
 Run. Closing records failure; it never approves code or bypasses validation.
 
