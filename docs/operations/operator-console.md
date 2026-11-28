@@ -790,6 +790,51 @@ The PostgreSQL/browser pilots use the same generated clients with a real runtime
 not fixture responses. Their disposable service requirements and exact commands
 are recorded in [section 8 verification](../../openspec/changes/archive/2026-10-22-add-factory-work-card/verification-8.md).
 
+## Commands in Agent activity
+
+The private Job activity reader displays a reported command next to its translated
+start/completion/failure status, both in the retained history and the latest-status
+card. Multi-line shell commands retain their line breaks. Command text is plain
+text, never executable HTML or an operator action. An older event, a silent step,
+or a completion without reported invocation text keeps the generic status; the
+console does not reconstruct a command from stdout or model prose.
+
+The Codex adapter supplies the already sanitized invocation in `progress.message`
+with a retained `message_id` alongside the typed `progress.observation`. The
+public observation remains limited to operation identity, time and outcome. The
+command is private execution content: it is not a verification fact and is not
+forwarded into developer context, Issue facts or public operation projections.
+The existing secret-variable and Agent private-file redactors apply. Unknown
+secrets cannot be identified automatically; configure sensitive values through
+secret bindings rather than hard-coding them into scripts. Oversized invocations
+are UTF-8 bounded at 64 KiB with an explicit truncation marker.
+
+This display needs the matching Codex adapter update in a published Octa release
+and an updated OctaCity release pin. The currently pinned Octa v0.10.0 emits only
+generic command boundaries; rebuilding OctaCity alone cannot recover invocation
+text missing from those older events. No local plugin replacement is required.
+
+Verification for this change used the existing native-process, private Job-event
+and rendered-console boundaries. Red/Green was observed for the Codex command
+text, the UI history/latest card, duplicate-start removal and silent-step public
+boundary preservation. The native fixture includes a secret token and multiline
+invocation; the public projection test includes a protected-test-source canary.
+
+```sh
+# octa/, Rust 1.100; command text and duplicate-start Red -> Green
+cargo +1.100.0 test --locked -p octa_plugin_codex --test plugin_manager command_activity_retains_sanitized_invocations_without_expanding_public_facts
+# octa/, silent boundary Red -> Green
+cargo +1.100.0 test --locked -p octa-executor --lib silent_commands_retain_public_boundaries_without_private_invocation_text
+# OctaCity/ui/, Node 24; rendered command Red -> Green
+node node_modules/vitest/vitest.mjs run src/shared/AgentActivity.test.tsx
+```
+
+The regression groups passed: 28 plugin-process tests (one unrelated native-Codex
+qualification test remains explicitly ignored), 11 normalizer tests, six runtime
+output tests, 17 console/activity tests and the private/public projection test.
+UI type checking, lint, production build and bundle-budget checks also passed.
+No stand pipeline was launched or replaced for this verification.
+
 ## Execution limits and actual consumption
 
 The execution-failure resource table shows frozen allocations, not measurements.

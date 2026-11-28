@@ -1146,7 +1146,7 @@ fn public_operation_metadata_rejects_private_or_unbounded_fields_before_retentio
 #[test]
 fn public_operation_projection_never_interprets_text_or_exposes_the_rest_of_the_runner_payload() {
   let mut runner = RunnerEventPayload {
-    schema_version: 4,
+    schema_version: 5,
     sequence: 3,
     timestamp: "2026-10-20T08:00:00Z".to_owned(),
     category: "execution".to_owned(),
@@ -1161,8 +1161,22 @@ fn public_operation_projection_never_interprets_text_or_exposes_the_rest_of_the_
     runner.public_operation_observation().is_none(),
     "prose is not an operation or measurement"
   );
+  runner.data["progress"]["message_id"] = serde_json::json!("cd".repeat(32));
+  runner.data["progress"]["message"] = serde_json::json!("python -c 'protected-test-source-canary' --token=*****");
   runner.data["progress"]["observation"] = serde_json::json!({"operation_id":"ab".repeat(32),"phase":"completed","observed_at_unix_ms":123,
     "operation":{"kind":"command","exit_code":null,"failed":null}});
+  let fence = LeaseFence::from(&lease());
+  AttemptEventEnvelope {
+    job_id: fence.job_id.clone(),
+    attempt: fence.attempt,
+    lease_id: fence.lease_id.clone(),
+    fencing_token: fence.fencing_token.clone(),
+    stream_sequence: 7,
+    occurred_at_unix_ms: 456,
+    kind: AttemptEventKind::Runner { event: runner.clone() },
+  }
+  .validate(&fence)
+  .expect("private command activity uses the existing v5 event contract");
   let observation = runner.public_operation_observation().unwrap();
   let public = serde_json::to_value(observation).unwrap();
   assert_eq!(
@@ -1174,6 +1188,8 @@ fn public_operation_projection_never_interprets_text_or_exposes_the_rest_of_the_
   for forbidden in [
     "private-prompt",
     "private-transcript",
+    "protected-test-source-canary",
+    "--token",
     "usage",
     "all tests passed",
     "input_tokens",

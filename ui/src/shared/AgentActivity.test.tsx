@@ -240,3 +240,60 @@ it('shows positive preparation refusal evidence even when the runner never start
     ),
   ).toBeTruthy();
 });
+
+it('shows retained private command text with its observed status in live and earlier history', async () => {
+  const command = 'pnpm test --token=*****\nnode scripts/check.mjs';
+  const items: JobEventResource[] = ['started', 'completed'].map((phase, index) => ({
+    sequence: index + 1,
+    occurred_at_unix_ms: index + 1000,
+    kind: 'runner',
+    payload: {
+      source: 'runner',
+      event: {
+        category: 'execution',
+        data: {
+          type: 'progress',
+          progress: {
+            message_id: (index === 0 ? 'a' : 'b').repeat(64),
+            message: command,
+            observation: {
+              operation_id: 'c'.repeat(64),
+              phase,
+              observed_at_unix_ms: index + 1000,
+              operation: {
+                kind: 'command',
+                exit_code: index === 0 ? null : 17,
+                failed: index === 0 ? null : true,
+              },
+            },
+          },
+        },
+      },
+    },
+  }));
+  show({
+    getJob: async () => ({ id: 'job', state: 'failed', terminal: null, event_cursor: 2 }),
+    getJobEvents: async () => ({ items, cursor: 2 }),
+  });
+  const history = within(await screen.findByRole('list', { name: 'Agent message history' }));
+  expect(
+    await history.findByText(`Running a command\n${command}`, {
+      exact: true,
+      normalizer: (s) => s,
+    }),
+  ).toBeTruthy();
+  expect(
+    history.getByText(`Command failed\n${command}`, { exact: true, normalizer: (s) => s }),
+  ).toBeTruthy();
+  const latest = within(screen.getByRole('status', { name: 'Latest agent message' }));
+  expect(
+    latest.getByText(`Command failed\n${command}`, { exact: true, normalizer: (s) => s }),
+  ).toBeTruthy();
+  await userEvent.click(screen.getByRole('button', { name: 'History from beginning' }));
+  expect(
+    await within(screen.getByRole('list', { name: 'Agent message history' })).findByText(
+      `Running a command\n${command}`,
+      { exact: true, normalizer: (s) => s },
+    ),
+  ).toBeTruthy();
+});

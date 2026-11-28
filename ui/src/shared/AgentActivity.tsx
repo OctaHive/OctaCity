@@ -77,8 +77,11 @@ function AgentHistory({
   }, [initialJob, source, generation]);
   const events =
     snapshot?.events.flatMap((event) => {
-      const text = activityText(event, t);
-      return text === null ? [] : [{ ...event, text, refusal: activity(event)?.refusal === true }];
+      const value = activity(event);
+      const text = activityText(value, t);
+      return text === null
+        ? []
+        : [{ ...event, text, refusal: value?.refusal, command: value?.command }];
     }) ?? [];
   const terminal =
     snapshot && ['succeeded', 'failed', 'cancelled', 'skipped'].includes(snapshot.job.state);
@@ -100,14 +103,12 @@ function AgentHistory({
       <div className={styles.current} role="status" aria-label={t('agentActivity.latest')}>
         <strong>{t('agentActivity.latest')}</strong>
         <p>{formatEnumLabel(snapshot?.job.state ?? initialJob.state, t)}</p>
-        <p>
-          {latest
+        <p className={styles.message}>
+          {latest?.command
             ? latest.text
-                .split(/\r?\n/u)
-                .map((line) => line.trim())
-                .filter(Boolean)
-                .at(-1)
-            : t('agentActivity.empty')}
+            : latest
+              ? latest.text.trim().split(/\r?\n/u).at(-1)?.trim()
+              : t('agentActivity.empty')}
         </p>
         {refusal && refusal !== latest ? <p>{refusal.text}</p> : null}
         {latest ? (
@@ -163,7 +164,7 @@ function ActivityList({ events }: { events: JobEventResource[] }) {
   return (
     <ol aria-label={t('agentActivity.history')}>
       {events.flatMap((event) => {
-        const text = activityText(event, t);
+        const text = activityText(activity(event), t);
         if (text === null) return [];
         const time = formatTimestamp(event.occurred_at_unix_ms, locale);
         return [
@@ -179,13 +180,15 @@ function ActivityList({ events }: { events: JobEventResource[] }) {
 
 type Activity = ({ text: string } | { key: MessageKey; values?: MessageValues }) & {
   refusal?: boolean;
+  command?: string | undefined;
 };
 function activityText(
-  event: JobEventResource,
+  value: Activity | null,
   t: ReturnType<typeof usePresentation>['t'],
 ): string | null {
-  const value = activity(event);
-  return value === null ? null : 'text' in value ? value.text : t(value.key, value.values);
+  if (!value) return null;
+  const text = 'text' in value ? value.text : t(value.key, value.values);
+  return value.command ? `${text}\n${value.command}` : text;
 }
 
 function object(value: unknown): Record<string, unknown> | null {
@@ -225,6 +228,10 @@ function activity(event: JobEventResource): Activity | null {
   const data = object(runner.data);
   if (data?.type !== 'progress') return null;
   const progress = object(data.progress);
+  const message =
+    typeof progress?.message === 'string' && progress.message.trim() ? progress.message : undefined;
+  const retainedMessage =
+    typeof progress?.message_id === 'string' && /^[0-9a-f]{64}$/u.test(progress.message_id);
   const observation = object(progress?.observation);
   const operation = object(observation?.operation);
   if (observation?.phase === 'started' || observation?.phase === 'completed') {
@@ -236,6 +243,9 @@ function activity(event: JobEventResource): Activity | null {
             : operation.failed === true
               ? 'agentActivity.commandFailed'
               : 'agentActivity.commandFinished',
+        // Only retained private activity carries invocation text. Public facts
+        // and legacy observations keep their generic translated status.
+        command: retainedMessage ? message : undefined,
       };
     if (operation?.kind === 'file' && typeof operation.path === 'string')
       return {
@@ -248,12 +258,6 @@ function activity(event: JobEventResource): Activity | null {
         values: { path: operation.path },
       };
   }
-  if (
-    progress?.message_id !== undefined &&
-    (typeof progress.message_id !== 'string' || !/^[0-9a-f]{64}$/u.test(progress.message_id))
-  )
-    return null;
-  return typeof progress?.message === 'string' && progress.message.trim().length > 0
-    ? { text: progress.message }
-    : null;
+  if (progress?.message_id !== undefined && !retainedMessage) return null;
+  return message ? { text: message } : null;
 }
