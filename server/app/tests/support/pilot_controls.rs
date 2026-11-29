@@ -102,6 +102,38 @@ pub(super) fn flow() -> FactoryFlowConfiguration {
 }
 
 struct Operation(std::sync::atomic::AtomicBool);
+
+#[tokio::test]
+async fn controlled_operation_failure_does_not_claim_credential_or_environment_failure() {
+  let fixture = octacity_server_store::testing::factory_node_journal_contract_fixture();
+  let operation = Operation(std::sync::atomic::AtomicBool::new(true));
+  let step = operation
+    .observe(FactoryNodeExecutionRequest {
+      run_id: fixture.admission.run.id(),
+      admitted: &fixture.admission.flow,
+      work: &fixture.admission.work,
+      input: &fixture.input,
+      attempt: &fixture.attempt,
+      build: None,
+      ownership: FactoryClaimOwnership::new(fixture.attempt.owner().clone(), fixture.attempt.claim()),
+      observed_at: time(11),
+    })
+    .await
+    .unwrap();
+  assert!(matches!(
+    step,
+    FactoryNodeExecutionStep::ExecutionStopped {
+      execution_not_started: false,
+      credential_check_failed: false,
+      credential_check_failure: None,
+      environment_failure: None,
+      execution: None,
+      rejection: None,
+      ..
+    }
+  ));
+}
+
 #[async_trait::async_trait]
 impl FactoryNodeExecutor for Operation {
   async fn observe(
@@ -111,6 +143,9 @@ impl FactoryNodeExecutor for Operation {
     if self.0.swap(false, Ordering::SeqCst) {
       return Ok(FactoryNodeExecutionStep::ExecutionStopped {
         execution_not_started: false,
+        credential_check_failed: false,
+        credential_check_failure: None,
+        environment_failure: None,
         rejection: None,
         execution: None,
         usage: BudgetUsage::default(),

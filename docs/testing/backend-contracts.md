@@ -30,6 +30,26 @@ python3 -m unittest discover -s tools/tests -p test_factory_stand_recovery.py
 python3 -m unittest tools.tests.test_local_stand_ci
 ```
 
+On Unix, the portable `factory_work_source_pilot` target also checks its controlled
+operation through `FactoryNodeExecutor::observe`: a generic operation failure
+must not claim a credential refusal or an environment preparation failure.
+This regression needs no PostgreSQL, MinIO, or running stand; the durable pilot
+remains a separate opt-in contract.
+
+The shared stopped-without-usage contract runs in both the Application library
+and the server's `factory_configured_flow` target. It drives the in-memory owner
+and recovery directly, without depending on either target's private test modules.
+It verifies a retained stop and unknown usage instead of an indefinitely waiting
+Run; compiling both entry points keeps the shared fixture usable by durable tests.
+
+```shell
+cargo test --locked -p octacity-server --test factory_work_source_pilot --all-features \
+  controlled_operation_failure_does_not_claim_credential_or_environment_failure
+cargo test --locked -p octacity-server --test factory_configured_flow --all-features \
+  confirmed_failed_execution_stops_with_unknown_usage_instead_of_waiting_forever
+cargo check --locked --workspace --tests --all-features
+```
+
 The portable workspace suite tests orchestration with an in-memory backend.
 The Runtime history regression publishes reviewed settings before replacing the
 installation with more than 300 retained executable aliases, then reads the

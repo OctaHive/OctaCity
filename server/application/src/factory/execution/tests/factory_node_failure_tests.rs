@@ -528,7 +528,7 @@ pub(crate) async fn verify_failed_node_owner<S: FactoryRunStore + 'static>(
 
 #[test]
 fn confirmed_failed_execution_stops_with_unknown_usage_instead_of_waiting_forever() {
-  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+  crate::factory_flow_tests::run_ready(async {
     let fixture = octacity_server_store::testing::factory_node_journal_contract_fixture();
     let store = Arc::new(octacity_server_store::testing::InMemoryFactoryConfigurationStore::new());
     let audit = octacity_server_store::testing::management_mutation_with_request((), "stopped-without-usage")
