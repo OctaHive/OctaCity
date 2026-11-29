@@ -35,17 +35,17 @@ class LocalStandInputTests(unittest.TestCase):
         VERIFIER.validate_repository_pins(self.document, tags, REPOSITORY)
         self.assertEqual(set(tags), VERIFIER.EXPECTED_IMAGE_ROLES)
 
-    def test_pins_the_released_message_history_qualified_octa(self):
+    def test_pins_the_released_codex_exit_qualified_octa(self):
         octa = self.document["native"]["octa"]
-        self.assertEqual(octa["version"], "0.10.0")
-        self.assertEqual(octa["source_revision"], "6f243b73eed4046faa4367a4541af8df397504df")
+        self.assertEqual(octa["version"], "0.11.1")
+        self.assertEqual(octa["source_revision"], "4568811c6df74ca774219300758441305a26da93")
         self.assertEqual(
             octa["sha256"],
-            "ce94371bd09ba41ede01bbc73e2e497f6530ecada726338df74b77530a5c6708",
+            "219f00f762b6ac6764a1d6365dc4d960de606e5e1f320862c7182bf8fb2a8cac",
         )
         self.assertEqual(
             octa["source_archive_sha256"],
-            "44f9c792bcfe7bc276f5e1ca1f31297ee0ed7215f7150e0999d81457fc4b5ab0",
+            "d18e37cd88bd0373dfd2e2fc99cb982bd8a56a60a6265a8116df6b205b3cb511",
         )
         self.assertEqual(octa["codex"]["required_capabilities"], [
             "codex.blocking-pre-tool-authorization.v1",
