@@ -30,12 +30,59 @@ import local_stand_state as state
 ConfigurationIdentity = dict[str, tuple[int, str] | None]
 
 
+def _factory_installation_failure(output: str) -> str | None:
+    """Decode only the validator's closed diagnostic frame, never arbitrary stderr/text."""
+    kinds = {
+        "node_capability", "execution_policy", "execution_target", "enforcement_capability",
+        "secret_profile", "workload_identity_profile", "admission_policy", "build_configuration",
+        "permission_ceiling", "decision_signal_provider", "decision_signal_adapter", "decision_signal_model",
+        "decision_signal_question_set", "decision_signal_policy", "criterion_pack", "evaluator",
+        "delivery_adapter", "delivery_policy",
+    }
+    collections = {
+        "projects", "codex", "execution_contracts", "signals", "issue_actions", "profile_selectors",
+        "tool_risk", "review_planning", "evaluation_decisions", "protected_validation_evidence",
+        "delivery", "commands", "protected_test_authors", "promotions", "protected_validation",
+    }
+
+    def numeric(value: object) -> bool:
+        return type(value) is int and 0 <= value <= 2**64 - 1
+
+    for line in output.splitlines():
+        if len(line) > 1024:
+            continue
+        try:
+            frame = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(frame, dict) or set(frame) != {"factory_installation_failure"}:
+            continue
+        detail = frame["factory_installation_failure"]
+        if not isinstance(detail, dict):
+            continue
+        code = detail.get("code")
+        kind = detail.get("kind")
+        fields = set(detail)
+        if (code == "choice_alias_duplicate" and fields == {"code", "kind"}
+                and isinstance(kind, str) and kind in kinds):
+            return f"duplicate {kind} alias in installed catalog"
+        collection = detail.get("collection")
+        if (code == "catalog_limit" and fields == {"code", "collection", "actual", "limit"}
+                and isinstance(collection, str) and collection in collections
+                and numeric(detail.get("actual")) and numeric(detail.get("limit"))):
+            return f"{collection}: {detail['actual']} entries exceeds limit {detail['limit']}"
+        if (code == "catalog_schema" and fields == {"code", "line", "column"}
+                and numeric(detail.get("line")) and numeric(detail.get("column"))):
+            return f"catalog schema is invalid at line {detail['line']}, column {detail['column']}"
+    return None
+
+
 def validate_factory_installation(staging: Path, image: str) -> None:
     """Run the packaged server's full file validator without network or volumes.
 
     The ordinary image entrypoint materializes only ephemeral secrets and
     runtime files. No enrollment, schema migration or model invocation occurs.
-    Diagnostics can contain private installation data, so report only status.
+    Report only the closed secret-safe diagnostic frame; discard private logs.
     """
     with tempfile.TemporaryDirectory(prefix=".factory-preflight-", dir=staging) as temporary:
         secrets = Path(temporary)
@@ -62,7 +109,9 @@ def validate_factory_installation(staging: Path, image: str) -> None:
                 capture_output=True, text=True, timeout=30)
             raise state.StateError(f"packaged server preflight timed out (temporary validator: {container})") from None
         if result.returncode != 0 or "server configuration is valid" not in result.stdout:
-            raise state.StateError("packaged server rejected the Factory installation")
+            reason = _factory_installation_failure(result.stdout)
+            suffix = reason or f"validator exit {result.returncode}; no safe diagnostic supplied"
+            raise state.StateError(f"packaged server rejected the Factory installation: {suffix}")
 
 
 def _exchange(left: Path, right: Path) -> None:

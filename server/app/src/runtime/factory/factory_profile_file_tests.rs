@@ -941,6 +941,9 @@ from unittest.mock import patch
 initial=copy.deepcopy(c)
 with patch.dict(setup.RUNTIME_INSTRUCTIONS,{'delivery-coder':setup.CODER_INSTRUCTIONS+' New reviewed instruction.'}):
     updated=setup.delivery_models(c,c['projects'][0]['project_id'],_reference('git'),['public'],code_build=r['code'],scoped_build=r['scoped'])
+# Retained role aliases share exact native pins; none may be discarded to fit a draft bound.
+pin=copy.deepcopy(initial['projects'][0]['role_profiles']['delivery-coder']['ceiling']['toolchain']['executable'])
+updated['projects'][0]['references'].extend({'kind':'node_capability','alias':f'history-{i:03}','reference':pin} for i in range(300))
 json.dump({'initial':initial,'updated':updated},sys.stdout)
 "#,
     None,
@@ -1295,4 +1298,24 @@ fn standard_installer_catalog(
   let result = child.wait_with_output().unwrap();
   assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
   (project, result.stdout)
+}
+
+#[tokio::test]
+async fn offline_factory_rejection_reports_the_native_collection_limit() {
+  let profile = crate::runtime::factory::factory_tests::qualified_codex_profile();
+  let mut document = crate::runtime::factory::factory_tests::codex_catalog_document(&profile);
+  document["codex"] = serde_json::Value::Array(vec![document["codex"][0].clone(); 257]);
+  let error = crate::runtime::factory::factory_profile_file::FileProfileInstaller::parse_json(
+    &serde_json::to_vec(&document).unwrap(),
+    &[],
+  )
+  .err()
+  .unwrap();
+  assert_eq!(
+    serde_json::to_value(&error).unwrap(),
+    serde_json::json!({
+      "code":"catalog_limit","collection":"codex","actual":257,"limit":256
+    })
+  );
+  assert_eq!(error.to_string(), "codex: 257 entries exceeds limit 256");
 }

@@ -383,7 +383,9 @@ async fn visible_factory_choices_from<S: octacity_server_store::FactoryConfigura
     kind,
     alias,
   };
-  let mut visible = octacity_server_factory::FactoryConfigurationChoices::try_new(
+  // Authorization only removes inventory entries; historical aliases must not be
+  // reinterpreted as a new bounded configuration document during projection.
+  let mut visible = octacity_server_factory::FactoryConfigurationChoices::try_new_installation(
     octacity_server_factory::FactoryConfigurationChoiceEntries {
       references: entries
         .references

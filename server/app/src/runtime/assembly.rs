@@ -44,7 +44,12 @@ struct RuntimeFileInputs {
 pub async fn validate_runtime_files(config: &ServerConfig) -> Result<(), RuntimeAssemblyError> {
   super::composition::configured_factory_installer(config)
     .await
-    .map_err(|_| RuntimeAssemblyError::InvalidFactoryInstallation)?;
+    .map_err(|error| match error {
+      super::ServerRuntimeError::RejectedFactoryInstallation(reason) => {
+        RuntimeAssemblyError::RejectedFactoryInstallation(reason)
+      }
+      _ => RuntimeAssemblyError::InvalidFactoryInstallation,
+    })?;
   crate::runtime::issues::issue_mcp::validate(config).await?;
   load_runtime_file_inputs(config).await?;
   crate::runtime::integrations::integration_management::validate_source_profiles(config).await
@@ -430,6 +435,9 @@ pub enum RuntimeAssemblyError {
   /// The trusted Factory catalog or connector installation failed startup validation.
   #[error("Factory runtime installation failed")]
   InvalidFactoryInstallation,
+  /// Closed installation diagnostic preserved for offline qualification and startup.
+  #[error("Factory runtime installation failed: {0}")]
+  RejectedFactoryInstallation(super::FactoryRuntimeInstallationError),
   /// The trusted Source profile document is malformed or uses an unsupported version.
   #[error("installed Source profiles are invalid")]
   InvalidSourceProfiles,

@@ -263,6 +263,21 @@ atomically exchanges the generated configuration directory. Startup failure
 restores the previous configuration after stopping candidate services; it leaves
 the stand stopped so the operator can retry its previous explicit setup.
 
+If the packaged validator rejects a Factory catalog, the launcher displays its
+typed safe reason when available: the technical category for a duplicate alias,
+or the native executor collection count and limit, or the JSON line/column for a
+schema error. For example, `codex: 257 entries exceeds limit 256` identifies the
+native compiler collection to inspect. Keep retained bindings needed by old Runs;
+loading historical references no longer consumes a configuration draft's capacity.
+
+The offline `validate` command emits a `factory_installation_failure` JSON frame
+for these failures. The launcher accepts only known codes, closed technical
+categories and bounded integer fields from that frame. It does not relay private
+catalog values, decoder messages, paths, instructions, tokens or raw process
+output. Unknown/older validator output falls back to the validator exit status.
+Preflight removes its temporary secret copies and leaves the installed generation
+unchanged; it creates no Work, Run or Build.
+
 The update also recognizes the previous generated Factory Agent configuration
 that omitted `require_cached_images`. It verifies the exact old rendering
 without accepting other edits, leaves it in place during preflight, and enables

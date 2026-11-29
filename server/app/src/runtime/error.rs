@@ -36,6 +36,9 @@ pub enum ServerRuntimeError {
   /// Explicit capability installation failed validation or its bounded deadline.
   #[error("Factory runtime installation failed")]
   InvalidFactoryInstallation,
+  /// Secret-safe, typed reason rejected by the trusted installation file owner.
+  #[error("Factory runtime installation failed: {0}")]
+  RejectedFactoryInstallation(super::FactoryRuntimeInstallationError),
   /// Static runtime resources could not be assembled safely.
   #[error("failed to assemble runtime resources: {0}")]
   Assembly(crate::RuntimeAssemblyError),

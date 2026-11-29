@@ -659,3 +659,48 @@ expires_at_unix_ms = 2000000000000
     .await
     .expect("offline validation must not read the former live token path");
 }
+
+#[test]
+fn offline_factory_cli_emits_only_safe_installation_diagnostics_for_the_launcher() {
+  use std::{
+    io::Write as _,
+    process::{Command, Stdio},
+  };
+  let directory = tempfile::tempdir().unwrap();
+  let path = directory.path().join("private-path-canary.json");
+  std::fs::write(
+    &path,
+    r#"{"version":1,"projects":[],"codex":[],"private-value-canary":"secret"}"#,
+  )
+  .unwrap();
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+  }
+  let config = directory.path().join("server.toml");
+  std::fs::write(&config, format!("factory_profiles_file={}\n{}\n[factory]\npoll_interval_milliseconds=10\nclaim_lifetime_milliseconds=1000\nbatch_size=4\nconcurrency=2\n",
+    serde_json::to_string(&path).unwrap(), production_test_config_source(directory.path(), 1))).unwrap();
+  let output = Command::new(env!("CARGO_BIN_EXE_octacity-server"))
+    .arg("validate")
+    .arg(&config)
+    .output()
+    .unwrap();
+  assert!(!output.status.success());
+  assert!(!String::from_utf8_lossy(&output.stdout).contains("canary"));
+  assert!(!String::from_utf8_lossy(&output.stderr).contains("canary"));
+  let diagnostic = String::from_utf8_lossy(&output.stdout)
+    .lines()
+    .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+    .find(|value| value.get("factory_installation_failure").is_some())
+    .expect("offline validator must return a machine-readable safe reason");
+  assert_eq!(diagnostic["factory_installation_failure"]["code"], "catalog_schema");
+  let mut decoder = Command::new(if cfg!(windows) { "python" } else { "python3" })
+    .arg("-c").arg("import sys;sys.path.insert(0,sys.argv[1]);from local_stand_installation_update import _factory_installation_failure;print(_factory_installation_failure(sys.stdin.read()))")
+    .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools"))
+    .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+  decoder.stdin.take().unwrap().write_all(&output.stdout).unwrap();
+  let decoded = decoder.wait_with_output().unwrap();
+  assert!(decoded.status.success());
+  assert!(String::from_utf8_lossy(&decoded.stdout).contains("catalog schema is invalid at line 1, column"));
+}

@@ -564,7 +564,10 @@ pub(super) async fn configured_factory_installer(
       Some(Arc::new(
         crate::runtime::factory::factory_profile_file::FileProfileInstaller::load(path, &providers)
           .await
-          .map_err(|_| ServerRuntimeError::InvalidFactoryInstallation)?
+          .map_err(|error| match error {
+            super::FactoryRuntimeInstallationError::Invalid => ServerRuntimeError::InvalidFactoryInstallation,
+            error => ServerRuntimeError::RejectedFactoryInstallation(error),
+          })?
           .with_management_principal(config.integration_management().map(|local| local.principal.as_str())),
       ) as Arc<dyn super::FactoryRuntimeInstaller>)
     }

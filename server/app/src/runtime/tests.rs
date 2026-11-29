@@ -333,7 +333,38 @@ async fn startup_reads_explicit_factory_catalog_before_resources_with_safe_diagn
   );
   let config = ServerConfig::parse_toml(&source).unwrap();
   let error = ServerRuntime::start(config).await.err().unwrap();
-  assert_eq!(error.to_string(), "Factory runtime installation failed");
+  assert!(error.to_string().contains("catalog schema is invalid at line"));
+  assert!(!format!("{error:?}").contains("canary"));
+}
+
+#[tokio::test]
+async fn offline_factory_rejection_preserves_typed_reason_without_private_values() {
+  let directory = tempfile::tempdir().unwrap();
+  let path = directory.path().join("private-path-canary.json");
+  let source = format!(
+    "factory_profiles_file={}\n{}",
+    serde_json::to_string(&path).unwrap(),
+    super::test_runtime_config::runtime_config_source(
+      directory.path(),
+      "postgres://fixture:fixture@127.0.0.1:9/postgres",
+      "http://127.0.0.1:9",
+      "[factory]\npoll_interval_milliseconds=10\nclaim_lifetime_milliseconds=1000\nbatch_size=4\nconcurrency=2\n"
+    )
+  );
+  let reference = serde_json::json!({"identity":"secret-alias-canary","version":"v1","digest":"01".repeat(32)});
+  let duplicate = serde_json::json!({"version":1,"codex":[],"projects":[{
+    "project_id":"10000000-0000-4000-8000-000000000001","build_configurations":[],"references":[
+      {"kind":"node_capability","alias":"secret-alias-canary","reference":reference},
+      {"kind":"node_capability","alias":"secret-alias-canary","reference":reference}]}]});
+  std::fs::write(&path, serde_json::to_vec(&duplicate).unwrap()).unwrap();
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+  }
+  let config = ServerConfig::parse_toml(&source).unwrap();
+  let error = validate_runtime_files(&config).await.unwrap_err();
+  assert!(error.to_string().contains("duplicate node_capability alias"), "{error}");
   assert!(!format!("{error:?}").contains("canary"));
 }
 
@@ -367,7 +398,7 @@ async fn offline_validation_checks_factory_catalog_with_the_startup_parser() {
   let error = validate_runtime_files(&config)
     .await
     .expect_err("unknown native catalog fields must fail preflight");
-  assert_eq!(error.to_string(), "Factory runtime installation failed");
+  assert!(error.to_string().contains("catalog schema is invalid at line"));
   assert!(!format!("{error:?}").contains("canary"));
 }
 

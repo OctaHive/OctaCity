@@ -756,6 +756,19 @@ its installed executable. The selected Build Configuration must belong to that
 Project. Parameter/environment values use the existing closed Flow schemas.
 `enforcement` declares the supported local permission categories.
 
+The trusted installation inventory includes historical aliases and exact bindings;
+it is not a new configuration draft. The complete private file is bounded to
+4 MiB, and native executor collections retain their independent 256-entry bounds.
+Ordinary configuration input and compatibility lists keep their existing
+256-entry bounds. Duplicate alias names remain invalid. Authorized discovery
+removes invisible entries without reapplying the draft limit to installed history.
+
+An update preserves historical aliases, role-profile ceilings, exact native
+compiler metadata and executor bindings. Existing Runs continue to use their
+frozen pins; retaining an implementation does not make it current or eligible for
+new profile selection. Do not remove historical entries to fit an authoring
+limit: deleting their programs or images can prevent old Runs from recovering.
+
 These entries constrain authoring and validation; they do not install Codex,
 resolve credentials, start a worker, or grant a permission. Exact runtime/model and
 Build availability are required. Unavailable optional skills, tools, MCP or

@@ -137,8 +137,12 @@ async fn validate(
   if let Some(root) = file_root {
     config.rebase_runtime_files(&root)?;
   }
-  if !syntax_only {
-    validate_runtime_files(&config).await?;
+  if !syntax_only && let Err(error) = validate_runtime_files(&config).await {
+    if let octacity_server::RuntimeAssemblyError::RejectedFactoryInstallation(reason) = &error {
+      // Only typed, secret-safe catalog facts cross the installer's diagnostic boundary.
+      println!("{}", serde_json::json!({"factory_installation_failure": reason}));
+    }
+    return Err(error.into());
   }
   println!(
     "server configuration is valid (management listener {}, security trusted_network_unauthenticated, external acknowledgement {}, agent listener {}, cache listener {})",

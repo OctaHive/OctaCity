@@ -1048,7 +1048,10 @@ fn deployment_tool_risk_profiles_resolve_an_exact_separate_server_connector() {
     )
     .err()
     .unwrap();
-    assert_eq!(error.to_string(), "Factory installation is invalid");
+    assert!(matches!(
+      error,
+      FactoryRuntimeInstallationError::Invalid | FactoryRuntimeInstallationError::CatalogSchema { .. }
+    ));
     assert!(!format!("{error:?}").contains("secret-canary"));
   }
 }
@@ -1869,7 +1872,10 @@ async fn deployment_profile_catalog_parses_exact_project_choices_and_private_cod
     let error = FactoryRuntimeProfileCatalog::parse_json(&serde_json::to_vec(&invalid).unwrap())
       .err()
       .unwrap();
-    assert_eq!(error.to_string(), "Factory installation is invalid");
+    assert!(matches!(
+      error,
+      FactoryRuntimeInstallationError::Invalid | FactoryRuntimeInstallationError::CatalogSchema { .. }
+    ));
     assert!(!format!("{error:?}").contains("secret-canary"));
   }
 }

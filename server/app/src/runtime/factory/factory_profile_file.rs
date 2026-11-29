@@ -967,25 +967,44 @@ impl FactoryRuntimeProfileCatalog {
         return Err(Invalid);
       }
     }
-    let file: CatalogFile = serde_json::from_slice(bytes).map_err(|_| Invalid)?;
+    let file: CatalogFile =
+      serde_json::from_slice(bytes).map_err(|error| FactoryRuntimeInstallationError::CatalogSchema {
+        line: error.line(),
+        column: error.column(),
+      })?;
     if file.version != 1 {
       return Err(Invalid);
     }
-    if file.execution_contracts.len() > MAX_FACTORY_EXECUTOR_BINDINGS
-      || file.signals.len() > MAX_FACTORY_EXECUTOR_BINDINGS
-      || file.issue_status_actions.len() + file.issue_classification_actions.len() > MAX_FACTORY_EXECUTOR_BINDINGS
-      || file.profile_selectors.len() > MAX_FACTORY_EXECUTOR_BINDINGS
-      || file.tool_risk.len() > MAX_FACTORY_EXECUTOR_BINDINGS
-      || file.review_planning.len() > MAX_FACTORY_EXECUTOR_BINDINGS
-      || file.evaluation_decisions.len() > MAX_FACTORY_EXECUTOR_BINDINGS
-      || file.protected_validation_evidence.len() > MAX_FACTORY_EXECUTOR_BINDINGS
-      || file.delivery.len() > MAX_FACTORY_EXECUTOR_BINDINGS
-      || file.commands.len() > MAX_FACTORY_EXECUTOR_BINDINGS
-      || file.protected_test_authors.len() > MAX_FACTORY_EXECUTOR_BINDINGS
-      || file.promotions.len() > MAX_FACTORY_EXECUTOR_BINDINGS
-      || file.protected_validation.len() > MAX_FACTORY_EXECUTOR_BINDINGS
-    {
-      return Err(Invalid);
+    for (collection, actual) in [
+      ("projects", file.projects.len()),
+      ("codex", file.codex.len()),
+      ("execution_contracts", file.execution_contracts.len()),
+      ("signals", file.signals.len()),
+      (
+        "issue_actions",
+        file.issue_status_actions.len() + file.issue_classification_actions.len(),
+      ),
+      ("profile_selectors", file.profile_selectors.len()),
+      ("tool_risk", file.tool_risk.len()),
+      ("review_planning", file.review_planning.len()),
+      ("evaluation_decisions", file.evaluation_decisions.len()),
+      (
+        "protected_validation_evidence",
+        file.protected_validation_evidence.len(),
+      ),
+      ("delivery", file.delivery.len()),
+      ("commands", file.commands.len()),
+      ("protected_test_authors", file.protected_test_authors.len()),
+      ("promotions", file.promotions.len()),
+      ("protected_validation", file.protected_validation.len()),
+    ] {
+      if actual > MAX_FACTORY_EXECUTOR_BINDINGS {
+        return Err(FactoryRuntimeInstallationError::CatalogLimit {
+          collection,
+          actual,
+          limit: MAX_FACTORY_EXECUTOR_BINDINGS,
+        });
+      }
     }
     let mut issue_action_identities = BTreeSet::new();
     for action in file
@@ -1013,7 +1032,7 @@ impl FactoryRuntimeProfileCatalog {
               .map(|metadata| (choice.kind, choice.alias.clone(), metadata))
           })
           .collect();
-        let mut choices = FactoryConfigurationChoices::try_new(FactoryConfigurationChoiceEntries {
+        let mut choices = FactoryConfigurationChoices::try_new_installation(FactoryConfigurationChoiceEntries {
           references: project
             .references
             .into_iter()
@@ -1029,7 +1048,10 @@ impl FactoryRuntimeProfileCatalog {
             .map(|choice| (choice.alias, choice.reference))
             .collect(),
         })
-        .map_err(|_| Invalid)?;
+        .map_err(|error| match error {
+          FactoryError::DuplicateChoiceAlias { kind } => FactoryRuntimeInstallationError::ChoiceAliasDuplicate { kind },
+          _ => Invalid,
+        })?;
         for (kind, alias, metadata) in metadata {
           // Routing contracts are derived from bindings, not another file declaration.
           if metadata.decision_signal.is_some() {

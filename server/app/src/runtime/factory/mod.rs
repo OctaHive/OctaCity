@@ -660,11 +660,36 @@ pub struct FactoryRuntimeInstallation {
 }
 
 /// Secret-safe deployment installation failure.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, thiserror::Error, serde::Serialize)]
+#[serde(tag = "code", rename_all = "snake_case")]
 pub enum FactoryRuntimeInstallationError {
   /// A binding or protected execution policy cannot be verified.
   #[error("Factory installation is invalid")]
   Invalid,
+  /// Strict JSON validation rejected a field; the decoder's private source text is excluded.
+  #[error("catalog schema is invalid at line {line}, column {column}")]
+  CatalogSchema {
+    /// One-based input line, without any source content.
+    line: usize,
+    /// Decoder column, without any source content.
+    column: usize,
+  },
+  /// The inventory repeats an alias, without disclosing its private name or pin.
+  #[error("duplicate {} alias in installed catalog", kind.as_str())]
+  ChoiceAliasDuplicate {
+    /// Closed technical category.
+    kind: octacity_server_factory::FactoryChoiceKind,
+  },
+  /// A native installation collection exceeds its own deployment bound.
+  #[error("{collection}: {actual} entries exceeds limit {limit}")]
+  CatalogLimit {
+    /// Static file-owner section name, never an input alias or private value.
+    collection: &'static str,
+    /// Number of entries supplied.
+    actual: usize,
+    /// Maximum entries accepted by the native installation owner.
+    limit: usize,
+  },
   /// Required installed material is not currently available.
   #[error("Factory installation is unavailable")]
   Unavailable,
@@ -796,6 +821,7 @@ pub(super) async fn prepare(
         None
       }
       Ok(Err(FactoryRuntimeInstallationError::Invalid)) => return Err(ServerRuntimeError::InvalidFactoryInstallation),
+      Ok(Err(error)) => return Err(ServerRuntimeError::RejectedFactoryInstallation(error)),
     },
     (None, _) => None,
     (Some(_), None) => unreachable!("installation requirement checked before loading resources"),

@@ -412,6 +412,71 @@ fn node_attempt_preserves_the_supplied_identity_number_and_frozen_input() {
 }
 
 #[test]
+fn installation_history_is_not_a_bounded_authoring_document() {
+  let references = (0..300)
+    .map(|i| {
+      reference_choice(
+        FactoryChoiceKind::NodeCapability,
+        &format!("alias-{i:03}"),
+        exact(&format!("compiler-{i}"), "v1", 1),
+      )
+    })
+    .collect();
+  let entries = FactoryConfigurationChoiceEntries {
+    references,
+    ..Default::default()
+  };
+  assert!(FactoryConfigurationChoices::try_new(entries.clone()).is_err());
+  assert_eq!(
+    FactoryConfigurationChoices::try_new_installation(entries.clone())
+      .unwrap()
+      .entries(),
+    entries
+  );
+}
+
+#[test]
+fn installation_history_aliases_preserve_exact_pins_without_consuming_choice_capacity() {
+  let entries = FactoryConfigurationChoiceEntries {
+    references: (0..300)
+      .map(|i| {
+        reference_choice(
+          FactoryChoiceKind::NodeCapability,
+          &format!("historical-{i:03}"),
+          if i == 0 {
+            exact("compiler", "v1", 1)
+          } else {
+            exact("compiler", "v2", 2)
+          },
+        )
+      })
+      .collect(),
+    ..Default::default()
+  };
+  assert!(
+    matches!(
+      FactoryConfigurationChoices::try_new(entries.clone()),
+      Err(FactoryError::CollectionLimitExceeded { .. })
+    ),
+    "draft input remains bounded by alias count"
+  );
+  let installed = FactoryConfigurationChoices::try_new_installation(entries.clone()).unwrap();
+  assert_eq!(
+    installed.entries(),
+    entries,
+    "all exact historical aliases survive installation"
+  );
+  let extended = installed
+    .with_reference_choice(reference_choice(
+      FactoryChoiceKind::NodeCapability,
+      "another-history-alias",
+      exact("compiler", "v1", 1),
+    ))
+    .unwrap();
+  assert_eq!(extended.entries().references.len(), 301);
+}
+
+#[test]
 fn choice_catalogs_reject_duplicates_and_publication_rejects_unknown_aliases() {
   let duplicate = FactoryConfigurationChoices::try_new(FactoryConfigurationChoiceEntries {
     references: vec![

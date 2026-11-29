@@ -411,6 +411,52 @@ class LocalStandServerConfigurationTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(installed.stat().st_mode), 0o700)
         self.assertEqual(Path(receipt["factory_profiles"]).read_bytes(), profiles.read_bytes())
 
+    def test_packaged_factory_preflight_reports_only_typed_safe_diagnostics(self):
+        import local_stand_installation_update as updates
+
+        CONFIGURATOR.generate_server_configuration(self.root, self.installation)
+        profiles = self.root / "config/server/factory-profiles.json"
+        profiles.write_text('{"version":1,"projects":[],"codex":[]}')
+        profiles.chmod(0o600)
+        for diagnostic, expected in (
+            ({"code": "choice_alias_duplicate", "kind": "node_capability"},
+             "duplicate node_capability alias"),
+            ({"code": "catalog_limit", "collection": "codex", "actual": 257, "limit": 256},
+             "codex: 257 entries exceeds limit 256"),
+            ({"code": "catalog_schema", "line": 3, "column": 17},
+             "catalog schema is invalid at line 3, column 17"),
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                stdout = json.dumps({"factory_installation_failure": diagnostic}) + "\n"
+                result = subprocess.CompletedProcess([], 1, stdout, "private-secret-canary")
+                with patch.object(updates.subprocess, "run", return_value=result):
+                    with self.assertRaisesRegex(RuntimeError, expected) as failure:
+                        updates.validate_factory_installation(self.root, "fixture:local")
+                self.assertNotIn("private-secret-canary", str(failure.exception))
+        self.assertFalse(list(self.root.glob(".factory-preflight-*")))
+
+    def test_packaged_factory_preflight_does_not_relay_private_output_or_malformed_frames(self):
+        import local_stand_installation_update as updates
+
+        CONFIGURATOR.generate_server_configuration(self.root, self.installation)
+        (self.root / "config/server/factory-profiles.json").write_text('{"version":1}')
+        cases = [
+            "private-secret-canary",
+            json.dumps({"factory_installation_failure": {"code": "private-secret-canary"}}),
+            json.dumps({"factory_installation_failure": {"code": "choice_alias_duplicate", "kind": "private-secret-canary"}}),
+            json.dumps({"factory_installation_failure": {"code": "catalog_schema", "line": "private-secret-canary", "column": 1}}),
+            json.dumps({"factory_installation_failure": {"code": "catalog_schema", "line": True, "column": 1}}),
+            json.dumps({"factory_installation_failure": {"code": "catalog_schema", "line": 1, "column": 1, "message": "private-secret-canary"}}),
+            json.dumps({"factory_installation_failure": {"code": "choice_alias_duplicate", "kind": ["private-secret-canary"]}}),
+        ]
+        for output in cases:
+            with self.subTest(output=output):
+                result = subprocess.CompletedProcess([], 7, output, "private-secret-canary")
+                with patch.object(updates.subprocess, "run", return_value=result):
+                    with self.assertRaisesRegex(RuntimeError, "validator exit 7") as failure:
+                        updates.validate_factory_installation(self.root, "fixture:local")
+                self.assertNotIn("private-secret-canary", str(failure.exception))
+
     @unittest.skipUnless(os.environ.get("OCTACITY_TEST_SERVER_IMAGE"), "requires an explicitly selected local server image")
     def test_packaged_factory_preflight_accepts_valid_files_and_rejects_invalid_native_catalog(self):
         import local_stand_installation_update as updates

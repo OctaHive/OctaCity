@@ -183,6 +183,8 @@ pub struct FactoryConfigurationChoices {
   role_profiles: BTreeMap<FactoryKey, crate::FactoryRoleProfileCapability>,
   runtime_settings: BTreeMap<FactoryKey, crate::FactoryRuntimeSettingsSupport>,
   authoring_availability: Box<AuthoringAvailability>,
+  // Installed history is file-bounded; draft collections have a separate alias bound.
+  installation_inventory: bool,
 }
 
 /// One owned visibility policy travels with authorized catalog projections.
@@ -314,20 +316,39 @@ impl FactoryConfigurationChoices {
   pub fn with_reference_choice(mut self, choice: FactoryReferenceChoice) -> Result<Self, FactoryError> {
     let mut entries = self.entries().references;
     entries.push(choice);
-    self.references = reference_choice_map(entries)?;
+    self.references = reference_choice_map(entries, self.installation_inventory)?;
     Ok(self)
   }
   /// Constructs bounded catalogs and rejects duplicate aliases within a category.
   pub fn try_new(entries: FactoryConfigurationChoiceEntries) -> Result<Self, FactoryError> {
+    Self::from_entries(entries, false)
+  }
+
+  /// Loads a trusted inventory including historical exact bindings, rather than a bounded
+  /// authoring document. The installation owner bounds the complete private file in bytes
+  /// and each native executor collection separately. `try_new` retains the draft alias bound.
+  pub fn try_new_installation(entries: FactoryConfigurationChoiceEntries) -> Result<Self, FactoryError> {
+    Self::from_entries(entries, true)
+  }
+
+  fn from_entries(
+    entries: FactoryConfigurationChoiceEntries,
+    installation_inventory: bool,
+  ) -> Result<Self, FactoryError> {
     Ok(Self {
-      references: reference_choice_map(entries.references)?,
-      build_configurations: choice_map(entries.build_configurations, FactoryChoiceKind::BuildConfiguration)?,
+      references: reference_choice_map(entries.references, installation_inventory)?,
+      build_configurations: choice_map(
+        entries.build_configurations,
+        FactoryChoiceKind::BuildConfiguration,
+        installation_inventory,
+      )?,
       metadata: BTreeMap::new(),
       build_pipelines: Vec::new(),
       candidate_publications: Vec::new(),
       role_profiles: BTreeMap::new(),
       runtime_settings: BTreeMap::new(),
       authoring_availability: Box::default(),
+      installation_inventory,
     })
   }
 
@@ -1391,8 +1412,9 @@ impl FactoryConfiguration {
 fn choice_map<T>(
   entries: Vec<(FactoryKey, T)>,
   kind: FactoryChoiceKind,
+  installation_inventory: bool,
 ) -> Result<BTreeMap<FactoryKey, T>, FactoryError> {
-  if entries.len() > MAX_CONFIGURATION_CHOICES_PER_KIND {
+  if !installation_inventory && entries.len() > MAX_CONFIGURATION_CHOICES_PER_KIND {
     return Err(FactoryError::CollectionLimitExceeded {
       collection: "configuration choices",
     });
@@ -1408,6 +1430,7 @@ fn choice_map<T>(
 
 fn reference_choice_map(
   entries: Vec<FactoryReferenceChoice>,
+  installation_inventory: bool,
 ) -> Result<BTreeMap<(FactoryChoiceKind, FactoryKey), ImmutableReference>, FactoryError> {
   let mut counts = BTreeMap::<FactoryChoiceKind, usize>::new();
   let mut choices = BTreeMap::new();
@@ -1419,7 +1442,7 @@ fn reference_choice_map(
     }
     let count = counts.entry(entry.kind).or_default();
     *count += 1;
-    if *count > MAX_CONFIGURATION_CHOICES_PER_KIND {
+    if !installation_inventory && *count > MAX_CONFIGURATION_CHOICES_PER_KIND {
       return Err(FactoryError::CollectionLimitExceeded {
         collection: "configuration choices",
       });
