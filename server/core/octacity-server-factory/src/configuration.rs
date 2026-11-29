@@ -717,12 +717,13 @@ impl FactoryConfigurationChoices {
         binding.configuration.clone(),
       );
     }
-    if self
-      .references
-      .keys()
-      .filter(|(kind, _)| *kind == FactoryChoiceKind::NodeCapability)
-      .count()
-      > MAX_CONFIGURATION_CHOICES_PER_KIND
+    if !self.installation_inventory
+      && self
+        .references
+        .keys()
+        .filter(|(kind, _)| *kind == FactoryChoiceKind::NodeCapability)
+        .count()
+        > MAX_CONFIGURATION_CHOICES_PER_KIND
     {
       return Err(FactoryError::CollectionLimitExceeded {
         collection: "configuration choices",

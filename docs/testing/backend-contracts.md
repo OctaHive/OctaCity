@@ -14,6 +14,17 @@ clean Project through management HTTP, PostgreSQL and two source-free
 Microsandbox Jobs, separately from preset-based pilots.
 
 The portable workspace suite tests orchestration with an in-memory backend.
+The Runtime history regression publishes reviewed settings before replacing the
+installation with more than 300 retained executable aliases, then reads the
+public capability page twice. It checks exact pin retention, unchanged permission
+choices and settings, and absence of read-side mutations. The separate ordinary
+catalog overflow contract still rejects a settings publication beyond the draft
+bound. Neither test starts the stand or a Delivery Run.
+
+```shell
+cargo test --locked -p octacity-server-application --lib factory_runtime_settings_tests
+```
+
 The retained backend contract suite additionally runs a real signed job, real
 `octa-runner`, and the same Octafile through direct Host execution, legacy
 Native, containerd isolation, Apple VF isolation, and Microsandbox

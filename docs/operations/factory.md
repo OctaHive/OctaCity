@@ -762,6 +762,13 @@ it is not a new configuration draft. The complete private file is bounded to
 Ordinary configuration input and compatibility lists keep their existing
 256-entry bounds. Duplicate alias names remain invalid. Authorized discovery
 removes invisible entries without reapplying the draft limit to installed history.
+Applying saved Project Runtime settings uses the same inventory distinction:
+historical executable aliases do not consume a new draft's choice capacity.
+Settings still require installed transport/executable support and intersect the
+installed permissions. Reading capabilities after an upgrade preserves both the
+saved settings and exact historical pins; it does not republish or prune them.
+The ordinary bounded catalog still rejects Runtime additions that exceed its
+choice limit.
 
 An update preserves historical aliases, role-profile ceilings, exact native
 compiler metadata and executor bindings. Existing Runs continue to use their

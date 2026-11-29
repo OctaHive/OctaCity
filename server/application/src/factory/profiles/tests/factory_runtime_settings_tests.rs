@@ -75,6 +75,98 @@ fn fixture() -> (Arc<InMemoryFactoryConfigurationStore>, FactoryRuntimeSettingsI
   )
 }
 #[test]
+fn retained_runtime_settings_remain_discoverable_over_installation_history() {
+  run_ready(async {
+    let (store, intent) = fixture();
+    let handlers = Arc::new(FactoryRoleProfileHandlers::new(store.clone()));
+    let policy = Arc::new(TrustedNetworkManagementPolicy);
+    let commands = AuthorizedCommandHandler::new(policy.clone(), handlers.clone());
+    let queries = AuthorizedQueryHandler::new(policy, handlers);
+    let published = commands
+      .handle_command(
+        &context(),
+        PublishFactoryRuntimeSettingsCommand {
+          intent: intent.clone(),
+          idempotency_key: "runtime-before-history".parse().unwrap(),
+          published_at: Timestamp::from_unix_millis(1).unwrap(),
+        },
+      )
+      .await
+      .unwrap();
+    let FactoryConfigurationAvailability::Available(original) = store
+      .factory_configuration_installation(intent.project_id)
+      .await
+      .unwrap()
+    else {
+      panic!("installed Runtime")
+    };
+    let mut entries = original.entries();
+    for index in 0..300 {
+      entries.references.push(FactoryReferenceChoice {
+        kind: FactoryChoiceKind::NodeCapability,
+        alias: key(&format!("retained-{index:03}")),
+        reference: intent.definition.toolchain.executable.clone(),
+      });
+    }
+    assert!(FactoryConfigurationChoices::try_new(entries.clone()).is_err());
+    let mut installed = FactoryConfigurationChoices::try_new_installation(entries).unwrap();
+    for (alias, capability) in original.role_profile_capabilities() {
+      installed = installed
+        .with_role_profile_capability(alias.clone(), capability.clone())
+        .unwrap();
+      if let Some(support) = original.runtime_settings_support(alias) {
+        installed = installed
+          .with_runtime_settings_support(alias.clone(), support.clone())
+          .unwrap();
+      }
+    }
+    let retained = installed.entries();
+    store.enable_project(intent.project_id, installed).unwrap();
+    let evidence = store.mutation_evidence_counts().await;
+    for _ in 0..2 {
+      let page = queries
+        .handle_query(
+          &context(),
+          ListFactoryRoleProfileCapabilitiesQuery {
+            page: CurrentDefinitionPageInput::try_new(intent.project_id, None, 10).unwrap(),
+          },
+        )
+        .await
+        .expect("saved Runtime settings must not apply a draft limit to installation history");
+      let runtime = page.items.iter().find(|item| item.alias == intent.runtime).unwrap();
+      assert!(runtime.mcp_servers.contains_key(&key("review")));
+      let FactoryConfigurationAvailability::Available(projected) = store
+        .factory_configuration_availability(intent.project_id)
+        .await
+        .unwrap()
+      else {
+        panic!("configured Runtime")
+      };
+      for choice in &retained.references {
+        assert!(
+          projected.entries().references.contains(choice),
+          "retained exact pin survives"
+        );
+      }
+      assert_eq!(
+        projected.role_profile_capabilities()[&intent.runtime]
+          .ceiling
+          .permissions,
+        intent.definition.permissions
+      );
+    }
+    assert_eq!(store.mutation_evidence_counts().await, evidence);
+    assert_eq!(
+      store
+        .factory_runtime_settings(intent.project_id, &intent.runtime, None)
+        .await
+        .unwrap(),
+      Some(published.settings)
+    );
+  });
+}
+
+#[test]
 fn profile_details_include_exact_installed_mcp_authority_before_runtime_publication() {
   run_ready(async {
     let (store, intent) = fixture();
