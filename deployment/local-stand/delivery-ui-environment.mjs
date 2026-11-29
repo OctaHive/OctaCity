@@ -63,8 +63,14 @@ function generateTargetApi(toolchain, destination) {
   try {
     const cargoHome = join(scratch, 'cargo');
     mkdirSync(cargoHome, { mode: 0o700 });
-    if (existsSync(join(toolchain, 'cargo/registry')))
-      symlinkSync(join(toolchain, 'cargo/registry'), join(cargoHome, 'registry'));
+    const registry = join(cargoHome, 'registry');
+    mkdirSync(join(registry, 'src'), { recursive: true, mode: 0o700 });
+    // Cargo unpacks only needed locked archives into private scratch. Installed
+    // compressed packages and sparse index metadata remain read-only.
+    for (const name of ['cache', 'index']) {
+      const installed = join(toolchain, 'cargo/registry', name);
+      if (existsSync(installed)) symlinkSync(installed, join(registry, name));
+    }
     if (existsSync(join(toolchain, 'octa'))) {
       symlinkSync(join(toolchain, 'octa'), companion);
       attached = true;

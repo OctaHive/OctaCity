@@ -45,6 +45,9 @@ class LocalStandServerBuildTests(unittest.TestCase):
             octa.mkdir()
             (octa / "README").write_text("No Octa dependencies are needed for this build fixture.\n")
             shutil.copyfile(REPOSITORY / "rust-toolchain.toml", context / "rust-toolchain.toml")
+            packer = Path("deployment/local-stand/pack-cargo-registry.py")
+            (context / packer).parent.mkdir(parents=True)
+            shutil.copyfile(REPOSITORY / packer, context / packer)
             (context / "Cargo.toml").write_text(
                 '[workspace]\nmembers = ["controls", "api"]\nresolver = "2"\n')
             (context / "Cargo.lock").write_text(

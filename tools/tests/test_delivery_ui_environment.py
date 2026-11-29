@@ -4,11 +4,13 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 
 PREPARER = Path(__file__).resolve().parents[2] / "deployment/local-stand/delivery-ui-environment.mjs"
+REGISTRY_PACKER = PREPARER.with_name("pack-cargo-registry.py")
 
 
 def stage_fixture(source, tools):
@@ -39,6 +41,61 @@ def stage_fixture(source, tools):
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("node"), "requires Node and POSIX symlinks")
 class DeliveryUIEnvironmentTests(unittest.TestCase):
+    def test_offline_registry_keeps_locked_archives_without_unrelated_build_cache(self):
+        with tempfile.TemporaryDirectory(prefix="api registry inputs ") as directory:
+            root = Path(directory)
+            registry = root / "registry"
+            selected = ("exporter-dependency-1.0.0", "resolution-only-1.0.0")
+            for package in (*selected, "unrelated-build-9.0.0", "exporter-dependency-9.0.0"):
+                source = registry / "src/registry-id" / package
+                source.mkdir(parents=True)
+                (source / "Cargo.toml").write_text("package manifest")
+                (source / "unused-by-this-revision.rs").write_text("complete package sources")
+                archive = registry / "cache/registry-id" / (package + ".crate")
+                archive.parent.mkdir(parents=True, exist_ok=True)
+                archive.write_bytes(package.encode())
+            (registry / "CACHEDIR.TAG").write_text("Cargo cache directory marker")
+            index = registry / "index/registry-id"
+            index.mkdir(parents=True)
+            (index / "config.json").write_text('{"dl":"https://example.invalid"}')
+            for name in ("exporter-dependency", "resolution-only", "unrelated-build"):
+                entry = index / ".cache" / name[:2] / name[2:4] / name
+                entry.parent.mkdir(parents=True, exist_ok=True)
+                entry.write_text("workspace resolution metadata")
+            short_names = {"1/a": "a", "2/cc": "cc", "3/s/syn": "syn", "in/fl/inflector": "Inflector"}
+            for shard in short_names:
+                entry = index / ".cache" / shard
+                entry.parent.mkdir(parents=True, exist_ok=True)
+                entry.write_text("locked index record")
+                archive = registry / "cache/registry-id" / (short_names[shard] + "-1.0.0.crate")
+                archive.write_bytes(b"locked archive")
+            lock = root / "Cargo.lock"
+            lock.write_text("version = 4\n" + "".join(
+                f'\n[[package]]\nname = "{name}"\nversion = "1.0.0"\nsource = "registry+https://example.invalid"\n'
+                for name in ("exporter-dependency", "resolution-only", *short_names.values())))
+            packed = root / "packed"
+            result = subprocess.run([sys.executable, str(REGISTRY_PACKER), str(registry), str(lock), str(packed)],
+                capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((packed / "CACHEDIR.TAG").read_text(), "Cargo cache directory marker")
+            for package in selected:
+                self.assertEqual((packed / "cache/registry-id" / (package + ".crate")).read_bytes(), package.encode())
+            self.assertFalse((packed / "src").exists(), "Cargo extracts packages into private per-run scratch")
+            self.assertEqual((packed / "index/registry-id/.cache/re/so/resolution-only").read_text(), "workspace resolution metadata")
+            self.assertFalse((packed / "index/registry-id/.cache/un/re/unrelated-build").exists())
+            for shard in short_names:
+                self.assertEqual((packed / "index/registry-id/.cache" / shard).read_text(), "locked index record")
+                self.assertEqual((packed / "cache/registry-id" / (short_names[shard] + "-1.0.0.crate")).read_bytes(), b"locked archive")
+            self.assertFalse((packed / "src/registry-id/unrelated-build-9.0.0").exists())
+            self.assertFalse((packed / "cache/registry-id/unrelated-build-9.0.0.crate").exists())
+            self.assertFalse((packed / "cache/registry-id/exporter-dependency-9.0.0.crate").exists())
+            self.assertTrue((registry / "src/registry-id/unrelated-build-9.0.0").is_dir())
+            (registry / "cache/registry-id/resolution-only-1.0.0.crate").unlink()
+            missing = subprocess.run([sys.executable, str(REGISTRY_PACKER), str(registry), str(lock), str(root / "incomplete")],
+                capture_output=True, text=True, timeout=10)
+            self.assertNotEqual(missing.returncode, 0, "incomplete offline dependencies must fail during image construction")
+            self.assertIn("resolution-only-1.0.0.crate", missing.stderr)
+
     @unittest.skipUnless(shutil.which("cargo") and shutil.which("rustup"), "requires installed Rust")
     def test_target_revision_api_generation_is_offline_and_keeps_failures_private(self):
         for change in ("implementation", "contract", "generator", "broken_generator", "broken_exporter"):
@@ -134,8 +191,11 @@ writeFileSync('.generated/api/constraints.ts', `export const version = ${schema.
             stage_fixture(source, tools)
             shutil.copyfile(PREPARER, tools / "prepare.mjs")
             (tools / "rust/bin").mkdir(parents=True)
+            (tools / "cargo/registry/cache").mkdir(parents=True)
+            (tools / "cargo/registry/index").mkdir()
             cargo = tools / "rust/bin/cargo"
             cargo.write_text('#!/bin/sh\n[ ! -e /octacity/protected/private-canary ] || exit 2\n'
+                'mkdir -p "$CARGO_HOME/registry/src/probe" || exit 2\n'
                 '[ -n "$TMPDIR" ] && probe=$(mktemp) && rm "$probe" || exit 2\nprintf \'{"version":2}\'\n')
             cargo.chmod(0o755)
             (source / "ui/scripts/generate-api.mjs").write_text('''

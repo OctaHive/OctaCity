@@ -674,6 +674,14 @@ runtime stage receives the read-only tool payload once, so the saved guest archi
 fits the existing 2 GiB import bound without duplicated build layers. The pinned
 pnpm cache is activated during image construction and remains readable to the
 non-root verifier; invoking pnpm does not require a registry connection.
+The offline Cargo registry contains compressed crate archives and sparse index
+records for the exact registry packages in `Cargo.lock`. Cargo fetches these
+locked dependencies at image-build time, including packages not compiled by the
+current exporter. Collection happens in that same step under the Cargo-cache
+lock; later image stages copy an immutable snapshot. Unrelated package versions,
+index records and expanded source caches are excluded. At verification time Cargo
+unpacks needed archives into private temporary source storage, leaving the
+installed archive/index cache read-only.
 Browser system packages are installed at image-build time
 using [Playwright's browser installer](https://playwright.dev/docs/browsers).
 The verification target explicitly installs Debian's `ca-certificates` package;

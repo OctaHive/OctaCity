@@ -28,6 +28,7 @@ class LocalStandContextTests(unittest.TestCase):
     def test_ui_verification_preparer_survives_the_filtered_docker_context(self):
         rules = VERIFY.validate_dockerignore(REPOSITORY / ".dockerignore")
         self.assertTrue(VERIFY.docker_path_included("deployment/local-stand/delivery-ui-environment.mjs", rules))
+        self.assertTrue(VERIFY.docker_path_included("deployment/local-stand/pack-cargo-registry.py", rules))
         self.assertFalse(VERIFY.docker_path_included("deployment/local-stand/private-verification.mjs", rules))
 
     def test_runtime_qualification_pin_is_compiled_without_guest_build_inputs(self):

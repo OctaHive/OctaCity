@@ -82,20 +82,26 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/workspace/octacity/target,sharing=locked \
     set -eu; \
     mkdir -p /out; \
+    fetch_home=$(mktemp -d); \
+    mkdir -p "$fetch_home/registry" /usr/local/cargo/registry/cache /usr/local/cargo/registry/index; \
+    ln -s /usr/local/cargo/registry/cache "$fetch_home/registry/cache"; \
+    ln -s /usr/local/cargo/registry/index "$fetch_home/registry/index"; \
+    CARGO_HOME="$fetch_home" cargo fetch --locked; \
+    rm -rf "$fetch_home"; \
     cargo run --quiet --locked -p octacity-server-api-rest --example export_openapi > /out/openapi.json; \
+    python3 deployment/local-stand/pack-cargo-registry.py /usr/local/cargo/registry Cargo.lock /out/api-registry; \
     cp target/debug/examples/export_openapi.d /out/openapi.d
 
 # Only verification needs the offline exporter toolchain; the gateway keeps its
 # static-only runtime and does not retain these compiler/source cache layers.
 FROM openapi-builder AS ui-api-tools
-RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
-    set -eu; \
+COPY --from=openapi-builder /out/api-registry/ /out/ui-api-tools/cargo/registry/
+RUN set -eu; \
     mkdir -p /out/ui-api-tools/rust/bin /out/ui-api-tools/cargo; \
     cp "$(rustup which cargo)" "$(rustup which rustc)" /out/ui-api-tools/rust/bin/; \
     cp -a "$(rustc --print sysroot)/lib" /out/ui-api-tools/rust/; \
     strip --strip-unneeded /out/ui-api-tools/rust/bin/* \
         /out/ui-api-tools/rust/lib/librustc_driver-*.so /out/ui-api-tools/rust/lib/libLLVM.so.*; \
-    cp -a /usr/local/cargo/registry /out/ui-api-tools/cargo/; \
     cp -a /workspace/octa /out/ui-api-tools/octa
 
 FROM ${NODE_IMAGE} AS ui-builder

@@ -75,6 +75,23 @@ existing 2 GiB importer bound and invokes the locked pnpm version offline as a
 non-root user with a read-only root. No multi-gigabyte archive is retained by this
 test.
 
+The registry-packaging CLI contract seeds a shared Cargo cache with locked and
+unrelated package versions. It verifies that exact locked archives and sparse
+index records survive, including a dependency not compiled by the exporter;
+expanded source caches and unrelated versions/metadata stay outside the guest.
+Cargo-lock parsing uses Python's standard TOML parser. The shared cache stays
+intact, and paths with spaces and Cargo's short/case-normalized index names are
+supported. The namespace contract also verifies that Cargo can unpack sources
+into private writable scratch while installed cache mounts remain read-only.
+
+The 2026-11-30 qualification reproduced the oversized retained guest with a
+shared registry cache of 498,744 KiB. The rebuilt guest, using the stand's actual
+public CA and sandbox executable, streamed a 2,118,516,224-byte Docker archive
+under the existing 2,147,483,648-byte import bound. Source revision
+`91c06317951d203c227353cfa1928fb180cdc367` then regenerated all five matching API
+files offline as a non-root user with a read-only root, one CPU and 1 GiB of RAM
+in 173 seconds. No stand pipeline was started.
+
 Host-side shell fixtures resolve Node from the test host and quote its absolute
 path when invoking it. This covers `actions/setup-node` installations outside the
 verifier's restricted `PATH`, including tool directories with spaces. The module
