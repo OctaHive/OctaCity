@@ -2229,6 +2229,26 @@ and are not deleted by reset.
 
 ## Troubleshooting
 
+### Portable CI startup tests cannot import a shared fixture
+
+Run the startup contracts from the repository root. Both qualified module
+selection (used by CI) and discovery are supported without adding `tools/tests`
+to `PYTHONPATH`:
+
+```shell
+python3 -m unittest tools.tests.test_start_local_stand_agent
+python3 -m unittest discover -s tools/tests -p test_start_local_stand_agent.py
+python3 -m unittest tools.tests.test_native_agent_test_entrypoints
+```
+
+Shared fixtures use their `tools.tests` package path. An unqualified
+`from test_bootstrap_local_stand import ...` can work during discovery but fail
+under CI module selection before any startup assertion runs. The entrypoint
+regression executes both forms in fresh Python processes without `PYTHONPATH`,
+so test order cannot hide the import failure. These contracts use temporary
+files and fake lifecycle/transport implementations; they do not start a real
+stand or pipeline.
+
 ### A saved Run cannot find its guest after a worker cache reset
 
 The normal Factory installer checks every retained guest receipt in both the

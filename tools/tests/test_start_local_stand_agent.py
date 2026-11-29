@@ -22,6 +22,7 @@ import bootstrap_local_stand as bootstrap  # noqa: E402
 import configure_local_stand_agent as configurator  # noqa: E402
 import local_stand_lifecycle as lifecycle  # noqa: E402
 import start_local_stand_agent as starter  # noqa: E402
+from tools.tests.test_bootstrap_local_stand import ENROLLMENT, REGISTRATION  # noqa: E402
 
 
 
@@ -170,7 +171,6 @@ class NativeAgentStartupTests(unittest.TestCase):
             "config": str(self.config),
             "state_root": str(self.state_root),
         }
-        from test_bootstrap_local_stand import REGISTRATION
         credential = self.root / "agent/credential"
         credential.write_text(REGISTRATION + "\n", encoding="ascii")
         credential.chmod(0o600)
@@ -241,7 +241,6 @@ class NativeAgentStartupTests(unittest.TestCase):
         self.assertEqual(generate.call_args.kwargs["factory_agent_profile"], policy)
 
     def test_stopped_primary_agent_renews_confirmed_expiry_before_launch(self):
-        from test_bootstrap_local_stand import ENROLLMENT, REGISTRATION
         credential = self.root / "agent/credential"
         credential.write_text(REGISTRATION + "\n", encoding="ascii")
         pool = self.online_page["items"][0]["pool_id"]
@@ -345,7 +344,6 @@ class NativeAgentStartupTests(unittest.TestCase):
             starter.RegistrationObserver(client, None, name="local-stand-delivery-validation", pool_id="primary-pool").registered(1)
 
     def test_delivery_start_waits_for_a_distinct_validation_worker(self):
-        from test_bootstrap_local_stand import ENROLLMENT
         directory = self.root / "agent-validation"
         directory.mkdir(mode=0o700)
         credential = directory / "credential"
