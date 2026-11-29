@@ -541,6 +541,16 @@ is excluded from `all` and is not accepted as release evidence.
 
 ### Vault and artifact service contract
 
+The portable test below validates the same lifecycle configuration used by the
+service-backed scenario, including its bounded private diagnostic archive.
+It requires no Vault or MinIO services. The real integration test remains
+opt-in, but both are compiled by the ordinary workspace test/coverage build:
+
+```shell
+cargo test --locked -p octacity-service-contract-tests --test vault_artifact \
+  service_contract_lifecycle_configuration_accepts_bounded_diagnostics -- --exact
+```
+
 The opt-in `vault-artifact` suite crosses service boundaries that unit fakes
 cannot validate together. A signed lease runs through the production
 `JobLifecycle`, `JobExecutor`, and real Octa runner. An operator-owned JWT is copied into a

@@ -69,6 +69,43 @@ use uuid::Uuid;
 const TOKEN: &str = "service-contract-coordinator-token";
 const SECRET: &str = "service-contract-vault-secret-value";
 
+fn service_contract_lifecycle_config(state_root: &FilePath) -> JobLifecycleConfig {
+  JobLifecycleConfig {
+    state_root: state_root.to_owned(),
+    event_channel_capacity: 32,
+    event_retry_delay: Duration::from_millis(10),
+    spool: SpoolLimits {
+      max_bytes: 256 * 1024,
+      max_records: 128,
+      batch_bytes: 64 * 1024,
+      batch_records: 32,
+    },
+    diagnostics: octacity_lifecycle::DiagnosticArchiveLimits {
+      max_attempt_bytes: 256 * 1024,
+      max_total_bytes: 1024 * 1024,
+      max_archives: 4,
+    },
+    lease_monitor: octacity_coordinator::LeaseMonitorPolicy {
+      heartbeat_interval: Duration::from_millis(50),
+      lease_safety_margin: Duration::from_secs(5),
+    },
+  }
+}
+
+#[test]
+fn service_contract_lifecycle_configuration_accepts_bounded_diagnostics() {
+  let state = tempfile::tempdir().unwrap();
+  let mut config = service_contract_lifecycle_config(state.path());
+  config.validate().unwrap();
+
+  config.diagnostics.max_archives = 0;
+  assert!(matches!(
+    config.validate(),
+    Err(octacity_lifecycle::JobLifecycleError::Invalid(message))
+      if message.contains("diagnostic archive")
+  ));
+}
+
 #[tokio::test]
 #[ignore = "requires explicitly configured Vault, MinIO, and built Octa runner/plugins"]
 async fn real_octa_vault_job_publishes_outputs_without_leaking_secrets() {
@@ -210,21 +247,7 @@ async fn real_octa_vault_job_publishes_outputs_without_leaking_secrets() {
     executor,
     outputs,
     capacity.clone(),
-    JobLifecycleConfig {
-      state_root: state_root.clone(),
-      event_channel_capacity: 32,
-      event_retry_delay: Duration::from_millis(10),
-      spool: SpoolLimits {
-        max_bytes: 256 * 1024,
-        max_records: 128,
-        batch_bytes: 64 * 1024,
-        batch_records: 32,
-      },
-      lease_monitor: octacity_coordinator::LeaseMonitorPolicy {
-        heartbeat_interval: Duration::from_millis(50),
-        lease_safety_margin: Duration::from_secs(5),
-      },
-    },
+    service_contract_lifecycle_config(&state_root),
   )
   .unwrap();
   let outcome = lifecycle
