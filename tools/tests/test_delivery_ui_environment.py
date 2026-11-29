@@ -283,6 +283,8 @@ exit 1
 
     def test_generated_checks_choose_their_own_module_format(self):
         import hashlib
+        import shlex
+        node = shlex.quote(shutil.which("node"))
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source, tools, protected = (root / name for name in ("source", "tools", "protected"))
@@ -298,7 +300,7 @@ exit 1
             }
             for name, (filename, body) in programs.items():
                 with self.subTest(format=name):
-                    script = '''node - "$1" <<'JS'
+                    script = (node + ''' - "$1" <<'JS'
 const {writeFileSync} = require('node:fs');
 const {dirname, join} = require('node:path');
 const {spawnSync} = require('node:child_process');
@@ -307,7 +309,7 @@ writeFileSync(path, PROGRAM);
 const checked = spawnSync(process.execPath, [path]);
 process.exit(checked.status === 0 ? 0 : 2);
 JS
-'''.replace("FILENAME", json.dumps(filename)).replace("PROGRAM", json.dumps(body)).encode()
+''').replace("FILENAME", json.dumps(filename)).replace("PROGRAM", json.dumps(body)).encode()
                     (protected / "tests/checks.sh").write_bytes(script)
                     (protected / "test-inventory.json").write_text(json.dumps({"files": [{"path": "checks.sh",
                         "class": "acceptance", "artifact": {"encoded_size": len(script),

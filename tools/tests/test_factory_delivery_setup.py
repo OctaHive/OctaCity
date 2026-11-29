@@ -683,6 +683,7 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         if os.name != "posix":
             self.skipTest("the real verification contract executes /bin/sh scripts")
         import hashlib
+        import shlex
         import subprocess
         import tempfile
         import factory_delivery_setup as setup
@@ -700,6 +701,7 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         framework = repository / "ui/node_modules/@playwright/test"
         self.assertTrue(framework.exists(), "install the project's locked UI test dependencies")
         feedback = {"acceptance_line": 2, "comparison": "equal", "expected": 1, "actual": 0}
+        node = shlex.quote(shutil.which("node"))
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source, protected = root / "source", root / "protected"
@@ -730,7 +732,7 @@ module.exports = class {
                 "reporter": [[str(root / "reporter.cjs")]], "outputDir": str(root / "results")}) + ";")
             # Use the installed framework's real error serialization. A loading
             # preflight alone never exercises this path.
-            script = f'''node '{framework / "cli.js"}' test --config '{root / "config.cjs"}' \
+            script = f'''{node} '{framework / "cli.js"}' test --config '{root / "config.cjs"}' \
   $([ "$OCTACITY_TEST_PHASE" = preflight ] && printf %s --list) >/dev/null 2>&1
 status=$?
 if [ "$OCTACITY_TEST_PHASE" = preflight ]; then
@@ -738,7 +740,7 @@ if [ "$OCTACITY_TEST_PHASE" = preflight ]; then
   echo octacity:preflight:ready
   exit 0
 fi
-node - '{root / "result.json"}' "$status" <<'JS'
+{node} - '{root / "result.json"}' "$status" <<'JS'
 const r = require(process.argv[2]);
 if (r.infrastructure || r.count === 0) process.exit(2);
 if (r.failed.length) {{

@@ -75,6 +75,12 @@ existing 2 GiB importer bound and invokes the locked pnpm version offline as a
 non-root user with a read-only root. No multi-gigabyte archive is retained by this
 test.
 
+Host-side shell fixtures resolve Node from the test host and quote its absolute
+path when invoking it. This covers `actions/setup-node` installations outside the
+verifier's restricted `PATH`, including tool directories with spaces. The module
+format and real Playwright assertion-adapter contracts exercise this path; the
+verifier keeps its fixed runtime environment and closed failure diagnostics.
+
 The Runtime history regression publishes reviewed settings before replacing the
 installation with more than 300 retained executable aliases, then reads the
 public capability page twice. It checks exact pin retention, unchanged permission
