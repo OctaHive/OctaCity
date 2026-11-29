@@ -18,7 +18,7 @@ pub(super) async fn begin_session(
   let headers = request.headers().clone();
   let parsed = match Json::<BeginCacheSessionRequest>::from_request(request, &()).await {
     Ok(Json(request)) => request,
-    Err(rejection) => return rejection_response(rejection),
+    Err(rejection) => return rejection_response(rejection, &headers),
   };
   let request_id = parsed.request_id.clone();
   let (credential, observed_at_unix_ms) = match operation_context(&headers, &request_id) {
@@ -48,7 +48,7 @@ pub(super) async fn revoke_session(
   let headers = request.headers().clone();
   let parsed = match Json::<RevokeCacheSessionRequest>::from_request(request, &()).await {
     Ok(Json(request)) => request,
-    Err(rejection) => return rejection_response(rejection),
+    Err(rejection) => return rejection_response(rejection, &headers),
   };
   let request_id = parsed.request_id.clone();
   let (credential, observed_at_unix_ms) = match operation_context(&headers, &request_id) {

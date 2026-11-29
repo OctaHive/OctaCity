@@ -49,6 +49,7 @@ enum Action {
   Acquire(LeaseAssignment),
   Heartbeat(HeartbeatDirective),
   AppendEvents(u64),
+  BoundedAppendEvents,
   ScopedValidation { stale: bool },
   BeginOutput,
   CompleteOutput,
@@ -228,6 +229,31 @@ async fn respond(stream: &mut TcpStream, action: Action, request: &RecordedReque
         })
         .unwrap();
         write_response(stream, 200, &body).await;
+        return;
+      }
+      Action::BoundedAppendEvents => {
+        if serde_json::to_vec(&request.body).unwrap().len() > 512 * 1024 {
+          let body = serde_json::to_vec(&CoordinatorErrorResponse {
+            protocol_version: COORDINATOR_PROTOCOL_VERSION,
+            request_id: "unknown-request".to_owned(),
+            code: "invalid_request".to_owned(),
+            message: "request body is not a valid agent protocol document".to_owned(),
+            retryable: false,
+            retry_after_ms: None,
+          })
+          .unwrap();
+          write_response(stream, 413, &body).await;
+        } else {
+          let body = serde_json::to_vec(&AppendEventsResponse {
+            protocol_version: COORDINATOR_PROTOCOL_VERSION,
+            request_id: request.request_id.clone(),
+            acknowledged_sequence: request.body["events"].as_array().unwrap().last().unwrap()["stream_sequence"]
+              .as_u64()
+              .unwrap(),
+          })
+          .unwrap();
+          write_response(stream, 200, &body).await;
+        }
         return;
       }
       Action::ScopedValidation { stale } => {
@@ -834,6 +860,83 @@ async fn appends_fenced_events_and_completes_with_stable_idempotency() {
   assert_eq!(records[1].path, "/api/v1/leases/lease-1/complete");
   assert_eq!(records[1].request_id, "complete-request-1");
   assert_eq!(records[1].idempotency_key, "complete-request-1");
+}
+
+#[tokio::test]
+async fn delivers_large_escaped_logs_in_server_bounded_requests_before_completion() {
+  let lease = signed_lease(&SigningKey::from_bytes(&[7; 32]), unix_now());
+  let events = (1..=4)
+    .map(|sequence| AttemptEventEnvelope {
+      job_id: lease.job_id.clone(),
+      attempt: lease.attempt,
+      lease_id: lease.lease_id.clone(),
+      fencing_token: lease.fencing_token.clone(),
+      stream_sequence: sequence,
+      occurred_at_unix_ms: 1,
+      kind: AttemptEventKind::Runner {
+        event: octacity_protocol::RunnerEventPayload {
+          schema_version: 5,
+          sequence,
+          timestamp: "2026-11-29T23:02:52Z".to_owned(),
+          category: "stderr".to_owned(),
+          data: json!({"payload":{"data":"\u{1}".repeat(64 * 1024)}})
+            .as_object()
+            .unwrap()
+            .clone(),
+        },
+      },
+    })
+    .collect::<Vec<_>>();
+  let mut actions = vec![Action::BoundedAppendEvents; 4];
+  actions.push(Action::Complete);
+  let server = MockServer::start(actions).await;
+  // The retained stand profile allows 1 MiB batches and a 4 MiB transport body.
+  // Neither setting may make a valid log stream exceed the server's 512 KiB ingress.
+  let client = client(&server, 1, Duration::from_secs(2), 4 * 1024 * 1024);
+  let mut acknowledged = 0;
+  while acknowledged < 4 {
+    let response = client
+      .append_events(
+        &registration(),
+        &lease,
+        &events[acknowledged as usize..],
+        CancellationToken::new(),
+      )
+      .await
+      .expect("large test output must drain without killing the Agent");
+    assert!(response.acknowledged_sequence > acknowledged);
+    acknowledged = response.acknowledged_sequence;
+  }
+  let completion = CompleteLeaseRequest {
+    protocol_version: COORDINATOR_PROTOCOL_VERSION,
+    request_id: "complete-large-logs".to_owned(),
+    registration_id: registration().registration_id,
+    lease: (&lease).into(),
+    completion_id: "completion-large-logs".to_owned(),
+    last_event_sequence: 4,
+    status: JobCompletionStatus::Succeeded,
+    final_usage: None,
+    execution: None,
+    results: Vec::new(),
+  };
+  client
+    .complete_lease(&registration(), &lease, &completion, CancellationToken::new())
+    .await
+    .unwrap();
+  let records = server.records.lock().unwrap();
+  assert_eq!(records.len(), 5);
+  let delivered = records[..4]
+    .iter()
+    .flat_map(|request| {
+      assert!(serde_json::to_vec(&request.body).unwrap().len() <= 512 * 1024);
+      request.body["events"].as_array().unwrap().iter().cloned()
+    })
+    .collect::<Vec<_>>();
+  assert_eq!(
+    delivered,
+    serde_json::to_value(&events).unwrap().as_array().unwrap().clone()
+  );
+  assert_eq!(records[4].body["last_event_sequence"], 4);
 }
 
 #[tokio::test]

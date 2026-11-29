@@ -507,6 +507,21 @@ operations. Remove work, state, cache, credentials, and installation roots
 only after confirming no backend resources remain.
 
 
+## Event delivery
+
+Large test output is sent in requests of at most 512 KiB, counting the complete
+encoded JSON rather than raw stdout/stderr bytes. The transport also respects a
+smaller configured `coordinator_max_body_bytes`. Existing stand configurations
+with `event_batch_max_bytes = 1048576` remain valid: the HTTP client sends a
+contiguous prefix and the durable spool keeps the remainder until acknowledged.
+No manual profile change is needed after updating the Agent and server.
+
+An endpoint body-limit refusal is HTTP 413 / `request_too_large`, correlated by
+the bounded idempotency header even when the JSON cannot be read. It is distinct
+from a Job time or token limit. Neither error responses nor transport diagnostics
+copy private output. Individual events exceeding the request bound are refused
+locally; the existing spool/archive limits and retention still apply.
+
 ## Diagnostic archives
 
 The Agent retains an owner-private diagnostic file at

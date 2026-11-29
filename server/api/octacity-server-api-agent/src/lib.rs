@@ -18,8 +18,8 @@ use octacity_protocol::{
   AcquireLeaseRequest, AcquireLeaseResponse, AgentCredentialToken, AppendEventsRequest, AppendEventsResponse,
   AuthorizeToolActionRequest, AuthorizeToolActionResponse, COORDINATOR_PROTOCOL_VERSION, CompleteLeaseRequest,
   CompleteLeaseResponse, CoordinatorErrorResponse, HeartbeatDirective, HeartbeatRequest, HeartbeatResponse,
-  LeaseAssignment, MAX_AGENT_TELEMETRY_REQUEST_BYTES, RegisterAgentRequest, RegisterAgentResponse,
-  ScopedValidationRequest, ScopedValidationResponse,
+  LeaseAssignment, MAX_AGENT_REQUEST_BODY_BYTES, MAX_AGENT_TELEMETRY_REQUEST_BYTES, RegisterAgentRequest,
+  RegisterAgentResponse, ScopedValidationRequest, ScopedValidationResponse,
 };
 use octacity_server_application::{
   AcquireAgentLeaseInput, AgentArtifactError, AgentArtifactTransferUseCases, AgentCacheSessionUseCases,
@@ -40,7 +40,6 @@ pub use ready_job::ReadyJobNotificationHub;
 pub use telemetry::{AgentTelemetryIngress, AgentTelemetryPolicy};
 
 const IDEMPOTENCY_KEY: &str = "idempotency-key";
-const MAX_AGENT_BODY_BYTES: usize = 512 * 1024;
 
 /// Explicit policy returned to an Agent after successful registration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -155,7 +154,7 @@ pub fn agent_router(dependencies: AgentRouterDependencies, config: AgentApiConfi
     )
     .route("/api/v1/leases/{lease_id}/cache:begin", post(cache::begin_session))
     .route("/api/v1/leases/{lease_id}/cache:revoke", post(cache::revoke_session))
-    .layer(DefaultBodyLimit::max(MAX_AGENT_BODY_BYTES))
+    .layer(DefaultBodyLimit::max(MAX_AGENT_REQUEST_BODY_BYTES))
     .with_state(state)
     .layer(middleware::from_fn(request_observability::request_context))
 }
@@ -181,7 +180,7 @@ async fn authorize_tool_action(
   let headers = request.headers().clone();
   let parsed = match Json::<AuthorizeToolActionRequest>::from_request(request, &()).await {
     Ok(Json(request)) => request,
-    Err(rejection) => return rejection_response(rejection),
+    Err(rejection) => return rejection_response(rejection, &headers),
   };
   let request_id = parsed.request_id.clone();
   let binding_request = parsed.clone();
@@ -217,7 +216,7 @@ async fn scoped_validation(
   let headers = request.headers().clone();
   let parsed = match Json::<ScopedValidationRequest>::from_request(request, &()).await {
     Ok(Json(request)) => request,
-    Err(rejection) => return rejection_response(rejection),
+    Err(rejection) => return rejection_response(rejection, &headers),
   };
   let request_id = parsed.request_id.clone();
   let (credential, observed_at_unix_ms) = match operation_context(&headers, &request_id) {
@@ -257,7 +256,7 @@ async fn append_events(
   let headers = request.headers().clone();
   let parsed = match Json::<AppendEventsRequest>::from_request(request, &()).await {
     Ok(Json(request)) => request,
-    Err(rejection) => return rejection_response(rejection),
+    Err(rejection) => return rejection_response(rejection, &headers),
   };
   let request_id = parsed.request_id.clone();
   let (credential, observed_at_unix_ms) = match operation_context(&headers, &request_id) {
@@ -292,7 +291,7 @@ async fn complete_lease(
   let headers = request.headers().clone();
   let parsed = match Json::<CompleteLeaseRequest>::from_request(request, &()).await {
     Ok(Json(request)) => request,
-    Err(rejection) => return rejection_response(rejection),
+    Err(rejection) => return rejection_response(rejection, &headers),
   };
   let request_id = parsed.request_id.clone();
   let completion_id = parsed.completion_id.clone();
@@ -324,7 +323,7 @@ async fn heartbeat(State(state): State<AgentState>, Path(lease_id): Path<String>
   let headers = request.headers().clone();
   let parsed = match Json::<HeartbeatRequest>::from_request(request, &()).await {
     Ok(Json(request)) => request,
-    Err(rejection) => return rejection_response(rejection),
+    Err(rejection) => return rejection_response(rejection, &headers),
   };
   let request_id = parsed.request_id.clone();
   let (credential, observed_at_unix_ms) = match operation_context(&headers, &request_id) {
@@ -371,7 +370,7 @@ async fn register_agent(State(state): State<AgentState>, request: Request<Body>)
   let headers = request.headers().clone();
   let parsed = match Json::<RegisterAgentRequest>::from_request(request, &()).await {
     Ok(Json(request)) => request,
-    Err(rejection) => return rejection_response(rejection),
+    Err(rejection) => return rejection_response(rejection, &headers),
   };
   let request_id = parsed.request_id.clone();
   let (credential, observed_at_unix_ms) = match operation_context(&headers, &request_id) {
@@ -408,7 +407,7 @@ async fn acquire_lease(
   let headers = request.headers().clone();
   let parsed = match Json::<AcquireLeaseRequest>::from_request(request, &()).await {
     Ok(Json(request)) => request,
-    Err(rejection) => return rejection_response(rejection),
+    Err(rejection) => return rejection_response(rejection, &headers),
   };
   let request_id = parsed.request_id.clone();
   let (credential, observed_at_unix_ms) = match operation_context(&headers, &request_id) {
@@ -671,19 +670,30 @@ fn unix_now_millis() -> Option<i64> {
   i64::try_from(millis).ok()
 }
 
-fn rejection_response(rejection: JsonRejection) -> Response {
-  let status = if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
-    StatusCode::PAYLOAD_TOO_LARGE
+fn rejection_response(rejection: JsonRejection, headers: &HeaderMap) -> Response {
+  // The bounded idempotency header survives JSON extraction failures. It is
+  // correlation only: neither malformed JSON nor this header grants authority.
+  let request_id = idempotency_key(headers)
+    .filter(|value| {
+      !value.is_empty()
+        && value.len() <= octacity_protocol::MAX_COORDINATOR_IDENTIFIER_BYTES
+        && !value.chars().any(char::is_control)
+    })
+    .unwrap_or("unknown-request");
+  let (status, code, message) = if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
+    (
+      StatusCode::PAYLOAD_TOO_LARGE,
+      "request_too_large",
+      "request body exceeds the endpoint byte limit",
+    )
   } else {
-    StatusCode::BAD_REQUEST
+    (
+      StatusCode::BAD_REQUEST,
+      "invalid_request",
+      "request body is not a valid agent protocol document",
+    )
   };
-  protocol_error(
-    status,
-    "unknown-request",
-    "invalid_request",
-    "request body is not a valid agent protocol document",
-    false,
-  )
+  protocol_error(status, request_id, code, message, false)
 }
 
 fn heartbeat_error(request_id: &str, error: AgentHeartbeatError) -> Response {

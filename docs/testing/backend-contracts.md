@@ -51,6 +51,23 @@ cargo check --locked --workspace --tests --all-features
 ```
 
 The portable workspace suite tests orchestration with an in-memory backend.
+
+Large-log ingress is qualified without a stand or model invocation:
+
+```shell
+cargo test --locked -p octacity-coordinator --test coordinator delivers_large_escaped_logs_in_server_bounded_requests_before_completion
+cargo test --locked -p octacity-server-api-agent --test registration early_body_rejections_preserve_correlation_and_safe_specific_cause
+```
+
+The TCP regression originally failed with the observed `response request_id
+does not match the request` error. Four 64 KiB output chunks containing JSON
+escape characters must arrive unchanged and in order, each full request within
+512 KiB, before terminal completion is accepted. It retains the stand's 4 MiB
+client body allowance, so merely reducing a fixture's local limit cannot hide
+the mismatch. The real Agent router regression originally lost correlation on
+an oversized append; it now checks correlated HTTP 413 / `request_too_large`
+and malformed JSON / `invalid_request`, with no private body disclosure.
+
 Target-revision UI preparation is checked through the real preparer CLI, Cargo
 exporter and project JavaScript generator. Both a compatible implementation edit
 and a changed API produce the target revision's generated files; failing compiler

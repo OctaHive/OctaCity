@@ -46,6 +46,9 @@ pub const MAX_INVENTORY_ENTRIES: usize = 1024;
 pub const MAX_HEALTH_MESSAGE_BYTES: usize = 1024;
 /// Maximum number of ordered attempt events accepted in one append call.
 pub const MAX_EVENT_BATCH_RECORDS: usize = 256;
+/// Maximum serialized Agent API request body, including JSON escapes and metadata.
+/// Diagnostic telemetry has a separate, smaller ingress bound.
+pub const MAX_AGENT_REQUEST_BODY_BYTES: usize = 512 * 1024;
 /// Reserved JSON bytes for append metadata outside the encoded event records.
 ///
 /// This covers maximally escaped bounded registration and lease identifiers,

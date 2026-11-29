@@ -238,6 +238,15 @@ timestamp, category, data, and runner sequence inside the envelope. Agent
 lifecycle and resource events use a separate tagged type and cannot be
 mistaken for Octa events.
 
+The shared `MAX_AGENT_REQUEST_BODY_BYTES` ingress bound is 512 KiB for the
+complete serialized JSON request, including escaped output, lease metadata and
+punctuation. `event_batch_max_bytes` limits spool selection, not server ingress.
+The HTTP client sends the largest contiguous prefix that fits both ingress and
+`coordinator_max_body_bytes`; a larger retained batch drains over subsequent
+calls without changing stream sequences or payloads. An individual event that
+cannot fit is refused locally before HTTP. The smaller telemetry bound remains
+independent. This does not increase the allowed total log or spool storage.
+
 The agent syncs each immutable spool record before it is eligible to send. The
 server inserts idempotently by `(job_id, attempt, stream_sequence)` and returns
 the largest contiguous sequence accepted from the submitted batch. A lost
@@ -245,6 +254,11 @@ response therefore causes a harmless duplicate replay, not a gap. The agent
 syncs this acknowledgement before reclaiming record files. Byte and record
 limits apply to the unacknowledged prefix; once full, runner consumption pauses
 through its bounded channel while heartbeat remains independent.
+
+An ingress rejection before JSON parsing echoes a valid, bounded
+`Idempotency-Key` as its correlation ID. This header grants no execution or
+lease authority. HTTP 413 carries `request_too_large`; malformed JSON carries
+`invalid_request`. These errors never echo the body or parser diagnostics.
 
 ## Terminal completion
 

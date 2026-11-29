@@ -728,6 +728,51 @@ async fn telemetry_route_enforces_its_smaller_body_limit_before_deserialization(
 }
 
 #[tokio::test]
+async fn early_body_rejections_preserve_correlation_and_safe_specific_cause() {
+  let application = Arc::new(RecordingApplication {
+    called: AtomicBool::new(false),
+    lease_called: AtomicBool::new(false),
+    heartbeat_called: AtomicBool::new(false),
+  });
+  let router = agent_router(
+    application.clone(),
+    application.clone(),
+    application.clone(),
+    application,
+    AgentApiConfig::new(5_000).unwrap(),
+  );
+  for (body, expected_status, expected_code) in [
+    (
+      vec![b' '; 512 * 1024 + 1],
+      StatusCode::PAYLOAD_TOO_LARGE,
+      "request_too_large",
+    ),
+    (
+      b"{secret-test-output".to_vec(),
+      StatusCode::BAD_REQUEST,
+      "invalid_request",
+    ),
+  ] {
+    let mut request = agent_request(
+      "/api/v1/leases/lease-42/events:append",
+      "large-log-append",
+      &serde_json::json!({}),
+    );
+    *request.body_mut() = Body::from(body);
+    let response = router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), expected_status);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let error: CoordinatorErrorResponse = serde_json::from_slice(&bytes).unwrap();
+    error
+      .validate("large-log-append")
+      .expect("an early rejection must remain correlated instead of masking HTTP 413");
+    assert_eq!(error.code, expected_code);
+    assert!(!error.retryable);
+    assert!(!String::from_utf8_lossy(&bytes).contains("secret-test-output"));
+  }
+}
+
+#[tokio::test]
 async fn telemetry_exporter_outage_reports_loss_without_failing_heartbeat() {
   let application = Arc::new(RecordingApplication {
     called: AtomicBool::new(false),

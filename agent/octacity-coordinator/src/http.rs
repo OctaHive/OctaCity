@@ -20,8 +20,9 @@ use octacity_protocol::{
   BeginOutputUploadResponse, COORDINATOR_PROTOCOL_VERSION, CompleteLeaseRequest, CompleteLeaseResponse,
   CompleteOutputUploadRequest, CompleteOutputUploadResponse, CoordinatorErrorResponse, HeartbeatDirective,
   HeartbeatRequest, HeartbeatResponse, HostCapacity, HostSnapshot, IngestAgentTelemetryRequest,
-  IngestAgentTelemetryResponse, LeaseAssignment, RegisterAgentRequest, RegisterAgentResponse,
-  RevokeCacheSessionRequest, RevokeCacheSessionResponse, ScopedValidationRequest, ScopedValidationResponse,
+  IngestAgentTelemetryResponse, LeaseAssignment, MAX_AGENT_REQUEST_BODY_BYTES, RegisterAgentRequest,
+  RegisterAgentResponse, RevokeCacheSessionRequest, RevokeCacheSessionResponse, ScopedValidationRequest,
+  ScopedValidationResponse,
 };
 use reqwest::{StatusCode, Url, header};
 use serde::{Serialize, de::DeserializeOwned};
@@ -534,7 +535,7 @@ impl CoordinatorClient for HttpCoordinatorClient {
   ) -> Result<AppendEventsResponse, CoordinatorError> {
     registration.validate()?;
     let request_id = request_id();
-    let request = AppendEventsRequest {
+    let mut request = AppendEventsRequest {
       protocol_version: COORDINATOR_PROTOCOL_VERSION,
       request_id: request_id.clone(),
       registration_id: registration.registration_id.clone(),
@@ -542,6 +543,36 @@ impl CoordinatorClient for HttpCoordinatorClient {
       events: events.to_vec(),
     };
     request.validate()?;
+    // The durable spool may retain a larger batch (including from an older
+    // installation). Send only a contiguous prefix that fits the actual API
+    // ingress, leaving the remainder unacknowledged for the next delivery pass.
+    let maximum = self.max_body_bytes.min(MAX_AGENT_REQUEST_BODY_BYTES);
+    let pending = std::mem::take(&mut request.events);
+    let mut bytes = serde_json::to_vec(&request)
+      .map_err(|source| CoordinatorError::Encode {
+        operation: "append job events",
+        source: Box::new(source),
+      })?
+      .len();
+    for event in pending {
+      let encoded = serde_json::to_vec(&event).map_err(|source| CoordinatorError::Encode {
+        operation: "append job events",
+        source: Box::new(source),
+      })?;
+      bytes = bytes
+        .saturating_add(encoded.len())
+        .saturating_add(usize::from(!request.events.is_empty()));
+      if bytes > maximum {
+        break;
+      }
+      request.events.push(event);
+    }
+    if request.events.is_empty() {
+      return Err(CoordinatorError::RequestTooLarge {
+        operation: "append job events",
+        maximum,
+      });
+    }
     let first = request
       .events
       .first()
