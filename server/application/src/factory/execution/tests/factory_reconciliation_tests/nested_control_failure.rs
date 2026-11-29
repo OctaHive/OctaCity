@@ -226,7 +226,7 @@ fn child_only_control_failure_survives_store_validation_and_reaches_run_details(
       interpreter
         .progress(
           admission.flow.root_run(),
-          &admission.flow.initial_cycle(),
+          admission.flow.initial_cycle(),
           before.flow.runtime()
         )
         .is_ok()
