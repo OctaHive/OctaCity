@@ -242,6 +242,33 @@ class FactoryDeliverySetupTests(unittest.TestCase):
                 self.assertEqual(previous, retained)
                 self.assertEqual(setup.delivery_models(upgraded, project, capture, ["ui"], code_build=code_build), upgraded)
 
+    def test_author_resource_upgrade_retains_exact_profiles_and_is_idempotent(self):
+        import tempfile
+        from unittest import mock
+        import factory_delivery_setup as setup
+        catalog, project, capture, build, _ = model_installation_fixture()
+        build = {**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"}
+        grants = catalog["codex"][0]["project_permissions"]
+        grants["resources"].update(memory_bytes=1073741824, process_count=64)
+        grants["max_descendants"] = 63
+        policy = json.loads(setup.POLICY.read_text())
+        policy["public_check_resources"] = {"memory_bytes": 1073741824, "process_count": 64}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "previous.json"
+            path.write_text(json.dumps(policy))
+            with mock.patch.object(setup, "POLICY", path):
+                previous = setup.delivery_models(catalog, project, capture, ["ui"], code_build=build)
+        retained = copy.deepcopy(previous)
+        upgraded = setup.delivery_models(previous, project, capture, ["ui"], code_build=build)
+        profiles = upgraded["projects"][0]["role_profiles"]
+        old = retained["projects"][0]["role_profiles"]
+        self.assertEqual(profiles[setup.TEST_AUTHOR_RUNTIME], old[setup.TEST_AUTHOR_RUNTIME])
+        self.assertIn(old[setup.TESTER_PREPARE_MODE], profiles.values())
+        self.assertEqual(profiles[setup.TESTER_PREPARE_MODE]["ceiling"]["permissions"]["resources"]["process_count"], 256)
+        self.assertEqual(upgraded["codex"][:len(retained["codex"])], retained["codex"])
+        self.assertEqual(previous, retained)
+        self.assertEqual(setup.delivery_models(upgraded, project, capture, ["ui"], code_build=build), upgraded)
+
     def test_coder_resource_upgrade_keeps_published_bindings_and_is_idempotent(self):
         import tempfile
         from unittest import mock
@@ -370,6 +397,12 @@ class FactoryDeliverySetupTests(unittest.TestCase):
             reviewer = project["role_profiles"]["delivery-reviewer"]["ceiling"]
             self.assertEqual(definitions[reviewer["build_configuration"]["id"]]["runtime"]["timeout_seconds"], 300)
             self.assertEqual(definitions[reviewer["build_configuration"]["id"]]["runtime"]["memory_bytes"], 4294967296)
+            author = project["role_profiles"][setup.TESTER_PREPARE_MODE]["ceiling"]
+            self.assertEqual(author["permissions"]["resources"]["process_count"], 256,
+                "Codex and the author's check worker must fit the same public-check allowance")
+            self.assertEqual(author["permissions"]["max_descendants"], 255)
+            self.assertEqual(definitions[author["build_configuration"]["id"]]["runtime"]["memory_bytes"], 4294967296)
+            self.assertEqual(definitions[author["build_configuration"]["id"]]["runtime"]["timeout_seconds"], 900)
             self.assertEqual(original["runtime"]["memory_bytes"], 1073741824)
             readonly = root / "readonly"
             readonly.mkdir(mode=0o700)
@@ -758,7 +791,7 @@ JS
                     runtimes[alias]["ceiling"]["budget"].update(max_elapsed_millis=3600000, max_tokens=12000000)
                 if alias == "delivery-reviewer":
                     runtimes[alias]["ceiling"]["budget"] = {**budget, "max_tokens": 3000000}
-                if alias in ("delivery-coder", "delivery-reviewer"):
+                if alias in ("delivery-coder", "delivery-reviewer", setup.TEST_AUTHOR_RUNTIME, setup.TESTER_PREPARE_MODE):
                     runtimes[alias]["ceiling"]["permissions"] = {"resources": {
                         "memory_bytes": 4294967296, "process_count": 256,
                         "elapsed_millis": runtimes[alias]["ceiling"]["budget"]["max_elapsed_millis"]},
@@ -797,6 +830,7 @@ JS
             path = root / "catalog.json"
             path.write_text(json.dumps(catalog)); path.chmod(0o600)
             author_timeout_seconds = 900
+            author_memory_bytes = 4294967296
             coder_memory_bytes = 4294967296
             coder_timeout_seconds = 3600
             coder_artifact_count = 4096
@@ -811,7 +845,7 @@ JS
                         return {"definition": {"runtime": {"immutable_image": "qualified-guest",
                             "memory_bytes": 4294967296, "timeout_seconds": 300}}}
                     return {"definition": {"runtime": {"immutable_image": "qualified-guest", "cpu_millis": 2000,
-                        "timeout_seconds": author_timeout_seconds}}}
+                        "timeout_seconds": author_timeout_seconds, "memory_bytes": author_memory_bytes}}}
             def stage():
                 return setup.stage(root, root, {"factory_profiles": path, "factory_agent_profile": root / "agent.toml"},
                                    "project", "repository", None, native, Client(), [], [])
@@ -872,6 +906,10 @@ JS
                 with self.assertRaisesRegex(RuntimeError, "instruction upgrade selected"):
                     stage()
                 author_timeout_seconds = 900
+                author_memory_bytes = 1073741824
+                with self.assertRaisesRegex(RuntimeError, "instruction upgrade selected"):
+                    stage()
+                author_memory_bytes = 4294967296
                 for resource, value in (("memory_bytes", 1073741824), ("process_count", 64), ("elapsed_millis", 300000)):
                     with self.subTest(stale_coder_resource=resource):
                         retained = copy.deepcopy(catalog)

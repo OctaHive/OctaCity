@@ -897,13 +897,25 @@ Run reaches its final state when the execution owner consumes that response.
 Use **Review escalation request** and confirm, or request cancellation of the
 Run. Closing records failure; it never approves code or bypasses validation.
 
-Its `public_check_resources` reserve 4 GiB of memory and 256 processes/threads; the
+The shared `public_check_resources` reserve 4 GiB of memory and 256 processes/threads; the
 descendant ceiling is derived as 255. The installer carries these permissions
-through the Coder compiler, its ordinary Build's memory and timeout, the Agent
+through the Coder, Reviewer and test-author compilers, their ordinary Builds, the Agent
 policy and the offered Delivery access profile. These are stand defaults, not
 requirements imposed on a project's language or test framework. They address
 Node heap exhaustion and thread-start failures observed with the inherited
 1 GiB/64-process environment. Increasing time alone does not fix those failures.
+
+The `protected_tests` author runs its own preflight/self-checks alongside Codex.
+Linux `RLIMIT_NPROC` counts threads as well as processes for that guest user, so
+the inherited 64 limit could prevent a Playwright worker from starting. A neutral
+one-worker test in the same guest and Codex workspace sandbox reproduced the
+hang with 38 background threads at 64; the same fixture completed in under one
+second at 256. No project or protected-test source was used in this probe.
+Author preparation now shares the public-check resource declaration while keeping
+its fifteen-minute budget. Startup also detects a stale 1 GiB author Build even
+when its profile already advertises the new resources. Upgrades retain existing
+profiles and frozen Runs; review the new Tester profile in **Update pipeline
+dependencies**, then publish the Flow and its Configuration for a new Run.
 
 The read-only Reviewer shares these public-check resources and an independently
 qualified worker while keeping its five-minute stage budget. It prepares a

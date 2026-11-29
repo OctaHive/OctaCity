@@ -30,6 +30,7 @@ TEST_AUTHOR_RUNTIME = "delivery-tester-assertions"
 TEST_VERIFIER_RUNTIME = "delivery-tester-verification"
 TESTER_PREPARE_MODE = "delivery-tester-prepare"
 TESTER_ANALYZE_MODE = "delivery-tester-analyze"
+PUBLIC_CHECK_ROLES = frozenset(("delivery-coder", "delivery-reviewer", TEST_AUTHOR_RUNTIME, TESTER_PREPARE_MODE))
 CODER_INSTRUCTIONS = (
     "Implement the reviewed task within the approved paths under /workspace/source. "
     "Agent captures approved source edits after your execution and creates the change-set bundle, "
@@ -416,7 +417,7 @@ def _delivery_budget(policy: dict, role: str) -> dict:
 def _delivery_permissions(policy: dict, role: str, permissions: dict) -> dict:
     """Derive the role requirements shared by model grants and worker capacity."""
     grants = copy.deepcopy(permissions)
-    if role in ("delivery-coder", "delivery-reviewer"):
+    if role in PUBLIC_CHECK_ROLES:
         resources = grants.setdefault("resources", {})
         for key, minimum in policy.get("public_check_resources", {}).items():
             resources[key] = max(resources.get(key, 0), minimum)
@@ -501,7 +502,7 @@ def delivery_models(catalog: dict, project_id: str, capture_tool: dict, write_di
         grants = _delivery_permissions(policy, alias, permissions)
         plugin_changed = alias in runtimes and runtimes[alias]["ceiling"]["toolchain"]["plugin"] != selected_plugin
         budget_changed = alias in runtimes and runtimes[alias]["ceiling"].get("budget") != budget
-        public_check_resources_changed = alias in ("delivery-coder", "delivery-reviewer") and alias in runtimes and any(
+        public_check_resources_changed = alias in PUBLIC_CHECK_ROLES and alias in runtimes and any(
             runtimes[alias]["ceiling"]["permissions"].get(field) != grants.get(field)
             for field in ("resources", "max_descendants"))
         cpu_changed = alias == TEST_VERIFIER_RUNTIME and alias in runtimes and (
@@ -518,7 +519,7 @@ def delivery_models(catalog: dict, project_id: str, capture_tool: dict, write_di
             identity = {"plugin": selected_plugin, "budget": budget, "instructions": instructions,
                         "cpu_millis": SCOPED_TESTER_CPU_MILLIS if alias == TEST_VERIFIER_RUNTIME else None,
                         "output_counts": {key: value for key, value in grants["outputs"].items() if key.endswith("_count")}}
-            if alias in ("delivery-coder", "delivery-reviewer"):
+            if alias in PUBLIC_CHECK_ROLES:
                 identity.update(resources=grants.get("resources"), max_descendants=grants.get("max_descendants"))
             if alias == "delivery-coder":
                 identity["candidate_patch_max_bytes"] = policy["candidate_patch_max_bytes"]
@@ -1165,7 +1166,7 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
                         and _runtime_instructions_current(catalog, row, kind)
                         and has_internal_output_counts(row["ceiling"]["permissions"].get("outputs", {}), prefix="max_")
                         and (kind != "delivery-coder" or _coder_capture_current(catalog, row, policy))
-                        and (kind not in ("delivery-coder", "delivery-reviewer")
+                        and (kind not in PUBLIC_CHECK_ROLES
                              or _public_checks_worker_current(client, row, policy, image, kind))
                         for alias, row in runtimes.items()) for kind in budget_roles)
             and any(row.get("execution_mode") == "scoped_validation"
@@ -1214,8 +1215,10 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
             timeout_millis=_delivery_budget(policy, "delivery-coder")["max_elapsed_millis"],
             memory_bytes=coder_permissions["resources"].get("memory_bytes"),
             output_permissions=coder_permissions["outputs"])
+    author_permissions = _delivery_permissions(policy, TEST_AUTHOR_RUNTIME, template["project_permissions"])
     test_author_worker = install_worker(client, project, template, image, namespace, repository_id=repository_id,
-        timeout_millis=_delivery_budget(policy, TESTER_PREPARE_MODE)["max_elapsed_millis"], output_permissions=ordinary_outputs)
+        timeout_millis=_delivery_budget(policy, TESTER_PREPARE_MODE)["max_elapsed_millis"],
+        memory_bytes=author_permissions["resources"].get("memory_bytes"), output_permissions=ordinary_outputs)
     reviewer_permissions = _delivery_permissions(policy, "delivery-reviewer", template["project_permissions"])
     reviewer_worker = install_worker(client, project, template, image, namespace, repository_id=repository_id,
         timeout_millis=_delivery_budget(policy, "delivery-reviewer")["max_elapsed_millis"],

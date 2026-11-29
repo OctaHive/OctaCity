@@ -1810,7 +1810,8 @@ absent field is a known false result. Missing observations and invalid operand
 types still fail closed. Neither the gate nor remediation projects test source.
 
 The stand's read-only Reviewer uses the installed offline UI pack in its own
-scratch copy and shares `public_check_resources` with Coder (4 GiB, 256 processes
+scratch copy and shares `public_check_resources` with Coder and the protected-test
+author (4 GiB, 256 processes
 including threads). Its five-minute watchdog remains separate from Coder, and
 `reviewer_budget.max_tokens` in `factory-delivery.json` sets its three-million-token
 allowance independently of other stages. Usage sums input and output across model
