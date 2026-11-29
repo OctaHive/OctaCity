@@ -88,6 +88,9 @@ ROLE_ALLOWED_EXTERNAL_DEPENDENCIES = {
 # package-specific so another core crate cannot acquire private-key handling by
 # depending on the same libraries.
 PACKAGE_ALLOWED_EXTERNAL_DEPENDENCIES = {
+    # The execution adapter maps the pinned SDK's typed image errors to
+    # provider-neutral preparation causes; SDK types stay inside this package.
+    "octacity-execution-microsandbox": frozenset({"microsandbox-image"}),
     # Only trusted Git capture needs semantics-preserving Windows path spelling;
     # this filesystem helper grants no provider or transport capability.
     "octacity-changeset": frozenset({"dunce"}),

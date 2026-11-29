@@ -54,6 +54,38 @@ def package_fixture(
 
 
 class ArchitecturePolicyTests(unittest.TestCase):
+    def test_microsandbox_image_errors_are_confined_to_execution_adapter(self):
+        from dataclasses import replace
+
+        graph = ARCHITECTURE.graph_from_metadata(ARCHITECTURE.cargo_metadata(REPOSITORY))
+        adapter = next(
+            package for package in graph.packages
+            if package.name == "octacity-execution-microsandbox"
+        )
+        self.assertEqual(
+            ARCHITECTURE.check(ARCHITECTURE.Graph(packages=(adapter,), edges=())),
+            [],
+        )
+        for name, role, expected in (
+            ("another-agent-adapter", "agent", "ARCH012_UNREVIEWED_EXTERNAL_DEPENDENCY"),
+            ("another-infrastructure-adapter", "infrastructure", "ARCH012_UNREVIEWED_EXTERNAL_DEPENDENCY"),
+            ("octacity-server", "composition", "ARCH012_UNREVIEWED_EXTERNAL_DEPENDENCY"),
+            ("octacity-server-application", "application", "ARCH010_LAYER_IMPLEMENTATION_DEPENDENCY"),
+            ("another-core", "core", "ARCH010_LAYER_IMPLEMENTATION_DEPENDENCY"),
+            ("octacity-protocol", "shared", "ARCH007_SHARED_IMPLEMENTATION_DEPENDENCY"),
+        ):
+            with self.subTest(package=name):
+                package = replace(
+                    adapter, name=name, role=role, dependencies=(),
+                    external_dependencies=("microsandbox-image",),
+                )
+                self.assertIn(
+                    expected,
+                    [violation.code for violation in ARCHITECTURE.check(
+                        ARCHITECTURE.Graph(packages=(package,), edges=())
+                    )],
+                )
+
     def test_runner_observation_contract_is_protocol_specific(self):
         for name, dependency, expected in (
             ("octacity-protocol", "octa-runner-protocol", []),

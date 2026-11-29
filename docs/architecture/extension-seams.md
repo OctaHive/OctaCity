@@ -135,6 +135,17 @@ workspace-boundary validation still use native canonical paths. This exception
 does not admit `dunce` to other packages or change any deferred-provider rule;
 the architecture contract tests verify both acceptance and rejection.
 
+The `octacity-execution-microsandbox` adapter has a package-specific
+`microsandbox-image` exception. It uses the image error enum from the pinned
+Microsandbox SDK (both crates are locked to 0.7.15) to distinguish cache misses,
+registry failures, integrity failures and local cache errors. These become
+provider-neutral execution preparation causes; SDK types do not cross the
+execution port. This package is already a transitive dependency of the SDK;
+the exception adds no library or version to the lockfile. Other Agent adapters,
+server composition, infrastructure, application, core and shared packages do not
+inherit this permission. Architecture regressions check the real adapter's
+Cargo metadata and reject the same dependency outside its owner.
+
 ### Factory result discovery facts
 
 A trusted `FactoryFlowActionPlugin` may return optional `FlowDiscoveryFacts` in
