@@ -383,9 +383,11 @@ def current_runtime_catalog(catalog: dict, plugins: list[dict]) -> dict:
 
 
 def _delivery_budget(policy: dict, role: str) -> dict:
-    """Coder and test-author watchdogs are separate from short review stages."""
+    """Role overrides share the stage defaults without widening other roles."""
     if role == "delivery-coder":
         overrides = policy.get("coder_budget", {})
+    elif role == "delivery-reviewer":
+        overrides = policy.get("reviewer_budget", {})
     else:
         overrides = policy.get("test_author_budget", {}) if role in (TEST_AUTHOR_RUNTIME, TESTER_PREPARE_MODE) else {}
     return {**policy["stage_budget"], **overrides}

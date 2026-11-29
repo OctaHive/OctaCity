@@ -1811,8 +1811,11 @@ types still fail closed. Neither the gate nor remediation projects test source.
 
 The stand's read-only Reviewer uses the installed offline UI pack in its own
 scratch copy and shares `public_check_resources` with Coder (4 GiB, 256 processes
-including threads). Its five-minute and one-million-token budgets remain separate
-from Coder. Missing dependencies or exhausted thread resources are environment
+including threads). Its five-minute watchdog remains separate from Coder, and
+`reviewer_budget.max_tokens` in `factory-delivery.json` sets its three-million-token
+allowance independently of other stages. Usage sums input and output across model
+calls, rather than counting only the final review. Missing dependencies or
+exhausted thread resources are environment
 failures, not observed application defects. Installed profiles/workers are updated
 additively, preserving historical pins. Review the new compatible profiles and Flow
 before publishing the Configuration; a rebuild does not rewrite a running Run.

@@ -819,7 +819,8 @@ read-only Coder inherit the five-minute `stage_budget`. The installer derives th
 its ordinary Job timeout and the Agent's elapsed-time permission ceiling from
 that value. Repeated startup detects an older ordinary Job ceiling even if
 the author profile already advertises the longer budget. The writable Coder's
-token ceiling is separately set by `coder_budget.max_tokens` to 12000000; the
+token ceiling is separately set by `coder_budget.max_tokens` to 12000000.
+Reviewer has a separate `reviewer_budget.max_tokens` ceiling of 3000000; the
 test author and other roles retain the shared 1000000-token stage ceiling.
 Token usage sums input and output tokens across the step's model calls; a
 longer watchdog does not increase that separate token allowance. This raises the
@@ -828,8 +829,8 @@ implementation and its public checks. Cost and output limits retain their shared
 stage values. Startup stages an additive profile when only the token budget has
 changed; repeating startup remains a no-op. Existing published profiles, manually
 configured Flow budgets and admitted Runs are not rewritten. Select the new
-compatible Coder profile in the dependency preview and publish the Flow and its
-Configuration to adopt the allowance for new Runs.
+compatible Coder or Reviewer profile in the dependency preview and publish the
+Flow and its Configuration to adopt the allowance for new Runs.
 
 The one-hour Coder value also derives the ordinary Job timeout (3600 seconds),
 its elapsed-time permissions and the installed Agent/Project access ceilings.

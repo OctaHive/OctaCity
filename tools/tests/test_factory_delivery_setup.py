@@ -144,10 +144,39 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         self.assertEqual(profiles["triage-runtime"], before["projects"][0]["role_profiles"]["triage-runtime"])
         for alias in ("delivery-reviewer", "delivery-devops", setup.TESTER_ANALYZE_MODE):
             self.assertEqual(profiles[alias]["ceiling"]["budget"]["max_elapsed_millis"], 300000, alias)
-            self.assertEqual(profiles[alias]["ceiling"]["budget"]["max_tokens"], 1000000, alias)
+            self.assertEqual(profiles[alias]["ceiling"]["budget"]["max_tokens"],
+                             3000000 if alias == "delivery-reviewer" else 1000000, alias)
         self.assertEqual(profiles[setup.TESTER_PREPARE_MODE]["ceiling"]["budget"]["max_tokens"], 1000000)
         self.assertEqual(profiles["delivery-reviewer"]["ceiling"]["permissions"]["resources"]["memory_bytes"], 4294967296)
         self.assertEqual(catalog, before, "installation must not mutate retained input")
+
+    def test_reviewer_token_budget_upgrade_is_additive_and_idempotent(self):
+        import tempfile
+        from unittest import mock
+        import factory_delivery_setup as setup
+        catalog, project, capture, build, _ = model_installation_fixture()
+        build = {**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"}
+        policy = json.loads(setup.POLICY.read_text())
+        policy.pop("reviewer_budget", None)
+        with tempfile.TemporaryDirectory() as directory:
+            previous_policy = Path(directory) / "delivery.json"
+            previous_policy.write_text(json.dumps(policy))
+            with mock.patch.object(setup, "POLICY", previous_policy):
+                previous = setup.delivery_models(catalog, project, capture, ["ui"], code_build=build)
+        retained = copy.deepcopy(previous)
+        upgraded = setup.delivery_models(previous, project, capture, ["ui"], code_build=build)
+        old_profiles = retained["projects"][0]["role_profiles"]
+        profiles = upgraded["projects"][0]["role_profiles"]
+        for alias, profile in old_profiles.items():
+            self.assertEqual(profiles[alias], profile, alias)
+        additions = [profile["ceiling"] for alias, profile in profiles.items() if alias not in old_profiles]
+        self.assertEqual(len(additions), 1, "only Reviewer needs a new token budget")
+        reviewer = additions[0]
+        self.assertEqual(reviewer["budget"]["max_tokens"], 3000000)
+        self.assertEqual(reviewer["budget"]["max_elapsed_millis"], 300000)
+        self.assertEqual(reviewer["permissions"], old_profiles["delivery-reviewer"]["ceiling"]["permissions"])
+        self.assertEqual(previous, retained)
+        self.assertEqual(setup.delivery_models(upgraded, project, capture, ["ui"], code_build=build), upgraded)
 
     def test_coder_budget_upgrade_retains_published_profiles_and_is_idempotent(self):
         import tempfile
@@ -693,6 +722,8 @@ JS
                     runtimes[alias]["ceiling"]["budget"] = {**budget, "max_elapsed_millis": 900000}
                 if alias == "delivery-coder":
                     runtimes[alias]["ceiling"]["budget"].update(max_elapsed_millis=3600000, max_tokens=12000000)
+                if alias == "delivery-reviewer":
+                    runtimes[alias]["ceiling"]["budget"] = {**budget, "max_tokens": 3000000}
                 if alias in ("delivery-coder", "delivery-reviewer"):
                     runtimes[alias]["ceiling"]["permissions"] = {"resources": {
                         "memory_bytes": 4294967296, "process_count": 256,

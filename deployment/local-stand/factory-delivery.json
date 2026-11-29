@@ -5,6 +5,9 @@
     "max_elapsed_millis": 3600000,
     "max_tokens": 12000000
   },
+  "reviewer_budget": {
+    "max_tokens": 3000000
+  },
   "public_check_resources": {
     "memory_bytes": 4294967296,
     "process_count": 256
