@@ -769,6 +769,9 @@ installed permissions. Reading capabilities after an upgrade preserves both the
 saved settings and exact historical pins; it does not republish or prune them.
 The ordinary bounded catalog still rejects Runtime additions that exceed its
 choice limit.
+`role_profiles` remains optional in an installed Project catalog. Runtime
+projection treats its absence as no declarations and preserves the original
+references without inserting an empty field or inventing profile bindings.
 
 An update preserves historical aliases, role-profile ceilings, exact native
 compiler metadata and executor bindings. Existing Runs continue to use their

@@ -40,6 +40,23 @@ def model_installation_fixture():
 
 
 class FactoryDeliverySetupTests(unittest.TestCase):
+    def test_runtime_catalog_preserves_a_project_without_optional_role_profiles(self):
+        import factory_delivery_setup as setup
+
+        catalog, _, _, _, toolchain = model_installation_fixture()
+        project = catalog["projects"][0]
+        del project["role_profiles"]
+        model = {**toolchain["model"], "version": "delivery-tester-shared-0000000000000001"}
+        project["references"] = [
+            {"kind": "node_capability", "alias": f"delivery-tester-{mode}-000000000001", "reference": model}
+            for mode in ("prepare", "analyze")
+        ]
+        original = copy.deepcopy(catalog)
+        actual = setup.current_runtime_catalog(catalog, [toolchain["plugin"]])
+        self.assertEqual(actual, original)
+        self.assertEqual(catalog, original, "projection must not rewrite its input")
+        self.assertEqual(setup.current_runtime_catalog(actual, [toolchain["plugin"]]), actual)
+
     def test_runtime_catalog_compacts_shared_tester_model_choices_and_retains_profile_aliases(self):
         import factory_delivery_setup as setup
         catalog, _, _, _, toolchain = model_installation_fixture()

@@ -369,7 +369,7 @@ def current_runtime_catalog(catalog: dict, plugins: list[dict]) -> dict:
     """
     active = current_observation_catalog(catalog)
     for project in active.get("projects", []):
-        runtimes = project["role_profiles"]
+        runtimes = project.get("role_profiles", {})
         models = {_json(model) for runtime in runtimes.values()
                   if (model := runtime.get("ceiling", {}).get("toolchain", {}).get("model"))
                   and model.get("version", "").startswith("delivery-tester-shared-")}
