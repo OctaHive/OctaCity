@@ -1220,6 +1220,13 @@ Restarting the updated stand installs the current standard test-author
 instructions even when its environment and budgets have not changed. For a saved
 pipeline, review its dependency update and adopt the updated Tester preparation
 profile; role instructions are pinned settings, not an environment-only upgrade.
+Installed compiler instructions use the native `FactoryText` contract: at most
+4096 UTF-8 bytes of trimmed text without control characters (including newlines),
+independently of the larger limit for role-owned instruction
+artifacts. The Delivery installation regression test checks every generated
+compiler's instructions against this contract. Keep the standard guidance concise
+and code examples inline; an overlong or multiline instruction rejects the entire
+catalog during packaged preflight.
 Accepted Builds and retained test artifacts remain immutable: an old script with
 a broken reporter is not repaired by rerunning that same artifact. Start a new
 Delivery Run to regenerate checks after updating the stand; do not edit protected

@@ -509,6 +509,23 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         resolver.start()
         self.addCleanup(resolver.stop)
 
+    def test_installed_compiler_instructions_fit_the_native_factory_text_contract(self):
+        import unicodedata
+        import factory_delivery_setup as setup
+        catalog, project, capture, build, _ = model_installation_fixture()
+        installed = setup.delivery_models(catalog, project, capture, ["ui"],
+            code_build={**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"})
+        # CodexProfile.instructions is FactoryText, whose public wire contract
+        # admits at most 4096 UTF-8 bytes (not the larger role-artifact limit).
+        for compiler in installed["codex"]:
+            with self.subTest(model=compiler["toolchain"]["model"]["identity"],
+                              version=compiler["toolchain"]["model"]["version"]):
+                self.assertLessEqual(len(compiler.get("instructions", "").encode("utf-8")), 4096)
+                instructions = compiler.get("instructions", "")
+                self.assertEqual(instructions, instructions.strip())
+                self.assertFalse(any(unicodedata.category(character) == "Cc" for character in instructions),
+                                 "FactoryText rejects control characters, including multiline code fences")
+
     def test_installed_tester_instructions_preserve_fractional_comparisons(self):
         import factory_delivery_setup as setup
         catalog, project_id, capture, build, _ = model_installation_fixture()
@@ -546,7 +563,7 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         author = next(row for row in installed["codex"] if row.get("protected_tests")
                       and row["toolchain"] == selected["toolchain"]
                       and row["build_configuration"] == selected["build_configuration"])
-        adapter = author["instructions"].partition("```javascript\n")[2].partition("\n```")[0]
+        adapter = author["instructions"].partition("Reference JS: `")[2].partition("`")[0]
         self.assertTrue(adapter, "the installed author needs an executable result-adapter reference")
         repository = Path(__file__).resolve().parents[2]
         framework = repository / "ui/node_modules/@playwright/test"
