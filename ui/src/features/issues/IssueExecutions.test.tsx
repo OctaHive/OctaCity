@@ -303,15 +303,47 @@ it('retains selected execution metadata with a stale notice after a failed statu
   expect(executions.start).not.toHaveBeenCalled();
 });
 
-it('does not rewrite another page when a submitted execution returns after leaving the card', async () => {
-  const { router, executions } = setupExecution();
-  let respond: ((value: Awaited<ReturnType<IssueExecutionsApi['start']>>) => void) | undefined;
-  executions.start.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        respond = resolve;
-      }),
-  );
+it.each(['after rendering', 'during navigation'] as const)(
+  'does not rewrite another page when a submitted execution returns %s after leaving the card',
+  async (timing) => {
+    const { router, executions } = setupExecution();
+    let respond: ((value: Awaited<ReturnType<IssueExecutionsApi['start']>>) => void) | undefined;
+    executions.start.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          respond = resolve;
+        }),
+    );
+    await userEvent.click(await screen.findByRole('button', { name: 'Start pipeline' }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Review pipeline launch' })).toHaveProperty(
+        'disabled',
+        false,
+      ),
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Review pipeline launch' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Confirm pipeline launch' }));
+    await waitFor(() => expect(executions.start).toHaveBeenCalledTimes(1));
+    if (!respond) throw new Error('execution command must be pending');
+    const complete = respond;
+    await act(async () => {
+      const navigation = router.navigate('/projects/delivery/issues');
+      if (timing === 'during navigation')
+        complete({ disposition: 'applied', resource: executionFixture() });
+      await navigation;
+    });
+    await screen.findByRole('heading', { name: 'Tasks', level: 1 });
+    if (timing === 'after rendering')
+      await act(async () => {
+        complete({ disposition: 'applied', resource: executionFixture() });
+      });
+    expect(router.state.location.pathname).toBe('/projects/delivery/issues');
+    expect(router.state.location.search).toBe('');
+  },
+);
+
+it('selects the returned execution on a card URL with a trailing slash', async () => {
+  const { router } = setupExecution(`${card}/?section=activity`);
   await userEvent.click(await screen.findByRole('button', { name: 'Start pipeline' }));
   await waitFor(() =>
     expect(screen.getByRole('button', { name: 'Review pipeline launch' })).toHaveProperty(
@@ -321,15 +353,11 @@ it('does not rewrite another page when a submitted execution returns after leavi
   );
   await userEvent.click(screen.getByRole('button', { name: 'Review pipeline launch' }));
   await userEvent.click(screen.getByRole('button', { name: 'Confirm pipeline launch' }));
-  await act(async () => {
-    await router.navigate('/projects/delivery/issues');
-  });
-  await screen.findByRole('heading', { name: 'Tasks', level: 1 });
-  await act(async () => {
-    respond?.({ disposition: 'applied', resource: executionFixture() });
-  });
-  expect(router.state.location.pathname).toBe('/projects/delivery/issues');
-  expect(router.state.location.search).toBe('');
+  await within(screen.getByRole('dialog')).findByRole('link', { name: 'Open Run' });
+  expect(router.state.location.pathname).toBe(`${card}/`);
+  const search = new URLSearchParams(router.state.location.search);
+  expect(search.get('execution')).toBe('request-one');
+  expect(search.get('section')).toBe('activity');
 });
 
 // Application composition reuses existing visible Factory/Repository reads.

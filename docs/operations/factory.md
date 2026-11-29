@@ -1505,6 +1505,14 @@ with `with_preparation_observation` before starting background authorization.
 The Console can resume only from the original mounted confirmation, which retains
 the confirmed inputs and idempotency key in memory. Leaving or reloading the Issue
 card loses that local continuation; history refresh only reads the server request.
+If a submitted launch returns while navigation is committing, its result must
+not select an execution on the destination page. The Console checks the router's
+current Project/Issue match before updating the URL, independently of deferred
+rendering and effect cleanup. While the same card is open, selection preserves
+its current section and requirements revision, and clears result selection tied
+to another execution. A trailing slash does not change the Issue identity. The
+already submitted server command and its idempotency identity remain intact when
+the operator leaves.
 Keep the confirmation open and inspect another Run in a separate tab. If local
 continuation is lost, check history for the original association first. API replay
 requires the original body, `If-Match` and `Idempotency-Key`; a request ID from

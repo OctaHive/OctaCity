@@ -76,12 +76,17 @@ external fonts, icon fonts, analytics integrations, and copied template assets. 
 the build reports any measured value that exceeds them. Task Source ownership authoring reuses
 shared Source references, row identities and Reporter effects, adding no runtime dependencies.
 The current Console includes live agent-message history, last-line status,
-retained history pagination, human-review materials and pre-Build limit conflicts.
-It measures **1,702,624 JavaScript bytes** and **1,792,174 total static bytes**.
-The aggregate ceilings are **1,703,936 JavaScript bytes** and **1,793,024 total
-static bytes**: this change adds 2 KiB to each ceiling for retained limit diagnostics
-and their translations. Entry (450 KiB), CSS (89 KiB), asset-count (59), network
-and persistence limits stay unchanged. No runtime dependency was added. The
+retained history pagination, human-review materials, pre-Build limit conflicts and
+route-scoped Issue execution selection. Late execution responses read the router's
+current Project/Issue match before selecting a result, independently of React's
+deferred page rendering and effect cleanup. The route reader exposes only current
+location and matches; execution requests and continuation identities stay unchanged.
+It measures **1,708,291 JavaScript bytes** and **1,797,841 total static bytes**.
+The aggregate ceilings are **1,708,544 JavaScript bytes** and **1,798,144 total
+static bytes**. The route guard exceeds the previous JavaScript ceiling by 259
+bytes, so this change adds 512 bytes only to that ceiling. Entry (450 KiB), CSS
+(89 KiB), total static output, asset-count (59), network and persistence limits
+stay unchanged. No runtime dependency was added. The
 production-build test checks the actual bundle against this policy. Independent
 near-ceiling fixtures verify that another unplanned KiB exceeds both aggregate
 ceilings.

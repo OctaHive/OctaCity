@@ -3,6 +3,7 @@ import { RouterProvider, type RouterProviderProps } from 'react-router-dom';
 
 import { PresentationProvider } from './app/presentation/PresentationProvider';
 import { NotificationProvider } from './app/notifications/NotificationProvider';
+import { CurrentRouteContext } from './app/CurrentRoute';
 
 interface AppProps {
   queryClient: QueryClient;
@@ -15,7 +16,9 @@ export function App({ queryClient, router }: AppProps) {
     <PresentationProvider>
       <QueryClientProvider client={queryClient}>
         <NotificationProvider>
-          <RouterProvider router={router} />
+          <CurrentRouteContext value={() => router.state}>
+            <RouterProvider router={router} />
+          </CurrentRouteContext>
         </NotificationProvider>
       </QueryClientProvider>
     </PresentationProvider>

@@ -14,6 +14,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { usePresentation } from '../../app/presentation/PresentationProvider';
 import { queryKeys } from '../../app/query';
+import { useCurrentRoute } from '../../app/CurrentRoute';
 import {
   QueryFailureNotice,
   QueryLoadingNotice,
@@ -134,6 +135,7 @@ function Card({
   const { t, locale } = usePresentation();
   const queryClient = useQueryClient();
   const [params, setParams] = useSearchParams();
+  const currentRoute = useCurrentRoute();
   const section = sections.find((s) => s === params.get('section')) ?? 'overview';
   const [editing, setEditing] = useState(false);
   const [focusPriority, setFocusPriority] = useState(false);
@@ -288,9 +290,12 @@ function Card({
               sources={executionSources}
               ready={current.error === null && !current.isFetching}
               onRefresh={refresh}
-              onSelect={(id) =>
-                setParams((currentParams) => selectIssueExecution(currentParams, id))
-              }
+              onSelect={(id) => {
+                const { location, matches } = currentRoute();
+                const selected = matches.at(-1)?.params;
+                if (selected?.projectId !== projectId || selected.issueId !== issueId) return;
+                setParams(selectIssueExecution(new URLSearchParams(location.search), id));
+              }}
               onClose={() => setStarting(null)}
             />
           ) : null}
