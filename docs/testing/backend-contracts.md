@@ -2509,12 +2509,20 @@ The browser check uses finite operator/API fixtures and never starts a stand Run
 
 | Public boundary and command | Observed Red | Observed Green |
 | --- | --- | --- |
-| `cargo test --locked -j2 -p octacity-lifecycle --lib timeout_retains_acknowledged_events` | Timeout cleanup left no diagnostic archive | All received events survive acknowledgement/cleanup with the timed-out status and no lease credentials |
+| `cargo test --locked -j2 -p octacity-lifecycle --lib timeout_retains_acknowledged_events` | Timeout cleanup left no diagnostic archive | A complete stream or an explicitly truncated, byte-bounded prefix survives acknowledgement/cleanup with the timed-out status and no lease credentials |
 | `cargo test --locked -j2 -p octacity-lifecycle --lib diagnostic_byte_limit` | Required archive policy API did not exist | A bounded, valid JSONL prefix is marked truncated while the Job still succeeds |
 | `cargo test --locked -j2 -p octacity-lifecycle --lib diagnostic_retention` | Three old archives remained under a two-archive policy | The newest archives remain; an active archive and a foreign file are preserved |
 | `cargo test --locked -j2 -p octacity-config --lib diagnostic_archive_policy` | Required operator policy API did not exist | Default bounds, disk reservation and invalid-policy rejection are verified |
 | `./node_modules/.bin/vitest run src/features/factory/FactoryRunActivity.test.tsx` | No execution-archive link from a Run Job | The link targets that exact Build/Job and output panel |
 | `./node_modules/.bin/playwright test tests/browser/factory-agent-activity.spec.ts` | Navigation left the archive panel unfocused | The public Run route opens the native trace catalog, focuses it and brings its heading into view |
+
+Timeout retention is qualified with a 1 KiB archive that must truncate and a
+1 MiB archive that holds the fixture's complete stream. The synthetic resource
+sampler runs every millisecond, so the number of events observed before timeout
+varies with host filesystem speed, including coverage instrumentation. The test
+checks every retained event against the corresponding delivered event, the byte
+bound, terminal status and explicit truncation flag. It does not assume the
+shared 16 KiB fixture archive can hold all millisecond samples.
 
 Additional characterization covers preserved interrupted archives after lease
 fencing and startup recovery. The generic output-reader test downloads a future

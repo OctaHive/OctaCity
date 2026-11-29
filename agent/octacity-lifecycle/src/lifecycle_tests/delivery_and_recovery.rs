@@ -220,51 +220,67 @@ async fn diagnostic_byte_limit_marks_a_prefix_without_changing_job_outcome() {
 
 #[tokio::test]
 async fn timeout_retains_acknowledged_events_on_the_agent_without_lease_credentials() {
-  let state_root = tempfile::tempdir().unwrap();
-  let work_root = tempfile::tempdir().unwrap();
-  let coordinator = Arc::new(LifecycleCoordinator::default());
-  let (_cache_root, lifecycle, mut lease, snapshot) = lifecycle_fixture(
-    coordinator.clone(),
-    Arc::new(NoopOutputPublisher),
-    state_root.path(),
-    work_root.path(),
-    true,
-  );
-  let job_id = lease.lease.job_id.clone();
-  let attempt = lease.lease.attempt;
-  let octacity_protocol::VerifiedJobSpec::V1(spec) = &mut lease.spec else {
-    panic!("legacy fixture");
-  };
-  spec.runtime.timeout_seconds = 1;
-  let outcome = lifecycle.run(lease, snapshot, CancellationToken::new()).await.unwrap();
-  assert_eq!(outcome.status, JobCompletionStatus::TimedOut);
-  let files = fs::read_dir(state_root.path().join("diagnostics"))
-    .expect("diagnostic archive survives cleanup")
-    .map(|entry| entry.unwrap().path())
-    .collect::<Vec<_>>();
-  assert_eq!(files.len(), 1);
-  let bytes = fs::read_to_string(&files[0]).unwrap();
-  let rows = bytes
-    .lines()
-    .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-    .collect::<Vec<_>>();
-  assert_eq!(rows[0]["format"], "octacity-attempt-diagnostics");
-  assert_eq!(rows[0]["version"], 1);
-  assert_eq!(rows[0]["coverage"], "observed_runner_events");
-  assert_eq!(rows[0]["job_id"], job_id);
-  assert_eq!(rows[0]["attempt"], attempt);
-  let events = coordinator.events.lock().unwrap();
-  let archived = rows.iter().filter(|row| row["type"] == "event").collect::<Vec<_>>();
-  assert_eq!(archived.len(), events.len());
-  for (saved, delivered) in archived.iter().zip(events.iter()) {
-    assert_eq!(saved["sequence"], delivered.stream_sequence);
-    assert_eq!(saved["kind"], serde_json::to_value(&delivered.kind).unwrap());
-    assert!(saved.get("lease_id").is_none());
-    assert!(saved.get("fencing_token").is_none());
+  // The fixture samples resources every millisecond until the one-second
+  // timeout. Cover both a bounded prefix and space for the entire sampled stream;
+  // its event count depends on filesystem speed and must not be assumed constant.
+  for (archive_bytes, truncated) in [(1024, true), (1024 * 1024, false)] {
+    let state_root = tempfile::tempdir().unwrap();
+    let work_root = tempfile::tempdir().unwrap();
+    let coordinator = Arc::new(LifecycleCoordinator::default());
+    let (_cache_root, mut lifecycle, mut lease, snapshot) = lifecycle_fixture(
+      coordinator.clone(),
+      Arc::new(NoopOutputPublisher),
+      state_root.path(),
+      work_root.path(),
+      true,
+    );
+    lifecycle.config.diagnostics = crate::DiagnosticArchiveLimits {
+      max_attempt_bytes: archive_bytes,
+      max_total_bytes: archive_bytes,
+      max_archives: 1,
+    };
+    let job_id = lease.lease.job_id.clone();
+    let attempt = lease.lease.attempt;
+    let octacity_protocol::VerifiedJobSpec::V1(spec) = &mut lease.spec else {
+      panic!("legacy fixture");
+    };
+    spec.runtime.timeout_seconds = 1;
+    let outcome = lifecycle.run(lease, snapshot, CancellationToken::new()).await.unwrap();
+    assert_eq!(outcome.status, JobCompletionStatus::TimedOut);
+    let files = fs::read_dir(state_root.path().join("diagnostics"))
+      .expect("diagnostic archive survives cleanup")
+      .map(|entry| entry.unwrap().path())
+      .collect::<Vec<_>>();
+    assert_eq!(files.len(), 1);
+    let bytes = fs::read_to_string(&files[0]).unwrap();
+    assert!(bytes.len() as u64 <= archive_bytes);
+    let rows = bytes
+      .lines()
+      .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+      .collect::<Vec<_>>();
+    assert_eq!(rows[0]["format"], "octacity-attempt-diagnostics");
+    assert_eq!(rows[0]["version"], 1);
+    assert_eq!(rows[0]["coverage"], "observed_runner_events");
+    assert_eq!(rows[0]["job_id"], job_id);
+    assert_eq!(rows[0]["attempt"], attempt);
+    let events = coordinator.events.lock().unwrap();
+    let archived = rows.iter().filter(|row| row["type"] == "event").collect::<Vec<_>>();
+    assert!(!archived.is_empty(), "the acknowledged prefix must survive cleanup");
+    if truncated {
+      assert!(archived.len() < events.len());
+    } else {
+      assert_eq!(archived.len(), events.len());
+    }
+    for (saved, delivered) in archived.iter().zip(events.iter()) {
+      assert_eq!(saved["sequence"], delivered.stream_sequence);
+      assert_eq!(saved["kind"], serde_json::to_value(&delivered.kind).unwrap());
+      assert!(saved.get("lease_id").is_none());
+      assert!(saved.get("fencing_token").is_none());
+    }
+    assert_eq!(rows.last().unwrap()["status"], "timed_out");
+    assert_eq!(rows.last().unwrap()["truncated"], truncated);
+    assert!(fs::read_dir(state_root.path().join("jobs")).unwrap().next().is_none());
   }
-  assert_eq!(rows.last().unwrap()["status"], "timed_out");
-  assert_eq!(rows.last().unwrap()["truncated"], false);
-  assert!(fs::read_dir(state_root.path().join("jobs")).unwrap().next().is_none());
 }
 
 #[tokio::test]
