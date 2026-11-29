@@ -367,6 +367,26 @@ def current_runtime_catalog(catalog: dict, plugins: list[dict]) -> dict:
     The caller retains the full installation input before this projection.
     """
     active = current_observation_catalog(catalog)
+    for project in active.get("projects", []):
+        runtimes = project["role_profiles"]
+        models = {_json(model) for runtime in runtimes.values()
+                  if (model := runtime.get("ceiling", {}).get("toolchain", {}).get("model"))
+                  and model.get("version", "").startswith("delivery-tester-shared-")}
+        seen, retained = set(), []
+        for row in project["references"]:
+            # Prepare/analyze share one model. Their historical executable
+            # aliases bind role_profiles and must remain separate choices.
+            generated = (set(row) == {"kind", "alias", "reference"}
+                and row["kind"] == "node_capability" and row["alias"] not in runtimes
+                and re.fullmatch(r"delivery-tester-(prepare|analyze)-[0-9a-f]{12}", row["alias"])
+                and _json(row["reference"]) in models)
+            if generated:
+                identity = _json(row["reference"])
+                if identity in seen:
+                    continue
+                seen.add(identity)
+            retained.append(row)
+        project["references"] = retained
     matches = lambda grants: all(plugin in plugins for plugin in grants["plugins"])
     active["codex"] = [row for row in active.get("codex", []) if row["toolchain"]["plugin"] in plugins]
     for kind in ("protected_validation", "promotions"):

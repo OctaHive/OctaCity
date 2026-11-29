@@ -2440,6 +2440,17 @@ Existing installation directories must remain available to those Runs. Use the
 ordinary **Update pipeline dependencies** draft preview and versioned publication
 only for incompatible contract/settings/authority changes, not for a new image
 or executable digest alone.
+
+The installation catalog keeps separate executable aliases for every retained
+role profile: the server uses those aliases to validate its exact binding.
+Tester prepare/analyze modes share one model, so repeated upgrades retain only
+one generated bare choice for each exact shared model reference. This prevents
+duplicate model aliases from consuming the server's 256-choice limit per
+category. Distinct model versions, role profiles, operator aliases and choices
+with metadata remain intact; the retained audit input is not rewritten. The
+projection is idempotent and also repairs catalogs already above the limit due
+to these duplicates. No guest images, archives or saved Run bindings are removed.
+
 Ordinary restart checks the installed Coder, Reviewer and Verifier instructions
 against their exact compiler bindings, even when the Delivery budget, guest and
 plugin are already current. Missing or older instructions select additive

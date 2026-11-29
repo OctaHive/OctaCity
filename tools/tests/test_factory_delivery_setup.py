@@ -40,6 +40,40 @@ def model_installation_fixture():
 
 
 class FactoryDeliverySetupTests(unittest.TestCase):
+    def test_runtime_catalog_compacts_shared_tester_model_choices_and_retains_profile_aliases(self):
+        import factory_delivery_setup as setup
+        catalog, _, _, _, toolchain = model_installation_fixture()
+        project = catalog["projects"][0]
+        expected = []
+        for index in range(220):
+            choice = {"kind": "node_capability", "alias": f"operator-choice-{index}",
+                      "reference": {**toolchain["model"], "identity": f"operator-tool-{index}"}}
+            project["references"].append(choice)
+            expected.append(choice)
+        for index in range(12):
+            model = {**toolchain["model"], "version": f"delivery-tester-shared-{index:016x}"}
+            runtime_alias = f"delivery-history-{index}"
+            runtime = copy.deepcopy(project["role_profiles"]["triage-runtime"])
+            runtime["ceiling"]["toolchain"]["model"] = model
+            project["role_profiles"][runtime_alias] = runtime
+            executable = {"kind": "node_capability", "alias": runtime_alias, "reference": toolchain["executable"]}
+            prepare = {"kind": "node_capability", "alias": f"delivery-tester-prepare-{index:012x}", "reference": model}
+            analyze = {**prepare, "alias": f"delivery-tester-analyze-{index:012x}"}
+            project["references"].extend([executable, prepare, analyze])
+            expected.extend([executable, prepare])
+        manual = {**prepare, "alias": "operator-selected-model"}
+        annotated = {**prepare, "alias": "delivery-tester-prepare-ffffffffffff", "metadata": {"node_kinds": ["reasoning"]}}
+        project["references"].extend([manual, annotated])
+        # An independent operator alias does not remove the existing shared model choice.
+        expected.extend([manual, annotated])
+        before = copy.deepcopy(catalog)
+        active = setup.current_runtime_catalog(catalog, [toolchain["plugin"]])
+        self.assertEqual(active["projects"][0]["references"], expected)
+        self.assertLessEqual(len(expected), 256)
+        self.assertEqual(active["projects"][0]["role_profiles"], project["role_profiles"])
+        self.assertEqual(catalog, before)
+        self.assertEqual(setup.current_runtime_catalog(active, [toolchain["plugin"]]), active)
+
     def test_coder_can_retain_check_diagnostics_before_any_source_edit(self):
         import factory_delivery_setup as setup
         catalog, project, capture, build, _ = model_installation_fixture()
