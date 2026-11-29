@@ -43,6 +43,29 @@ The one-time Playwright install supplies the pinned Chromium runtime used by bro
 semantic shell snapshots. `pnpm test` runs both unit/component tests and these browser checks;
 `pnpm test:unit` and `pnpm test:browser` remain available for focused local runs.
 
+### Visual baselines
+
+`tests/browser/visual.spec.ts` keeps separate Chromium snapshots for macOS (`darwin`)
+and Linux (`linux`). After an intentional UI change, first run the affected cases without
+updating snapshots and inspect the expected, actual, and diff images in `test-results/`.
+Check the whole page: a new card can shift otherwise unchanged sections below it.
+
+For example, to review and update the three Factory Run views, run from `ui/`:
+
+```sh
+corepack pnpm exec playwright test tests/browser/visual.spec.ts --grep 'factory-run-'
+corepack pnpm exec playwright test tests/browser/visual.spec.ts --grep 'factory-run-' --update-snapshots
+corepack pnpm test:visual
+```
+
+Repeat on both platforms using the locked Playwright version and its Chromium runtime;
+Linux CI uses Ubuntu 24.04. An isolated Playwright `noble` container matching the version
+in `package.json` can supply Linux baselines from macOS. Install the frozen dependencies
+inside that container; do not reuse macOS `node_modules` or rename macOS snapshots to Linux.
+Review and commit only the affected platform images. Keep the screenshot tolerance and
+visible UI unchanged when accepting expected visual changes. These tests use management
+API fixtures and do not require a running stand or launch a Delivery pipeline.
+
 The production application is written to `dist/` as an `index.html`-rooted static bundle.
 `build` also verifies the reviewed dependency allowlists and the byte and asset-count budgets in
 `architecture-policy.json`. The same policy keeps browser networking, persistence, query keys,
