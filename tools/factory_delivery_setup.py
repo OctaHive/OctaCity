@@ -123,6 +123,23 @@ TEST_AUTHOR_INSTRUCTIONS = (
     "Exit 0 for a verified pass. After a completed failing assertion, print the exact line "
     "octacity:assertion:failed to stdout as the final line and exit 1. Exit 2 if the harness or "
     "environment is unavailable. The isolated verifier runs the check. "
+    "Do not compare a complete framework-formatted error message to a bare assertion marker: "
+    "frameworks can add Error: and diagnostic lines. Prefer structured assertion results. If a Node "
+    "reporter uses your own acceptance:<line> markers, use this reference adapter only for completed "
+    "failed-test errors originating at the acceptance assertion (not global runner errors):\n"
+    "```javascript\n"
+    "function acceptanceLine(error) {\n"
+    "  if (typeof error?.message !== 'string') return null;\n"
+    "  const first = error.message.replace(/\\x1b\\[[0-9;]*m/g, '').split(/\\r?\\n/, 1)[0];\n"
+    "  const match = /^(?:Error: )?acceptance:([1-9][0-9]{0,4})$/.exec(first);\n"
+    "  return match && Number(match[1]) <= 65535 ? Number(match[1]) : null;\n"
+    "}\n"
+    "```\n"
+    "A null result is an unknown error, never a failed product assertion. Global runner errors, "
+    "timeouts, missing test results and mixed assertion/setup failures must remain exit 2 even when "
+    "other assertions fail. Keep raw diagnostics private. During preflight, self-check your result "
+    "adapter with synthetic pass, assertion-failure and setup-failure results, including the framework's "
+    "actual error representation; this does not require running product assertions or a server. "
     "Before the final failure marker, emit one stdout line per failed assertion with the prefix "
     "octacity:assertion: followed by a JSON object containing only acceptance_line (the 1-based line "
     "in the original public acceptance document), comparison (equal, greater or less_or_equal), "
@@ -1107,6 +1124,7 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
     octa = json.loads((native / "job-spec-policy.json").read_text())["octa"]
     installed_plugin = triage._reference("codex", octa["version"], octa["plugin_digests"]["codex"])
     current_authors = [row for row in catalog["codex"] if row.get("protected_tests")
+        and row.get("instructions") == TEST_AUTHOR_INSTRUCTIONS
         and row["toolchain"].get("plugin") == installed_plugin
         and row["build_configuration"]["project_id"] == project_id
         and (selected_runtime := client.get(

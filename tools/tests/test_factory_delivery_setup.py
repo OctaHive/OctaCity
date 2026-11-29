@@ -532,8 +532,122 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         self.assertNotIn("cwd to the supplied source directory + '/ui'", instructions)
         self.assertIn("Test discovery and fixture-loading errors are environment failures", instructions)
 
+    @unittest.skipUnless(shutil.which("node"), "requires the installed project test framework")
+    def test_installed_assertion_adapter_preserves_real_framework_failures(self):
+        import hashlib
+        import subprocess
+        import tempfile
+        import factory_delivery_setup as setup
+
+        catalog, project, capture, build, _ = model_installation_fixture()
+        installed = setup.delivery_models(catalog, project, capture, ["ui"],
+            code_build={**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"})
+        selected = installed["projects"][0]["role_profiles"][setup.TESTER_PREPARE_MODE]["ceiling"]
+        author = next(row for row in installed["codex"] if row.get("protected_tests")
+                      and row["toolchain"] == selected["toolchain"]
+                      and row["build_configuration"] == selected["build_configuration"])
+        adapter = author["instructions"].partition("```javascript\n")[2].partition("\n```")[0]
+        self.assertTrue(adapter, "the installed author needs an executable result-adapter reference")
+        repository = Path(__file__).resolve().parents[2]
+        framework = repository / "ui/node_modules/@playwright/test"
+        self.assertTrue(framework.exists(), "install the project's locked UI test dependencies")
+        feedback = {"acceptance_line": 2, "comparison": "equal", "expected": 1, "actual": 0}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, protected = root / "source", root / "protected"
+            source.mkdir()
+            (protected / "tests").mkdir(parents=True)
+            (root / "node_modules").symlink_to(repository / "ui/node_modules", target_is_directory=True)
+            (root / "reporter.cjs").write_text("const fs = require('node:fs');\n" + adapter + r'''
+module.exports = class {
+  failed = []; infrastructure = false; count = 0;
+  onError() { this.infrastructure = true; }
+  onTestEnd(test, result) {
+    this.count++;
+    if (result.status === 'passed') return;
+    if (!result.errors.length) this.infrastructure = true;
+    for (const error of result.errors) {
+      const line = acceptanceLine(error);
+      if (line === null) this.infrastructure = true;
+      else this.failed.push(line);
+    }
+  }
+  onEnd() {
+    fs.writeFileSync(__dirname + '/result.json', JSON.stringify(this));
+  }
+};
+''')
+            (root / "config.cjs").write_text("module.exports=" + json.dumps({
+                "testDir": str(root), "testMatch": "check.spec.cjs", "workers": 1,
+                "reporter": [[str(root / "reporter.cjs")]], "outputDir": str(root / "results")}) + ";")
+            # Use the installed framework's real error serialization. A loading
+            # preflight alone never exercises this path.
+            script = f'''node '{framework / "cli.js"}' test --config '{root / "config.cjs"}' \
+  $([ "$OCTACITY_TEST_PHASE" = preflight ] && printf %s --list) >/dev/null 2>&1
+status=$?
+if [ "$OCTACITY_TEST_PHASE" = preflight ]; then
+  [ "$status" = 0 ] || exit 2
+  echo octacity:preflight:ready
+  exit 0
+fi
+node - '{root / "result.json"}' "$status" <<'JS'
+const r = require(process.argv[2]);
+if (r.infrastructure || r.count === 0) process.exit(2);
+if (r.failed.length) {{
+  for (const line of r.failed) console.log('octacity:assertion:'+JSON.stringify({{
+    acceptance_line:line, comparison:'equal', expected:1, actual:0}}));
+  console.log('octacity:assertion:failed'); process.exit(1);
+}}
+process.exit(Number(process.argv[3]) === 0 ? 0 : 2);
+JS
+'''.encode()
+            (protected / "tests/checks.sh").write_bytes(script)
+            (protected / "test-inventory.json").write_text(json.dumps({"files": [{"path": "checks.sh",
+                "class": "acceptance", "artifact": {"encoded_size": len(script),
+                "content_digest": hashlib.sha256(script).hexdigest()}}]}))
+            (protected / "command-input.json").write_text(json.dumps({"node": {"input_digest": "a" * 64},
+                "input": {"subject": {}}, "profile": {"model_or_tool": {"identity": "baseline"}}}))
+            (protected / "validation-input.json").write_text(json.dumps({"classes": ["acceptance"],
+                "candidate": {"candidate_revision": "revision", "changeset_digest": "b" * 64}, "tests": {}}))
+            cases = {
+                "assertion": "throw new Error('acceptance:2')",
+                "passed": "",
+                "infrastructure": "throw new Error('private-fixture-source secret-canary')",
+                "mixed": "throw new AggregateError([], 'private-fixture-source secret-canary')",
+            }
+            for case, body in cases.items():
+                test_source = "const {test} = require('@playwright/test');\n" + f"test('check', () => {{{body}}});\n"
+                if case == "mixed":
+                    test_source += "test('assertion', () => {throw new Error('acceptance:2')});\n"
+                (root / "check.spec.cjs").write_text(test_source)
+                for mode in ("baseline", "candidate"):
+                    with self.subTest(case=case, mode=mode):
+                        output = root / f"{case}-{mode}"
+                        output.mkdir()
+                        policy = {"entrypoints": ["checks.sh"], "preflight_required": True,
+                            "explicit_assertion_failure": True, "require_assertion_feedback": True,
+                            "criterion": {}, "environment": {}}
+                        result = subprocess.run(["node", str(repository / "deployment/local-stand/delivery-test-command.mjs"),
+                            mode, json.dumps(policy), str(protected), str(source), str(output)],
+                            capture_output=True, text=True, timeout=30)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        report = json.loads((output / ("baseline.json" if mode == "baseline" else "validation.json")).read_text())
+                        failed, passed = case == "assertion", case == "passed"
+                        if mode == "baseline":
+                            self.assertEqual((report["status"], report["finding"]),
+                                ("completed", "matched") if failed else ("completed", "not_matched") if passed
+                                else ("environment_unavailable", "indeterminate"))
+                        else:
+                            expected = {"class": "acceptance", "outcome": "failed" if failed else "passed" if passed else "indeterminate"}
+                            if failed: expected["assertions"] = [feedback]
+                            if not failed and not passed: expected["preparation_failure"] = "check_execution_failed"
+                            self.assertEqual(report["classes"], [expected])
+                        retained = result.stdout + result.stderr + "".join(p.read_text() for p in output.iterdir())
+                        self.assertNotIn("private-fixture-source", retained)
+                        self.assertNotIn("secret-canary", retained)
+
     @unittest.skipUnless(os.name == "posix", "private profile catalogs require POSIX")
-    def test_standard_startup_upgrades_stale_coder_and_reviewer_instructions_with_current_budgets(self):
+    def test_standard_startup_upgrades_stale_role_instructions_with_current_budgets(self):
         import tempfile
         from unittest import mock
         import factory_delivery_setup as setup
@@ -549,6 +663,7 @@ class FactoryDeliverySetupTests(unittest.TestCase):
             budget = json.loads(setup.POLICY.read_text())["stage_budget"]
             instructions = {"delivery-coder": setup.CODER_INSTRUCTIONS,
                             "delivery-reviewer": setup.REVIEWER_INSTRUCTIONS,
+                            setup.TEST_AUTHOR_RUNTIME: setup.TEST_AUTHOR_INSTRUCTIONS,
                             setup.TEST_VERIFIER_RUNTIME: setup.TEST_VERIFIER_INSTRUCTIONS}
             runtimes, compilers = {}, []
             for alias in ("delivery-coder", "delivery-reviewer", "delivery-devops", setup.TEST_AUTHOR_RUNTIME,
@@ -697,7 +812,7 @@ class FactoryDeliverySetupTests(unittest.TestCase):
                     stage()
                 coder_artifact_count = 4096
                 self.assertEqual(stage(), {}, "a matching output capacity must not force another upgrade")
-                for index in (0, 1):
+                for index in (0, 1, 3):
                     for stale in (None, "earlier retained instructions"):
                         with self.subTest(role=compilers[index]["build_configuration"]["id"], stale=stale):
                             retained = copy.deepcopy(catalog)

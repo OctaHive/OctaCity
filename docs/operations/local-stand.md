@@ -1200,6 +1200,31 @@ isolated executor it is mounted at `/workspace/scratch`, while the source remain
 read-only. Files, caches and dependency symlinks created during preflight are not
 carried into verification. The complete script must prepare its temporary files
 in each invocation; it can use the same fixed scratch paths without collisions.
+Preflight must also self-check the script's result adapter with synthetic pass,
+assertion-failure and setup-failure results using the selected framework's actual
+error representation. Loading alone cannot verify result classification. These
+self-checks do not execute product assertions or require a development server.
+Prefer structured assertion results. If a Node reporter uses explicit
+`acceptance:<line>` markers at assertion sites, the installed author instructions
+include a tested reference adapter: it recognizes a bare marker or an `Error: `
+prefix on the first diagnostic line, including ANSI color and LF/CRLF formatting.
+Comparing the complete formatted error message with a bare marker incorrectly
+turns an assertion failure into an unavailable environment. Unknown errors, global
+runner errors, missing results and mixed assertion/setup failures must remain
+inconclusive; never classify every failed test as an acceptance failure. Only the
+existing bounded numeric feedback can be shared with the developer. The project
+still chooses its framework and result adapter; this reference adds no runtime
+dependency or mandatory test tool.
+
+Restarting the updated stand installs the current standard test-author
+instructions even when its environment and budgets have not changed. For a saved
+pipeline, review its dependency update and adopt the updated Tester preparation
+profile; role instructions are pinned settings, not an environment-only upgrade.
+Accepted Builds and retained test artifacts remain immutable: an old script with
+a broken reporter is not repaired by rerunning that same artifact. Start a new
+Delivery Run to regenerate checks after updating the stand; do not edit protected
+test artifacts by hand.
+
 The executor removes each phase workspace on success, failure or timeout. A failed
 or unconfirmed preflight cannot count as a failed product assertion or supply
 developer feedback. Only
