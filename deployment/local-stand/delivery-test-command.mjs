@@ -121,13 +121,17 @@ private=$3
 workdir=$4
 prepared=$5
 source=$6
-shift 6
+hidden=$7
+shift 7
 if [ "$prepared" != - ]; then
   mount --bind "$prepared" "$source" || exit 2
   mount -o remount,bind,ro "$source" || exit 2
 fi
 mount --bind "$private" "$scratch" || exit 2
 mount -t tmpfs -o ro,nodev,nosuid,noexec,mode=000,size=4k tmpfs "$output" || exit 2
+if [ "$hidden" != - ]; then
+  mount -t tmpfs -o ro,nodev,nosuid,noexec,mode=000,size=4k tmpfs "$hidden" || exit 2
+fi
 for directory in /tmp /var/tmp /dev/shm; do
   mount -t tmpfs -o nodev,nosuid,mode=1777 tmpfs "$directory" || exit 2
 done
@@ -181,18 +185,18 @@ function assertionFeedback(stdout) {
   } catch { return null; }
 }
 
-function runChecks(checks, source, deadline, testsRoot, output, octaRunner, policy) {
+function runChecks(checks, source, deadline, testsRoot, output, octaRunner, policy, protectedRoot) {
   const outcomes = new Map();
   let preparationFailure = null;
   const env = { PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C', HOME: '/workspace/scratch',
     ...(policy.ui_environment ? { PLAYWRIGHT_BROWSERS_PATH: join(policy.ui_environment, 'browsers') } : {}) };
   const scratchRoot = policy.isolate_checks ? join(dirname(output), 'scratch') : output;
-  const execute = (program, args, options, scratch, prepared) => {
+  const execute = (program, args, options, scratch, prepared, hidden) => {
     if (!policy.isolate_checks) return spawnSync(program, args, options);
     const result = spawnSync('/usr/bin/unshare', [
       '--map-root-user', '--pid', '--mount-proc', '--kill-child',
       '--', '/bin/sh', '-c', CHECK_NAMESPACE, 'check-namespace', output,
-      scratchRoot, scratch, options.cwd, prepared ?? '-', source, program, ...args,
+      scratchRoot, scratch, options.cwd, prepared ?? '-', source, hidden ?? '-', program, ...args,
     ], { ...options, cwd: source, killSignal: 'SIGKILL' });
     // A namespace or mount failure cannot be mistaken for an assertion.
     result.status = result.status === 10 ? 1 : result.status === 0 ? 0 : null;
@@ -206,14 +210,17 @@ function runChecks(checks, source, deadline, testsRoot, output, octaRunner, poli
     let classFailure = null;
     let assertions = [];
     try {
-      if (files) stageFiles(files, scratch);
       const prepared = policy.ui_environment ? join(scratch, 'source') : null;
       let available = true;
       if (prepared) {
         const remaining = Math.floor(deadline - performance.now());
-        const result = remaining > 0 ? spawnSync(process.execPath,
-          [join(policy.ui_environment, 'prepare.mjs'), 'prepare', policy.ui_environment, source, prepared],
-          { encoding: 'utf8', timeout: remaining, maxBuffer: 4096, env }) : null;
+        // Project exporters and generators execute before any private test files
+        // enter scratch, with the original protected mounts hidden as well.
+        const result = remaining > 0 ? execute(process.execPath,
+          [join(policy.ui_environment, 'prepare.mjs'), 'prepare', policy.ui_environment, source,
+            policy.isolate_checks ? join(scratchRoot, 'source') : prepared],
+          { cwd: policy.isolate_checks ? scratchRoot : source,
+            encoding: 'utf8', timeout: remaining, maxBuffer: 4096, env }, scratch, null, protectedRoot) : null;
         available = result?.status === 0;
         if (!available) {
           const reasons = { ui_dependency_mismatch: 'dependency_mismatch',
@@ -226,6 +233,7 @@ function runChecks(checks, source, deadline, testsRoot, output, octaRunner, poli
           process.stderr.write(`Verification environment preparation failed: ${reason}.\n`);
         }
       }
+      if (files) stageFiles(files, scratch);
       const checkedSource = prepared && !policy.isolate_checks ? prepared : source;
       const remaining = Math.floor(deadline - performance.now());
       if (available && remaining > 0) {
@@ -346,7 +354,7 @@ try {
     const supplements = inventory?.supplement ? supplementPrograms(inventory.supplement, classes[0]) : [];
     const deadline = performance.now() + (pack.timeout ?? 60000);
     const run = (programs) => runChecks(programs, source, deadline,
-      installed ? null : join(protectedRoot, 'tests'), output, octaRunner, pack);
+      installed ? null : join(protectedRoot, 'tests'), output, octaRunner, pack, protectedRoot);
     if (mode !== 'candidate') {
       // Only the Tester-authored assertion can demonstrate the expected failure.
       const checked = run(checks);

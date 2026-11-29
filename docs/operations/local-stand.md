@@ -666,7 +666,15 @@ The UI commands prepare UI prerequisites automatically; shell/backend checks do
 not depend on an unrelated UI lockfile or the existence of a `ui` directory.
 The separate `ui-verification` image target installs the frozen pnpm dependencies,
 generated API contracts and the Chromium headless shell matching the locked
-Playwright version. Browser system packages are installed at image-build time
+Playwright version. It also contains the pinned Rust compiler, Cargo's offline
+registry and the pinned Octa source dependencies needed to export this project's
+API from its selected revision. A C linker is installed at image-build time.
+Compiler symbols are stripped while keeping the standard library intact. A fresh
+runtime stage receives the read-only tool payload once, so the saved guest archive
+fits the existing 2 GiB import bound without duplicated build layers. The pinned
+pnpm cache is activated during image construction and remains readable to the
+non-root verifier; invoking pnpm does not require a registry connection.
+Browser system packages are installed at image-build time
 using [Playwright's browser installer](https://playwright.dev/docs/browsers).
 The verification target explicitly installs Debian's `ca-certificates` package;
 the slim Node base does not guarantee its trust-update utility. The derivative
@@ -957,26 +965,33 @@ dep-info: the verifier does not maintain a list of Rust source directories.
 Transitive application/domain constants, operations, parameter definitions and
 files loaded through `include_str!`/`include_bytes!` are covered. Participating
 package manifests, the workspace manifest, `Cargo.lock` and `rust-toolchain.toml`
-are also checked. External dependencies and the compiler remain supplied by the
-pinned verification image; the candidate does not install or compile them.
+are also checked. Matching inputs reuse the installed generated contracts. A
+different producer or JavaScript generator triggers generation from a disposable
+copy of the exact selected source: `cargo run --offline --locked` exports that
+revision's OpenAPI, then its own UI generator consumes the exported document.
+Both compatible implementation edits and real API changes therefore use the
+target revision's contract, without requiring the project branch to match the
+stand's Rust sources. UI dependencies must still match the installed lockfile.
 
-A changed or missing producer input fails preparation with `ui_schema_mismatch`
-before copying the candidate or attaching generated API files. The verification
-runner retains `generated_contract_mismatch`; Reviewer reports the same closed
-cause. This prevents an installed contract from producing a false TypeScript or
-constraint failure against another source revision. This is conservative source
-evidence, not a semantic comparison of exported schemas: even a compatible Rust
-implementation edit within the exporter's compiled dependency closure requires
-a matching pack. UI edits and files outside that closure/generator input set
-remain permitted. Version-1/2 packs must be rebuilt; a missing or unusable dep-info
-cannot silently fall back to checking only `openapi/schema`.
+The compiler, registry packages and Octa dependencies come from the pinned image;
+no dependency installation, registry access or toolchain update occurs during
+verification. Cargo uses one build worker, a private writable Cargo home and
+temporary build output. Preparation shares the existing Job/check watchdog and
+resource limits. Build output and temporary dependency links are removed after
+generation, and a failed generation removes its incomplete disposable checkout.
+The original source and installed dependencies/generated files remain unchanged.
 
-The build freezes these fingerprints from a read-only source mount, retaining
-relative paths and digests without adding the Rust sources to the guest image.
-Rebuilding from newer producer inputs does not make a pack compatible with an
-older target branch. Use a pack built for that branch's inputs, or explicitly
-update the selected project revision; do not change correct UI code to fit an
-unrelated installed API schema.
+Protected verification runs preparation inside its existing process/mount
+namespace before staging any test files, hiding the protected input root and
+result directory. Project exporters and generators cannot read protected tests.
+Compiler failure or unavailable offline prerequisites produces
+`toolchain_unavailable`; UI generation failure produces
+`generated_contract_mismatch`. Only these closed codes leave preparation, never
+raw compiler/generator output. Version-1/2 manifests remain unsupported; an old
+image lacking the offline compiler must be rebuilt before regenerating contracts.
+Rebuilding the stand supplies these tools automatically for new Runs; no manual
+Flow/Profile rebinding or project revision change is needed for compatible source
+updates.
 
 Reviewer reports may include the optional closed `preparation_failure` field,
 using the same reason vocabulary as command verification. Examples are

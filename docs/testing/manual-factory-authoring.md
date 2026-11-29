@@ -1584,6 +1584,10 @@ toolchain. The Linux qualification exercises that recipe with a real Vite server
 
 ## Delivery environment review regressions (2026-11-17)
 
+The fingerprint rejection evidence below records the original implementation.
+Current [target-revision API preparation](../operations/local-stand.md) regenerates
+the selected revision's contract offline when producer inputs differ.
+
 Four behavioral corrections use the existing installer, runner, verified report
 and Console seams:
 

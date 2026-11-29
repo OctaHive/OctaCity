@@ -66,6 +66,16 @@ class FactoryDeliveryUIBuildTests(unittest.TestCase):
             capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    @unittest.skipUnless(os.environ.get("OCTACITY_TEST_DELIVERY_UI_IMAGE"), "requires the built Linux UI verification image")
+    def test_ui_guest_keeps_the_locked_package_manager_available_offline(self):
+        package = json.loads((Path(__file__).resolve().parents[2] / "ui/package.json").read_text())
+        result = subprocess.run(["docker", "run", "--rm", "--network", "none", "--read-only", "--user", "1000:1000",
+            "--entrypoint", "/bin/sh", os.environ["OCTACITY_TEST_DELIVERY_UI_IMAGE"], "-c",
+            'env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp pnpm --version'],
+            capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), package["packageManager"].removeprefix("pnpm@"))
+
     @unittest.skipUnless(os.environ.get("OCTACITY_TEST_DELIVERY_UI_IMAGE")
                          and os.environ.get("OCTACITY_CONTRACT_OCTA_RELEASE_ROOT"),
                          "requires the built UI guest and packaged Linux Octa release")
@@ -119,6 +129,8 @@ class FactoryDeliveryUIBuildTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("OCTACITY_TEST_DELIVERY_UI_IMAGE"), "requires the built Linux UI verification image")
     def test_content_pinned_image_is_a_valid_offline_guest_base(self):
         import factory_delivery_ui as ui
+        existing = set(subprocess.check_output([
+            "docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}"], text=True).splitlines())
         def execute(arguments, **options):
             if arguments[:3] == ["docker", "image", "inspect"]:
                 arguments = [*arguments[:-1], os.environ["OCTACITY_TEST_DELIVERY_UI_IMAGE"]]
@@ -127,9 +139,13 @@ class FactoryDeliveryUIBuildTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             base = ui.prepare(root, execute=execute)
+            if base not in existing:
+                self.addCleanup(subprocess.run, ["docker", "image", "rm", base], capture_output=True, timeout=30)
+            tag = "octacity/ui-base-contract:" + root.name
+            self.addCleanup(subprocess.run, ["docker", "image", "rm", tag], capture_output=True, timeout=30)
             (root / "Dockerfile").write_text(f"FROM {base}\nLABEL dev.octacity.contract=ui-base\n")
             result = subprocess.run(["docker", "build", "--network", "none", "--pull=false",
-                "--tag", "octacity/ui-base-contract:review", str(root)], capture_output=True, text=True, timeout=45)
+                "--tag", tag, str(root)], capture_output=True, text=True, timeout=45)
             self.assertEqual(result.returncode, 0, result.stderr)
 
     @unittest.skipUnless(os.environ.get("OCTACITY_TEST_DELIVERY_UI_IMAGE") and os.name == "posix",
@@ -151,9 +167,29 @@ class FactoryDeliveryUIBuildTests(unittest.TestCase):
                 built.append(arguments[arguments.index("--tag") + 1])
                 result = subprocess.run(arguments, **{**options, "check": False})
                 self.assertEqual(result.returncode, 0, result.stderr)
+                image_bytes = int(subprocess.check_output([
+                    "docker", "image", "inspect", "--format", "{{.Size}}", built[-1]], text=True))
+                self.assertLess(image_bytes, 2 * 1024**3,
+                    "the guest must fit the existing retained archive import bound")
                 return result
             if arguments[:3] == ["docker", "image", "save"]:
                 # This test ends at the OCI boundary, before the native importer.
+                process = subprocess.Popen(["docker", "image", "save", arguments[-1]],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                try:
+                    size = 0
+                    while chunk := process.stdout.read(4 * 1024**2):
+                        size += len(chunk)
+                        self.assertLessEqual(size, 2 * 1024**3,
+                            "the actual OCI archive must fit the retained import bound")
+                    self.assertEqual(process.wait(timeout=30), 0, process.stderr.read().decode())
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait(timeout=10)
+                    process.stdout.close()
+                    process.stderr.close()
+                Path(arguments[arguments.index("--output") + 1]).write_bytes(b"native-importer-fixture")
                 return subprocess.CompletedProcess(arguments, 0, "")
             return subprocess.CompletedProcess(arguments, 0, json.dumps({
                 "os": "linux", "architecture": "arm64", "digest": "sha256:" + "b" * 64}))

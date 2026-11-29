@@ -85,6 +85,19 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     cargo run --quiet --locked -p octacity-server-api-rest --example export_openapi > /out/openapi.json; \
     cp target/debug/examples/export_openapi.d /out/openapi.d
 
+# Only verification needs the offline exporter toolchain; the gateway keeps its
+# static-only runtime and does not retain these compiler/source cache layers.
+FROM openapi-builder AS ui-api-tools
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    set -eu; \
+    mkdir -p /out/ui-api-tools/rust/bin /out/ui-api-tools/cargo; \
+    cp "$(rustup which cargo)" "$(rustup which rustc)" /out/ui-api-tools/rust/bin/; \
+    cp -a "$(rustc --print sysroot)/lib" /out/ui-api-tools/rust/; \
+    strip --strip-unneeded /out/ui-api-tools/rust/bin/* \
+        /out/ui-api-tools/rust/lib/librustc_driver-*.so /out/ui-api-tools/rust/lib/libLLVM.so.*; \
+    cp -a /usr/local/cargo/registry /out/ui-api-tools/cargo/; \
+    cp -a /workspace/octa /out/ui-api-tools/octa
+
 FROM ${NODE_IMAGE} AS ui-builder
 WORKDIR /workspace/ui
 COPY ui/package.json ui/pnpm-lock.yaml ui/.npmrc ui/.node-version ./
@@ -122,20 +135,37 @@ CMD ["-g", "daemon off;"]
 
 # An installed verification toolchain, separate from the static gateway. Candidate
 # checks use these locked dependencies and browsers offline in a disposable copy.
-FROM ui-builder AS ui-verification
-ENV PLAYWRIGHT_BROWSERS_PATH=/opt/octacity/ui-verification/browsers
+FROM ${NODE_IMAGE} AS ui-verification-runtime
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/octacity/ui-verification/browsers \
+    COREPACK_HOME=/opt/octacity/ui-verification/corepack \
+    COREPACK_ENABLE_NETWORK=0
+RUN --mount=type=bind,from=ui-builder,source=/workspace/ui/node_modules,target=/workspace/ui/node_modules \
+    set -eu; \
+    /workspace/ui/node_modules/.bin/playwright install --with-deps --only-shell chromium; \
+    apt-get update; apt-get install --no-install-recommends -y git ca-certificates python3 gcc libc6-dev; \
+    rm -rf /var/lib/apt/lists/*; \
+    printf '#!/bin/sh\nexport COREPACK_HOME=/opt/octacity/ui-verification/corepack COREPACK_ENABLE_NETWORK=0\nexec /usr/local/bin/corepack pnpm "$@"\n' > /usr/local/bin/pnpm; \
+    chmod 0755 /usr/local/bin/pnpm; \
+    /usr/bin/unshare --version; /usr/bin/mount --version; git --version; python3 --version; \
+    chmod -R a-w /opt/octacity/ui-verification/browsers
+
+# Collect a read-only payload separately so COPY/chmod and dependency installation
+# do not duplicate compilers or node_modules in the retained guest archive.
+FROM ui-builder AS ui-verification-content
 COPY deployment/local-stand/delivery-ui-environment.mjs /opt/octacity/ui-verification/prepare.mjs
 COPY --from=openapi-builder /out/openapi.d /tmp/octacity-openapi.d
-WORKDIR /workspace/ui
+COPY --from=ui-api-tools /out/ui-api-tools/ /opt/octacity/ui-verification/
 RUN --mount=type=bind,target=/workspace/octacity \
     set -eu; \
-    corepack pnpm exec playwright install --with-deps --only-shell chromium; \
-    apt-get update; apt-get install --no-install-recommends -y git ca-certificates python3; \
-    rm -rf /var/lib/apt/lists/*; \
     mv node_modules /opt/octacity/ui-verification/node_modules; \
     mv .generated /opt/octacity/ui-verification/generated; \
+    mv /root/.cache/node/corepack /opt/octacity/ui-verification/corepack; \
+    COREPACK_HOME=/opt/octacity/ui-verification/corepack COREPACK_ENABLE_NETWORK=0 \
+        corepack prepare "$(node -p 'require("./package.json").packageManager')" --activate; \
     node /opt/octacity/ui-verification/prepare.mjs freeze /opt/octacity/ui-verification /workspace/octacity /tmp/octacity-openapi.d; \
-    /usr/bin/unshare --version; /usr/bin/mount --version; git --version; python3 --version; \
-    chmod -R a-w /opt/octacity/ui-verification; \
+    chmod -R a+rX,a-w /opt/octacity/ui-verification; \
     rm -rf /workspace/ui /tmp/octacity-openapi.d
+
+FROM ui-verification-runtime AS ui-verification
+COPY --from=ui-verification-content /opt/octacity/ui-verification/ /opt/octacity/ui-verification/
 WORKDIR /

@@ -1,12 +1,13 @@
-// Installed offline toolchain for OctaCity UI verification. No dependency scripts
-// or network operations run against a candidate; only its disposable copy is edited.
+// Installed offline toolchain for OctaCity UI verification. API generation runs
+// against a disposable source copy; installed tools and original sources stay intact.
 import { createHash } from 'node:crypto';
-import { constants, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { constants, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// Generated API files belong to the installed server contract. Its compiler
-// inputs and UI generator formats must match before those files are attached.
+// Matching producer inputs can reuse installed generated files. Other revisions
+// export their own API using the installed offline compiler and dependencies.
 const dependencyInputs = ['ui/package.json', 'ui/pnpm-lock.yaml'];
 // Exact generator entry point and its local imports; build/check scripts are not
 // inputs to the installed API contracts.
@@ -55,17 +56,53 @@ export function freeze(toolchain, source, dependencyFile = join(toolchain, 'open
     { flag: 'wx', mode: 0o444 });
 }
 
+function generateTargetApi(toolchain, destination) {
+  const scratch = mkdtempSync(join(dirname(destination), '.api-export-'));
+  const companion = join(dirname(destination), 'octa');
+  let attached = false;
+  try {
+    const cargoHome = join(scratch, 'cargo');
+    mkdirSync(cargoHome, { mode: 0o700 });
+    if (existsSync(join(toolchain, 'cargo/registry')))
+      symlinkSync(join(toolchain, 'cargo/registry'), join(cargoHome, 'registry'));
+    if (existsSync(join(toolchain, 'octa'))) {
+      symlinkSync(join(toolchain, 'octa'), companion);
+      attached = true;
+    }
+    const environment = { PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C', HOME: scratch, TMPDIR: scratch,
+      CARGO_HOME: cargoHome, CARGO_TARGET_DIR: join(scratch, 'target'),
+      RUSTC: join(toolchain, 'rust/bin/rustc'), CARGO_BUILD_JOBS: '1',
+      CARGO_INCREMENTAL: '0', CARGO_PROFILE_DEV_DEBUG: '0', CARGO_NET_OFFLINE: 'true' };
+    const exported = spawnSync(join(toolchain, 'rust/bin/cargo'), [
+      'run', '--quiet', '--offline', '--locked', '--package', 'octacity-server-api-rest', '--example', 'export_openapi',
+    ], { cwd: destination, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, env: environment });
+    if (exported.status !== 0) throw new Error('ui_toolchain_unavailable');
+    const schema = join(scratch, 'openapi.json');
+    JSON.parse(exported.stdout);
+    writeFileSync(schema, exported.stdout, { flag: 'wx', mode: 0o600 });
+    const generated = spawnSync(process.execPath, ['scripts/generate-api.mjs'], {
+      cwd: join(destination, 'ui'), encoding: 'utf8', maxBuffer: 4096,
+      env: { ...environment, OCTACITY_OPENAPI_SCHEMA_FILE: schema },
+    });
+    if (generated.status !== 0) throw new Error('ui_schema_mismatch');
+  } finally {
+    if (attached) rmSync(companion);
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
 export function prepare(toolchain, source, destination) {
   const manifest = JSON.parse(file(join(toolchain, 'manifest.json')));
   if (manifest.version !== 3) throw new Error('ui_toolchain_unavailable');
   const inputs = Object.keys(manifest.inputs);
+  let regenerate = false;
   for (const name of inputs) {
     let current;
     try { current = digest(join(source, name)); }
     catch { current = null; }
     if (current !== manifest.inputs?.[name]) {
-      throw new Error(name === 'ui/package.json' || name === 'ui/pnpm-lock.yaml'
-        ? 'ui_dependency_mismatch' : 'ui_schema_mismatch');
+      if (dependencyInputs.includes(name)) throw new Error('ui_dependency_mismatch');
+      regenerate = true;
     }
   }
   for (const path of [source, join(source, 'ui'), join(toolchain, 'node_modules'), join(toolchain, 'generated')]) {
@@ -84,7 +121,15 @@ export function prepare(toolchain, source, destination) {
     if (name === '.vite' || name === '.vite-temp') continue;
     symlinkSync(join(toolchain, 'node_modules', name), join(modules, name));
   }
-  symlinkSync(join(toolchain, 'generated'), join(destination, 'ui/.generated'));
+  if (regenerate) {
+    try { generateTargetApi(toolchain, destination); }
+    catch (error) {
+      rmSync(destination, { recursive: true, force: true });
+      throw error;
+    }
+  } else {
+    symlinkSync(join(toolchain, 'generated'), join(destination, 'ui/.generated'));
+  }
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {

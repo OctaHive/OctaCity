@@ -39,6 +39,72 @@ def stage_fixture(source, tools):
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("node"), "requires Node and POSIX symlinks")
 class DeliveryUIEnvironmentTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("cargo") and shutil.which("rustup"), "requires installed Rust")
+    def test_target_revision_api_generation_is_offline_and_keeps_failures_private(self):
+        for change in ("implementation", "contract", "generator", "broken_generator", "broken_exporter"):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                source, tools = root / "source", root / "tools"
+                stage_fixture(source, tools)
+                (source / "Cargo.toml").write_text('[workspace]\nmembers = ["api"]\nresolver = "2"\n')
+                (source / "Cargo.lock").write_text('version = 4\n\n[[package]]\nname = "companion"\nversion = "0.1.0"\n'
+                    '\n[[package]]\nname = "octacity-server-api-rest"\nversion = "0.1.0"\ndependencies = ["companion"]\n')
+                api = source / "api"
+                (api / "examples").mkdir(parents=True)
+                (api / "Cargo.toml").write_text('[package]\nname = "octacity-server-api-rest"\nversion = "0.1.0"\nedition = "2021"\n'
+                    '[dependencies]\ncompanion = { path = "../../octa" }\n')
+                (tools / "octa/src").mkdir(parents=True)
+                (tools / "octa/Cargo.toml").write_text('[package]\nname = "companion"\nversion = "0.1.0"\nedition = "2021"\n')
+                (tools / "octa/src/lib.rs").write_text('pub fn version() -> u32 { 1 }\n')
+                exporter = api / "examples/export_openapi.rs"
+                exporter.write_text('fn main() { let _ = companion::version(); println!("{}", include_str!("../contract.json")); }\n')
+                contract = api / "contract.json"
+                contract.write_text('{"version":1}')
+                (tools / "openapi.d").write_text(f"export_openapi: {exporter} {contract}\n")
+                (source / "ui/scripts/generate-api.mjs").write_text('''
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+const schema = JSON.parse(readFileSync(process.env.OCTACITY_OPENAPI_SCHEMA_FILE));
+mkdirSync('.generated/api', { recursive: true });
+writeFileSync('.generated/api/constraints.ts', `export const version = ${schema.version};\\n`);
+''')
+                (tools / "rust/bin").mkdir(parents=True)
+                for program in ("cargo", "rustc"):
+                    installed = subprocess.check_output(["rustup", "which", program], text=True).strip()
+                    (tools / "rust/bin" / program).symlink_to(installed)
+                subprocess.run(["node", str(PREPARER), "freeze", str(tools), str(source)], check=True)
+                if change == "implementation":
+                    exporter.write_text(exporter.read_text() + "// compatible implementation change\n")
+                    expected = "export const version = 1;\n"
+                elif change == "contract":
+                    contract.write_text('{"version":2}')
+                    expected = "export const version = 2;\n"
+                elif change == "generator":
+                    generator = source / "ui/scripts/generate-api.mjs"
+                    generator.write_text(generator.read_text().replace("${schema.version}", "${schema.version * 10}"))
+                    expected = "export const version = 10;\n"
+                elif change == "broken_generator":
+                    (source / "ui/scripts/generate-api.mjs").write_text("throw new Error('private-generator-canary');\n")
+                else:
+                    exporter.write_text('compile_error!("private-compiler-canary");\n')
+                prepared = root / "work"
+                result = subprocess.run(["node", str(PREPARER), "prepare", str(tools), str(source), str(prepared)],
+                    capture_output=True, text=True, timeout=60)
+                if change in ("implementation", "contract", "generator"):
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual((prepared / "ui/.generated/api/constraints.ts").read_text(), expected)
+                    self.assertFalse((prepared / "ui/.generated").is_symlink())
+                else:
+                    self.assertEqual(result.returncode, 2)
+                    reason = "ui_schema_mismatch" if change == "broken_generator" else "ui_toolchain_unavailable"
+                    self.assertEqual(result.stderr.strip(), reason)
+                    self.assertNotIn("private-", result.stdout + result.stderr)
+                    self.assertFalse(prepared.exists())
+                self.assertEqual((tools / "generated/api/constraints.ts").read_text(), "export const version = 1;\n")
+                self.assertFalse((source / "ui/.generated").exists())
+                self.assertFalse((source / "target").exists())
+                self.assertFalse((root / "octa").exists())
+                self.assertFalse(list(root.glob(".api-export-*")))
+
     def test_prepared_workspaces_keep_tool_caches_separate_from_installed_dependencies(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -58,6 +124,60 @@ class DeliveryUIEnvironmentTests(unittest.TestCase):
                                         cwd=work, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
             self.assertFalse((source / "ui/node_modules").exists())
+
+    @unittest.skipUnless(os.environ.get("OCTACITY_TEST_DELIVERY_UI_IMAGE"), "requires the built Linux UI verification image")
+    def test_target_api_generation_cannot_read_protected_test_material(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, tools, protected = (root / name for name in ("source", "tools", "protected"))
+            stage_fixture(source, tools)
+            shutil.copyfile(PREPARER, tools / "prepare.mjs")
+            (tools / "rust/bin").mkdir(parents=True)
+            cargo = tools / "rust/bin/cargo"
+            cargo.write_text('#!/bin/sh\n[ ! -e /octacity/protected/private-canary ] || exit 2\n'
+                '[ -n "$TMPDIR" ] && probe=$(mktemp) && rm "$probe" || exit 2\nprintf \'{"version":2}\'\n')
+            cargo.chmod(0o755)
+            (source / "ui/scripts/generate-api.mjs").write_text('''
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+if (existsSync('/octacity/protected/private-canary')) process.exit(2);
+const schema = JSON.parse(readFileSync(process.env.OCTACITY_OPENAPI_SCHEMA_FILE));
+mkdirSync('.generated/api', { recursive: true });
+writeFileSync('.generated/api/constraints.ts', `export const version = ${schema.version};`);
+''')
+            subprocess.run(["node", str(PREPARER), "freeze", str(tools), str(source)], check=True)
+            producer = source / "server/api/octacity-server-api-rest/src/v1/openapi/schema/factory.rs"
+            producer.write_text("// changed producer\n")
+            (protected / "tests").mkdir(parents=True)
+            (protected / "private-canary").write_text("protected-code-canary")
+            script = b'''grep -q 'version = 2' "$1/ui/.generated/api/constraints.ts" || exit 2
+echo 'octacity:assertion: {"acceptance_line":2,"comparison":"equal","expected":1,"actual":0}'
+echo octacity:assertion:failed
+exit 1
+'''
+            (protected / "tests/checks.sh").write_bytes(script)
+            (protected / "test-inventory.json").write_text(json.dumps({"files": [{"path": "checks.sh",
+                "class": "acceptance", "artifact": {"encoded_size": len(script),
+                "content_digest": hashlib.sha256(script).hexdigest()}}]}))
+            (protected / "command-input.json").write_text(json.dumps({"node": {"input_digest": "a" * 64,
+                "deadline": 1000}, "input": {"subject": {}}, "profile": {"model_or_tool": {"identity": "baseline"}}}))
+            policy = {"entrypoints": ["checks.sh"], "isolate_checks": True, "explicit_assertion_failure": True,
+                "ui_environment": "/opt/api-tools", "criterion": {}, "environment": {}}
+            result = subprocess.run(["docker", "run", "--rm", "--network", "none", "--read-only", "--privileged",
+                "--user", "1000:1000", "--security-opt", "no-new-privileges",
+                "--mount", f"type=bind,source={source},target=/workspace/source,readonly",
+                "--mount", f"type=bind,source={tools},target=/opt/api-tools,readonly",
+                "--mount", f"type=bind,source={protected},target=/octacity/protected,readonly",
+                "--mount", f"type=bind,source={PREPARER.with_name('delivery-test-command.mjs')},target=/runner.mjs,readonly",
+                "--tmpfs", "/workspace/output:rw,size=4m,mode=1777", "--tmpfs", "/workspace/scratch:rw,exec,size=16m,mode=1777",
+                "--entrypoint", "/bin/sh", os.environ["OCTACITY_TEST_DELIVERY_UI_IMAGE"], "-c",
+                'node /runner.mjs baseline "$1" /octacity/protected /workspace/source /workspace/output && '
+                'cat /workspace/output/baseline.json', "api-test", json.dumps(policy)],
+                capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual((report["status"], report["finding"]), ("completed", "matched"), report)
+            self.assertNotIn("protected-code-canary", result.stdout + result.stderr)
 
     @unittest.skipUnless(os.environ.get("OCTACITY_TEST_DELIVERY_UI_IMAGE"), "requires the built Linux UI verification image")
     def test_loading_and_verification_have_independent_fixed_scratch_paths(self):
@@ -626,7 +746,7 @@ JS
             self.assertEqual(prepared.stderr.strip(), "ui_toolchain_unavailable")
             self.assertFalse((root / "work").exists())
 
-    def test_changed_imported_api_limit_is_rejected_before_attaching_generated_contracts(self):
+    def test_changed_imported_api_limit_requires_a_target_exporter_before_attaching_contracts(self):
         with tempfile.TemporaryDirectory(prefix="api inputs ") as directory:
             root = Path(directory)
             source, tools = root / "source", root / "tools"
@@ -647,11 +767,11 @@ JS
             rejected = subprocess.run(["node", str(PREPARER), "prepare", str(tools), str(source), str(root / "changed")],
                                       capture_output=True, text=True)
             self.assertEqual(rejected.returncode, 2)
-            self.assertEqual(rejected.stderr.strip(), "ui_schema_mismatch")
+            self.assertEqual(rejected.stderr.strip(), "ui_toolchain_unavailable")
             self.assertFalse((root / "changed").exists())
             self.assertFalse((source / "ui/.generated").exists())
 
-    def test_api_producer_operations_includes_and_build_resolution_are_all_checked(self):
+    def test_api_producer_operations_includes_and_build_resolution_all_require_target_generation(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source, tools = root / "source", root / "tools"
@@ -685,11 +805,11 @@ JS
                     rejected = subprocess.run(["node", str(PREPARER), "prepare", str(tools), str(source), str(destination)],
                                               capture_output=True, text=True)
                     self.assertEqual(rejected.returncode, 2)
-                    self.assertEqual(rejected.stderr.strip(), "ui_schema_mismatch")
+                    self.assertEqual(rejected.stderr.strip(), "ui_toolchain_unavailable")
                     self.assertFalse(destination.exists())
                     path.write_text(original)
 
-    def test_changed_rust_api_declarations_are_rejected_before_attaching_newer_generated_types(self):
+    def test_changed_rust_api_declarations_do_not_reuse_types_without_a_target_exporter(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source, tools = root / "source", root / "tools"
@@ -706,14 +826,14 @@ JS
             rejected = subprocess.run(["node", str(PREPARER), "prepare", str(tools), str(source), str(root / "incompatible")],
                                       capture_output=True, text=True)
             self.assertNotEqual(rejected.returncode, 0)
-            self.assertIn("ui_schema_mismatch", rejected.stderr)
+            self.assertIn("ui_toolchain_unavailable", rejected.stderr)
             self.assertFalse((root / "incompatible").exists())
             self.assertFalse((source / "ui/.generated").exists())
             shutil.rmtree(producer.parent)
             missing = subprocess.run(["node", str(PREPARER), "prepare", str(tools), str(source), str(root / "missing-api")],
                                      capture_output=True, text=True)
             self.assertNotEqual(missing.returncode, 0)
-            self.assertIn("ui_schema_mismatch", missing.stderr)
+            self.assertIn("ui_toolchain_unavailable", missing.stderr)
             self.assertFalse((root / "missing-api").exists())
 
     def test_installed_ui_tools_prepare_an_offline_copy_without_changing_the_selected_source(self):
@@ -748,7 +868,7 @@ JS
                 path.write_text(original + "// changed generator\n")
                 rejected = command("prepare", tools, source, root / "changed-generator")
                 self.assertNotEqual(rejected.returncode, 0)
-                self.assertIn("ui_schema_mismatch", rejected.stderr)
+                self.assertIn("ui_toolchain_unavailable", rejected.stderr)
                 self.assertFalse((root / "changed-generator").exists())
                 path.write_text(original)
             (source / "ui/pnpm-lock.yaml").write_text("different dependencies\n")

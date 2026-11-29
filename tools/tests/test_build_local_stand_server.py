@@ -35,9 +35,13 @@ class LocalStandServerBuildTests(unittest.TestCase):
     def test_rust_builders_use_the_image_toolchain_without_installing_development_components(self):
         """Exercise the real build stages offline with dependency-free Rust packages."""
         guest = json.loads((REPOSITORY / "config/runtime/microsandbox-agentd-v1/inputs.json").read_text())
+        existing_images = set(subprocess.check_output(
+            ["docker", "image", "ls", "--quiet", "--no-trunc"], text=True).splitlines())
         with tempfile.TemporaryDirectory(prefix="octacity-rust-builder-test-") as temporary:
-            context = Path(temporary)
-            octa = context / "octa"
+            root = Path(temporary)
+            context = root / "source"
+            context.mkdir()
+            octa = root / "octa"
             octa.mkdir()
             (octa / "README").write_text("No Octa dependencies are needed for this build fixture.\n")
             shutil.copyfile(REPOSITORY / "rust-toolchain.toml", context / "rust-toolchain.toml")
@@ -58,16 +62,36 @@ class LocalStandServerBuildTests(unittest.TestCase):
             (api / "Cargo.toml").write_text(
                 '[package]\nname = "octacity-server-api-rest"\nversion = "0.1.0"\nedition = "2021"\n')
             (api / "examples/export_openapi.rs").write_text('fn main() { println!("{{}}"); }\n')
-            for target in ("factory-control-builder", "openapi-builder"):
+            for target in ("factory-control-builder", "openapi-builder", "ui-api-tools"):
                 with self.subTest(target=target):
+                    image_file = root / (target + ".image-id")
                     result = subprocess.run([
                         "docker", "build", "--platform", "linux/arm64", "--network", "none",
+                        "--iidfile", str(image_file),
                         "--progress", "plain", "--file", str(REPOSITORY / "deployment/local-stand/server.Dockerfile"),
                         "--target", target, "--build-context", f"octa-source={octa}",
                         "--build-arg", f"GUEST_RUST_IMAGE={guest['builders']['aarch64']['image']}",
                         "--build-arg", f"RUST_IMAGE={self.document['images']['rust']['reference']}", str(context),
                     ], capture_output=True, text=True, timeout=180)
+                    if image_file.exists():
+                        image = image_file.read_text().strip()
+                        if image not in existing_images:
+                            self.addCleanup(subprocess.run, ["docker", "image", "rm", image],
+                                            capture_output=True, timeout=30)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    if target == "ui-api-tools":
+                        image = image_file.read_text().strip()
+                        exported = subprocess.run([
+                            "docker", "run", "--rm", "--network", "none", "--read-only",
+                            "--tmpfs", "/tmp:rw,exec,size=256m", "--entrypoint", "/bin/sh", image, "-c",
+                            'mkdir -p /tmp/cargo; '
+                            'env -i PATH=/usr/bin:/bin CARGO_HOME=/tmp/cargo CARGO_TARGET_DIR=/tmp/target '
+                            'RUSTC=/out/ui-api-tools/rust/bin/rustc '
+                            '/out/ui-api-tools/rust/bin/cargo run --offline --locked --quiet '
+                            '--package octacity-server-api-rest --example export_openapi',
+                        ], capture_output=True, text=True, timeout=60)
+                        self.assertEqual(exported.returncode, 0, exported.stderr)
+                        self.assertEqual(json.loads(exported.stdout), {})
 
     def test_octa_source_policy_uses_the_pinned_archive_and_bounds(self):
         octa = self.document["native"]["octa"]

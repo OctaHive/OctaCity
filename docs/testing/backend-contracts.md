@@ -51,6 +51,30 @@ cargo check --locked --workspace --tests --all-features
 ```
 
 The portable workspace suite tests orchestration with an in-memory backend.
+Target-revision UI preparation is checked through the real preparer CLI, Cargo
+exporter and project JavaScript generator. Both a compatible implementation edit
+and a changed API produce the target revision's generated files; failing compiler
+and generator output stays private, and temporary build/dependency paths are
+removed. The locked installed generated files and original checkout stay intact.
+Linux namespace qualification also verifies that exporters/generators cannot read
+protected test material. These tests use disposable workspaces and containers,
+not a stand pipeline.
+
+```shell
+python3 -m unittest tools.tests.test_delivery_ui_environment
+OCTACITY_TEST_DOCKER_BUILDS=1 python3 -m unittest tools.tests.test_build_local_stand_server
+OCTACITY_TEST_DELIVERY_UI_IMAGE=<verified-local-image> \
+  python3 -m unittest tools.tests.test_delivery_ui_environment tools.tests.test_factory_delivery_ui
+```
+
+The Docker builder contract invokes the packaged, relocated Cargo and Rust
+compiler offline with a read-only root. The image includes only the compiler,
+registry and pinned public source dependencies, not host Cargo credentials.
+The guest-image contract checks the actual streamed Docker archive against the
+existing 2 GiB importer bound and invokes the locked pnpm version offline as a
+non-root user with a read-only root. No multi-gigabyte archive is retained by this
+test.
+
 The Runtime history regression publishes reviewed settings before replacing the
 installation with more than 300 retained executable aliases, then reads the
 public capability page twice. It checks exact pin retention, unchanged permission
