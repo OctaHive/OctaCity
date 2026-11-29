@@ -19,10 +19,12 @@ SPEC.loader.exec_module(SECURITY_MATRIX)
 
 class SecurityMatrixTests(unittest.TestCase):
     def test_locked_dependencies_exclude_known_vulnerable_releases(self):
-        # RUSTSEC-2026-0381/0382/0383/0385/0386: retain patched stable dependencies
+        # RUSTSEC-2026-0381/0382/0383/0385/0386/0459/0592: retain patched stable dependencies
         # in every independently resolved graph audited by the security workflow.
         minimum_versions = {
             "ctutils": (0, 4, 4),
+            "url": (2, 5, 9),
+            "libsqlite3-sys": (0, 39, 0),
             "tokio": (1, 53, 3),
             "rustls-webpki": (0, 103, 16),
             "webpki-root-certs": (1, 0, 10),

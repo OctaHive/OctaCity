@@ -35,6 +35,82 @@ and detected-secret findings fail the job. Informational RustSec warnings
 remain visible and must be evaluated rather than silently ignored or converted
 into permanent blanket exceptions.
 
+### Lockfile and advisory follow-up (2026-11-29)
+
+The production workspace and `fuzz/` are independently resolved Cargo workspaces.
+The Octa source pin advanced beyond `0.9.0`, but the fuzz lockfile still retained
+three local protocol packages at `0.9.0`. This made the workflow fail at
+`cargo metadata --locked --manifest-path fuzz/Cargo.toml`, before running the
+advisory scanners. Refreshing only those three path packages to the current `0.11.1` pin restores
+the locked resolution; the workflow keeps `--locked` and does not regenerate lockfiles in CI.
+When updating the Octa pin, check both workspaces and run
+`test_fuzz_lockfile_retains_the_pinned_octa_wire_contract`.
+
+Published compatible releases now address the two vulnerabilities in the
+production lockfile:
+
+- `url 2.5.9` addresses
+  [RUSTSEC-2026-0592](https://rustsec.org/advisories/RUSTSEC-2026-0592.html),
+  the stack overflow when obtaining the origin of deeply nested `blob:` URLs.
+- `sqlx 0.9.1` expands its SQLite driver's supported `libsqlite3-sys` range to
+  `>=0.30.1, <0.41.0`. The lockfile selects `libsqlite3-sys 0.40.0`, above the
+  `0.39.0` patched floor for
+  [RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459.html).
+  This resolves the SQLite deferral recorded in the older sections below.
+
+The workspace keeps its existing SQLx feature selection and published registry
+sources. There are no local third-party patches, forks, advisory ignores or
+license/source exceptions. The regression test for patched lockfile versions
+covers both advisory floors in every applicable graph; both the old URL and
+SQLite locks failed it before their respective updates.
+
+With RustSec database commit `cbbe53a6d754094041295d302326c25d162960e6`
+(updated 2026-11-29), advisory checks report **zero vulnerabilities** in the
+production and fuzz lockfiles. Four informational unmaintained warnings remain
+in production:
+[`astral-tokio-tar`](https://rustsec.org/advisories/RUSTSEC-2026-0440.html),
+[`bincode`](https://rustsec.org/advisories/RUSTSEC-2025-0141.html),
+[`chrono`](https://rustsec.org/advisories/RUSTSEC-2026-0543.html), and
+[`chrono-tz`](https://rustsec.org/advisories/RUSTSEC-2026-0555.html).
+Their advisories list no patched versions. Replacing these dependencies needs
+an upstream change or a separately qualified migration, rather than an ignore.
+Microsandbox `0.7.16` is available, but its published image/SDK dependencies
+still include `astral-tokio-tar` and `chrono`; bumping that patch alone would not
+remove these warnings. This update keeps the qualified SDK/runtime pins at
+`0.7.15` and does not requalify or rebuild the external `msb` binary.
+
+To reproduce the checks without changing either lockfile:
+
+```shell
+cargo metadata --locked --format-version 1 >/dev/null
+cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 >/dev/null
+python3 -m unittest discover -s tools/tests -p test_security_matrix.py
+cargo audit
+cargo audit --file fuzz/Cargo.lock
+cargo deny --locked check licenses sources
+cargo deny --locked --manifest-path fuzz/Cargo.toml --config fuzz/deny.toml check licenses sources
+```
+
+Validation also passed the eight security-matrix tooling tests, 19 portable
+Microsandbox/PostgreSQL library tests (including startup rollback), and type
+checking of all four fuzz binaries:
+
+```shell
+CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
+  cargo test --locked -p octacity-execution-microsandbox -p octacity-server-store-postgres --lib
+CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_TARGET_DIR=target \
+  cargo check --locked --manifest-path fuzz/Cargo.toml --bins
+```
+
+On macOS the fuzz check uses the existing SDK C++ include-path workaround
+recorded in the workspace-refresh section below. Neither these tests nor the
+advisory checks start a stand pipeline or repeat native VM qualification.
+
+For an advisory-only local recheck against the already fetched database, use
+`cargo audit --no-fetch --no-yanked` (and `--file fuzz/Cargo.lock` for fuzz).
+This still checks all advisories, but does not verify registry yank status;
+it is not a replacement for the workflow's ordinary full audit.
+
 ### Compatible-release remediation (2026-11-16)
 
 The owner selected published compatible dependencies without local third-party
