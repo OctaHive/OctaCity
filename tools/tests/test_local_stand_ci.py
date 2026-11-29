@@ -16,6 +16,27 @@ SECURITY = REPOSITORY / ".github/workflows/security.yml"
 
 
 class LocalStandCiContractTests(unittest.TestCase):
+    def test_quality_installs_the_locked_ui_framework_before_repository_tool_tests(self):
+        job = CI.read_text(encoding="utf-8").split("  quality:\n", 1)[1]
+        steps = job.split("      - ")[1:]
+        prerequisites = (
+            ("uses: actions/setup-node@", "node-version-file: octacity/ui/.node-version"),
+            ("uses: pnpm/action-setup@", "package_json_file: octacity/ui/package.json"),
+            ("run: pnpm install --frozen-lockfile --ignore-scripts", "working-directory: octacity/ui"),
+            ("run: python3 -m unittest discover -s tools/tests -v", "working-directory: octacity"),
+        )
+        previous = -1
+        for command, contract in prerequisites:
+            with self.subTest(command=command):
+                matching = [(index, step) for index, step in enumerate(steps) if command in step]
+                self.assertEqual(len(matching), 1, f"quality must declare {command} exactly once")
+                index, step = matching[0]
+                self.assertGreater(index, previous, "the real-framework test needs installed dependencies first")
+                self.assertIn(contract, step)
+                self.assertNotIn("continue-on-error", step)
+                self.assertNotIn("if:", step, "tool test prerequisites are required in every quality job")
+                previous = index
+
     def test_container_gate_builds_every_arm64_target_and_runs_portable_contracts(self):
         workflow = CI.read_text(encoding="utf-8")
         job = workflow.split("  local-stand-containers:\n", 1)[1].split(

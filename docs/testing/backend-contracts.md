@@ -13,6 +13,23 @@ The [manual Factory authoring journey](manual-factory-authoring.md) exercises a
 clean Project through management HTTP, PostgreSQL and two source-free
 Microsandbox Jobs, separately from preset-based pilots.
 
+The `quality` matrix installs Node.js and pnpm from the UI's version declarations,
+then installs its frozen dependencies with lifecycle scripts disabled before
+Python repository-tool discovery. The installed assertion-adapter regression
+uses the real locked `@playwright/test` worker and error serialization; it needs
+no browser download, stand, credentials or Delivery Run. On POSIX, missing UI
+dependencies fail the test rather than silently skipping it. Windows skips this
+specific `/bin/sh` verification contract; a portable regression checks that the
+unsupported host never prepares or executes its shell fixture.
+
+For local runs, install the [locked UI dependencies](../../ui/README.md#commands) first:
+
+```shell
+python3 -m unittest discover -s tools/tests -p test_factory_delivery_setup.py
+python3 -m unittest discover -s tools/tests -p test_factory_stand_recovery.py
+python3 -m unittest tools.tests.test_local_stand_ci
+```
+
 The portable workspace suite tests orchestration with an in-memory backend.
 The Runtime history regression publishes reviewed settings before replacing the
 installation with more than 300 retained executable aliases, then reads the

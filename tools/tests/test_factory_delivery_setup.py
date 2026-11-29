@@ -662,8 +662,26 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         self.assertNotIn("cwd to the supplied source directory + '/ui'", instructions)
         self.assertIn("Test discovery and fixture-loading errors are environment failures", instructions)
 
+    @unittest.skipUnless(shutil.which("node"), "requires Node")
+    def test_real_framework_contract_does_not_execute_without_a_posix_shell(self):
+        import types
+        from unittest import mock
+
+        module = sys.modules[__name__]
+        case = type(self)("test_installed_assertion_adapter_preserves_real_framework_failures")
+        result = unittest.TestResult()
+        with mock.patch.object(module, "os", types.SimpleNamespace(name="nt")), \
+                mock.patch.object(module, "model_installation_fixture",
+                    side_effect=AssertionError("a non-POSIX host must not prepare the shell fixture")):
+            case.run(result)
+        self.assertEqual(len(result.skipped), 1)
+        self.assertEqual(result.errors, [])
+        self.assertEqual(result.failures, [])
+
     @unittest.skipUnless(shutil.which("node"), "requires the installed project test framework")
     def test_installed_assertion_adapter_preserves_real_framework_failures(self):
+        if os.name != "posix":
+            self.skipTest("the real verification contract executes /bin/sh scripts")
         import hashlib
         import subprocess
         import tempfile
