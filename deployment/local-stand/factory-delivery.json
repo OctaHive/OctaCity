@@ -13,7 +13,8 @@
     "process_count": 256
   },
   "test_author_budget": {
-    "max_elapsed_millis": 900000
+    "max_elapsed_millis": 900000,
+    "max_tokens": 3000000
   },
   "stage_budget": {
     "max_attempts": 1,

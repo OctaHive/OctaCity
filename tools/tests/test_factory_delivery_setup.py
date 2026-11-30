@@ -197,7 +197,7 @@ class FactoryDeliverySetupTests(unittest.TestCase):
             self.assertEqual(profiles[alias]["ceiling"]["budget"]["max_elapsed_millis"], 300000, alias)
             self.assertEqual(profiles[alias]["ceiling"]["budget"]["max_tokens"],
                              3000000 if alias == "delivery-reviewer" else 1000000, alias)
-        self.assertEqual(profiles[setup.TESTER_PREPARE_MODE]["ceiling"]["budget"]["max_tokens"], 1000000)
+        self.assertEqual(profiles[setup.TESTER_PREPARE_MODE]["ceiling"]["budget"]["max_tokens"], 3000000)
         self.assertEqual(profiles["delivery-reviewer"]["ceiling"]["permissions"]["resources"]["memory_bytes"], 4294967296)
         self.assertEqual(catalog, before, "installation must not mutate retained input")
 
@@ -228,6 +228,41 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         self.assertEqual(reviewer["permissions"], old_profiles["delivery-reviewer"]["ceiling"]["permissions"])
         self.assertEqual(previous, retained)
         self.assertEqual(setup.delivery_models(upgraded, project, capture, ["ui"], code_build=build), upgraded)
+
+    def test_test_author_token_budget_upgrade_preserves_history_and_other_stage_limits(self):
+        import tempfile
+        from unittest import mock
+        import factory_delivery_setup as setup
+
+        for write_directories in ([], ["ui"]):
+            with self.subTest(write_directories=write_directories):
+                catalog, project, capture, build, _ = model_installation_fixture()
+                build = {**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"}
+                policy = json.loads(setup.POLICY.read_text())
+                policy["test_author_budget"]["max_tokens"] = 1000000
+                with tempfile.TemporaryDirectory() as directory:
+                    path = Path(directory) / "previous-delivery.json"
+                    path.write_text(json.dumps(policy))
+                    with mock.patch.object(setup, "POLICY", path):
+                        previous = setup.delivery_models(catalog, project, capture, write_directories, code_build=build)
+                retained = copy.deepcopy(previous)
+                upgraded = setup.delivery_models(previous, project, capture, write_directories, code_build=build)
+                profiles = upgraded["projects"][0]["role_profiles"]
+                old_profiles = retained["projects"][0]["role_profiles"]
+                prepare = profiles[setup.TESTER_PREPARE_MODE]["ceiling"]
+                self.assertEqual(prepare["budget"]["max_tokens"], 3000000)
+                self.assertEqual(prepare["budget"]["max_elapsed_millis"], 900000)
+                self.assertEqual(prepare["permissions"], old_profiles[setup.TESTER_PREPARE_MODE]["ceiling"]["permissions"])
+                self.assertEqual(profiles[setup.TESTER_ANALYZE_MODE]["ceiling"]["budget"]["max_tokens"], 1000000)
+                for profile in old_profiles.values():
+                    self.assertIn(profile, profiles.values(), "historical profiles must remain exact")
+                for alias in ("triage-runtime", "delivery-reviewer", "delivery-devops",
+                              "delivery-coder" if write_directories else "delivery-coder-readonly"):
+                    self.assertEqual(profiles[alias], old_profiles[alias], alias)
+                self.assertEqual(upgraded["codex"][:len(retained["codex"])], retained["codex"])
+                self.assertEqual(previous, retained, "upgrade must not mutate its retained input")
+                self.assertEqual(setup.delivery_models(upgraded, project, capture, write_directories,
+                                                     code_build=build), upgraded)
 
     def test_coder_budget_upgrade_retains_published_profiles_and_is_idempotent(self):
         import tempfile
@@ -828,6 +863,8 @@ JS
                     runtimes[alias]["ceiling"]["budget"].update(max_elapsed_millis=3600000, max_tokens=12000000)
                 if alias == "delivery-reviewer":
                     runtimes[alias]["ceiling"]["budget"] = {**budget, "max_tokens": 3000000}
+                if alias in (setup.TEST_AUTHOR_RUNTIME, setup.TESTER_PREPARE_MODE):
+                    runtimes[alias]["ceiling"]["budget"]["max_tokens"] = 3000000
                 if alias in ("delivery-coder", "delivery-reviewer", setup.TEST_AUTHOR_RUNTIME, setup.TESTER_PREPARE_MODE):
                     runtimes[alias]["ceiling"]["permissions"] = {"resources": {
                         "memory_bytes": 4294967296, "process_count": 256,
@@ -938,6 +975,11 @@ JS
                         path.write_text(json.dumps(retained))
                         with self.assertRaisesRegex(RuntimeError, "instruction upgrade selected"):
                             stage()
+                retained = copy.deepcopy(catalog)
+                retained["projects"][0]["role_profiles"][setup.TESTER_PREPARE_MODE]["ceiling"]["budget"]["max_tokens"] = 1000000
+                path.write_text(json.dumps(retained))
+                with self.assertRaisesRegex(RuntimeError, "instruction upgrade selected"):
+                    stage()
                 path.write_text(json.dumps(catalog))
                 author_timeout_seconds = 300
                 with self.assertRaisesRegex(RuntimeError, "instruction upgrade selected"):

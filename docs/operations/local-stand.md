@@ -851,8 +851,9 @@ its ordinary Job timeout and the Agent's elapsed-time permission ceiling from
 that value. Repeated startup detects an older ordinary Job ceiling even if
 the author profile already advertises the longer budget. The writable Coder's
 token ceiling is separately set by `coder_budget.max_tokens` to 12000000.
-Reviewer has a separate `reviewer_budget.max_tokens` ceiling of 3000000; the
-test author and other roles retain the shared 1000000-token stage ceiling.
+Reviewer has a separate `reviewer_budget.max_tokens` ceiling of 3000000. The
+protected-test author receives 3000000 from `test_author_budget.max_tokens`;
+the CI-result analyzer and other roles retain the shared 1000000-token stage ceiling.
 Token usage sums input and output tokens across the step's model calls; a
 longer watchdog does not increase that separate token allowance. This raises the
 writable Coder's previous 3000000-token allowance fourfold for the hour-long
@@ -860,8 +861,14 @@ implementation and its public checks. Cost and output limits retain their shared
 stage values. Startup stages an additive profile when only the token budget has
 changed; repeating startup remains a no-op. Existing published profiles, manually
 configured Flow budgets and admitted Runs are not rewritten. Select the new
-compatible Coder or Reviewer profile in the dependency preview and publish the
+compatible Coder, Reviewer or test-author profile in the dependency preview and publish the
 Flow and its Configuration to adopt the allowance for new Runs.
+
+The author's increase covers the observed 1468845-token preparation that
+completed successfully before Flow rejected its former 1000000-token allowance.
+It preserves the fifteen-minute watchdog, permissions and the separate analyzer
+budget. The current `delivery-tester-prepare` choice uses the new allowance;
+historical compilers/profiles remain exact, including with read-only Delivery.
 
 The one-hour Coder value also derives the ordinary Job timeout (3600 seconds),
 its elapsed-time permissions and the installed Agent/Project access ceilings.

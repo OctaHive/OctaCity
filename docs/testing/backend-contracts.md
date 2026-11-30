@@ -52,6 +52,18 @@ cargo check --locked --workspace --tests --all-features
 
 The portable workspace suite tests orchestration with an in-memory backend.
 
+The Delivery author-budget regression runs without a model or stand:
+
+```shell
+python3 -m unittest tools.tests.test_factory_delivery_setup.FactoryDeliverySetupTests.test_test_author_token_budget_upgrade_preserves_history_and_other_stage_limits
+```
+
+It first failed because the installed preparation mode still had 1000000 tokens
+instead of the required 3000000. With the single policy override, both writable
+and read-only Delivery retain exact historical profiles and compilers, unchanged
+permissions and the 900000 ms watchdog. The analyzer and other roles keep their
+own allowances; repeating installation produces no further changes.
+
 Large-log ingress is qualified without a stand or model invocation:
 
 ```shell

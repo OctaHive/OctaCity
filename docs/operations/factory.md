@@ -1852,6 +1852,13 @@ failures, not observed application defects. Installed profiles/workers are updat
 additively, preserving historical pins. Review the new compatible profiles and Flow
 before publishing the Configuration; a rebuild does not rewrite a running Run.
 
+Protected-test preparation has its own three-million-token allowance from
+`test_author_budget.max_tokens`, alongside the existing fifteen-minute watchdog.
+The result analyzer retains one million tokens. Startup installs the new author
+choice additively and retains previous published profiles; select that compatible
+Tester profile in the dependency preview, then publish Flow and Configuration
+before starting a new Run. Changing only time does not change the token budget.
+
 Coder capture retains `change-set.patch`, bounded by `candidate_patch_max_bytes`
 (4 MiB), in addition to the verified bundle/manifest. The existing capture policy
 and secret-pattern checks also cover this diff. Its output grant and five-artifact
