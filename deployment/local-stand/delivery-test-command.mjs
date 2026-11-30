@@ -224,7 +224,7 @@ function runChecks(checks, source, deadline, testsRoot, output, octaRunner, poli
         available = result?.status === 0;
         if (!available) {
           const reasons = { ui_dependency_mismatch: 'dependency_mismatch',
-            ui_schema_mismatch: 'generated_contract_mismatch' };
+            ui_schema_mismatch: 'generated_contract_mismatch', ui_workspace_exhausted: 'workspace_exhausted' };
           const reason = !result || result.error?.code === 'ETIMEDOUT' ? 'preparation_timed_out'
             : Object.hasOwn(reasons, result.stderr?.trim()) ? reasons[result.stderr.trim()] : 'toolchain_unavailable';
           preparationFailure ??= reason;

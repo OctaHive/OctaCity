@@ -119,6 +119,8 @@ pub struct FlowNodeStop {
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   execution_not_started: bool,
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  execution_timed_out: bool,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   credential_check_failed: bool,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   credential_check_failure: Option<CredentialCheckFailure>,
@@ -167,6 +169,7 @@ impl FlowNodeStop {
       execution: execution.map(FlowBuildExecution::digest).transpose()?,
       rejection: None,
       execution_not_started: false,
+      execution_timed_out: false,
       credential_check_failed: false,
       credential_check_failure: None,
       environment_failure: None,
@@ -198,6 +201,7 @@ impl FlowNodeStop {
     )?
     .with_rejection(wire.rejection)?
     .with_execution_not_started(wire.execution_not_started)?
+    .with_execution_timed_out(wire.execution_timed_out)?
     .with_credential_check_failed(wire.credential_check_failed)?
     .with_credential_check_failure(wire.credential_check_failure)?
     .with_environment_failure(wire.environment_failure)?
@@ -390,6 +394,19 @@ impl FlowNodeStop {
   /// True when the receipt retains unavailable consumption rather than a measured zero.
   pub const fn usage_incomplete(&self) -> bool {
     self.usage_incomplete
+  }
+  /// Retains positive terminal Job evidence independently of unavailable usage.
+  /// Historical receipts omit this flag and preserve their original digest.
+  pub fn with_execution_timed_out(mut self, timed_out: bool) -> Result<Self, FactoryError> {
+    if timed_out && (self.execution.is_none() || self.reason != FlowNodeStopReason::ExecutionFailed) {
+      return Err(invalid());
+    }
+    self.execution_timed_out = timed_out;
+    Ok(self)
+  }
+  /// Whether the exact execution's latest Attempt contains a confirmed timeout.
+  pub const fn execution_timed_out(&self) -> bool {
+    self.execution_timed_out
   }
   /// Safe reason for rejecting an otherwise completed execution, when known.
   pub const fn rejection(&self) -> Option<&crate::FlowResultRejection> {

@@ -21,6 +21,8 @@ pub enum FactoryCommandObservationReportVersion {
   V1,
   /// Envelope with separate environment and check-execution reasons.
   V2,
+  /// Adds workspace capacity failures without changing historical report schemas.
+  V3,
 }
 impl FactoryCommandObservationReportVersion {
   fn is_legacy(&self) -> bool {
@@ -35,7 +37,7 @@ impl FactoryCommandObservationReportVersion {
       ToolchainUnavailable,
       PreparationTimedOut,
     ];
-    if self == Self::V2 {
+    if matches!(self, Self::V2 | Self::V3) {
       reasons.extend([
         CheckExecutionFailed,
         CheckTimedOut,
@@ -44,6 +46,9 @@ impl FactoryCommandObservationReportVersion {
         CheckBrowserUnavailable,
         AssertionResultMissing,
       ]);
+    }
+    if self == Self::V3 {
+      reasons.push(WorkspaceExhausted);
     }
     reasons
   }

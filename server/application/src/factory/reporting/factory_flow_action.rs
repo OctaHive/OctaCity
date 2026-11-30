@@ -188,6 +188,7 @@ impl crate::FactoryNodeExecutor for FactoryFlowActionAdapter {
         }
         crate::FactoryNodeCancellationStep::Stopped { execution, usage } => {
           Ok(crate::FactoryNodeExecutionStep::ExecutionStopped {
+            execution_timed_out: false,
             execution_not_started: false,
             credential_check_failed: false,
             credential_check_failure: None,

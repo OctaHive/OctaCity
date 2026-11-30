@@ -30,6 +30,7 @@
             "value": {
               "type": "enum",
               "values": [
+                "workspace_exhausted",
                 "dependency_mismatch",
                 "generated_contract_mismatch",
                 "toolchain_unavailable",

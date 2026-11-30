@@ -10,6 +10,7 @@
   },
   "public_check_resources": {
     "memory_bytes": 4294967296,
+    "disk_bytes": 4294967296,
     "process_count": 256
   },
   "test_author_budget": {

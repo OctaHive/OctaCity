@@ -86,6 +86,8 @@ pub enum FactoryNodeExecutionStep {
   StoppedWithoutUsage {
     /// Exact stopped execution; unknown accounting must not become a measured zero.
     execution: Box<FlowBuildExecution>,
+    /// Positive deadline evidence from the exact terminal Jobs, independent of accounting.
+    execution_timed_out: bool,
   },
   /// Bounded independently verified result and measured consumption.
   Completed {
@@ -100,6 +102,8 @@ pub enum FactoryNodeExecutionStep {
   },
   /// Execution failure stays distinct from a semantic configured outcome.
   ExecutionStopped {
+    /// Positive terminal evidence that execution exceeded its deadline.
+    execution_timed_out: bool,
     /// Positive Agent evidence that the environment failed before task startup.
     execution_not_started: bool,
     /// Safe, positive credential-access refusal before task startup.
@@ -638,7 +642,10 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
           other => other?,
         };
         match step {
-          FactoryNodeExecutionStep::StoppedWithoutUsage { execution } => {
+          FactoryNodeExecutionStep::StoppedWithoutUsage {
+            execution,
+            execution_timed_out,
+          } => {
             append.flow.data.stops.push(
               FlowNodeStop::new(
                 attempt,
@@ -653,6 +660,8 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
               )
               .map_err(invalid)?
               .with_incomplete_usage(true)
+              .map_err(invalid)?
+              .with_execution_timed_out(execution_timed_out)
               .map_err(invalid)?,
             );
             retain_execution(&snapshot, &mut append, Some(execution));
@@ -679,6 +688,7 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
             return Ok(FactoryNodeStep::Waiting);
           }
           FactoryNodeExecutionStep::ExecutionStopped {
+            execution_timed_out,
             execution_not_started,
             credential_check_failed,
             credential_check_failure,
@@ -698,6 +708,8 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
               )
               .map_err(invalid)?
               .with_rejection(rejection)
+              .map_err(invalid)?
+              .with_execution_timed_out(execution_timed_out)
               .map_err(invalid)?
               .with_execution_not_started(execution_not_started)
               .map_err(invalid)?

@@ -41,6 +41,61 @@ def stage_fixture(source, tools):
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("node"), "requires Node and POSIX symlinks")
 class DeliveryUIEnvironmentTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("OCTACITY_TEST_DELIVERY_UI_IMAGE"), "requires the built Linux UI verification image")
+    def test_real_target_api_generation_fits_the_public_check_workspace(self):
+        repository = PREPARER.parents[2]
+        policy = json.loads((repository / "deployment/local-stand/factory-delivery.json").read_text())
+        # Qualify below the scratch share with all five approved source roots.
+        # Six other bounded roots plus the immutable inputs stay within 4 GiB.
+        self.assertGreaterEqual(policy["public_check_resources"]["disk_bytes"], 4 * 1024**3)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source"
+            source.mkdir(mode=0o755)
+            archive = root / "source.tar"
+            subprocess.run(["git", "archive", "--format=tar", "-o", str(archive), "HEAD"], cwd=repository, check=True)
+            subprocess.run(["tar", "-xf", str(archive), "-C", str(source)], check=True)
+            self.assertFalse((source / "github.token").exists())
+            # Trigger target generation without changing the public API itself.
+            producer = source / "shared/octacity-protocol/src/lib.rs"
+            producer.write_text(producer.read_text() + "\n// bounded API generation qualification\n")
+            source_bytes = sum(path.stat().st_size for path in source.rglob("*")
+                               if not path.is_symlink() and path.is_file())
+            self.assertLessEqual(source_bytes, 1024**3)
+            write_paths = ["tools", "ui", "docs", "openspec/changes", "openspec/specs"]
+            command = '''
+for path in tools ui docs openspec/changes openspec/specs; do
+  cp -R "/input/$path/." "/workspace/source/$path/" || exit $?
+done
+node /opt/octacity/ui-verification/prepare.mjs prepare /opt/octacity/ui-verification /workspace/source /workspace/scratch/prepared || exit $?
+node --input-type=module - <<'VERIFY'
+import { readFileSync, readdirSync, lstatSync } from 'node:fs';
+const installed = '/opt/octacity/ui-verification/generated/api';
+const actual = '/workspace/scratch/prepared/ui/.generated/api';
+if (lstatSync('/workspace/scratch/prepared/ui/.generated').isSymbolicLink()) process.exit(2);
+for (const name of readdirSync(installed)) {
+  if (!readFileSync(`${installed}/${name}`).equals(readFileSync(`${actual}/${name}`))) process.exit(3);
+}
+console.log('target API generated within the workspace quota');
+VERIFY
+'''
+            mounts = [argument for path in write_paths for argument in (
+                "--tmpfs", f"/workspace/source/{path}:rw,exec,size=256m,mode=1777")]
+            result = subprocess.run(["docker", "run", "--rm", "--network", "none", "--read-only",
+                "--user", "1000:1000", "--cpus", "1", "--memory", "4g", "--pids-limit", "256",
+                "--mount", f"type=bind,src={source},dst=/workspace/source,readonly",
+                "--mount", f"type=bind,src={source},dst=/input,readonly",
+                *mounts,
+                "--tmpfs", "/workspace/scratch:rw,exec,size=1536m,mode=1777",
+                "--tmpfs", "/workspace/output:rw,size=256m,mode=1777",
+                "--tmpfs", "/tmp:rw,size=64m,mode=1777", "--entrypoint", "/bin/sh",
+                os.environ["OCTACITY_TEST_DELIVERY_UI_IMAGE"], "-c", command],
+                capture_output=True, text=True, timeout=600)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "target API generated within the workspace quota")
+            self.assertFalse((source / "ui/.generated").exists())
+            self.assertFalse((source / "ui/node_modules").exists())
+
     def test_offline_registry_keeps_locked_archives_without_unrelated_build_cache(self):
         with tempfile.TemporaryDirectory(prefix="api registry inputs ") as directory:
             root = Path(directory)
@@ -98,7 +153,7 @@ class DeliveryUIEnvironmentTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("cargo") and shutil.which("rustup"), "requires installed Rust")
     def test_target_revision_api_generation_is_offline_and_keeps_failures_private(self):
-        for change in ("implementation", "contract", "generator", "broken_generator", "broken_exporter"):
+        for change in ("implementation", "contract", "generator", "broken_generator", "broken_exporter", "disk_exhausted"):
             with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 source, tools = root / "source", root / "tools"
@@ -141,6 +196,8 @@ writeFileSync('.generated/api/constraints.ts', `export const version = ${schema.
                     expected = "export const version = 10;\n"
                 elif change == "broken_generator":
                     (source / "ui/scripts/generate-api.mjs").write_text("throw new Error('private-generator-canary');\n")
+                elif change == "disk_exhausted":
+                    exporter.write_text('fn main() { eprintln!("failed to write private-compiler-canary: No space left on device (os error 28)"); std::process::exit(101); }\n')
                 else:
                     exporter.write_text('compile_error!("private-compiler-canary");\n')
                 prepared = root / "work"
@@ -152,7 +209,8 @@ writeFileSync('.generated/api/constraints.ts', `export const version = ${schema.
                     self.assertFalse((prepared / "ui/.generated").is_symlink())
                 else:
                     self.assertEqual(result.returncode, 2)
-                    reason = "ui_schema_mismatch" if change == "broken_generator" else "ui_toolchain_unavailable"
+                    reason = ("ui_schema_mismatch" if change == "broken_generator" else
+                              "ui_workspace_exhausted" if change == "disk_exhausted" else "ui_toolchain_unavailable")
                     self.assertEqual(result.stderr.strip(), reason)
                     self.assertNotIn("private-", result.stdout + result.stderr)
                     self.assertFalse(prepared.exists())
@@ -790,6 +848,41 @@ JS
             report = json.loads((output / "validation.json").read_text())
             self.assertEqual(report["classes"], [{"class": "acceptance", "outcome": "indeterminate",
                                               "preparation_failure": "dependency_mismatch"}])
+
+    def test_workspace_exhaustion_remains_a_closed_cause_in_baseline_and_candidate_reports(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, tools, protected = (root / name for name in ("source", "tools", "protected"))
+            stage_fixture(source, tools)
+            (tools / "prepare.mjs").write_text("process.stderr.write('ui_workspace_exhausted\\n');process.exitCode=2;\n")
+            (protected / "tests").mkdir(parents=True)
+            program = b"echo must-not-run >&2; exit 0\n"
+            (protected / "tests/checks.sh").write_bytes(program)
+            (protected / "test-inventory.json").write_text(json.dumps({"files": [{"path": "checks.sh",
+                "class": "acceptance", "artifact": {"content_digest": hashlib.sha256(program).hexdigest(),
+                "encoded_size": len(program)}}]}))
+            (protected / "command-input.json").write_text(json.dumps({"node": {"input_digest": "a" * 64},
+                "input": {"subject": {}}, "profile": {"model_or_tool": {"identity": "baseline"}}}))
+            (protected / "validation-input.json").write_text(json.dumps({"classes": ["acceptance"],
+                "candidate": {"candidate_revision": "revision", "changeset_digest": "b" * 64}, "tests": {}}))
+            policy = {"ui_environment": str(tools), "entrypoints": ["checks.sh"], "explicit_assertion_failure": True,
+                      "criterion": {}, "environment": {}}
+            for phase, filename in (("baseline", "baseline.json"), ("candidate", "validation.json")):
+                with self.subTest(phase=phase):
+                    output = root / phase
+                    output.mkdir()
+                    result = subprocess.run(["node", str(PREPARER.with_name("delivery-test-command.mjs")), phase,
+                        json.dumps(policy), str(protected), str(source), str(output)], capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    report = json.loads((output / filename).read_text())
+                    if phase == "baseline":
+                        self.assertEqual(report["status"], "environment_unavailable")
+                        self.assertEqual(report["preparation_failure"], "workspace_exhausted")
+                    else:
+                        self.assertEqual(report["classes"], [{"class": "acceptance", "outcome": "indeterminate",
+                                                            "preparation_failure": "workspace_exhausted"}])
+                    self.assertNotIn("must-not-run", result.stderr)
 
     def test_missing_producer_evidence_and_old_manifests_cannot_attach_generated_contracts(self):
         with tempfile.TemporaryDirectory() as directory:

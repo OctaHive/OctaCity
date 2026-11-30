@@ -922,6 +922,13 @@ ceilings remain unchanged. The static ceiling increases by 1 KiB to 1798144;
 the measured production fixture failed before this bounded adjustment and
 passes after it, while the independent extra-KiB overflow still fails.
 
+Workspace-capacity and execution-timeout explanations measure 1708876 JavaScript
+bytes and 1798426 static bytes. Their reviewed aggregate allowance adds 1 KiB,
+reaching 1709568/1799168 bytes; entry, CSS and asset-count ceilings stay unchanged.
+The production-bundle regression failed before this adjustment and passes after
+it. The measured fixture also verifies that an extra unplanned KiB near both
+ceilings is rejected.
+
 
 ### Public checks during code review
 

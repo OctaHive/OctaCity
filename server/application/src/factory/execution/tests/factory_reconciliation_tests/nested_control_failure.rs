@@ -36,6 +36,7 @@ impl crate::FactoryNodeExecutor for ChildOverrun {
       })
     } else {
       Ok(crate::FactoryNodeExecutionStep::ExecutionStopped {
+        execution_timed_out: false,
         execution: None,
         execution_not_started: false,
         credential_check_failed: false,

@@ -1842,7 +1842,7 @@ types still fail closed. Neither the gate nor remediation projects test source.
 
 The stand's read-only Reviewer uses the installed offline UI pack in its own
 scratch copy and shares `public_check_resources` with Coder and the protected-test
-author (4 GiB, 256 processes
+author (4 GiB memory, 4 GiB writable workspace, 256 processes
 including threads). Its five-minute watchdog remains separate from Coder, and
 `reviewer_budget.max_tokens` in `factory-delivery.json` sets its three-million-token
 allowance independently of other stages. Usage sums input and output across model
@@ -1851,6 +1851,14 @@ exhausted thread resources are environment
 failures, not observed application defects. Installed profiles/workers are updated
 additively, preserving historical pins. Review the new compatible profiles and Flow
 before publishing the Configuration; a rebuild does not rewrite a running Run.
+
+UI preparation capacity failures retain the closed `workspace_exhausted` reason
+through baseline/candidate reports, the verification gate and Run completion.
+The UI distinguishes this Job disk quota from host storage and recommends
+reviewing the workspace limit. Raw compiler/generator errors and protected test
+source never enter the report. A confirmed terminal Job timeout separately
+reaches Run failure diagnostics as `execution_timed_out`, including stops with
+unknown accounting; no elapsed-time estimate or fabricated zero is required.
 
 Protected-test preparation has its own three-million-token allowance from
 `test_author_budget.max_tokens`, alongside the existing fifteen-minute watchdog.

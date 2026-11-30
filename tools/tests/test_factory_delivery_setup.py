@@ -40,6 +40,33 @@ def model_installation_fixture():
 
 
 class FactoryDeliverySetupTests(unittest.TestCase):
+    def test_public_check_workspace_capacity_upgrades_additively_for_writable_and_readonly_delivery(self):
+        import tempfile
+        from unittest import mock
+        import factory_delivery_setup as setup
+        for write_paths in ([], ["ui"]):
+            with self.subTest(write_paths=write_paths):
+                catalog, project, capture, build, _ = model_installation_fixture()
+                build = {**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"}
+                catalog["codex"][0]["project_permissions"]["resources"]["disk_bytes"] = 1073741824
+                previous_policy = json.loads(setup.POLICY.read_text())
+                previous_policy["public_check_resources"].pop("disk_bytes", None)
+                with tempfile.TemporaryDirectory() as temporary:
+                    path = Path(temporary) / "previous.json"
+                    path.write_text(json.dumps(previous_policy))
+                    with mock.patch.object(setup, "POLICY", path):
+                        previous = setup.delivery_models(catalog, project, capture, write_paths, code_build=build)
+                before = copy.deepcopy(previous)
+                upgraded = setup.delivery_models(previous, project, capture, write_paths, code_build=build)
+                profiles = upgraded["projects"][0]["role_profiles"]
+                prepare = profiles[setup.TESTER_PREPARE_MODE]["ceiling"]
+                self.assertEqual(prepare["permissions"]["resources"]["disk_bytes"], 4294967296)
+                self.assertEqual(profiles["delivery-devops"], before["projects"][0]["role_profiles"]["delivery-devops"])
+                for old in before["projects"][0]["role_profiles"].values():
+                    self.assertIn(old, profiles.values())
+                self.assertEqual(previous, before)
+                self.assertEqual(setup.delivery_models(upgraded, project, capture, write_paths, code_build=build), upgraded)
+
     def test_runtime_catalog_preserves_a_project_without_optional_role_profiles(self):
         import factory_delivery_setup as setup
 
@@ -385,6 +412,10 @@ class FactoryDeliverySetupTests(unittest.TestCase):
                             "policy": {"artifacts": copy.deepcopy(policies[-1]["artifacts"]["value"])}}}
                 if path.startswith("/api/v1/repositories/"):
                     return {"version": 1}
+                if path.startswith("/api/v1/build-configurations/"):
+                    identity = path.split("/")[4]
+                    if identity in definitions:
+                        return {"definition": copy.deepcopy(definitions[identity])}
                 return {"definition": copy.deepcopy(original)}
             def post(self, path, key, body, **kwargs):
                 if path == bootstrap.POOL_PATH:
@@ -424,6 +455,7 @@ class FactoryDeliverySetupTests(unittest.TestCase):
             runtime = definitions[coder["build_configuration"]["id"]]["runtime"]
             self.assertEqual(runtime["timeout_seconds"], 3600)
             self.assertEqual(runtime["memory_bytes"], 4294967296)
+            self.assertEqual(runtime["writable_disk_bytes"], 4294967296)
             capacity = definitions[coder["build_configuration"]["id"]]["artifacts"]
             self.assertEqual(coder["permissions"]["outputs"]["max_artifact_count"], 4096)
             self.assertGreaterEqual(capacity["artifact_count"], 4096,
@@ -437,6 +469,7 @@ class FactoryDeliverySetupTests(unittest.TestCase):
             ceiling = next(row["metadata"]["permission_declarations"] for row in reversed(project["references"])
                 if row["kind"] == "permission_ceiling")
             for permissions in (coder["permissions"], policy["factory_permissions"], ceiling):
+                self.assertEqual(permissions["resources"]["disk_bytes"], 4294967296)
                 self.assertEqual(permissions["outputs"]["max_artifact_count"], 4096,
                     "Coder, the installed Agent and the access ceiling must admit the same output contract")
                 self.assertEqual(permissions["outputs"]["max_report_count"], 4096)
@@ -455,6 +488,16 @@ class FactoryDeliverySetupTests(unittest.TestCase):
             self.assertEqual(author["permissions"]["max_descendants"], 255)
             self.assertEqual(definitions[author["build_configuration"]["id"]]["runtime"]["memory_bytes"], 4294967296)
             self.assertEqual(definitions[author["build_configuration"]["id"]]["runtime"]["timeout_seconds"], 900)
+            for role in (reviewer, author):
+                self.assertEqual(role["permissions"]["resources"]["disk_bytes"], 4294967296)
+                self.assertEqual(definitions[role["build_configuration"]["id"]]["runtime"]["writable_disk_bytes"], 4294967296)
+            ui_checks = [row for validation in installed["protected_validation"] for row in validation["profiles"]
+                         if any('ui_environment' in task.get('shell', '').partition(' <<')[0]
+                                for task in json.loads(row["program"]["octafile"])["tasks"].values())]
+            self.assertTrue(ui_checks)
+            for check in ui_checks:
+                self.assertEqual(check["project_permissions"]["resources"]["disk_bytes"], 4294967296)
+                self.assertEqual(definitions[check["build_configuration"]["id"]]["runtime"]["writable_disk_bytes"], 4294967296)
             self.assertEqual(original["runtime"]["memory_bytes"], 1073741824)
             readonly = root / "readonly"
             readonly.mkdir(mode=0o700)
@@ -476,7 +519,7 @@ class FactoryDeliverySetupTests(unittest.TestCase):
             self.assertEqual(policies[-1]["artifacts"]["value"]["artifact_count"], 4096,
                 "read-only Delivery must reconcile Project capacity too")
             for mode, write_paths in (("writable", ["ui"]), ("readonly", [])):
-                for disk_bytes, refused in ((0, True), (134217728, True), (2147483648, False)):
+                for disk_bytes, refused in ((0, True), (134217728, True), (2147483648, True), (8589934592, False)):
                     with self.subTest(delivery_mode=mode, manual_disk_bytes=disk_bytes):
                         selected_root = root / f"{mode}-{disk_bytes}"
                         selected_root.mkdir(mode=0o700)
@@ -498,14 +541,150 @@ class FactoryDeliverySetupTests(unittest.TestCase):
                                     "factory_agent_profile": source_profile}, project_id, "repository", namespace,
                                     native, Client(), [], write_paths)
                             if refused:
-                                with self.assertRaisesRegex(ValueError, rf"disk_bytes.*1073741824.*{disk_bytes}"):
+                                with self.assertRaisesRegex(ValueError, rf"disk_bytes.*4294967296.*{disk_bytes}"):
                                     prepare()
                                 self.assertFalse((selected_root / "delivery-agent.toml").exists())
                             else:
                                 selected_policy = tomllib.loads(prepare()["factory_agent_profile"].read_text())
-                                self.assertEqual(selected_policy["factory_permissions"]["resources"]["disk_bytes"], 2147483648)
+                                self.assertEqual(selected_policy["factory_permissions"]["resources"]["disk_bytes"], 8589934592)
                         self.assertEqual(source_profile.read_bytes(), before)
                         self.assertEqual(manual["factory_permissions"]["resources"]["disk_bytes"], disk_bytes)
+
+            # A larger retained template must stay coherent all the way to the
+            # ordinary verifier Build, not only its advertised permissions.
+            larger = copy.deepcopy(catalog)
+            larger["codex"][0]["project_permissions"]["resources"].update(
+                memory_bytes=8589934592, disk_bytes=8589934592)
+            larger_agent = copy.deepcopy(agent_policy)
+            larger_agent["factory_permissions"]["resources"].update(
+                memory_bytes=8589934592, disk_bytes=8589934592)
+            original["runtime"].update(memory_bytes=8589934592, writable_disk_bytes=8589934592)
+            for mode, write_paths in (("writable", ["ui"]), ("readonly", [])):
+                with self.subTest(larger_verifier_template=mode):
+                    selected_root = root / f"larger-{mode}"
+                    selected_root.mkdir(mode=0o700)
+                    selected_profiles = selected_root / "catalog.json"
+                    selected_profiles.write_text(json.dumps(larger)); selected_profiles.chmod(0o600)
+                    definitions.clear(); policies.clear()
+                    with mock.patch.object(setup.triage, "prepare_guest_image", return_value="qualified-guest"), \
+                            mock.patch.object(setup, "install_controller"), \
+                            mock.patch.object(setup, "_capture_policy", return_value=capture), \
+                            mock.patch("configure_local_stand_agent.read_factory_agent_profile", return_value=copy.deepcopy(larger_agent)):
+                        result = setup.stage(selected_root, selected_root, {"factory_profiles": selected_profiles,
+                            "factory_agent_profile": selected_root / "agent.toml"}, project_id, "repository", namespace,
+                            native, Client(), [], write_paths)
+                    retained = json.loads(result["factory_profiles"].read_text())
+                    for validation in retained["protected_validation"]:
+                        for profile in validation["profiles"]:
+                            runtime = definitions[profile["build_configuration"]["id"]]["runtime"]
+                            self.assertEqual(profile["project_permissions"]["resources"]["disk_bytes"], 8589934592)
+                            self.assertEqual(profile["project_permissions"]["resources"]["memory_bytes"], 8589934592)
+                            self.assertEqual(runtime["writable_disk_bytes"], 8589934592)
+                            self.assertEqual(runtime["memory_bytes"], 8589934592)
+
+                    for field in ("memory_bytes", "writable_disk_bytes"):
+                        with self.subTest(retained_verifier_conflict=field):
+                            import hashlib
+                            stale = copy.deepcopy(retained)
+                            profiles = [profile for validation in stale["protected_validation"]
+                                for profile in validation["profiles"]]
+                            definition = copy.deepcopy(definitions[profiles[0]["build_configuration"]["id"]])
+                            definition["runtime"][field] = 4294967296
+                            historical = Client().post("/api/v1/build-configurations", f"old-verifier-{field}",
+                                {"project_id": project_id, "definition": definition})["resource"]
+                            reference = {key: historical[key] for key in ("id", "project_id", "version")}
+                            reference["definition_digest"] = hashlib.sha256(json.dumps(definition,
+                                sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+                            for profile in profiles:
+                                profile["build_configuration"] = copy.deepcopy(reference)
+                            saved = selected_root / f"stale-{field}.json"
+                            saved.write_text(json.dumps(stale)); saved.chmod(0o600)
+                            repaired_directory = selected_root / f"repair-{field}"
+                            repaired_directory.mkdir(mode=0o700)
+                            previous_agent = tomllib.loads(result["factory_agent_profile"].read_text())
+                            with mock.patch.object(setup.triage, "prepare_guest_image", return_value="qualified-guest"), \
+                                    mock.patch.object(setup, "install_controller"), \
+                                    mock.patch.object(setup, "_capture_policy", return_value=capture), \
+                                    mock.patch("factory_delivery_worker.prepare", return_value="66666666-6666-4666-8666-666666666666"), \
+                                    mock.patch("configure_local_stand_agent.read_factory_agent_profile", return_value=copy.deepcopy(previous_agent)):
+                                repaired = setup.stage(selected_root, repaired_directory, {"factory_profiles": saved,
+                                    "factory_agent_profile": result["factory_agent_profile"]}, project_id, "repository",
+                                    namespace, native, Client(), [], [])
+                                self.assertIn("factory_profiles", repaired,
+                                    "startup must replace verifier bindings whose actual Build cannot admit their permissions")
+                                restored = json.loads(repaired["factory_profiles"].read_text())
+                                self.assertEqual(restored["protected_validation"][:len(stale["protected_validation"])],
+                                    stale["protected_validation"], "old Run bindings must remain immutable")
+                                for validation in restored["protected_validation"][len(stale["protected_validation"]):]:
+                                    for profile in validation["profiles"]:
+                                        capacity = definitions[profile["build_configuration"]["id"]]["runtime"]
+                                        self.assertEqual(capacity["memory_bytes"], 8589934592)
+                                        self.assertEqual(capacity["writable_disk_bytes"], 8589934592)
+                                self.assertGreater(len(restored["protected_validation"]), len(stale["protected_validation"]))
+                                before = copy.deepcopy(definitions)
+                                self.assertEqual(setup.stage(selected_root, repaired_directory, repaired, project_id,
+                                    "repository", namespace, native, Client(), [], []), {})
+                                self.assertEqual(definitions, before, "a repeat startup must not publish more Builds")
+                            self.assertEqual(definitions[reference["id"]], definition)
+                            self.assertEqual(json.loads(saved.read_text()), stale)
+
+            managed = copy.deepcopy(agent_policy)
+            managed.pop("delivery_managed_disk_bytes", None)
+            managed["factory_permissions"]["resources"]["disk_bytes"] = 1073741824
+            original["runtime"].update(memory_bytes=1073741824, writable_disk_bytes=1073741824)
+            current_catalog = copy.deepcopy(catalog)
+            counter = 0
+            def update_workspace(required_bytes, current_agent, current_catalog):
+                nonlocal counter
+                counter += 1
+                selected_root = root / f"managed-{counter}"
+                selected_root.mkdir(mode=0o700)
+                profiles = selected_root / "catalog.json"
+                profiles.write_text(json.dumps(current_catalog)); profiles.chmod(0o600)
+                selected_policy = json.loads(setup.POLICY.read_text())
+                selected_policy["public_check_resources"]["disk_bytes"] = required_bytes
+                policy_path = selected_root / "policy.json"
+                policy_path.write_text(json.dumps(selected_policy))
+                # A newer packaged Triage default cannot change the origin of
+                # the seed retained in this installation's catalog.
+                newer_triage = json.loads(setup.triage.POLICY.read_text())
+                newer_triage["resources"]["disk_bytes"] = 2147483648
+                triage_path = selected_root / "triage-policy.json"
+                triage_path.write_text(json.dumps(newer_triage))
+                definitions.clear(); policies.clear()
+                with mock.patch.object(setup, "POLICY", policy_path), \
+                        mock.patch.object(setup.triage, "POLICY", triage_path), \
+                        mock.patch.object(setup.triage, "prepare_guest_image", return_value="qualified-guest"), \
+                        mock.patch.object(setup, "install_controller"), \
+                        mock.patch.object(setup, "_capture_policy", return_value=capture), \
+                        mock.patch("configure_local_stand_agent.read_factory_agent_profile", return_value=copy.deepcopy(current_agent)):
+                    result = setup.stage(selected_root, selected_root, {"factory_profiles": profiles,
+                        "factory_agent_profile": selected_root / "agent.toml"}, project_id, "repository", namespace,
+                        native, Client(), [], ["ui"])
+                return (tomllib.loads(result["factory_agent_profile"].read_text()),
+                        json.loads(result["factory_profiles"].read_text()))
+            for required in (4294967296, 8589934592, 8589934592, 17179869184):
+                before = copy.deepcopy((managed, current_catalog))
+                updated, updated_catalog = update_workspace(required, managed, current_catalog)
+                self.assertEqual(updated["factory_permissions"]["resources"]["disk_bytes"], required)
+                self.assertEqual(updated["delivery_managed_disk_bytes"], required)
+                self.assertEqual((managed, current_catalog), before, "staging must preserve the installed inputs")
+                if managed["factory_permissions"]["resources"]["disk_bytes"] == required:
+                    self.assertEqual((updated, updated_catalog), before, "an unchanged policy is idempotent")
+                managed, current_catalog = updated, updated_catalog
+            larger_manual = copy.deepcopy(managed)
+            larger_manual["factory_permissions"]["resources"]["disk_bytes"] = 34359738368
+            preserved, _ = update_workspace(17179869184, larger_manual, current_catalog)
+            self.assertEqual(preserved["factory_permissions"]["resources"]["disk_bytes"], 34359738368)
+            self.assertEqual(preserved["delivery_managed_disk_bytes"], 17179869184)
+            for manual, required in ((1073741824, 34359738368), (34359738368, 68719476736)):
+                altered = copy.deepcopy(managed)
+                altered["factory_permissions"]["resources"]["disk_bytes"] = manual
+                with self.subTest(manual_after_managed_upgrade=manual):
+                    with self.assertRaisesRegex(ValueError, rf"disk_bytes.*{required}.*{manual}"):
+                        update_workspace(required, altered, current_catalog)
+                    self.assertEqual(altered["factory_permissions"]["resources"]["disk_bytes"], manual)
+                    self.assertEqual(altered["delivery_managed_disk_bytes"], 17179869184)
 
     def test_startup_detects_and_additively_upgrades_the_old_ui_process_ceiling(self):
         import tempfile
@@ -515,6 +694,9 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         catalog, project_id, capture, build, toolchain = model_installation_fixture()
         worker = copy.deepcopy(catalog["codex"][0])
         worker["project_permissions"]["resources"].update(elapsed_millis=300000, process_count=64)
+        client = mock.Mock()
+        client.get.return_value = {"definition": {"runtime": {
+            "memory_bytes": 4294967296, "writable_disk_bytes": 4294967296}}}
         catalog = setup.delivery_models(catalog, project_id, capture, ["tools"],
             code_build={**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"})
         project = catalog["projects"][0]
@@ -527,21 +709,22 @@ class FactoryDeliverySetupTests(unittest.TestCase):
                     capture, None, author=author, ui_environment=ui)
         policy = json.loads(setup.POLICY.read_text())
         policy["ui_verification_process_count"] = 64
+        policy["public_check_resources"]["process_count"] = 64
         with tempfile.TemporaryDirectory() as directory:
             previous = Path(directory) / "policy.json"
             previous.write_text(json.dumps(policy))
             with mock.patch.object(setup, "POLICY", previous):
                 install()
-                self.assertTrue(setup._standard_verifiers_current(catalog, project_id, author["toolchain"]["model"]))
+                self.assertTrue(setup._standard_verifiers_current(catalog, project_id, author["toolchain"]["model"], client))
         retained = copy.deepcopy(catalog["protected_validation"])
         logical = {row["identity"] for row in catalog["execution_contracts"]}
-        self.assertFalse(setup._standard_verifiers_current(catalog, project_id, author["toolchain"]["model"]),
+        self.assertFalse(setup._standard_verifiers_current(catalog, project_id, author["toolchain"]["model"], client),
             "unchanged scripts must not hide an obsolete browser process ceiling")
         install()
         self.assertEqual(catalog["protected_validation"][:4], retained)
         self.assertEqual(len(catalog["protected_validation"]), 6)
         self.assertEqual({row["identity"] for row in catalog["execution_contracts"]}, logical)
-        self.assertTrue(setup._standard_verifiers_current(catalog, project_id, author["toolchain"]["model"]))
+        self.assertTrue(setup._standard_verifiers_current(catalog, project_id, author["toolchain"]["model"], client))
         before = copy.deepcopy(catalog)
         install()
         self.assertEqual(catalog, before)
@@ -867,7 +1050,7 @@ JS
                     runtimes[alias]["ceiling"]["budget"]["max_tokens"] = 3000000
                 if alias in ("delivery-coder", "delivery-reviewer", setup.TEST_AUTHOR_RUNTIME, setup.TESTER_PREPARE_MODE):
                     runtimes[alias]["ceiling"]["permissions"] = {"resources": {
-                        "memory_bytes": 4294967296, "process_count": 256,
+                        "memory_bytes": 4294967296, "disk_bytes": 4294967296, "process_count": 256,
                         "elapsed_millis": runtimes[alias]["ceiling"]["budget"]["max_elapsed_millis"]},
                         "max_descendants": 255}
                 compilers.append({"toolchain": toolchain, "build_configuration": build,
@@ -894,7 +1077,7 @@ JS
                 "mounts": [{"root": "/workspace/source", "mode": "read_write"}],
                 "plugins": [{"identity": "codex", "version": "v1", "sha256": "a" * 64}],
                 "max_descendants": 255,
-                "resources": {"memory_bytes": 4294967296, "process_count": 256, "elapsed_millis": 3600000},
+                "resources": {"memory_bytes": 4294967296, "disk_bytes": 4294967296, "process_count": 256, "elapsed_millis": 3600000},
                 "outputs": copy.deepcopy(runtimes["delivery-coder"]["ceiling"]["permissions"]["outputs"])},
                 "factory_credential_profiles": {
                     "triage-model": {"path": "/private/login"}, "delivery-model": {"path": "/private/login"}}}
@@ -905,6 +1088,8 @@ JS
             path.write_text(json.dumps(catalog)); path.chmod(0o600)
             author_timeout_seconds = 900
             author_memory_bytes = 4294967296
+            author_disk_bytes = 4294967296
+            coder_disk_bytes = 4294967296
             coder_memory_bytes = 4294967296
             coder_timeout_seconds = 3600
             coder_artifact_count = 4096
@@ -912,14 +1097,16 @@ JS
                 def get(self, path):
                     if "/delivery-coder/" in path:
                         return {"definition": {"runtime": {"immutable_image": "qualified-guest",
-                            "memory_bytes": coder_memory_bytes, "timeout_seconds": coder_timeout_seconds},
+                            "memory_bytes": coder_memory_bytes, "writable_disk_bytes": coder_disk_bytes,
+                            "timeout_seconds": coder_timeout_seconds},
                             "artifacts": {"artifact_count": coder_artifact_count, "artifact_bytes": 33554432,
                                 "report_count": 4096, "report_bytes": 33554432}}}
                     if "/delivery-reviewer/" in path:
                         return {"definition": {"runtime": {"immutable_image": "qualified-guest",
-                            "memory_bytes": 4294967296, "timeout_seconds": 300}}}
+                            "memory_bytes": 4294967296, "writable_disk_bytes": 4294967296, "timeout_seconds": 300}}}
                     return {"definition": {"runtime": {"immutable_image": "qualified-guest", "cpu_millis": 2000,
-                        "timeout_seconds": author_timeout_seconds, "memory_bytes": author_memory_bytes}}}
+                        "timeout_seconds": author_timeout_seconds, "memory_bytes": author_memory_bytes,
+                        "writable_disk_bytes": author_disk_bytes}}}
             def stage():
                 return setup.stage(root, root, {"factory_profiles": path, "factory_agent_profile": root / "agent.toml"},
                                    "project", "repository", None, native, Client(), [], [])
@@ -989,7 +1176,15 @@ JS
                 with self.assertRaisesRegex(RuntimeError, "instruction upgrade selected"):
                     stage()
                 author_memory_bytes = 4294967296
-                for resource, value in (("memory_bytes", 1073741824), ("process_count", 64), ("elapsed_millis", 300000)):
+                author_disk_bytes = 1073741824
+                with self.assertRaisesRegex(RuntimeError, "instruction upgrade selected"):
+                    stage()
+                author_disk_bytes = 4294967296
+                coder_disk_bytes = 1073741824
+                with self.assertRaisesRegex(RuntimeError, "instruction upgrade selected"):
+                    stage()
+                coder_disk_bytes = 4294967296
+                for resource, value in (("memory_bytes", 1073741824), ("disk_bytes", 1073741824), ("process_count", 64), ("elapsed_millis", 300000)):
                     with self.subTest(stale_coder_resource=resource):
                         retained = copy.deepcopy(catalog)
                         retained["projects"][0]["role_profiles"]["delivery-coder"]["ceiling"]["permissions"]["resources"][resource] = value
@@ -1508,7 +1703,7 @@ JS
         selected = project["role_profiles"][setup.TESTER_PREPARE_MODE]["ceiling"]["toolchain"]
         author = next(row for row in current["codex"] if row.get("protected_tests") and row["toolchain"] == selected)
         setup.install_test_commands(current, project, worker, [toolchain["plugin"], _reference("shell")], capture, None, author=author)
-        self.assertEqual(current["protected_validation"][0]["profiles"][0]["observation_contract"].get("report_version"), "v2")
+        self.assertEqual(current["protected_validation"][0]["profiles"][0]["observation_contract"].get("report_version"), "v3")
         for row in current["protected_validation"]:
             command = json.loads(row["profiles"][0]["program"]["octafile"])["tasks"]["test"]["shell"]
             self.assertIn('"require_assertion_feedback":true', command.partition(" <<")[0])
@@ -2273,6 +2468,7 @@ test ! -e /tmp/shared.env
 
     def test_standard_delivery_verifiers_bind_to_the_installed_tester_without_an_imported_pack(self):
         from factory_delivery_setup import install_test_commands, _standard_verifiers_current
+        from unittest import mock
 
         legacy_alias = "delivery-candidate-isolated-tester-assertions-0123456789ab"
         legacy = {"kind": "node_capability", "alias": legacy_alias,
@@ -2282,7 +2478,7 @@ test ! -e /tmp/shared.env
         shell = {"identity": "shell", "version": "v1", "digest": "a" * 64}
         model = {"identity": "tester-model", "version": "v1", "digest": "b" * 64}
         git = {"identity": "git", "version": "v1", "digest": "c" * 64}
-        worker = {"build_configuration": {"project_id": project["project_id"]}, "pipeline_node": "worker",
+        worker = {"build_configuration": {"project_id": project["project_id"], "id": "verifier", "version": 1}, "pipeline_node": "worker",
                   "project_permissions": {"mounts": [{"root": "/octacity/protected", "mode": "read_only"}],
                   "resources": {"elapsed_millis": 120000}, "outputs": {"max_report_count": 4, "max_artifact_count": 4}},
                   "local_permissions": {"enforceable": []}}
@@ -2349,7 +2545,10 @@ test ! -e /tmp/shared.env
         self.assertTrue(baseline["profiles"][0]["observation_contract"]["requires_protected_tests"])
         self.assertEqual(candidate["inputs"]["capture_tool"], git)
 
-        self.assertFalse(_standard_verifiers_current(catalog, project["project_id"], model))
+        client = mock.Mock()
+        client.get.return_value = {"definition": {"runtime": {
+            "memory_bytes": 4294967296, "writable_disk_bytes": 4294967296}}}
+        self.assertFalse(_standard_verifiers_current(catalog, project["project_id"], model, client))
         install_test_commands(catalog, project, worker, [shell], git, None, author=tester, ui_environment=True)
         self.assertEqual(len(catalog["protected_validation"]), 4)
         for mode, command in zip(("baseline", "candidate"), catalog["protected_validation"][2:]):
@@ -2358,9 +2557,9 @@ test ! -e /tmp/shared.env
             self.assertTrue(command["profiles"][0]["executor"]["identity"].startswith(
                 f"delivery-{mode}-isolated-v2-ui-tester-assertions-"))
             self.assertEqual(command["inputs"]["author_profile"], model)
-        self.assertTrue(_standard_verifiers_current(catalog, project["project_id"], model))
+        self.assertTrue(_standard_verifiers_current(catalog, project["project_id"], model, client))
         candidate["profiles"][0]["program"]["octafile"] = "{}"
-        self.assertFalse(_standard_verifiers_current(catalog, project["project_id"], model))
+        self.assertFalse(_standard_verifiers_current(catalog, project["project_id"], model, client))
 
     @unittest.skipUnless(os.name == "posix", "private configuration requires POSIX ownership")
     def test_publication_credentials_are_separate_and_the_review_target_is_explicit(self):

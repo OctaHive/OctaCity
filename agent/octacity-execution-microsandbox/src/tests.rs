@@ -500,6 +500,70 @@ async fn projects_only_the_bounded_factory_roots() {
     1024
   );
 
+  // Qualify the actual five-directory Delivery scope, not just a read-only
+  // source with scratch/output. Input materialization still consumes the same
+  // total Job allowance before writable growth is distributed.
+  fs::write(source.join("preloaded.bin"), vec![0; (MEBIBYTE + 1) as usize]).unwrap();
+  request.writable_disk_bytes = 4096 * MEBIBYTE;
+  request.factory.as_mut().unwrap().source_writable_paths.clear();
+  let read_only = SandboxPlan::build("agent-1", &runner(&release), &request)
+    .await
+    .unwrap();
+  let scratch_quota = read_only
+    .writable_mounts
+    .iter()
+    .find(|mount| mount.guest == FACTORY_SCRATCH_ROOT)
+    .unwrap()
+    .quota_mib;
+  let paths = ["tools", "ui", "docs", "openspec/changes", "openspec/specs"].map(|name| source.join(name));
+  for path in &paths {
+    fs::create_dir_all(path).unwrap();
+  }
+  request.factory.as_mut().unwrap().source_writable_paths = paths.to_vec();
+  let writable = SandboxPlan::build("agent-1", &runner(&release), &request)
+    .await
+    .unwrap();
+  assert_eq!(writable.writable_mounts.len(), 7);
+  let actual_scratch = writable
+    .writable_mounts
+    .iter()
+    .find(|mount| mount.guest == FACTORY_SCRATCH_ROOT)
+    .unwrap()
+    .quota_mib;
+  assert_eq!(
+    actual_scratch, scratch_quota,
+    "approved source paths must not consume scratch capacity"
+  );
+  assert!(
+    actual_scratch >= 1536,
+    "the bounded target API generation needs at least its qualified workspace"
+  );
+  assert!(writable.writable_mounts.iter().all(|mount| mount.quota_mib > 0));
+  assert_eq!(
+    writable
+      .writable_mounts
+      .iter()
+      .map(|mount| mount.quota_mib)
+      .sum::<u32>(),
+    4094
+  );
+  assert_eq!(writable.read_only_mounts[0].host, source);
+  assert_eq!(writable.protected_inputs, Some(protected.clone()));
+  for path in &paths {
+    assert!(writable.writable_mounts.iter().any(|mount| &mount.host == path));
+  }
+  request.writable_disk_bytes = 9 * MEBIBYTE;
+  let minimal = SandboxPlan::build("agent-1", &runner(&release), &request)
+    .await
+    .unwrap();
+  assert!(minimal.writable_mounts.iter().all(|mount| mount.quota_mib == 1));
+  request.writable_disk_bytes = 8 * MEBIBYTE;
+  assert!(
+    matches!(SandboxPlan::build("agent-1", &runner(&release), &request).await,
+    Err(ExecutionError::Unavailable(message)) if message.contains("one writable MiB"))
+  );
+  request.writable_disk_bytes = 4096 * MEBIBYTE;
+
   fs::write(job_root.join(".microsandbox-workspace/unexpected"), []).unwrap();
   assert!(matches!(
     SandboxPlan::build("agent-1", &runner(&release), &request).await,

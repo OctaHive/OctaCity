@@ -370,6 +370,7 @@ it('shows a blocked terminal and its environment cause instead of presenting com
 });
 
 it.each([
+  ['workspace_exhausted', /verification workspace ran out of disk space.*workspace disk limit/i],
   ['dependency_mismatch', /dependencies differ.*update the verification environment/i],
   [
     'generated_contract_mismatch',
@@ -513,6 +514,37 @@ it('explains an environment startup failure without claiming that the agent exec
   expect(within(alert).getByText(/execution environment could not start/i)).toBeTruthy();
   expect(within(alert).getByText(/task was not started/i)).toBeTruthy();
   expect(within(alert).queryByText(/metadata was not retained/i)).toBeNull();
+});
+
+it('shows a confirmed execution timeout even when terminal consumption is unknown', () => {
+  const original = runFixture();
+  const run = {
+    ...original,
+    state: 'stopped' as const,
+    diagnostics: {
+      ...original.diagnostics,
+      budget: { ...original.diagnostics.budget, usage_incomplete: true },
+      execution_failure: {
+        node_attempt_id: 'timed-out-attempt',
+        node: 'protected_tests',
+        build_id: 'failed-build',
+        rejection: null,
+        execution_timed_out: true,
+      },
+    },
+  };
+  render(
+    <RouterProvider
+      router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+    />,
+  );
+  const alert = screen.getByRole('alert', { name: 'Why execution stopped' });
+  expect(within(alert).getByText(/execution exceeded its time limit/i)).toBeTruthy();
+  expect(within(alert).queryByText(/metadata was not retained/i)).toBeNull();
+  expect(
+    within(alert).getByRole('link', { name: 'Open failed step' }).getAttribute('href'),
+  ).toContain('node_attempt_id=timed-out-attempt');
+  expect(screen.getByText(/aggregate usage is unavailable/i)).toBeTruthy();
 });
 
 it('keeps cancelled accounting explicitly incomplete instead of claiming zero consumption', () => {

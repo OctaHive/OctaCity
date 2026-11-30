@@ -2252,6 +2252,8 @@ export const enMessages = {
     'Execution stopped after its jobs failed. Aggregate usage is unavailable; recorded values are known subtotals, not zero consumption.',
   'factory.executionBudgetExceeded':
     'Budget exceeded: {resource}. Recorded: {actual}; limit: {limit}. Review the step and profile budgets.',
+  'factory.executionTimedOut':
+    'The execution exceeded its time limit. Review the step deadline and execution history before retrying.',
   'factory.failureUnknown':
     'The step execution failed. Detailed rejection metadata was not retained; open the step to inspect its execution.',
   'factory.failureOpenStep': 'Open failed step',
@@ -2275,6 +2277,8 @@ export const enMessages = {
     'Verification reported a missing browser executable. Reinstall the UI verification environment.',
   'factory.assertionResultMissing':
     'Verification exited without a confirmed assertion result or usable failure data. Check the scenario and its structured feedback.',
+  'factory.preparationWorkspaceExhausted':
+    'The verification workspace ran out of disk space. Increase the workspace disk limit or select a profile with sufficient capacity.',
   'factory.preparationTimedOut':
     'Preparing the verification environment exceeded its time limit. Check the source size and verification budget before retrying.',
   'factory.environmentUnavailable':

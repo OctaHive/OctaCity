@@ -240,13 +240,30 @@ impl SandboxPlan {
       ));
     }
     let root_count = roots.len();
+    // Scratch hosts runners, private dependency caches and build output. Keep
+    // its share independent of the number of approved source directories.
+    // All other projections share the other half; tiny Jobs still reserve at
+    // least one MiB for each root. The sum remains the original growth budget.
+    let scratch_quota = request.factory.as_ref().map(|_| {
+      remaining_quota_mib
+        .div_ceil(2)
+        .min(remaining_quota_mib - u32::try_from(root_count - 1).expect("Factory writable-root count fits u32"))
+    });
+    let mut other_index = 0;
     let writable_mounts = roots
       .into_iter()
       .enumerate()
-      .map(|(index, (guest, host))| SandboxWritableMount {
-        host,
-        guest,
-        quota_mib: partition_quota(remaining_quota_mib, root_count, index),
+      .map(|(index, (guest, host))| {
+        let quota_mib = match scratch_quota {
+          Some(quota) if guest == FACTORY_SCRATCH_ROOT => quota,
+          Some(quota) => {
+            let assigned = partition_quota(remaining_quota_mib - quota, root_count - 1, other_index);
+            other_index += 1;
+            assigned
+          }
+          None => partition_quota(remaining_quota_mib, root_count, index),
+        };
+        SandboxWritableMount { host, guest, quota_mib }
       })
       .collect();
     let workspace_anchor = request

@@ -121,6 +121,44 @@ under the existing 2,147,483,648-byte import bound. Source revision
 files offline as a non-root user with a read-only root, one CPU and 1 GiB of RAM
 in 173 seconds. No stand pipeline was started.
 
+The workspace-capacity regression additionally regenerates all five API files
+from a changed public Rust producer with scratch bounded to 1536 MiB and six
+other writable roots (output plus five approved source directories) bounded to
+256 MiB each, one CPU, 4 GiB RAM, 256 processes, no network and a read-only root.
+Writable source roots are prepopulated inside their private mounts; the immutable
+host source stays unchanged. The fixture bounds input materialization to 1 GiB,
+keeping the combined inputs/growth within the reviewed 4 GiB Job allocation.
+The earlier two-root qualification completed in 157 seconds but did not cover
+Coder's five writable paths: a generous 585 MiB scratch reproduction failed with
+`ui_workspace_exhausted`. The planner regression now requires the same scratch
+capacity with zero or five approved source paths, accounts for existing bytes,
+preserves the total quota and checks the one-MiB-per-root minimum. The seven-root
+qualification completed in 155 seconds on 2026-11-30. Run this
+optional qualification with `OCTACITY_TEST_DELIVERY_UI_IMAGE` pointing to an
+already built UI verification image and the
+`test_real_target_api_generation_fits_the_public_check_workspace` unittest.
+No Delivery pipeline is launched by it.
+
+The installer regression covers successive managed disk increases, repeat
+installation, manual reductions (including the old seed) and manual increases.
+Profile rendering retains `delivery_managed_disk_bytes` atomically with the
+policy but excludes it from native Agent configuration. Another case starts
+with an 8 GiB template and verifies that baseline/candidate permissions and
+their actual worker both retain that memory/disk capacity for writable and
+read-only Delivery. The same public `stage()` regression resumes a saved catalog
+whose verifier permissions require 8 GiB but whose pinned Build provides only
+4 GiB of memory or disk. Startup must add compatible baseline/candidate bindings,
+preserve the historical profiles and Build unchanged, then return no changes or
+new Build publications on the next call. Guest image and script remain unchanged
+throughout this recovery case.
+
+An offline exporter fixture fails with `ENOSPC` and private canary text. The
+preparer must emit only `ui_workspace_exhausted` and remove its partial generated
+workspace. Baseline/candidate command tests retain only `workspace_exhausted`;
+the gate/Run-summary contract and UI tests require the corresponding explanation.
+The terminal-timeout regression covers both available and missing consumption,
+durable stop bytes, restoration and Run diagnostics without provider output.
+
 Host-side shell fixtures resolve Node from the test host and quote its absolute
 path when invoking it. This covers `actions/setup-node` installations outside the
 verifier's restricted `PATH`, including tool directories with spaces. The module

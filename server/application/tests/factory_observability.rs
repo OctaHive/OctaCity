@@ -386,6 +386,7 @@ impl FactoryNodeExecutor for Failed {
     request: FactoryNodeExecutionRequest<'_>,
   ) -> Result<FactoryNodeExecutionStep, ApplicationError> {
     Ok(FactoryNodeExecutionStep::ExecutionStopped {
+      execution_timed_out: false,
       execution_not_started: false,
       credential_check_failed: false,
       credential_check_failure: None,

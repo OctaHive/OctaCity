@@ -46,7 +46,7 @@
         "type": "object",
         "fields": {
           "status": {"required": true, "value": {"type": "enum", "values": ["environment_unavailable"]}},
-          "preparation_failure": {"required": true, "value": {"type": "enum", "values": ["dependency_mismatch", "generated_contract_mismatch", "toolchain_unavailable", "preparation_timed_out", "check_execution_failed", "check_timed_out", "check_output_limit_exceeded", "check_dependency_unavailable", "check_browser_unavailable", "assertion_result_missing"]}}
+          "preparation_failure": {"required": true, "value": {"type": "enum", "values": ["workspace_exhausted", "dependency_mismatch", "generated_contract_mismatch", "toolchain_unavailable", "preparation_timed_out", "check_execution_failed", "check_timed_out", "check_output_limit_exceeded", "check_dependency_unavailable", "check_browser_unavailable", "assertion_result_missing"]}}
         }
       }
     }

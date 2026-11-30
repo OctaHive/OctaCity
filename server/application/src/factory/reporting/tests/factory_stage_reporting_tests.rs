@@ -9,6 +9,7 @@ use support::*;
 fn candidate_preparation_cause_survives_the_verification_gate_and_run_summary() {
   crate::factory::admission::tests::factory_admission_tests::run_ready(async {
     for reason in [
+      "workspace_exhausted",
       "dependency_mismatch",
       "check_execution_failed",
       "check_timed_out",

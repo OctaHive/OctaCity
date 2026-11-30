@@ -1250,6 +1250,18 @@ fn failed_build_executor_requires_measured_consumption_without_provider_results(
     let builds = Arc::new(Builds::new());
     admit_pending_build(&builds, &intent, &admitted, &schema).await;
     *builds.state.lock().unwrap() = octacity_server_orchestrator::BuildState::Failed;
+    let mut attempt =
+      octacity_server_store::BuildQueryStore::latest_attempt(builds.as_ref(), builds.acceptance.build_id)
+        .await
+        .unwrap();
+    attempt.jobs[0].terminal = Some(octacity_server_store::JobTerminalRecord {
+      assignment_not_delivered: false,
+      state: octacity_server_job::JobState::Failed,
+      failure_class: octacity_server_store::JobCompletionKind::TimedOut.failure_class(),
+      timed_out: true,
+      completed_at: time(30),
+    });
+    *builds.latest.lock().unwrap() = Some(attempt);
     for available in [false, true] {
       let adapter = FactoryNodeBuildAdapter::new(
         builds.clone(),
@@ -1273,12 +1285,20 @@ fn failed_build_executor_requires_measured_consumption_without_provider_results(
         .await;
       if available {
         assert!(
-          matches!(observed.unwrap(), FactoryNodeExecutionStep::ExecutionStopped { usage, .. } if usage.tokens == 23 && usage.elapsed_millis == 2)
+          matches!(observed.unwrap(), FactoryNodeExecutionStep::ExecutionStopped { execution_timed_out: true, usage, .. } if usage.tokens == 23 && usage.elapsed_millis == 2)
         );
       } else {
-        let FactoryNodeExecutionStep::StoppedWithoutUsage { execution } = observed.unwrap() else {
+        let FactoryNodeExecutionStep::StoppedWithoutUsage {
+          execution,
+          execution_timed_out,
+        } = observed.unwrap()
+        else {
           panic!("a stopped Build without verified usage must be distinguishable from live execution");
         };
+        assert!(
+          execution_timed_out,
+          "confirmed deadline expiry survives missing terminal usage"
+        );
         assert_eq!(execution.build_id(), builds.acceptance.build_id);
         assert_eq!(execution.attempt_id(), builds.acceptance.attempt_id);
       }

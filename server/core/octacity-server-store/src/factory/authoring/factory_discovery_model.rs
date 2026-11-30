@@ -357,6 +357,9 @@ pub struct FactoryRunFailureSummary {
   /// Positive coordinator or Agent evidence of a startup refusal, without raw logs.
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub execution_not_started: bool,
+  /// Positive terminal deadline evidence, independent of incomplete usage.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub execution_timed_out: bool,
   /// Exact failed attempt for navigation.
   pub node_attempt_id: octacity_server_factory::NodeAttemptId,
   /// Caller-configured step name.
@@ -552,6 +555,7 @@ impl FactoryRunSummaryDiagnostics {
         credential_check_failure: stop.credential_check_failure(),
         environment_failure: stop.environment_failure(),
         execution_not_started: stop.execution_not_started(),
+        execution_timed_out: stop.execution_timed_out(),
         node_attempt_id: attempt.id(),
         node: attempt.node_key().clone(),
         build_id: snapshot

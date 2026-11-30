@@ -389,11 +389,11 @@ where
           },
           BuildObservation::Waiting(_) => unreachable!("waiting execution handled above"),
         };
-        let stopped = owned_execution_has_stopped(self.builds.as_ref(), &accepted, &observed, at).await?;
+        let stopped = owned_execution_stop(self.builds.as_ref(), &accepted, &observed, at).await?;
         let execution = Box::new(
           FlowBuildExecution::new(intent, observed.build_id, observed.attempt_id, observed.jobs).map_err(invalid)?,
         );
-        if stopped {
+        if stopped.is_some() {
           Ok(FactoryNodeBuildCancellation::Stopped {
             execution: Some(execution),
           })
@@ -406,19 +406,28 @@ where
   }
 }
 
-/// Walks the bounded ordinary retry lineage, retaining no routing authority from it.
-/// An earlier failed Attempt may still have Jobs acknowledging cancellation.
-async fn owned_execution_has_stopped<B: BuildQueryStore>(
+/// Confirmed quiescence and terminal diagnosis of the exact owned operation.
+struct OwnedExecutionStop {
+  timed_out: bool,
+}
+/// Walks the bounded retry lineage; earlier Jobs may still acknowledge cancellation.
+async fn owned_execution_stop<B: BuildQueryStore>(
   builds: &B,
   accepted: &FactoryBuildAcceptance,
   observed: &ObservedBuild,
   at: Timestamp,
-) -> Result<bool, ApplicationError> {
+) -> Result<Option<OwnedExecutionStop>, ApplicationError> {
   let mut attempt = builds.attempt(observed.attempt_id).await?;
   if attempt.id != observed.attempt_id {
     return Err(ApplicationError::invalid());
   }
   let mut stopped = true;
+  // Historical retries must cease too, but their timeouts cannot explain a
+  // different failure of the latest Attempt.
+  let timed_out = attempt
+    .jobs
+    .iter()
+    .any(|job| job.terminal.as_ref().is_some_and(|terminal| terminal.timed_out));
   // This is the absolute execution-history bound, independent of logical node names.
   for _ in 0..MAX_FACTORY_ATTEMPTS {
     let jobs: std::collections::BTreeSet<_> = attempt.jobs.iter().map(|job| job.id()).collect();
@@ -442,7 +451,7 @@ async fn owned_execution_has_stopped<B: BuildQueryStore>(
       {
         return Err(ApplicationError::invalid());
       }
-      return Ok(stopped);
+      return Ok(stopped.then_some(OwnedExecutionStop { timed_out }));
     }
     let predecessor_id = attempt.retry_of_attempt_id.ok_or_else(ApplicationError::invalid)?;
     let predecessor = builds.attempt(predecessor_id).await?;
@@ -1035,11 +1044,13 @@ where
           attempt_id: execution.attempt_id(),
           jobs: execution.jobs().to_vec(),
         };
-        if !owned_execution_has_stopped(self.builds.as_ref(), &accepted, &observed, request.observed_at).await? {
+        let Some(stopped) =
+          owned_execution_stop(self.builds.as_ref(), &accepted, &observed, request.observed_at).await?
+        else {
           return Ok(crate::FactoryNodeExecutionStep::Waiting {
             execution: Some(execution),
           });
-        }
+        };
         let consumption = match usage {
           Some(usage) => FactoryTerminalBuildUsage {
             usage,
@@ -1057,12 +1068,16 @@ where
             // All exact Jobs are stopped. Preserve unknown consumption in a stop
             // receipt instead of waiting forever for reports that may never exist.
             Err(crate::OrdinaryBuildApplicationError::Unavailable) => {
-              return Ok(crate::FactoryNodeExecutionStep::StoppedWithoutUsage { execution });
+              return Ok(crate::FactoryNodeExecutionStep::StoppedWithoutUsage {
+                execution,
+                execution_timed_out: stopped.timed_out,
+              });
             }
             Err(error) => return Err(build_error(error)),
           },
         };
         Ok(crate::FactoryNodeExecutionStep::ExecutionStopped {
+          execution_timed_out: stopped.timed_out,
           execution: Some(execution),
           usage: consumption.usage,
           execution_not_started: consumption.execution_not_started,

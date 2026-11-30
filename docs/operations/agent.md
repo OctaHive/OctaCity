@@ -158,6 +158,13 @@ uses a remote branch as candidate authority. Evaluation source is projected
 read-only by both supported isolated backends; rework mutability is explicit in
 the signed Factory mount policy.
 
+With Microsandbox, factory writable mounts share one signed Job disk allowance. Materialized bytes
+are deducted first; half the remaining growth is reserved for private `scratch`,
+with the other half divided among `output` and approved writable source roots.
+The SDK enforces these separate mount quotas, whose sum stays within the Job
+allowance. Small allocations retain at least one MiB per root or fail before
+startup. Ordinary non-Factory Jobs retain their single writable-root allocation.
+
 ## Install and enroll
 
 Create a dedicated `octacity` service account with no interactive login. Keep

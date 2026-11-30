@@ -414,13 +414,17 @@ def _delivery_budget(policy: dict, role: str) -> dict:
     return {**policy["stage_budget"], **overrides}
 
 
+def _public_check_resources(policy: dict, resources: dict) -> dict:
+    """Apply shared minima without lowering the retained workspace allowance."""
+    return {**resources, **{key: max(resources.get(key, 0), minimum)
+        for key, minimum in policy.get("public_check_resources", {}).items()}}
+
+
 def _delivery_permissions(policy: dict, role: str, permissions: dict) -> dict:
     """Derive the role requirements shared by model grants and worker capacity."""
     grants = copy.deepcopy(permissions)
     if role in PUBLIC_CHECK_ROLES:
-        resources = grants.setdefault("resources", {})
-        for key, minimum in policy.get("public_check_resources", {}).items():
-            resources[key] = max(resources.get(key, 0), minimum)
+        resources = grants["resources"] = _public_check_resources(policy, grants.get("resources", {}))
         resources["elapsed_millis"] = max(resources.get("elapsed_millis", 0),
             _delivery_budget(policy, role)["max_elapsed_millis"])
         grants["max_descendants"] = max(grants.get("max_descendants", 0), resources.get("process_count", 1) - 1)
@@ -444,6 +448,7 @@ def _public_checks_worker_current(client, runtime: dict, policy: dict, image: st
     worker = definition["runtime"]
     return (worker["immutable_image"] == image
         and worker.get("memory_bytes", 0) >= resources.get("memory_bytes", 0)
+        and worker.get("writable_disk_bytes", 0) >= resources.get("disk_bytes", 0)
         and worker.get("timeout_seconds", 0) * 1000 >= required["elapsed_millis"]
         and all(definition.get("artifacts", {}).get(field, 0) >= permissions.get("outputs", {}).get("max_" + field, 0)
             for field in ("artifact_count", "artifact_bytes", "report_count", "report_bytes")))
@@ -677,7 +682,7 @@ def read_test_pack(path: Path, *, client=None, project: str | None = None) -> Te
 def _observation(criterion: dict, *, protected: bool) -> dict:
     shape = {"type": "object", "fields": {"failed": {"required": True, "value": {"type": "boolean"}}}}
     identity, version = "delivery-test-observation", "v1"
-    contract = {"report_version": "v2", "environment": triage._reference("delivery-guest"),
+    contract = {"report_version": "v3", "environment": triage._reference("delivery-guest"),
         "criterion": criterion,
         "observations": {"reference": _schema_pin(identity, version, shape), "shape": shape},
         "completion": {"operation": "exists", "operand": {"source": "path", "path": "/failed"}},
@@ -708,10 +713,11 @@ def _verification_runner_source() -> str:
     return (REPOSITORY / "deployment/local-stand/delivery-test-command.mjs").read_text()
 
 
-def _standard_verifiers_current(catalog: dict, project_id: str, author_profile: dict) -> bool:
+def _standard_verifiers_current(catalog: dict, project_id: str, author_profile: dict, client) -> bool:
     """Keep old immutable commands usable, while installing the current verifier for new Flows."""
     script = "\n" + _verification_runner_source() + "\nDELIVERY_COMMAND"
-    ui_process_count = json.loads(POLICY.read_text())["ui_verification_process_count"]
+    policy = json.loads(POLICY.read_text())
+    ui_process_count = policy["ui_verification_process_count"]
     modes = set()
     for validator in catalog.get("protected_validation", []):
         inputs = validator["inputs"]
@@ -730,7 +736,17 @@ def _standard_verifiers_current(catalog: dict, project_id: str, author_profile: 
                          for task in program.get("tasks", {}).values())
                 grants = profile["project_permissions"]
                 if ui and (grants.get("resources", {}).get("process_count", 0) < ui_process_count
+                           or any(grants.get("resources", {}).get(key, 0) < value
+                                  for key, value in policy.get("public_check_resources", {}).items())
                            or grants.get("max_descendants", 0) < ui_process_count - 1):
+                    continue
+                build = profile["build_configuration"]
+                runtime = client.get(f"/api/v1/build-configurations/{build['id']}/versions/{build['version']}")["definition"]["runtime"]
+                resources = grants.get("resources", {})
+                # Older catalogs can advertise more capacity than their pinned
+                # Build actually provides; repair those bindings additively.
+                if (runtime.get("memory_bytes", 0) < resources.get("memory_bytes", 0)
+                        or runtime.get("writable_disk_bytes", 0) < resources.get("disk_bytes", 0)):
                     continue
                 modes.add((mode, ui))
     return modes == {(mode, ui) for mode in ("baseline", "candidate") for ui in (False, True)}
@@ -786,9 +802,11 @@ def install_test_commands(catalog: dict, project: dict, worker: dict, plugins: l
         config["reproduction"] = ({**checked, "isolate_checks": True,
                                   **{key: reproduction[key] for key in ("environment", "criterion")}},
                                   {"reproduction.report": ("baseline.json", schemas["reproduction"])})
-    ui_process_count = json.loads(POLICY.read_text())["ui_verification_process_count"] if ui_environment else None
+    ui_policy = json.loads(POLICY.read_text()) if ui_environment else {}
+    ui_process_count = ui_policy.get("ui_verification_process_count")
     if ui_process_count is not None:
-        identity = {"suite": identity, "process_count": ui_process_count}
+        identity = {"suite": identity, "process_count": ui_process_count,
+                    "resources": ui_policy.get("public_check_resources", {})}
     generation = hashlib.sha256(_json([identity, definition, bundle_bytes])).hexdigest()[:12]
     task = "test"
     commands, logical_identities = {}, {}
@@ -816,6 +834,7 @@ def install_test_commands(catalog: dict, project: dict, worker: dict, plugins: l
         outputs = [output(name, "report", schema) for name, (_, schema) in reports.items()]
         grants = copy.deepcopy(worker["project_permissions"])
         if ui_process_count is not None:
+            grants["resources"] = _public_check_resources(ui_policy, grants.get("resources", {}))
             # Linux charges browser/native worker threads to the process ceiling.
             grants["resources"]["process_count"] = max(grants["resources"].get("process_count", 0), ui_process_count)
             grants["max_descendants"] = max(grants.get("max_descendants", 0), grants["resources"]["process_count"] - 1)
@@ -881,7 +900,8 @@ def install_test_commands(catalog: dict, project: dict, worker: dict, plugins: l
 
 def install_worker(client, project: dict, worker: dict, image: str, namespace, *, repository_id: str | None = None,
                    pool_id: str | None = None, cpu_millis: int | None = None, timeout_millis: int | None = None,
-                   memory_bytes: int | None = None, output_permissions: dict | None = None) -> dict:
+                   memory_bytes: int | None = None, disk_bytes: int | None = None,
+                   output_permissions: dict | None = None) -> dict:
     """Create an ordinary Build bound to either no code or the selected Repository."""
     source = worker["build_configuration"]
     current = client.get(f"/api/v1/build-configurations/{source['id']}/versions/{source['version']}")
@@ -893,6 +913,8 @@ def install_worker(client, project: dict, worker: dict, image: str, namespace, *
         definition["runtime"]["cpu_millis"] = cpu_millis
     if memory_bytes is not None:
         definition["runtime"]["memory_bytes"] = memory_bytes
+    if disk_bytes is not None:
+        definition["runtime"]["writable_disk_bytes"] = disk_bytes
     if output_permissions is not None:
         outputs = definition.setdefault("artifacts", {})
         for field in ("artifact_count", "artifact_bytes", "report_count", "report_bytes"):
@@ -1002,6 +1024,18 @@ def _extend_agent(agent_policy: dict, catalog: dict, project: dict, plugins: lis
                  if item["command"]["build_configuration"]["project_id"] == project["project_id"]]
     required += [profile["project_permissions"] for item in catalog.get("protected_validation", [])
                  for profile in item["profiles"] if profile["build_configuration"]["project_id"] == project["project_id"]]
+    resources = grants.setdefault("resources", {})
+    requested_disk = max((permissions.get("resources", {}).get("disk_bytes", 0) for permissions in required), default=0)
+    # Provenance travels with the installed profile in the existing atomic
+    # configuration update. Only old profiles need the original seed migration.
+    previous_disk = agent_policy.get("delivery_managed_disk_bytes")
+    if previous_disk is None:
+        seed = runtimes["triage-runtime"]["ceiling"].get("permissions", {})
+        previous_disk = seed.get("resources", {}).get("disk_bytes")
+    managed_disk = "disk_bytes" not in resources or resources["disk_bytes"] == previous_disk
+    if "disk_bytes" in resources and requested_disk > resources["disk_bytes"] and not managed_disk:
+        raise ValueError(f"Delivery Agent workspace limit conflict: disk_bytes requires {requested_disk}, "
+            f"available {resources['disk_bytes']}; review the configured workspace byte budget")
     for permissions in required:
         for field in ("max_artifact_bytes", "max_report_bytes"):
             requested = permissions["outputs"].get(field, 0)
@@ -1009,16 +1043,13 @@ def _extend_agent(agent_policy: dict, catalog: dict, project: dict, plugins: lis
                 raise ValueError(f"Delivery Agent output limit conflict: {field} requires {requested}, "
                     f"available {grants['outputs'][field]}; review the configured byte budget")
         if "resources" in permissions:
-            resources = grants.setdefault("resources", {})
-            requested_disk = permissions["resources"].get("disk_bytes", 0)
-            if "disk_bytes" in resources and requested_disk > resources["disk_bytes"]:
-                raise ValueError(f"Delivery Agent workspace limit conflict: disk_bytes requires {requested_disk}, "
-                    f"available {resources['disk_bytes']}; review the configured workspace byte budget")
             for key, value in permissions["resources"].items():
                 resources[key] = max(resources.get(key, 0), value)
         if "max_descendants" in permissions:
             grants["max_descendants"] = max(grants.get("max_descendants", 0), permissions["max_descendants"])
         grants["outputs"] = _merge_permissions(grants["outputs"], permissions["outputs"])
+    if managed_disk and resources.get("disk_bytes", 0) > 0:
+        agent_policy["delivery_managed_disk_bytes"] = resources["disk_bytes"]
 
 
 def _merge_permissions(left, right):
@@ -1182,7 +1213,7 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
                         for choice in project["references"])
                     for row in catalog["codex"] if row.get("capture")
                     and row["build_configuration"]["project_id"] == project_id)
-            and any(_standard_verifiers_current(catalog, project_id, row["toolchain"]["model"])
+            and any(_standard_verifiers_current(catalog, project_id, row["toolchain"]["model"], client)
                     for row in current_authors)):
         prepare_worker()
         previous = agent.read_factory_agent_profile(installed["factory_agent_profile"])
@@ -1214,17 +1245,23 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
         coder_worker = install_worker(client, project, template, image, namespace, repository_id=repository_id,
             timeout_millis=_delivery_budget(policy, "delivery-coder")["max_elapsed_millis"],
             memory_bytes=coder_permissions["resources"].get("memory_bytes"),
+            disk_bytes=coder_permissions["resources"].get("disk_bytes"),
             output_permissions=coder_permissions["outputs"])
     author_permissions = _delivery_permissions(policy, TEST_AUTHOR_RUNTIME, template["project_permissions"])
     test_author_worker = install_worker(client, project, template, image, namespace, repository_id=repository_id,
         timeout_millis=_delivery_budget(policy, TESTER_PREPARE_MODE)["max_elapsed_millis"],
-        memory_bytes=author_permissions["resources"].get("memory_bytes"), output_permissions=ordinary_outputs)
+        memory_bytes=author_permissions["resources"].get("memory_bytes"),
+        disk_bytes=author_permissions["resources"].get("disk_bytes"), output_permissions=ordinary_outputs)
     reviewer_permissions = _delivery_permissions(policy, "delivery-reviewer", template["project_permissions"])
     reviewer_worker = install_worker(client, project, template, image, namespace, repository_id=repository_id,
         timeout_millis=_delivery_budget(policy, "delivery-reviewer")["max_elapsed_millis"],
-        memory_bytes=reviewer_permissions["resources"].get("memory_bytes"), output_permissions=reviewer_permissions["outputs"])
+        memory_bytes=reviewer_permissions["resources"].get("memory_bytes"),
+        disk_bytes=reviewer_permissions["resources"].get("disk_bytes"), output_permissions=reviewer_permissions["outputs"])
+    verification_resources = _public_check_resources(policy, template["project_permissions"].get("resources", {}))
     verification_worker = install_worker(client, project, template, image, namespace,
-                                        repository_id=repository_id, pool_id=verification_pool, output_permissions=ordinary_outputs)
+        repository_id=repository_id, pool_id=verification_pool,
+        memory_bytes=verification_resources.get("memory_bytes"),
+        disk_bytes=verification_resources.get("disk_bytes"), output_permissions=ordinary_outputs)
     if packs:
         author = install_worker(client, project, template, image, namespace, output_permissions=ordinary_outputs)
     scoped_worker = install_worker(client, project, template, image, namespace,

@@ -935,13 +935,51 @@ Run reaches its final state when the execution owner consumes that response.
 Use **Review escalation request** and confirm, or request cancellation of the
 Run. Closing records failure; it never approves code or bypasses validation.
 
-The shared `public_check_resources` reserve 4 GiB of memory and 256 processes/threads; the
+The shared `public_check_resources` reserve 4 GiB of memory, 4 GiB of writable
+workspace and 256 processes/threads; the
 descendant ceiling is derived as 255. The installer carries these permissions
 through the Coder, Reviewer and test-author compilers, their ordinary Builds, the Agent
 policy and the offered Delivery access profile. These are stand defaults, not
 requirements imposed on a project's language or test framework. They address
 Node heap exhaustion and thread-start failures observed with the inherited
 1 GiB/64-process environment. Increasing time alone does not fix those failures.
+
+The writable byte allowance is a Job-wide disk allocation, distinct from RAM,
+host free space and result byte limits. After accounting for materialized inputs,
+Microsandbox assigns half the remaining growth allowance to `scratch` and shares
+the other half between `output` and all writable source roots. Adding approved
+source directories therefore does not reduce the private compiler/cache space.
+For tiny quotas the split reserves at least one MiB per root; admission refuses
+a quota that cannot provide that minimum. The sum never exceeds the Job limit.
+The former
+1 GiB allocation left about 480 MiB each for `scratch` and `output`; target API
+compilation filled both and retried until the author's deadline. The UI
+baseline/candidate worker uses the same public-check memory/disk declaration and
+retains larger template allowances consistently in both permissions and its Build.
+Startup checks actual author/Coder/Reviewer and baseline/candidate verifier Build
+capacity as well as advertised permissions. If a retained verifier advertises
+more memory or disk than its pinned Build provides, startup installs compatible
+bindings additively, even when the script and guest image have not changed.
+Old Run bindings remain intact; repeating startup with the repaired catalog
+does not publish more Builds. The private Factory Agent profile retains the last
+installer-managed value in `delivery_managed_disk_bytes`; it is installed
+atomically with that profile and is not passed to the Agent executable. Subsequent
+increases apply only while the current value still equals the retained managed
+value. An older profile without the marker can migrate from the original seed
+stored in its installed Triage catalog, independent of newer packaged defaults.
+Manual deviations are preserved, with required/available bytes in the refusal
+when too small. Historical Builds and Runs retain their limits.
+
+The preparer emits only `ui_workspace_exhausted` for a filesystem `ENOSPC` or
+compiler/generator capacity failure. Baseline and candidate reports retain
+`workspace_exhausted`, producing `blocked` with a workspace-specific explanation;
+compiler output, source paths and protected test text remain private. Commands
+use the explicit `v3` report contract; retained `v1`/`v2` contracts keep their
+original schemas and continue rejecting newer reasons. A terminal
+Job timeout is separately retained as `execution_timed_out` through the stop
+receipt and Run details, even if terminal consumption is unavailable. Earlier
+retry timeouts are not attributed to a different failure of the latest Attempt.
+Older receipts remain readable without inventing a cause or zero consumption.
 
 The `protected_tests` author runs its own preflight/self-checks alongside Codex.
 Linux `RLIMIT_NPROC` counts threads as well as processes for that guest user, so

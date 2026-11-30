@@ -16,6 +16,12 @@ const generatorInputs = ['generate-api.mjs', 'issue-constraints.mjs',
   .map((name) => `ui/scripts/${name}`);
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
+function processFailure(result, fallback) {
+  // Classify only the capacity condition; compiler/generator text stays private.
+  return new Error(result.error?.code === 'ENOSPC' || /No space left on device|\bENOSPC\b/.test(result.stderr ?? '')
+    ? 'ui_workspace_exhausted' : fallback);
+}
+
 function file(path) {
   const info = lstatSync(path);
   if (!info.isFile() || info.size > 16 * 1024 * 1024) throw new Error('ui_schema_mismatch');
@@ -82,7 +88,7 @@ function generateTargetApi(toolchain, destination) {
     const exported = spawnSync(join(toolchain, 'rust/bin/cargo'), [
       'run', '--quiet', '--offline', '--locked', '--package', 'octacity-server-api-rest', '--example', 'export_openapi',
     ], { cwd: destination, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, env: environment });
-    if (exported.status !== 0) throw new Error('ui_toolchain_unavailable');
+    if (exported.status !== 0) throw processFailure(exported, 'ui_toolchain_unavailable');
     const schema = join(scratch, 'openapi.json');
     JSON.parse(exported.stdout);
     writeFileSync(schema, exported.stdout, { flag: 'wx', mode: 0o600 });
@@ -90,7 +96,7 @@ function generateTargetApi(toolchain, destination) {
       cwd: join(destination, 'ui'), encoding: 'utf8', maxBuffer: 4096,
       env: { ...environment, OCTACITY_OPENAPI_SCHEMA_FILE: schema },
     });
-    if (generated.status !== 0) throw new Error('ui_schema_mismatch');
+    if (generated.status !== 0) throw processFailure(generated, 'ui_schema_mismatch');
   } finally {
     if (attached) rmSync(companion);
     rmSync(scratch, { recursive: true, force: true });
@@ -145,8 +151,10 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
     else if (mode === 'prepare') prepare(toolchain, source, destination);
     else throw new Error('ui_toolchain_unavailable');
   } catch (error) {
-    const allowed = ['ui_dependency_mismatch', 'ui_schema_mismatch'];
-    process.stderr.write(`${allowed.includes(error.message) ? error.message : 'ui_toolchain_unavailable'}\n`);
+    const allowed = ['ui_dependency_mismatch', 'ui_schema_mismatch', 'ui_workspace_exhausted'];
+    const reason = error.code === 'ENOSPC' ? 'ui_workspace_exhausted'
+      : allowed.includes(error.message) ? error.message : 'ui_toolchain_unavailable';
+    process.stderr.write(`${reason}\n`);
     process.exitCode = 2;
   }
 }

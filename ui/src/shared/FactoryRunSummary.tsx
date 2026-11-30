@@ -17,6 +17,7 @@ const preparationMessages = {
   generated_contract_mismatch: 'factory.preparationContractMismatch',
   toolchain_unavailable: 'factory.preparationToolchainUnavailable',
   preparation_timed_out: 'factory.preparationTimedOut',
+  workspace_exhausted: 'factory.preparationWorkspaceExhausted',
   check_execution_failed: 'factory.checkExecutionFailed',
   check_timed_out: 'factory.checkTimedOut',
   check_output_limit_exceeded: 'factory.checkOutputLimitExceeded',
@@ -227,18 +228,20 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
                         ? t('factory.credentialAccessFailed')
                         : environmentFailure
                           ? t(environmentFailure)
-                          : failure?.execution_not_started
-                            ? t('factory.executionEnvironmentNotStarted')
-                            : rejection?.kind === 'string_bytes'
-                              ? t('factory.failureStringBytes', {
-                                  field: rejection.path,
-                                  actual: rejection.actual,
-                                  minimum: rejection.minimum,
-                                  maximum: rejection.maximum,
-                                })
-                              : rejection?.kind === 'schema'
-                                ? t('factory.failureSchema')
-                                : t('factory.failureUnknown')}
+                          : failure?.execution_timed_out
+                            ? t('factory.executionTimedOut')
+                            : failure?.execution_not_started
+                              ? t('factory.executionEnvironmentNotStarted')
+                              : rejection?.kind === 'string_bytes'
+                                ? t('factory.failureStringBytes', {
+                                    field: rejection.path,
+                                    actual: rejection.actual,
+                                    minimum: rejection.minimum,
+                                    maximum: rejection.maximum,
+                                  })
+                                : rejection?.kind === 'schema'
+                                  ? t('factory.failureSchema')
+                                  : t('factory.failureUnknown')}
               </p>
             )}
             {execution ? <FactoryExecutionFailureDetails run={run} context={execution} /> : null}

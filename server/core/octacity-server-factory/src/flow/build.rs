@@ -14,6 +14,8 @@ pub enum CommandPreparationFailure {
   ToolchainUnavailable,
   /// Environment preparation exhausted its execution deadline.
   PreparationTimedOut,
+  /// Target preparation exhausted the Job's writable workspace, not host storage.
+  WorkspaceExhausted,
   /// The check failed before a trustworthy assertion result was obtained.
   CheckExecutionFailed,
   /// Executing the check exhausted its deadline.
@@ -30,11 +32,12 @@ pub enum CommandPreparationFailure {
 
 impl CommandPreparationFailure {
   /// The finite report vocabulary, reused by schema publishers.
-  pub const ALL: [Self; 10] = [
+  pub const ALL: [Self; 11] = [
     Self::DependencyMismatch,
     Self::GeneratedContractMismatch,
     Self::ToolchainUnavailable,
     Self::PreparationTimedOut,
+    Self::WorkspaceExhausted,
     Self::CheckExecutionFailed,
     Self::CheckTimedOut,
     Self::CheckOutputLimitExceeded,

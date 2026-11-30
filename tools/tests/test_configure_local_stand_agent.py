@@ -377,6 +377,25 @@ class LocalStandAgentConfigurationTests(unittest.TestCase):
         self.assertEqual(len(configuration["virtualization_providers"]), 1)
         CONFIGURATOR.validated_launch_plan(self.root.resolve(), self.installation, receipt)
 
+    def test_retains_delivery_disk_provenance_in_the_profile_without_passing_it_to_the_agent(self):
+        policy, _, _ = self._factory_profile()
+        original = policy.read_text()
+        policy.write_text('delivery_managed_disk_bytes = 4294967296\n' + original)
+        receipt = CONFIGURATOR.generate_agent_configuration(
+            self.root, self.installation, repository=REPOSITORY, home=Path.home(), openssl=self.openssl,
+            host_system="Darwin", host_machine="arm64", factory_agent_profile=policy,
+        )
+        retained = CONFIGURATOR.read_factory_agent_profile(Path(receipt["factory_agent_profile"]))
+        self.assertEqual(retained["delivery_managed_disk_bytes"], 4294967296)
+        configuration = tomllib.loads(Path(receipt["config"]).read_text())
+        self.assertNotIn("delivery_managed_disk_bytes", configuration)
+        CONFIGURATOR.validated_launch_plan(self.root.resolve(), self.installation, receipt)
+        for invalid in ('true', '-1', '0', '"4294967296"'):
+            with self.subTest(invalid_provenance=invalid):
+                policy.write_text(f'delivery_managed_disk_bytes = {invalid}\n' + original)
+                with self.assertRaises(CONFIGURATOR.AgentConfigurationError):
+                    CONFIGURATOR.read_factory_agent_profile(policy)
+
     def test_stages_updated_factory_policy_without_replacing_identity_or_live_configuration(self):
         policy, _, _ = self._factory_profile()
         original = CONFIGURATOR.generate_agent_configuration(
