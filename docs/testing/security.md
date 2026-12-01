@@ -41,8 +41,8 @@ The production workspace and `fuzz/` are independently resolved Cargo workspaces
 The Octa source pin advanced beyond `0.9.0`, but the fuzz lockfile still retained
 three local protocol packages at `0.9.0`. This made the workflow fail at
 `cargo metadata --locked --manifest-path fuzz/Cargo.toml`, before running the
-advisory scanners. Refreshing only those three path packages to the current `0.11.1` pin restores
-the locked resolution; the workflow keeps `--locked` and does not regenerate lockfiles in CI.
+advisory scanners. Refreshing those three path packages to the `0.11.1` pin
+restored locked resolution. The workflow retains `--locked` for later pins.
 When updating the Octa pin, check both workspaces and run
 `test_fuzz_lockfile_retains_the_pinned_octa_wire_contract`.
 

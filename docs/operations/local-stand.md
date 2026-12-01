@@ -2533,15 +2533,15 @@ user Keychain. Never bypass certificate validation or trust the private key.
   production security review, disaster-recovery rehearsal, or release
   qualification.
 
-The native Factory stand uses published [Octa 0.11.1](https://github.com/OctaHive/octa/releases/tag/v0.11.1).
+The native Factory stand uses published [Octa 0.11.2](https://github.com/OctaHive/octa/releases/tag/v0.11.2).
 The pinned release archive, upstream source revision, checksums and GitHub build
-provenance form its installation identity. The 0.11.1 Codex adapter also observes
+provenance form its installation identity. The Codex adapter observes
 exited child processes when Unix child-exit notifications are blocked or missed,
 so a finished process cannot leave the step waiting until its execution deadline.
-Event schema v5 retains sanitized,
-ordered model-message chunks for Agent activity history and private diagnostics.
-The Agent product in `packaging/release-contract.json` must declare the same
-event schema as the pinned SDK and runner. The native packager copies this
+Event schema v6 retains sanitized, ordered model-message chunks and adds typed
+failure codes for rejected Codex event streams. The Agent's declared range in
+`packaging/release-contract.json` includes the pinned SDK and runner's schema
+and supports existing schema-v5 runtimes. The native packager copies this
 contract into the Agent archive; JobSpec policy derivation checks the packaged
 range against the runner's advertised schemas before admitting execution.
 No local Codex adapter patch or

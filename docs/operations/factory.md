@@ -1758,9 +1758,10 @@ Agent private files are reread for new work, so removal or invalid rotation bloc
 execution without falling back to another profile. The native plugin and actual
 server/issuer must enforce the selected read/resource limits. See the
 [credential qualification and dependency status](../../openspec/changes/archive/2026-10-28-enable-local-stand-runtime-mcp/mcp-execution-verification.md#task-14-independent-mcp-credentials)
-for the qualified HTTP/stdio methods. The stand pins published Octa 0.11.1 with the
+for the qualified HTTP/stdio methods. The stand pins published Octa 0.11.2 with the
 required native-client compatibility fixes, MCP capture, explicit execution workspace
-and versioned model-message and sanitized command history. See the
+and versioned model-message history, sanitized command history, and typed Codex
+failure diagnostics. See the
 [native evidence qualification](../../openspec/changes/archive/2026-10-28-enable-local-stand-runtime-mcp/mcp-evidence-verification.md)
 for call/result provenance and cancellation coverage; full stand qualification
 remains task 3.1.

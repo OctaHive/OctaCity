@@ -297,11 +297,11 @@ class NativeStandStagingTests(unittest.TestCase):
         name = STAGER.input_set_name(self.document, REVISION)
         self.assertEqual(
             name,
-            "inputs-agent-0.1.0-aaaaaaaaaaaa-octa-0.11.1-msb-0.7.15",
+            "inputs-agent-0.1.0-aaaaaaaaaaaa-octa-0.11.2-msb-0.7.15",
         )
         self.assertEqual(
             STAGER.installation_name(self.document, REVISION),
-            "agent-0.1.0-aaaaaaaaaaaa-octa-0.11.1-msb-0.7.15",
+            "agent-0.1.0-aaaaaaaaaaaa-octa-0.11.2-msb-0.7.15",
         )
 
     def test_octa_bundle_requires_native_capture_even_with_valid_checksums(self):
