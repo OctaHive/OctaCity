@@ -19,6 +19,12 @@ pub const MAX_CONFIGURATION_CHOICES_PER_KIND: usize = 256;
 pub const MAX_FACTORY_ACTIVE_RUNS: u32 = 10_000;
 /// Maximum concurrently active node attempts under one Factory Configuration.
 pub const MAX_FACTORY_ACTIVE_NODES: u32 = 1_000;
+const MAX_FACTORY_CONFIGURATION_DOCUMENT_BYTES: usize = 1024 * 1024;
+// Reserve room for the reference, both policies, budgets and flags. The boundary
+// test uses the largest supported Configuration fields to guard this reserve.
+const FACTORY_CONFIGURATION_ENVELOPE_RESERVE_BYTES: usize = 2 * 1024;
+pub(crate) const MAX_FACTORY_FLOW_DOCUMENT_BYTES: usize =
+  MAX_FACTORY_CONFIGURATION_DOCUMENT_BYTES - FACTORY_CONFIGURATION_ENVELOPE_RESERVE_BYTES;
 
 /// Exact immutable identity selected from a configuration choice catalog.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
@@ -1250,6 +1256,60 @@ pub struct FactoryConfigurationDraft {
   pub enabled: bool,
 }
 
+/// Exact selected policy bindings, before resolving their Project-owned contents.
+pub struct FactoryConfigurationPolicyBindings {
+  /// Immutable launch binding.
+  pub admission_policy: crate::FactoryPolicyBinding<crate::FactoryLaunchPolicyRef>,
+  /// Immutable access binding.
+  pub permission_ceiling: crate::FactoryPolicyBinding<crate::FactoryAccessProfileRef>,
+}
+
+impl FactoryConfigurationDraft {
+  /// Resolves installed aliases and validates the ownership and representation of both selections.
+  pub fn resolve_policy_bindings(
+    &self,
+    project_id: ProjectId,
+    choices: &FactoryConfigurationChoices,
+  ) -> Result<FactoryConfigurationPolicyBindings, FactoryError> {
+    use crate::{FactoryPolicyBinding as Binding, FactoryPolicySelection as Selection};
+    if self.admission_policy.project_policy().is_some() != self.permission_ceiling.project_policy().is_some()
+      || self
+        .admission_policy
+        .project_policy()
+        .is_some_and(|r| r.project_id != project_id)
+      || self
+        .permission_ceiling
+        .project_policy()
+        .is_some_and(|r| r.project_id != project_id)
+    {
+      return Err(FactoryError::InvalidConfiguration {
+        field: "Project policy bindings",
+      });
+    }
+    let admission_policy = match &self.admission_policy {
+      Selection::Legacy(alias) => {
+        Binding::Legacy(choices.resolve_reference(FactoryChoiceKind::AdmissionPolicy, alias)?)
+      }
+      Selection::Project { project_policy } => Binding::Project {
+        project_policy: project_policy.clone(),
+      },
+    };
+    let permission_ceiling = match &self.permission_ceiling {
+      Selection::Legacy(alias) => {
+        Binding::Legacy(choices.resolve_reference(FactoryChoiceKind::PermissionCeiling, alias)?)
+      }
+      Selection::Project { project_policy } => Binding::Project {
+        project_policy: project_policy.clone(),
+      },
+    };
+
+    Ok(FactoryConfigurationPolicyBindings {
+      admission_policy,
+      permission_ceiling,
+    })
+  }
+}
+
 /// One validated immutable Factory Configuration version.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -1273,33 +1333,10 @@ impl FactoryConfiguration {
     draft: FactoryConfigurationDraft,
     choices: &FactoryConfigurationChoices,
   ) -> Result<Self, FactoryError> {
-    use crate::{FactoryPolicyBinding as Binding, FactoryPolicySelection as Selection};
-    if draft.admission_policy.project_policy().is_some() != draft.permission_ceiling.project_policy().is_some()
-      || draft
-        .admission_policy
-        .project_policy()
-        .is_some_and(|r| r.project_id != project_id)
-      || draft
-        .permission_ceiling
-        .project_policy()
-        .is_some_and(|r| r.project_id != project_id)
-    {
-      return Err(FactoryError::InvalidConfiguration {
-        field: "Project policy bindings",
-      });
-    }
-    let admission_policy = match draft.admission_policy {
-      Selection::Legacy(alias) => {
-        Binding::Legacy(choices.resolve_reference(FactoryChoiceKind::AdmissionPolicy, &alias)?)
-      }
-      Selection::Project { project_policy } => Binding::Project { project_policy },
-    };
-    let permission_ceiling = match draft.permission_ceiling {
-      Selection::Legacy(alias) => {
-        Binding::Legacy(choices.resolve_reference(FactoryChoiceKind::PermissionCeiling, &alias)?)
-      }
-      Selection::Project { project_policy } => Binding::Project { project_policy },
-    };
+    let FactoryConfigurationPolicyBindings {
+      admission_policy,
+      permission_ceiling,
+    } = draft.resolve_policy_bindings(project_id, choices)?;
 
     let flow = draft
       .flow
@@ -1316,7 +1353,7 @@ impl FactoryConfiguration {
         }
       }
     }
-    Ok(Self {
+    let configuration = Self {
       reference: FactoryConfigurationRef::new(id, version, project_id, definition_digest),
       admission_policy,
       flow,
@@ -1324,7 +1361,23 @@ impl FactoryConfiguration {
       hard_budget: draft.hard_budget,
       permission_ceiling,
       enabled: draft.enabled,
-    })
+    };
+    configuration.validate_document_size()?;
+    Ok(configuration)
+  }
+
+  /// Checks the complete resolved document, including all of its retained Flow schemas.
+  pub fn validate_document_size(&self) -> Result<(), FactoryError> {
+    let actual = crate::value::compact_json_size(self).map_err(|_| FactoryError::InvalidConfiguration {
+      field: "Factory Configuration document",
+    })?;
+    if actual > MAX_FACTORY_CONFIGURATION_DOCUMENT_BYTES {
+      return Err(FactoryError::ConfigurationDocumentTooLarge {
+        actual,
+        maximum: MAX_FACTORY_CONFIGURATION_DOCUMENT_BYTES,
+      });
+    }
+    Ok(())
   }
 
   /// Publishes the immediately following immutable version without mutating this version.
@@ -1360,23 +1413,6 @@ impl FactoryConfiguration {
   #[must_use]
   pub const fn admission_policy(&self) -> &crate::FactoryPolicyBinding<crate::FactoryLaunchPolicyRef> {
     &self.admission_policy
-  }
-
-  /// Pins verified Project contents on a newly resolved publication; never edits a retained version.
-  /// The application must resolve each reference through the authorized Project policy owner first.
-  pub fn with_project_policies(
-    mut self,
-    launch: crate::FactoryLaunchPolicyRef,
-    access: crate::FactoryAccessProfileRef,
-  ) -> Result<Self, FactoryError> {
-    if launch.project_id != self.reference.project_id() || access.project_id != self.reference.project_id() {
-      return Err(FactoryError::InvalidConfiguration {
-        field: "Project policy bindings",
-      });
-    }
-    self.admission_policy = crate::FactoryPolicyBinding::Project { project_policy: launch };
-    self.permission_ceiling = crate::FactoryPolicyBinding::Project { project_policy: access };
-    Ok(self)
   }
 
   /// Returns the required exact immutable Flow journey.

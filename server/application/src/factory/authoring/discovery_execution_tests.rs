@@ -10,6 +10,66 @@ struct LegacyDiscovery {
   reads: AtomicUsize,
   journal_unavailable: bool,
 }
+
+/// Exercises the detail query against the same bounded shape PostgreSQL returns for a waiting Run.
+pub(crate) async fn waiting_run_from_bounded_summary(
+  mut summary: FactoryRunSummary,
+  snapshot: FactoryRunSnapshot,
+  projection: Arc<octacity_server_store::testing::InMemoryFactoryConfigurationStore>,
+) -> FactoryRunSummary {
+  struct Clock(octacity_server_domain::Timestamp);
+  impl crate::FactoryExecutionClock for Clock {
+    fn now(&self) -> Result<octacity_server_domain::Timestamp, ApplicationError> {
+      Ok(self.0)
+    }
+  }
+  let at = snapshot
+    .lifecycle_checkpoints
+    .iter()
+    .find(|row| row.id == snapshot.current.lifecycle_checkpoint_id)
+    .unwrap()
+    .recorded_at;
+  summary.diagnostics.human_actions.clear();
+  let run_id = summary.id;
+  let store = Arc::new(LegacyDiscovery {
+    summary,
+    snapshot,
+    reads: AtomicUsize::new(0),
+    journal_unavailable: false,
+  });
+  let handler = crate::AuthorizedQueryHandler::new(
+    Arc::new(crate::TrustedNetworkManagementPolicy),
+    Arc::new(
+      FactoryDiscoveryHandlers::new(store.clone()).with_action_projection(projection.clone(), Arc::new(Clock(at))),
+    ),
+  );
+  let context = crate::factory::admission::tests::factory_admission_tests::context();
+  let incomplete = handler
+    .handle_query(&context, GetFactoryRunQuery { run_id })
+    .await
+    .unwrap();
+  assert!(incomplete.diagnostics.human_actions.is_empty());
+  projection
+    .refresh_factory_action_projection(
+      FactoryActionProjectionWork {
+        run_id,
+        source_version: incomplete.version,
+      },
+      at,
+    )
+    .await
+    .unwrap();
+  let result = handler
+    .handle_query(&context, GetFactoryRunQuery { run_id })
+    .await
+    .unwrap();
+  assert_eq!(
+    store.reads.load(Ordering::SeqCst),
+    0,
+    "waiting detail must use the bounded action projection"
+  );
+  result
+}
 #[async_trait]
 impl FactoryDiscoveryStore for LegacyDiscovery {
   async fn factory_run_summary(

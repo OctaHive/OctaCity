@@ -37,6 +37,18 @@ pub struct FactoryFlowConfiguration {
   pub issue_snapshot: Option<crate::FlowIssueSnapshotInput>,
 }
 impl FactoryFlowConfiguration {
+  /// Bounds a new Flow publication and reserves space for its enclosing Configuration fields.
+  /// Exact historical reads do not pass through publication validation.
+  pub fn validate_document_size(&self) -> Result<(), FactoryError> {
+    let maximum = crate::configuration::MAX_FACTORY_FLOW_DOCUMENT_BYTES;
+    let actual = crate::value::compact_json_size(self)
+      .map_err(|_| FactoryError::InvalidConfiguration { field: "Flow document" })?;
+    if actual > maximum {
+      return Err(FactoryError::FlowDocumentTooLarge { actual, maximum });
+    }
+    Ok(())
+  }
+
   /// Constructs a bounded composition; logical stage names have no execution meaning.
   pub fn new(
     closure: PinnedFlowDefinitionClosure,

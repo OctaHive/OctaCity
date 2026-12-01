@@ -4,6 +4,7 @@ import { createIssueResultPanelsApi, type IssueResultPanelsApi } from '../api/is
 import { queryKeys } from '../app/query';
 import { usePresentation } from '../app/presentation/PresentationProvider';
 import { IssueArtifactContent } from './IssueArtifactContent';
+import { sameFactoryCandidate } from './factoryCandidate';
 import { QueryFailureNotice, QueryLoadingNotice } from './QueryStateNotice';
 import type { components } from '../../.generated/api/schema';
 
@@ -17,6 +18,7 @@ export function FactoryActionMaterials({
   records,
   codeReview,
   candidate,
+  canApprove = true,
   api = defaultApi,
 }: {
   projectId: string;
@@ -25,6 +27,7 @@ export function FactoryActionMaterials({
   records: readonly string[];
   codeReview: boolean;
   candidate?: components['schemas']['FactoryCandidateSubject'] | null;
+  canApprove?: boolean;
   api?: Pick<IssueResultPanelsApi, 'artifacts' | 'content'>;
 }) {
   const { t } = usePresentation();
@@ -36,21 +39,31 @@ export function FactoryActionMaterials({
     queryFn: ({ signal }) => api.artifacts(projectId, issueId, workId, after, signal),
   });
   const page = query.data;
+  const canPreview = !query.error && page?.coverage === 'partial';
+  const candidateReview = codeReview || candidate != null;
   const items =
-    page?.items.filter(
-      (item) =>
-        item.group === 'original_input' ||
-        (item.record !== null &&
-          records.includes(item.record) &&
-          (!codeReview ||
-            (candidate &&
-              item.subject &&
-              item.subject.candidate_revision === candidate.candidate_revision &&
-              item.subject.changeset_digest === candidate.changeset_digest &&
-              item.subject.exact.project_id === candidate.exact.project_id &&
-              item.subject.exact.repository_id === candidate.exact.repository_id &&
-              item.subject.exact.base_revision === candidate.exact.base_revision))),
-    ) ?? [];
+    page?.items.filter((item) => {
+      const patch = item.metadata?.media_type === 'text/x-diff';
+      if (item.group === 'original_input') return !candidateReview || !patch;
+      if (item.record === null || !records.includes(item.record)) return false;
+      if (!candidateReview) return true;
+      if (!patch && item.specification_approvals?.some((approval) => records.includes(approval)))
+        return true;
+      if (item.subject == null) return !patch && item.group === 'report';
+      return sameFactoryCandidate(item.subject, candidate);
+    }) ?? [];
+  const candidatePatch =
+    candidateReview && canPreview
+      ? items.find(
+          (item) =>
+            item.candidate_patch === true &&
+            item.metadata?.media_type === 'text/x-diff' &&
+            item.availability === 'available',
+        )
+      : undefined;
+  const previewWarning = (
+    <p>{t(canApprove ? 'factoryActions.patchMissing' : 'factoryActions.patchUnavailable')}</p>
+  );
   return (
     <section aria-label={t('factoryActions.materials')}>
       <h4>{t('factoryActions.materials')}</h4>
@@ -72,22 +85,18 @@ export function FactoryActionMaterials({
             </p>
           ) : null}
           {item.record ? <p>{item.record}</p> : null}
-          {item.availability === 'available' &&
-          item.metadata &&
-          !query.error &&
-          page?.coverage === 'partial' ? (
+          {canPreview && item.availability === 'available' && item.metadata ? (
             <IssueArtifactContent
               api={api}
               issue={{ project_id: projectId, id: issueId }}
               work={workId}
               artifact={{ id: item.artifact.artifact_id, name: item.metadata.name }}
+              previewWarning={canApprove && item === candidatePatch ? previewWarning : undefined}
             />
           ) : null}
         </div>
       ))}
-      {page && codeReview && !items.some((item) => item.metadata?.media_type === 'text/x-diff') ? (
-        <p>{t('factoryActions.patchMissing')}</p>
-      ) : null}
+      {candidateReview && !candidatePatch ? previewWarning : null}
       {page?.next_cursor ? (
         <button onClick={() => setAfter(page.next_cursor)}>
           {t('factoryActions.moreMaterials')}

@@ -1,0 +1,9 @@
+# Operator requirements take precedence over system and plugin config.
+# Keep the managed domain set empty while permitting local test listeners.
+[experimental_network]
+enabled = true
+managed_allowed_domains_only = true
+allow_local_binding = true
+allow_upstream_proxy = false
+dangerously_allow_all_unix_sockets = false
+dangerously_allow_non_loopback_proxy = false

@@ -1,6 +1,6 @@
 import type { IssueWorkflowsApi } from '../../api/issueWorkflows';
 import { factoryResourceId } from './filters';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ConfigurationPolicyOverview } from './ConfigurationPolicyBinding';
 import { FactoryAuthoring } from './FactoryAuthoring';
 import { FactoryWorkForm, type FactoryWorkSources } from './FactoryWorkForm';
@@ -69,11 +69,39 @@ export function FactoryDefinitions({
   // mounting must never disagree about a correction opened from Run details.
   const correction =
     selectedConfiguration && params.get('edit_configuration') === selectedConfiguration
-      ? { kind: 'configuration' as const, id: selectedConfiguration, version: null }
+      ? {
+          kind: 'configuration' as const,
+          id: selectedConfiguration,
+          version: readVersion(params.get('configuration_version'), 0),
+        }
       : selectedFlow && params.get('edit_flow') === selectedFlow
-        ? { kind: 'flow' as const, id: selectedFlow, version: null }
+        ? {
+            kind: 'flow' as const,
+            id: selectedFlow,
+            version: readVersion(params.get('flow_version'), 0),
+          }
         : null;
   const authoring = manualAuthoring ?? correction;
+
+  const listedConfiguration = configurations.data?.pages
+    .flatMap(({ items }) => items)
+    .find(({ id }) => id === selectedConfiguration);
+  const listedFlow = flows.data?.pages
+    .flatMap(({ items }) => items)
+    .find(({ id }) => id === selectedFlow);
+
+  const retainedConfiguration = useDraftSummary(
+    projectId,
+    authoring?.kind === 'configuration' && authoring.id === selectedConfiguration
+      ? selectedConfiguration
+      : null,
+    listedConfiguration,
+  );
+  const retainedFlow = useDraftSummary(
+    projectId,
+    authoring?.kind === 'flow' && authoring.id === selectedFlow ? selectedFlow : null,
+    listedFlow,
+  );
 
   const currentConfiguration = useQuery({
     queryKey: queryKeys.factoryCurrent('configuration', selectedConfiguration ?? ''),
@@ -82,11 +110,7 @@ export function FactoryDefinitions({
       return api.currentConfiguration(selectedConfiguration, signal);
     },
     enabled:
-      selectedConfiguration !== null &&
-      configurations.data !== undefined &&
-      !configurations.data.pages.some((page) =>
-        page.items.some((item) => item.id === selectedConfiguration),
-      ),
+      selectedConfiguration !== null && configurations.data !== undefined && !listedConfiguration,
     refetchOnMount: false,
   });
   const currentFlow = useQuery({
@@ -95,10 +119,7 @@ export function FactoryDefinitions({
       if (!selectedFlow) throw new Error('Flow selection is missing');
       return api.currentFlow(selectedFlow, signal);
     },
-    enabled:
-      selectedFlow !== null &&
-      flows.data !== undefined &&
-      !flows.data.pages.some((page) => page.items.some((item) => item.id === selectedFlow)),
+    enabled: selectedFlow !== null && flows.data !== undefined && !listedFlow,
     refetchOnMount: false,
   });
   const revealedConfiguration =
@@ -114,6 +135,19 @@ export function FactoryDefinitions({
     currentFlow.data?.project_id === projectId
       ? { ...currentFlow.data, id: currentFlow.data.flow.closure.root.id }
       : null;
+  // Resolve a versionless correction once, before mounting an editor with unsaved state.
+  const correctionParameter = correction?.version === 0 ? `${correction.kind}_version` : null;
+  const correctionVersion =
+    correction?.kind === 'configuration'
+      ? (listedConfiguration ?? revealedConfiguration)?.version
+      : (listedFlow ?? revealedFlow)?.flow.closure.root.version;
+  useEffect(() => {
+    if (!correctionParameter || correctionVersion === undefined) return;
+    const next = new URLSearchParams(params);
+    next.set(correctionParameter, String(correctionVersion));
+    setParams(next, { replace: true });
+  }, [correctionParameter, correctionVersion, params, setParams]);
+
   const withoutCorrection = () => {
     const next = new URLSearchParams(params);
     for (const key of ['edit_configuration', 'edit_flow', 'focus_field']) next.delete(key);
@@ -200,7 +234,7 @@ export function FactoryDefinitions({
       ) : null}
       <PagedExplorerBranch
         query={configurations}
-        revealed={revealedConfiguration}
+        revealed={revealedConfiguration ?? retainedConfiguration}
         labels={labels(t('factory.configurations'), t('factory.moreConfigurations'))}
         empty={t('factory.unconfigured')}
       >
@@ -240,9 +274,8 @@ export function FactoryDefinitions({
                     editing={
                       authoring?.kind === 'configuration' &&
                       authoring.id === item.id &&
-                      (authoring.version === null ||
-                        authoring.version ===
-                          readVersion(params.get('configuration_version'), item.version))
+                      authoring.version ===
+                        readVersion(params.get('configuration_version'), item.version)
                     }
                     onEdit={() =>
                       setManualAuthoring({
@@ -273,7 +306,7 @@ export function FactoryDefinitions({
       ) : null}
       <PagedExplorerBranch
         query={flows}
-        revealed={revealedFlow}
+        revealed={revealedFlow ?? retainedFlow}
         labels={labels(t('factory.flows'), t('factory.moreFlows'))}
         empty={t('factory.noFlows')}
       >
@@ -308,9 +341,8 @@ export function FactoryDefinitions({
                     editing={
                       authoring?.kind === 'flow' &&
                       authoring.id === item.id &&
-                      (authoring.version === null ||
-                        authoring.version ===
-                          readVersion(params.get('flow_version'), item.flow.closure.root.version))
+                      authoring.version ===
+                        readVersion(params.get('flow_version'), item.flow.closure.root.version)
                     }
                     onEdit={() =>
                       setManualAuthoring({
@@ -504,7 +536,6 @@ function ConfigurationDetails({
           workflows={workflows}
           api={api}
           baseline={query.data}
-          currentVersion={summary.version}
           onDiscard={onDiscard}
         />
       ) : (
@@ -584,7 +615,6 @@ function FlowDetails({
           workflows={workflows}
           api={api}
           baseline={query.data}
-          currentVersion={summary.flow.closure.root.version}
           onDiscard={onDiscard}
           onFlowPublished={(published) => changeVersion(published, true)}
         />
@@ -612,6 +642,23 @@ function FlowDetails({
       ))}
     </section>
   );
+}
+
+/** Keep an open draft's row mounted while its identity is outside a loaded page. */
+function useDraftSummary<T extends { id: string; project_id: string }>(
+  projectId: string,
+  draftId: string | null,
+  listed: T | undefined,
+): T | null {
+  const [retained, setRetained] = useState<T | null>(null);
+  const next =
+    listed?.id === draftId && listed.project_id === projectId
+      ? listed
+      : retained?.id === draftId && retained.project_id === projectId
+        ? retained
+        : null;
+  if (next !== retained) setRetained(next);
+  return next;
 }
 
 function readVersion(raw: string | null, fallback: number) {

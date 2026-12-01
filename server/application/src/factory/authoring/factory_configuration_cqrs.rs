@@ -138,9 +138,11 @@ impl ManagementAuthorizationTarget for ReplaceFactoryConfigurationCommand {
   }
 }
 
-/// Validates and resolves one candidate without allocating or publishing a version.
+/// Resolves the next visible publication without allocating or publishing a version.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ValidateFactoryConfigurationQuery {
+  /// Current version the caller intends to replace, when supplied.
+  pub expected_current_version: Option<FactoryConfigurationVersion>,
   /// Prospective stable Factory Configuration identity.
   pub id: FactoryConfigurationId,
   /// Existing owning Project.
@@ -343,6 +345,22 @@ impl FactoryValidationDiagnostics {
   pub(crate) fn constraint_ceiling_error(error: &octacity_server_factory::FactoryError) -> Option<ApplicationError> {
     use octacity_server_factory::{FactoryError, FlowBudgetCeiling};
     let issue = match error {
+      FactoryError::FlowDocumentTooLarge { actual, maximum } => FactoryValidationIssue::exceeded(
+        "/",
+        "flow_size_exceeds_ceiling",
+        "flow_document",
+        "document_bytes",
+        *actual as u64,
+        *maximum as u64,
+      ),
+      FactoryError::ConfigurationDocumentTooLarge { actual, maximum } => FactoryValidationIssue::exceeded(
+        "/",
+        "configuration_size_exceeds_ceiling",
+        "configuration_document",
+        "document_bytes",
+        *actual as u64,
+        *maximum as u64,
+      ),
       FactoryError::ConfigurationNodeCapacityExceeded { requested, maximum } => FactoryValidationIssue::exceeded(
         "/flow/limits/max_wip",
         "concurrency_exceeds_ceiling",
@@ -572,6 +590,9 @@ impl FactoryValidationDiagnostics {
       return diagnostics;
     }
     use octacity_server_factory::{FactoryChoiceKind, FactoryError};
+    if let FactoryError::InvalidFlowSchemaChoice { choice } = &error {
+      return Self::invalid(format!("/flow/data_schemas/{choice}"));
+    }
     if let FactoryError::UnknownChoiceAlias { kind } = error {
       let field = match kind {
         FactoryChoiceKind::AdmissionPolicy => "/admission_policy",
@@ -818,16 +839,19 @@ where
       )
       .await?;
     }
-    let configuration = FactoryConfiguration::publish(id, version, project_id, definition_digest, draft, &choices)
-      .map_err(FactoryValidationDiagnostics::from_factory_error)?;
-    crate::factory::authoring::factory_configuration_policies::resolve(
+    let mut draft = draft;
+    let policies = super::factory_configuration_policies::resolve_for_publication(
       self.project_policies.as_deref(),
       self.policy.as_ref(),
       context,
-      configuration,
+      project_id,
+      &mut draft,
       &choices,
     )
-    .await
+    .await?;
+    let configuration = FactoryConfiguration::publish(id, version, project_id, definition_digest, draft, &choices)
+      .map_err(FactoryValidationDiagnostics::from_factory_error)?;
+    super::factory_configuration_policies::validate(configuration, policies.as_deref())
   }
 }
 
@@ -1082,14 +1106,7 @@ where
       return Err(ApplicationError::PreconditionFailed);
     }
 
-    let next_version = FactoryConfigurationVersion::new(
-      command
-        .expected_current_version
-        .get()
-        .checked_add(1)
-        .ok_or_else(ApplicationError::unavailable)?,
-    )
-    .map_err(|_| ApplicationError::unavailable())?;
+    let next_version = next_configuration_version(command.expected_current_version)?;
     let configuration = self
       .resolve(
         context,
@@ -1118,6 +1135,16 @@ where
   }
 }
 
+fn next_configuration_version(
+  current: FactoryConfigurationVersion,
+) -> Result<FactoryConfigurationVersion, ApplicationError> {
+  current
+    .get()
+    .checked_add(1)
+    .and_then(|next| FactoryConfigurationVersion::new(next).ok())
+    .ok_or_else(ApplicationError::unavailable)
+}
+
 #[async_trait]
 impl<S> crate::ManagementQueryUseCase<ValidateFactoryConfigurationQuery> for FactoryConfigurationHandlers<S>
 where
@@ -1131,11 +1158,26 @@ where
     _grant: &crate::ManagementAuthorizationGrant,
     query: ValidateFactoryConfigurationQuery,
   ) -> Result<FactoryConfigurationValidation, Self::Error> {
+    let baseline = super::publication_preview_baseline(
+      self.policy.as_ref(),
+      context,
+      ManagementResourceKind::FactoryConfiguration,
+      query.id,
+      query.expected_current_version,
+      self
+        .store
+        .current_factory_configuration_version(query.project_id, query.id),
+    )
+    .await?;
+    let version = baseline
+      .map(next_configuration_version)
+      .transpose()?
+      .unwrap_or(FactoryConfigurationVersion::INITIAL);
     self
       .resolve(
         context,
         query.id,
-        FactoryConfigurationVersion::INITIAL,
+        version,
         query.project_id,
         query.definition_digest,
         query.draft,

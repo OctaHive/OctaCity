@@ -62,7 +62,7 @@ impl FactoryActionProjectionQuery {
 pub struct FactoryActionProjectionPage {
   /// Current authoritative source version observed independently of the index.
   pub run_version: FactoryRunVersion,
-  /// Original successful indexing time, absent when this source is not covered.
+  /// Original successful indexing time, or absent when no index result applies.
   pub observed_at: Option<Timestamp>,
   /// Complete or explicitly unfinished source coverage.
   pub coverage: FactoryActionProjectionCoverage,
@@ -80,6 +80,19 @@ pub struct FactoryActionProjection {
   pub observed_at: Timestamp,
   /// Eligible descriptions only, without private input, reason or Context bodies.
   pub items: Vec<FactoryNodeActionDescription>,
+}
+impl FactoryActionProjectionPage {
+  /// A terminal Run has complete empty coverage without index work.
+  #[must_use]
+  pub fn for_terminal_run(run_version: FactoryRunVersion) -> Self {
+    Self {
+      run_version,
+      observed_at: None,
+      coverage: FactoryActionProjectionCoverage::Complete,
+      items: vec![],
+      next: None,
+    }
+  }
 }
 impl FactoryActionProjection {
   /// Derives the entire bounded Run from the same descriptor as direct inspection.

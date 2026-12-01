@@ -101,6 +101,7 @@ async fn management_pins_an_arbitrary_nested_graph_and_replays_before_catalogue_
     .handle_query(
       &context,
       ValidateFactoryFlowDefinitionQuery {
+        expected_current_version: None,
         id: FlowDefinitionId::generate(),
         project_id: project,
         draft: invalid_draft,
@@ -153,6 +154,32 @@ async fn management_pins_an_arbitrary_nested_graph_and_replays_before_catalogue_
     parent.publication.flow.closure.definition(child_reference).unwrap(),
     child.publication.flow.closure.definition(child_reference).unwrap()
   );
+  let preview = ValidateFactoryFlowDefinitionQuery {
+    expected_current_version: Some(parent.publication.flow.closure.root().version()),
+    id: root_id,
+    project_id: project,
+    draft: command.draft.clone(),
+  };
+  assert_eq!(
+    queries
+      .handle_query(&context, preview.clone())
+      .await
+      .unwrap()
+      .closure
+      .root()
+      .version(),
+    FlowDefinitionVersion::new(2).unwrap()
+  );
+  let wrong_project = ValidateFactoryFlowDefinitionQuery {
+    project_id: ProjectId::generate(),
+    ..preview
+  };
+  assert!(matches!(
+    queries.handle_query(&context, wrong_project).await,
+    Err(ManagementHandlerError::Application(
+      ApplicationError::PreconditionFailed
+    ))
+  ));
   catalog.available.store(false, Ordering::SeqCst);
   let mut replay_command = command.clone();
   replay_command.published_at = Timestamp::from_unix_millis(99).unwrap();

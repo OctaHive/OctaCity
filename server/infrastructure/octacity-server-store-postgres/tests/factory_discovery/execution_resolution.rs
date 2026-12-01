@@ -266,6 +266,10 @@ async fn missing_execution_checkpoint_survives_restart_and_reaches_run_summary()
     summary.diagnostics.execution_unavailable.unwrap().id,
     fixture.attempt.id()
   );
+  assert_eq!(
+    serde_json::to_value(&summary.diagnostics.current_nodes[0]).unwrap()["node_kind"],
+    fixture.attempt.node_kind().as_str(),
+  );
   let mut forged = factory_flow_contract_transition(&retained, &claim, 13);
   forged.lifecycle_checkpoint.unavailable_executions = vec![NodeAttemptId::generate()];
   assert!(store.commit_factory_run_transition(forged).await.is_err());

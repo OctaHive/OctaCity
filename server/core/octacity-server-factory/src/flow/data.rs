@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 /// Hard retained payload byte ceiling, including schema metadata.
 pub const MAX_FLOW_DATA_BYTES: usize = 1_048_576;
 /// Hard encoded configured schema ceiling.
-pub const MAX_FLOW_SCHEMA_BYTES: usize = 16 * 1024;
+pub const MAX_FLOW_SCHEMA_BYTES: usize = 64 * 1024;
 /// Hard configured shape nesting ceiling.
 pub const MAX_FLOW_SCHEMA_DEPTH: usize = 16;
 /// Hard number of fields or finite enum alternatives at one shape node.

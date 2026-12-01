@@ -450,12 +450,14 @@ pub(super) async fn list_project_factory_configurations(
 pub(super) async fn validate_factory_configuration(
   State(application): State<Arc<ManagementApplication>>,
   Extension(crate::ManagementRequest(request_id, context)): Extension<crate::ManagementRequest>,
+  headers: HeaderMap,
   payload: Result<Json<CreateFactoryConfigurationRequest>, JsonRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
   let body = body(payload, &request_id)?;
+  let expected = optional_precondition(&headers, &request_id)?.map(|expected| expected.version());
   let query = application
     .inputs
-    .validate_factory_configuration(&body.id, &body.project_id, body.definition)
+    .validate_factory_configuration(&body.id, &body.project_id, body.definition, expected)
     .map_err(|error| invalid_input(error, &request_id))?;
   let validation = application
     .factory
@@ -471,12 +473,14 @@ pub(super) async fn validate_factory_configuration(
 pub(super) async fn validate_factory_flow_definition(
   State(application): State<Arc<ManagementApplication>>,
   Extension(crate::ManagementRequest(request_id, context)): Extension<crate::ManagementRequest>,
+  headers: HeaderMap,
   payload: Result<Json<crate::v1::CreateFactoryFlowDefinitionRequest>, JsonRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
   let body = body(payload, &request_id)?;
+  let expected = optional_precondition(&headers, &request_id)?.map(|expected| expected.version());
   let query = application
     .inputs
-    .validate_factory_flow_definition(&body.id, &body.project_id, body.definition)
+    .validate_factory_flow_definition(&body.id, &body.project_id, body.definition, expected)
     .map_err(|error| invalid_input(error, &request_id))?;
   let flow = application
     .factory

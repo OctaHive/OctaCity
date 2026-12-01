@@ -28,11 +28,7 @@ MANDATORY_FINAL_DENIES = frozenset(
     }
 )
 
-FACTORY_RELEASE_MANIFESTS = (
-    "config/factory/presets/triage/v4.json",
-    "config/factory/presets/ticket-delivery/v1.json",
-    "config/factory/presets/ticket-delivery/v2.json",
-)
+FACTORY_RELEASE_CATALOG = "config/factory/presets/releases.json"
 
 REQUIRED_CONTEXT_PATHS = (
     "config/factory/presets/triage/parameters-v1.json",
@@ -472,8 +468,14 @@ def validate_staging_directory(
 
 def required_context_paths(repository: Path) -> tuple[str, ...]:
     """Retain current and historical bundled releases without widening the build context."""
-    paths = list(REQUIRED_CONTEXT_PATHS)
-    for manifest_path in FACTORY_RELEASE_MANIFESTS:
+    paths = [*REQUIRED_CONTEXT_PATHS, FACTORY_RELEASE_CATALOG]
+    manifests = _load_json(repository / FACTORY_RELEASE_CATALOG, "Factory release catalog").get("manifests")
+    if not isinstance(manifests, list) or not manifests:
+        raise ContextError("invalid Factory release catalog")
+    for relative in manifests:
+        if not isinstance(relative, str) or not re.fullmatch(r"presets/[a-zA-Z0-9_-]+/v[1-9][0-9]*\.json", relative):
+            raise ContextError("invalid Factory release manifest path")
+        manifest_path = f"config/factory/{relative}"
         manifest = _load_json(repository / manifest_path, "Factory release manifest")
         parts = manifest.get("parts")
         if not isinstance(parts, list) or not parts:

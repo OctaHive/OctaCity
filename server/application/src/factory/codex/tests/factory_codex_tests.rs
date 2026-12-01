@@ -1294,8 +1294,8 @@ fn protected_test_author_compiles_isolated_outputs_without_git_capture() {
   assert_eq!(task["result_schema"]["required"], serde_json::json!(["prepared"]));
   let prompt = task["prompt"].as_str().unwrap();
   assert!(
-    prompt.contains("Local TCP listeners are unavailable in the author's shell sandbox"),
-    "the author must know why starting a local test server fails"
+    prompt.contains("Local TCP availability depends on the sandbox policy"),
+    "authoring guidance must remain correct for both retained restricted and managed-proxy runtimes"
   );
   assert!(
     prompt.contains("Do not run the baseline or acceptance assertions here"),

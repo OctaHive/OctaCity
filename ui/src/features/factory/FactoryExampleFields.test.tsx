@@ -6,10 +6,53 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { components } from '../../../.generated/api/schema';
 import { configurationFixture } from '../../../tests/fixtures/factory';
 import { createConsoleQueryClient } from '../../app/query';
+import { ManagementApiError } from '../../api/client';
 import { FactoryExample } from './FactoryExample';
 import { factoryApi } from './api';
 type S = components['schemas'];
 afterEach(cleanup);
+it('shows which schema was rejected when opening a preset draft', async () => {
+  const preset: S['FactoryPresetSummary'] = {
+    reference: { identity: 'ticket-delivery', version: 'v4', digest: 'a'.repeat(64) },
+    parameters: [],
+    profile_aliases: [],
+    required_node_kinds: [],
+    editor: {
+      name: 'Ticket delivery',
+      budget: configurationFixture().configuration.flow.limits.budget,
+      max_active_nodes: 1,
+      steps: [],
+    },
+  };
+  const api = {
+    ...factoryApi,
+    openPresetDraft: vi.fn().mockRejectedValue(
+      new ManagementApiError({
+        message: 'application command is invalid',
+        code: 'invalid_request',
+        status: 422,
+        requestId: 'request-schema',
+        retryAfterMilliseconds: null,
+        validationIssues: [
+          { code: 'invalid_contract', field: '/flow/data_schemas/protected_validation_gate_input' },
+        ],
+      }),
+    ),
+    listPresets: vi.fn(async () => ({ items: [preset], total: 1, next_cursor: null })),
+  };
+  const onOpen = vi.fn();
+  render(
+    <QueryClientProvider client={createConsoleQueryClient()}>
+      <FactoryExample api={api} projectId="project" flowId="new-flow" onOpen={onOpen} />
+    </QueryClientProvider>,
+  );
+  await userEvent.click(await screen.findByRole('button', { name: 'Ticket delivery · v4' }));
+  expect(
+    await screen.findByText('/flow/data_schemas/protected_validation_gate_input'),
+  ).toBeTruthy();
+  expect(onOpen).not.toHaveBeenCalled();
+});
+
 it('opens the ordinary draft immediately after choosing an example without a setup form', async () => {
   const user = userEvent.setup();
   const base = configurationFixture().configuration.flow;

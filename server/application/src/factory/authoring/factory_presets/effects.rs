@@ -20,7 +20,7 @@ pub(super) fn compose(
       .ok_or_else(|| FactoryValidationDiagnostics::invalid("/effects"))?;
     let schema = template
       .data_schemas()
-      .map_err(|_| ApplicationError::invalid())?
+      .map_err(FactoryValidationDiagnostics::from_factory_error)?
       .remove(&node.outcomes[0].schema)
       .ok_or_else(ApplicationError::invalid)?;
     let outcomes = node.outcomes.iter().map(|o| o.key.clone()).collect();

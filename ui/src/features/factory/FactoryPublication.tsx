@@ -25,6 +25,8 @@ import { OutcomeIssuePresentationReview } from './OutcomeIssuePresentation';
 import { IssueFieldSaveReview } from './FillIssueFields';
 import { IssueInputReview } from './IssueInputReview';
 import { AccessProfileConflict } from '../../shared/AccessProfileConflict';
+import { publicationChanges } from './publicationChanges';
+import styles from './Factory.module.css';
 
 type Subject =
   | { kind: 'flow'; request: components['schemas']['CreateFactoryFlowDefinitionRequest'] }
@@ -35,6 +37,25 @@ type Result =
 type Preview =
   | { kind: 'flow'; value: components['schemas']['FactoryFlowDefinitionValidation'] }
   | { kind: 'configuration'; value: components['schemas']['FactoryConfigurationValidation'] };
+type BaselineReview =
+  | { kind: 'stale' | 'readFailed'; error: Error }
+  | { kind: 'loaded'; version: number; changes: string };
+
+function publishedVersion(resource: Result['resource']) {
+  return 'configuration' in resource
+    ? resource.configuration.reference.version
+    : resource.flow.closure.root.version;
+}
+
+function publicationPath(subject: Subject, version: number) {
+  const identity = subject.kind === 'flow' ? 'flow_definition_id' : 'configuration_id';
+  return `/factory?${new URLSearchParams({
+    project_id: subject.request.project_id,
+    [identity]: subject.request.id,
+    [`${subject.kind}_version`]: String(version),
+  })}`;
+}
+
 export type FactoryPublicationProps = {
   api: FactoryApi;
   subject: Subject;
@@ -69,6 +90,8 @@ const ISSUE_LABELS = {
   budget_exceeded: 'factory.budgetExceeded',
   budget_exceeds_ceiling: 'factory.budgetExceeded',
   concurrency_exceeds_ceiling: 'factory.concurrencyExceeded',
+  configuration_size_exceeds_ceiling: 'factory.invalidContract',
+  flow_size_exceeds_ceiling: 'factory.invalidContract',
 } satisfies Record<DraftIssue['code'] | ManagementValidationIssue['code'], MessageKey>;
 
 /** An incomplete Configuration has no transport subject yet. */
@@ -100,6 +123,7 @@ export function FactoryPublication({
   const regionId = 'factory-validation';
   const [currentVersion, setCurrentVersion] = useState(version);
   const [pending, setPending] = useState(false);
+  const [baselineReview, setBaselineReview] = useState<BaselineReview | null>(null);
   const [failure, setFailure] = useState<{ signature: string; error: Error } | null>(null);
   const [proof, setProof] = useState<{ signature: string; preview: Preview } | null>(null);
   const [review, setReview] = useState<{
@@ -145,7 +169,7 @@ export function FactoryPublication({
       fieldWriteMatches(write, capabilities.data?.issue_fields, currentWriter, project),
     );
   const latestSignatureRef = useRef('');
-  const signature = JSON.stringify(subject);
+  const signature = JSON.stringify([subject, currentVersion]);
   const reviewCurrent = review?.signature === signature;
   const error = failure?.signature === signature ? failure.error : null;
   function setError(error: Error | null) {
@@ -161,22 +185,36 @@ export function FactoryPublication({
   const returnedErrors =
     proof?.signature === signature ? (proof.preview.value.diagnostics?.errors ?? []) : [];
   const valid =
-    proof?.signature === signature && issues.length === 0 && returnedErrors.length === 0;
+    !baselineReview &&
+    proof?.signature === signature &&
+    issues.length === 0 &&
+    returnedErrors.length === 0;
   async function validate() {
-    if (local.length) return;
+    if (local.length || pending || baselineReview) return;
     setPending(true);
     setError(null);
     setProof(null);
     const captured = signature;
+    const baseline = currentVersion === undefined ? undefined : { expectedVersion: currentVersion };
     try {
       const preview: Preview =
         subject.kind === 'flow'
-          ? { kind: 'flow', value: await api.validateFlow(subject.request) }
-          : { kind: 'configuration', value: await api.validateConfiguration(subject.request) };
+          ? { kind: 'flow', value: await api.validateFlow(subject.request, baseline) }
+          : {
+              kind: 'configuration',
+              value: await api.validateConfiguration(subject.request, baseline),
+            };
       if (latestSignatureRef.current === captured) setProof({ signature: captured, preview });
     } catch (failure) {
-      if (latestSignatureRef.current === captured)
+      if (
+        baseline &&
+        failure instanceof ManagementApiError &&
+        failure.code === 'precondition_failed'
+      ) {
+        setBaselineReview({ kind: 'stale', error: failure });
+      } else if (latestSignatureRef.current === captured) {
         setError(failure instanceof Error ? failure : new Error('Validation failed'));
+      }
     } finally {
       setPending(false);
     }
@@ -201,28 +239,40 @@ export function FactoryPublication({
             requireVersionedMutationHeaders(attempt.headers),
           );
     } catch (failure) {
-      if (failure instanceof ManagementApiError && failure.validationIssues.length) {
-        setError(failure);
-        setProof(null);
+      if (failure instanceof ManagementApiError) {
+        if (failure.code === 'precondition_failed' && currentVersion !== undefined) {
+          setBaselineReview({ kind: 'stale', error: failure });
+          setProof(null);
+        } else if (failure.validationIssues.length) {
+          setError(failure);
+          setProof(null);
+        }
       }
       throw failure;
     }
   }
   async function refresh() {
+    if (pending || currentVersion === undefined) return;
+    setPending(true);
     setProof(null);
     setError(null);
     try {
-      const current =
-        subject.kind === 'flow'
-          ? await api.currentFlow(subject.request.id)
-          : await api.currentConfiguration(subject.request.id);
-      setCurrentVersion(
-        'configuration' in current
-          ? current.configuration.reference.version
-          : current.flow.closure.root.version,
-      );
+      const { id } = subject.request;
+      const [base, current] = await (subject.kind === 'flow'
+        ? Promise.all([api.getFlow(id, currentVersion), api.currentFlow(id)])
+        : Promise.all([api.getConfiguration(id, currentVersion), api.currentConfiguration(id)]));
+      setBaselineReview({
+        kind: 'loaded',
+        version: publishedVersion(current),
+        changes: publicationChanges(base, current),
+      });
     } catch (failure) {
-      setError(failure instanceof Error ? failure : new Error('Baseline refresh failed'));
+      setBaselineReview({
+        kind: 'readFailed',
+        error: failure instanceof Error ? failure : new Error('Baseline refresh failed'),
+      });
+    } finally {
+      setPending(false);
     }
   }
   const displayedIssues = new Map(
@@ -238,49 +288,110 @@ export function FactoryPublication({
       <h3 id={`${regionId}-heading`}>{t('factory.validation')}</h3>
       {issues.length || returnedErrors.length ? (
         <ul role="alert">
-          {Array.from(displayedIssues, ([key, issue]) => (
-            <li key={key}>
-              <button type="button" onClick={() => focusFactoryField(issue.field)}>
-                {'node' in issue && issue.node
-                  ? `${[issue.node, issue.outcome].filter(Boolean).join(' › ')} · `
-                  : ''}
-                {validationFieldLabel(issue.field, t)}
-              </button>{' '}
-              ·{' '}
-              {t(
-                issue.code === 'unavailable_reference' && isPermissionField(issue.field)
-                  ? 'factory.unavailablePermissionHelp'
-                  : (issue.code === 'incompatible_schema' &&
-                        /^\/root\/terminals(?:\/|$)/u.test(issue.field)) ||
-                      (issue.code === 'invalid_contract' && issue.field === '/root/terminals')
-                    ? 'factory.incompatibleCompletionSchema'
-                    : issue.field === '/data_schemas'
-                      ? 'factory.commandReportSchemaNeeded'
-                      : issue.field.endsWith('/protected_verification') &&
-                          issue.code === 'invalid_contract'
-                        ? 'factory.verificationIncompatible'
-                        : issue.field.endsWith('/action/parameters/size_labels') &&
-                            issue.code === 'unavailable_reference'
-                          ? 'factory.classificationSetupNeeded'
-                          : ISSUE_LABELS[issue.code],
-                {
-                  name:
-                    ('issue_slot' in issue ? issue.issue_slot : undefined) ??
-                    issue.field.split('/').at(-1)?.replaceAll('~1', '/').replaceAll('~0', '~') ??
-                    '',
-                },
-              )}
-              <LimitFailure issue={issue} />
-              {'access_conflict' in issue && issue.access_conflict ? (
-                <AccessProfileConflict conflict={issue.access_conflict} />
-              ) : null}
-              <details>
-                <summary>{t('factory.routeDetails')}</summary>
-                <code>{issue.field}</code>
-              </details>
-            </li>
-          ))}
+          {Array.from(displayedIssues, ([key, issue]) =>
+            'resource' in issue && issue.resource === 'document_bytes' ? (
+              <li key={key}>
+                <LimitFailure issue={issue} />
+              </li>
+            ) : (
+              <li key={key}>
+                <button type="button" onClick={() => focusFactoryField(issue.field)}>
+                  {'node' in issue && issue.node
+                    ? `${[issue.node, issue.outcome].filter(Boolean).join(' › ')} · `
+                    : ''}
+                  {validationFieldLabel(issue.field, t)}
+                </button>{' '}
+                ·{' '}
+                {t(
+                  issue.code === 'unavailable_reference' && isPermissionField(issue.field)
+                    ? 'factory.unavailablePermissionHelp'
+                    : (issue.code === 'incompatible_schema' &&
+                          /^\/root\/terminals(?:\/|$)/u.test(issue.field)) ||
+                        (issue.code === 'invalid_contract' && issue.field === '/root/terminals')
+                      ? 'factory.incompatibleCompletionSchema'
+                      : issue.field === '/data_schemas'
+                        ? 'factory.commandReportSchemaNeeded'
+                        : issue.field.endsWith('/protected_verification') &&
+                            issue.code === 'invalid_contract'
+                          ? 'factory.verificationIncompatible'
+                          : issue.field.endsWith('/action/parameters/size_labels') &&
+                              issue.code === 'unavailable_reference'
+                            ? 'factory.classificationSetupNeeded'
+                            : ISSUE_LABELS[issue.code],
+                  {
+                    name:
+                      ('issue_slot' in issue ? issue.issue_slot : undefined) ??
+                      issue.field.split('/').at(-1)?.replaceAll('~1', '/').replaceAll('~0', '~') ??
+                      '',
+                  },
+                )}
+                <LimitFailure issue={issue} />
+                {'access_conflict' in issue && issue.access_conflict ? (
+                  <AccessProfileConflict conflict={issue.access_conflict} />
+                ) : null}
+                <details>
+                  <summary>{t('factory.routeDetails')}</summary>
+                  <code>{issue.field}</code>
+                </details>
+              </li>
+            ),
+          )}
         </ul>
+      ) : null}
+      {baselineReview && !pending && !review ? (
+        baselineReview.kind === 'loaded' ? (
+          <div>
+            <p role="status">{t('factory.reviewPublicationBaseline')}</p>
+            <p>
+              {currentVersion !== undefined ? (
+                <>
+                  <Link
+                    to={publicationPath(subject, currentVersion)}
+                    target="_blank"
+                    rel="noopener"
+                  >
+                    {t('factory.openDraftBase', { version: currentVersion })}
+                  </Link>
+                  {' · '}
+                </>
+              ) : null}
+              <Link
+                to={publicationPath(subject, baselineReview.version)}
+                target="_blank"
+                rel="noopener"
+              >
+                {t('factory.openLatestPublication', { version: baselineReview.version })}
+              </Link>
+            </p>
+            <p>{t('factory.publicationChanges')}</p>
+            <pre
+              className={styles.publicationChanges}
+              role="region"
+              aria-label={t('factory.publicationChanges')}
+              tabIndex={0}
+            >
+              {baselineReview.changes || t('factory.noPublicationChanges')}
+            </pre>
+            <button
+              type="button"
+              onClick={() => {
+                setCurrentVersion(baselineReview.version);
+                setBaselineReview(null);
+              }}
+            >
+              {t('factory.useReviewedVersion')}
+            </button>
+          </div>
+        ) : (
+          <QueryFailureNotice
+            title={t('factory.validation')}
+            error={baselineReview.error}
+            onRetry={refresh}
+            {...(baselineReview.kind === 'stale'
+              ? { retryLabel: t('command.refreshCurrent') }
+              : {})}
+          />
+        )
       ) : null}
       {error && server.length === 0 ? (
         <QueryFailureNotice title={t('factory.validation')} error={error} onRetry={validate} />
@@ -289,7 +400,7 @@ export function FactoryPublication({
       ) : null}
       <button
         type="button"
-        disabled={!ready || pending || local.length > 0 || review !== null}
+        disabled={!ready || pending || !!baselineReview || local.length > 0 || review !== null}
         onClick={() => void validate()}
       >
         {t('factory.validateDraft')}
@@ -389,26 +500,20 @@ export function FactoryPublication({
           {...(currentVersion === undefined ? {} : { version: currentVersion, onRefresh: refresh })}
           onClose={() => setReview(null)}
           onSucceeded={(result) => {
-            if ('flow' in result.resource)
-              onFlowPublished?.(result.resource.flow.closure.root.version);
+            const published = publishedVersion(result.resource);
+            setCurrentVersion(published);
+            setProof(null);
+            if ('flow' in result.resource) onFlowPublished?.(published);
           }}
           returnFocus={review.returnFocus}
-          renderSuccess={(result) => {
-            const reference =
-              'configuration' in result.resource
-                ? result.resource.configuration.reference
-                : result.resource.flow.closure.root;
-            return (
-              <>
-                <p>{t('factory.published')}</p>
-                <Link
-                  to={`/factory?project_id=${encodeURIComponent(subject.request.project_id)}&${subject.kind === 'flow' ? 'flow_definition_id' : 'configuration_id'}=${encodeURIComponent(reference.id)}&${subject.kind}_version=${reference.version}`}
-                >
-                  {t('factory.openPublished')}
-                </Link>
-              </>
-            );
-          }}
+          renderSuccess={(result) => (
+            <>
+              <p>{t('factory.published')}</p>
+              <Link to={publicationPath(review.subject, publishedVersion(result.resource))}>
+                {t('factory.openPublished')}
+              </Link>
+            </>
+          )}
         />
       ) : null}
     </section>

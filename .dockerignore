@@ -105,6 +105,7 @@ config/runtime/microsandbox-agentd-v1/*
 config/factory/*
 !config/factory/presets/
 config/factory/presets/*
+!config/factory/presets/releases.json
 !config/factory/presets/triage/
 config/factory/presets/triage/*
 !config/factory/presets/triage/completion-v1.json
@@ -134,6 +135,8 @@ config/factory/presets/ticket-delivery/*
 !config/factory/presets/ticket-delivery/completion-v1.json
 !config/factory/presets/ticket-delivery/development-v1.json
 !config/factory/presets/ticket-delivery/implementation-capture-gate-v1.json
+!config/factory/presets/ticket-delivery/implementation-capture-gate-v2.json
+!config/factory/presets/ticket-delivery/agent-result-gates-v2.json
 !config/factory/presets/ticket-delivery/protected-preparation-v1.json
 !config/factory/presets/ticket-delivery/pull-request-v1.json
 !config/factory/presets/ticket-delivery/reproduction-branch-v1.json
@@ -141,8 +144,13 @@ config/factory/presets/ticket-delivery/*
 !config/factory/presets/ticket-delivery/requirements-branch-v1.json
 !config/factory/presets/ticket-delivery/v1.json
 !config/factory/presets/ticket-delivery/v2.json
+!config/factory/presets/ticket-delivery/v3.json
+!config/factory/presets/ticket-delivery/v4.json
 !config/factory/presets/ticket-delivery/issue-summary-v2.json
+!config/factory/presets/ticket-delivery/issue-summary-v4.json
 !config/factory/presets/ticket-delivery/requirements-branch-v2.json
+!config/factory/presets/ticket-delivery/specification-accepted-v2.json
+!config/factory/presets/ticket-delivery/specification-accepted-v4.json
 !config/factory/presets/ticket-delivery/requirements-approval-v2.json
 !config/factory/presets/triage/v4.json
 !config/factory/presets/triage/inputs-v3.json
@@ -181,6 +189,7 @@ config/factory/flows/base-flow/policies/*
 !config/factory/flows/base-flow/schemas/candidate_capture_facts.json
 !config/factory/flows/base-flow/schemas/candidate_subject.json
 !config/factory/flows/base-flow/schemas/code_review.json
+!config/factory/flows/base-flow/schemas/code_review_diagnostics.json
 !config/factory/flows/base-flow/schemas/code_review_input.json
 !config/factory/flows/base-flow/schemas/declared_requirements.json
 !config/factory/flows/base-flow/schemas/execution_facts.json
@@ -205,6 +214,9 @@ config/factory/flows/base-flow/policies/*
 !config/factory/flows/base-flow/schemas/spec_result.json
 !config/factory/flows/base-flow/schemas/spec_review_facts.json
 !config/factory/flows/base-flow/schemas/summary.json
+!config/factory/flows/base-flow/schemas/summary_public_checks.json
+!config/factory/flows/base-flow/schemas/public_check_results.json
+!config/factory/flows/base-flow/schemas/review_preparation_failure.json
 !config/factory/flows/base-flow/schemas/test_correction_input.json
 !config/factory/flows/base-flow/schemas/validation_classification.json
 !config/factory/flows/base-flow/schemas/validation_classification_input.json

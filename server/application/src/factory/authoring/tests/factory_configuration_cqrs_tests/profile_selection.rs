@@ -186,6 +186,7 @@ fn selection_validation_and_diagnostics_include_every_candidate_build_contract()
     store.enable_project(project, fixture.choices.clone()).unwrap();
     let handlers = FactoryConfigurationHandlers::new(store.clone());
     let query_input = ValidateFactoryConfigurationQuery {
+      expected_current_version: None,
       id: FactoryConfigurationId::generate(),
       project_id: project,
       definition_digest: digest(20),
@@ -267,6 +268,7 @@ fn constraints_explain_each_exact_profile_allowance_instead_of_claiming_the_node
     let validation = query(
       &FactoryConfigurationHandlers::new(store),
       ValidateFactoryConfigurationQuery {
+        expected_current_version: None,
         id: FactoryConfigurationId::generate(),
         project_id: project,
         definition_digest: digest(20),
@@ -332,6 +334,7 @@ fn standalone_flow_publication_uses_the_same_profile_compatibility_validation() 
       Arc::new(crate::FactoryFlowDefinitionHandlers::new(store.clone(), policy)),
     );
     let input = crate::ValidateFactoryFlowDefinitionQuery {
+      expected_current_version: None,
       id: FlowDefinitionId::generate(),
       project_id: project,
       draft,
@@ -346,6 +349,7 @@ fn standalone_flow_publication_uses_the_same_profile_compatibility_validation() 
         .handle_query(
           &context(),
           crate::ValidateFactoryFlowDefinitionQuery {
+            expected_current_version: None,
             project_id: ProjectId::generate(),
             ..input.clone()
           },
@@ -600,6 +604,7 @@ fn verification_retention(replace_verifier: bool) {
       .with_build(verifier.clone())
       .unwrap();
     let mut request = crate::ValidateFactoryFlowDefinitionQuery {
+      expected_current_version: None,
       id: FlowDefinitionId::generate(),
       project_id: project,
       draft: crate::FactoryFlowDefinitionDraft {
@@ -929,6 +934,7 @@ fn access_constraints_explain_profile_narrowing_and_defer_actual_agent_enforceme
     let validation = query(
       &FactoryConfigurationHandlers::new(store),
       ValidateFactoryConfigurationQuery {
+        expected_current_version: None,
         id: FactoryConfigurationId::generate(),
         project_id: project,
         definition_digest: digest(20),
@@ -1068,6 +1074,7 @@ fn decision_profile_answers_are_checked_before_flow_publication() {
       pools: flow.pools.clone(),
     };
     let mut input = crate::ValidateFactoryFlowDefinitionQuery {
+      expected_current_version: None,
       id: FlowDefinitionId::generate(),
       project_id: project,
       draft,
@@ -1153,6 +1160,7 @@ fn native_compiler_rejects_missing_task_context_before_publication_and_accepts_e
     store.enable_project(project, choices).unwrap();
     let handlers = FactoryConfigurationHandlers::new(store);
     let request = ValidateFactoryConfigurationQuery {
+      expected_current_version: None,
       id: FactoryConfigurationId::generate(),
       project_id: project,
       definition_digest: digest(20),
@@ -1230,6 +1238,7 @@ fn native_compiler_rejects_missing_task_context_before_publication_and_accepts_e
       let result = query(
         &handlers,
         ValidateFactoryConfigurationQuery {
+          expected_current_version: None,
           draft: draft.clone(),
           ..request.clone()
         },

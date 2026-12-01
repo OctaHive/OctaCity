@@ -193,6 +193,97 @@ impl FactoryExecutionClock for FixedPanelClock {
 }
 
 #[test]
+fn a_build_using_the_specification_schema_name_cannot_mark_an_artifact_approved() {
+  run_ready(async {
+    use octacity_server_factory::{FactoryArtifactReference, FactoryDigest, FlowDataSchema};
+    let reference = serde_json::json!({"required":true,"value":{"type":"object","fields":{
+      "artifact_id":{"required":true,"value":{"type":"string","min_bytes":36,"max_bytes":36}},
+      "content_digest":{"required":true,"value":{"type":"string","min_bytes":64,"max_bytes":64}},
+      "encoded_size":{"required":true,"value":{"type":"integer","minimum":1,"maximum":1024}}
+    }}});
+    let schema = FlowDataSchema::new(
+      octacity_server_factory::FactoryKey::new("factory.ticket-delivery.specification-result").unwrap(),
+      octacity_server_factory::FactoryKey::new("v1").unwrap(),
+      serde_json::from_value(serde_json::json!({"type":"object","fields":{
+        "manifest":reference.clone(), "bundle":reference,
+      }}))
+      .unwrap(),
+    )
+    .unwrap();
+    let (store, factory, issue, mut fixture) =
+      associated_journal_for(testing::factory_public_result_journal_fixture(schema, false)).await;
+    let selected = fixture.admission.work.artifacts().task().clone();
+    let other = fixture.admission.work.artifacts().acceptance();
+    let wrong_bytes = FactoryArtifactReference::new(
+      other.artifact_id(),
+      FactoryDigest::from_bytes([79; 32]),
+      other.encoded_size(),
+    )
+    .unwrap();
+    fixture.observation = Some(serde_json::json!({"manifest":selected,"bundle":wrong_bytes}));
+    testing::verify_factory_node_journal_contract(&*factory, &*factory, &fixture).await;
+    for hidden in [false, true] {
+      let policy: Arc<dyn ManagementAuthorizationPolicy> = if hidden {
+        Arc::new(ResourcePolicy {
+          blocked: ManagementResourceKind::Artifact,
+        })
+      } else {
+        Arc::new(TrustedNetworkManagementPolicy)
+      };
+      let queries = AuthorizedQueryHandler::new(
+        policy.clone(),
+        Arc::new(IssueArtifactHandlers::new(
+          Arc::new(IssueExecutionHandlers::new(
+            store.clone(),
+            factory.clone(),
+            policy.clone(),
+          )),
+          Arc::new(UnavailableArtifacts),
+          Arc::new(FixedPanelClock),
+          policy,
+        )),
+      );
+      let page = queries
+        .handle_query(
+          &context(),
+          ListIssueArtifactsQuery::try_new(
+            GetIssueWorkExecutionQuery {
+              project_id: issue.project_id,
+              issue_id: issue.id,
+              work_id: fixture.admission.work.id(),
+            },
+            None,
+            20,
+          )
+          .unwrap(),
+        )
+        .await
+        .unwrap();
+      if hidden {
+        assert!(page.items.is_empty());
+        assert!(
+          !serde_json::to_string(&page)
+            .unwrap()
+            .contains(&selected.artifact_id().to_string())
+        );
+      } else {
+        let item = page.items.iter().find(|item| item.artifact == selected).unwrap();
+        assert!(
+          page
+            .items
+            .iter()
+            .find(|item| &item.artifact == other)
+            .unwrap()
+            .specification_approvals
+            .is_empty()
+        );
+        assert!(item.specification_approvals.is_empty());
+      }
+    }
+  });
+}
+
+#[test]
 fn issue_artifact_pages_bind_original_execution_visibility_and_run_version() {
   run_ready(async {
     let (store, factory, issue, fixture) = associated_journal().await;

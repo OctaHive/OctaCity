@@ -123,15 +123,21 @@ export function QueryFailureNotice({
   error,
   onRetry,
   retryLabel,
+  showValidationFields = false,
   title,
-}: NoticeProps & { error: Error | null; title: string; retryLabel?: string }) {
+}: NoticeProps & {
+  error: Error | null;
+  title: string;
+  retryLabel?: string;
+  showValidationFields?: boolean;
+}) {
   const kind = queryFailureKind(error);
   return (
     <div className={noticeClassName(styles.failure, className)} data-state={kind} role="alert">
       <AlertTriangle aria-hidden="true" size={18} />
       <div className={styles.content}>
         <strong>{title}</strong>
-        <FailureDetails error={error} />
+        <FailureDetails error={error} showValidationFields={showValidationFields} />
       </div>
       <RetryButton error={error} onRetry={onRetry} label={retryLabel} />
     </div>
@@ -158,7 +164,13 @@ export function StaleQueryNotice({
   );
 }
 
-function FailureDetails({ error }: { error: Error | null }) {
+function FailureDetails({
+  error,
+  showValidationFields = false,
+}: {
+  error: Error | null;
+  showValidationFields?: boolean;
+}) {
   const { t } = usePresentation();
   if (!(error instanceof ManagementApiError)) {
     return <span>{t('query.safeFailure')}</span>;
@@ -167,6 +179,10 @@ function FailureDetails({ error }: { error: Error | null }) {
     <span className={styles.failureDetails}>
       <span>{error.message}</span>
       <span>{t('query.errorCode', { code: error.code })}</span>
+      {showValidationFields &&
+        Array.from(new Set(error.validationIssues.map(({ field }) => field)), (field) => (
+          <code key={field}>{field}</code>
+        ))}
       {error.requestId === null ? null : (
         <span className={styles.requestIdentity}>
           {t('query.requestId', { id: error.requestId })}

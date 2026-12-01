@@ -80,6 +80,7 @@ export function FactoryExample({
               title={t('factory.examples')}
               error={error.error}
               onRetry={() => void open(error.preset)}
+              showValidationFields
             />
           ) : null}
         </>

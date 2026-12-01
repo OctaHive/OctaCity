@@ -1,8 +1,156 @@
 use super::*;
 
 #[test]
+fn factory_context_catalog_covers_every_bundled_release() {
+  let catalog: serde_json::Value = serde_json::from_slice(asset!("presets/releases.json")).unwrap();
+  let mut listed: Vec<String> = serde_json::from_value(catalog["manifests"].clone()).unwrap();
+  let mut bundled: Vec<&str> = RELEASES.iter().map(|release| release.manifest.0).collect();
+  listed.sort_unstable();
+  bundled.sort_unstable();
+  assert_eq!(listed, bundled);
+}
+
+#[test]
+fn rejected_preset_contract_identifies_the_schema_choice() {
+  let (mut template, _) = ISSUE_DELIVERY_DIAGNOSTICS.load().unwrap();
+  template
+    .schemas
+    .get_mut(&"review_environment_diagnostic".parse().unwrap())
+    .unwrap()
+    .shape = FlowValueSchema::Enum { values: vec![] };
+  let Err(error) = template.data_schemas() else {
+    panic!("an empty enum cannot be compiled");
+  };
+  let ApplicationError::FactoryValidation(diagnostics) = FactoryValidationDiagnostics::from_factory_error(error) else {
+    panic!("expected structured Flow validation");
+  };
+  assert_eq!(
+    diagnostics.errors[0].field,
+    "/flow/data_schemas/review_environment_diagnostic"
+  );
+}
+
+#[test]
+fn delivery_public_check_contract_shares_text_bounds_and_retains_reviewer_requiredness() {
+  use crate::factory_node_test_support::fixtures::key;
+  use serde_json::json;
+  for release in [PREDECESSOR_DELIVERY_DIAGNOSTICS, ISSUE_DELIVERY_DIAGNOSTICS] {
+    let (mut template, _) = release.load().unwrap();
+    let schema = key("public_check_text");
+    if let Some(text) = template.schemas.get_mut(&schema) {
+      text.shape = FlowValueSchema::String {
+        min_bytes: 1,
+        max_bytes: 4,
+      };
+    }
+    let schemas = template.data_schemas().unwrap();
+    let checks = |schema: &str, field: &str| {
+      let FlowValueSchema::Object { fields } = schemas[&key(schema)].shape() else {
+        panic!("report object")
+      };
+      fields[&key(field)].value()
+    };
+    let reviewer = checks("code_review", "public_check_failures");
+    let coder = checks("summary", "public_checks");
+    let terminal = checks("review_environment_diagnostic", "public_check_failures");
+    for shape in [reviewer, coder, terminal] {
+      let FlowValueSchema::Array { max_items, .. } = shape else {
+        panic!("bounded check list")
+      };
+      assert_eq!(*max_items, crate::FactoryPublicCheckDiagnostic::max_items());
+      assert!(shape.accepts_value(&json!([{"command":"test","exit_code":1,"diagnostic":"fail"}])));
+      assert!(!shape.accepts_value(&json!([{"command":"tests","exit_code":1,"diagnostic":"fail"}])));
+      assert!(!shape.accepts_value(&json!([{"command":"test","exit_code":1,"diagnostic":"error"}])));
+    }
+    let previous_report = json!([{"command":"test","exit_code":1}]);
+    assert!(!reviewer.accepts_value(&previous_report));
+    assert!(coder.accepts_value(&previous_report));
+    assert!(terminal.accepts_value(&previous_report));
+  }
+}
+
+#[test]
+fn delivery_diagnostics_releases_accept_every_shared_preparation_reason() {
+  use crate::factory_node_test_support::fixtures::key;
+  let reasons = serde_json::to_value(CommandPreparationFailure::ALL).unwrap();
+  for release in [PREDECESSOR_DELIVERY_DIAGNOSTICS, ISSUE_DELIVERY_DIAGNOSTICS] {
+    let template = release.load().unwrap().0;
+    let schemas = template.data_schemas().unwrap();
+    let FlowValueSchema::Object { fields } = schemas[&key("code_review")].shape() else {
+      panic!("review object")
+    };
+    let FlowValueSchema::Object { fields: gate } = schemas[&key("review_environment_diagnostic")].shape() else {
+      panic!("gate object")
+    };
+    let reviewer = &fields[&key("preparation_failure")];
+    let terminal = &gate[&key("preparation_failure")];
+    for field in [reviewer, terminal] {
+      let FlowValueSchema::Enum { values } = field.value() else {
+        panic!("closed vocabulary")
+      };
+      assert_eq!(values.len(), reasons.as_array().unwrap().len());
+      assert!(reasons.as_array().unwrap().iter().all(|reason| values.contains(reason)));
+    }
+    assert!(!reviewer.is_required());
+    assert!(terminal.is_required());
+  }
+}
+
+#[test]
+fn ticket_delivery_retains_preupgrade_release_pins() {
+  for (release, digest) in [
+    (
+      TICKET_DELIVERY,
+      "89bc956b558ac691e5758afa4b12c48d738429752f5d6df22b0b6890386ca15d",
+    ),
+    (
+      ISSUE_DELIVERY,
+      "202257378dba094b8ef086edbd2dc665ec2c7382a09fb0485ab9a8fff2b938bf",
+    ),
+  ] {
+    assert_eq!(
+      release.load().unwrap().1.digest().to_string(),
+      digest,
+      "{}",
+      release.version
+    );
+  }
+}
+
+#[test]
+fn ticket_delivery_releases_accept_coder_public_check_diagnostics() {
+  use crate::factory_node_test_support::fixtures::key;
+  use serde_json::json;
+  let issue = json!({"work_kind":"defect", "size":"small", "risk":"low",
+    "recommended_route":"requirements", "component":"api", "severity":"low",
+    "dependencies":[], "public_checks":[{"command":"project-check", "exit_code":-1,
+      "diagnostic":"local service unavailable"}]});
+  let mut predecessor = issue.clone();
+  predecessor["admission_risk"] = json!("low");
+  predecessor["research_required"] = json!(false);
+  predecessor["research_accepted"] = json!(false);
+  let mut issue = issue;
+  issue["priority"] = json!("low");
+  issue["reproducibility"] = json!("unknown");
+  for (release, result) in [
+    (PREDECESSOR_DELIVERY_DIAGNOSTICS, predecessor),
+    (ISSUE_DELIVERY_DIAGNOSTICS, issue),
+  ] {
+    let (template, _) = release.load().unwrap();
+    let node = template
+      .nodes
+      .iter()
+      .find(|node| node.key == key("implementation"))
+      .unwrap();
+    let schemas = template.data_schemas().unwrap();
+    FlowPayload::new(&schemas[&node.outcomes[0].schema], result)
+      .unwrap_or_else(|error| panic!("Coder diagnostic rejected by {}: {error}", release.version));
+  }
+}
+
+#[test]
 fn ticket_delivery_manifest_contains_the_same_graph_as_the_resolved_example() {
-  let direct = FlowDefinitionTemplate::from_manifest(TICKET_DELIVERY.manifest, |path| {
+  let direct = FlowDefinitionTemplate::from_manifest(TICKET_DELIVERY.manifest.1, |path| {
     Ok(bundled_part(path.as_str()).unwrap().to_vec())
   })
   .unwrap();

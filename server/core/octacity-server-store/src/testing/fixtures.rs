@@ -366,6 +366,38 @@ pub fn factory_project_policies_with_access(
   }
 }
 
+/// Builds the store intent draft and resolved publication for a static Flow fixture.
+/// The fixture's exact Project policy references are set before domain publication.
+pub fn factory_configuration_with_project_policies_fixture(
+  template: &octacity_server_factory::FactoryConfiguration,
+  launch: octacity_server_factory::FactoryLaunchPolicyRef,
+  access: octacity_server_factory::FactoryAccessProfileRef,
+) -> (
+  octacity_server_factory::FactoryConfiguration,
+  octacity_server_factory::FactoryConfigurationDraft,
+) {
+  use octacity_server_factory::*;
+  let draft = FactoryConfigurationDraft {
+    flow: Some(template.flow().clone()),
+    admission_policy: FactoryPolicySelection::Project { project_policy: launch },
+    wip_limits: template.wip_limits(),
+    hard_budget: template.hard_budget(),
+    permission_ceiling: FactoryPolicySelection::Project { project_policy: access },
+    enabled: template.is_enabled(),
+  };
+  let reference = template.reference();
+  let configuration = FactoryConfiguration::publish(
+    reference.id(),
+    reference.version(),
+    reference.project_id(),
+    reference.definition_digest(),
+    draft.clone(),
+    &FactoryConfigurationChoices::try_new(FactoryConfigurationChoiceEntries::default()).unwrap(),
+  )
+  .unwrap();
+  (configuration, draft)
+}
+
 /// Publishes explicit admission-fixture contents through the ordinary policy journal.
 /// Callers pin these references on a new Configuration before installing it.
 pub async fn publish_factory_project_policies_fixture<S: crate::FactoryProjectPolicyStore>(

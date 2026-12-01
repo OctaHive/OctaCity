@@ -1,15 +1,15 @@
 // @vitest-environment jsdom
 import { QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { configurationFixture } from '../../../tests/fixtures/factory';
 import { ManagementApiError } from '../../api/client';
-import { createConsoleQueryClient } from '../../app/query';
+import { createConsoleQueryClient, queryKeys } from '../../app/query';
 import { FactoryDefinitions } from './FactoryDefinitions';
 import { FactoryAuthoring } from './FactoryAuthoring';
-import { factoryApi, type FactoryConfigurationDetails } from './api';
+import { type FactoryApi, factoryApi, type FactoryConfigurationDetails } from './api';
 import { emptyFactoryPermissions } from './emptyFlowDraft';
 import { factoryPolicyApi, type PolicyRecord } from './policyApi';
 
@@ -50,7 +50,12 @@ const custom: PolicyRecord = {
   },
 };
 
-function setup(existing?: FactoryConfigurationDetails, workbench = Boolean(existing), entry = '/') {
+function setup(
+  existing?: FactoryConfigurationDetails,
+  workbench = Boolean(existing),
+  entry = '/',
+  latestVersion = existing?.configuration.reference.version,
+) {
   const records = [launch, access, custom];
   const defaults = {
     project_id: project,
@@ -74,11 +79,12 @@ function setup(existing?: FactoryConfigurationDetails, workbench = Boolean(exist
   }));
   const api = {
     ...factoryApi,
-    listConfigurations: vi.fn(async () => ({
+    listConfigurations: vi.fn<FactoryApi['listConfigurations']>(async () => ({
       items: existing
         ? [
             {
               ...existing.configuration.reference,
+              version: latestVersion ?? existing.configuration.reference.version,
               enabled: existing.configuration.enabled,
               created_at_unix_ms: 1,
               published_at_unix_ms: 1,
@@ -88,7 +94,7 @@ function setup(existing?: FactoryConfigurationDetails, workbench = Boolean(exist
       total: existing ? 1 : 0,
       next_cursor: null,
     })),
-    getConfiguration: vi.fn(async () => existing ?? baseline),
+    getConfiguration: vi.fn<FactoryApi['getConfiguration']>(async () => existing ?? baseline),
     getFlow: vi.fn(async () => ({
       flow: baseline.configuration.flow,
       project_id: project,
@@ -105,7 +111,7 @@ function setup(existing?: FactoryConfigurationDetails, workbench = Boolean(exist
       next_cursor: null,
       project_policy_defaults: defaults,
     })),
-    validateConfiguration: vi.fn(async () => {
+    validateConfiguration: vi.fn<FactoryApi['validateConfiguration']>(async () => {
       throw new Error('Fixture validates request shape only');
     }),
     createConfiguration: vi.fn(),
@@ -168,6 +174,7 @@ it('selects exact defaults including a historical version and submits a delibera
         permission_ceiling: { project_policy: access.policy.reference },
       }),
     }),
+    undefined,
   );
   await userEvent.click(launchPicker);
   await userEvent.click(await screen.findByRole('option', { name: 'Standard launch · v2' }));
@@ -249,6 +256,7 @@ it('keeps the mounted draft through policy editing and adopts a publication only
         permission_ceiling: { project_policy: access.policy.reference },
       }),
     }),
+    undefined,
   );
   expect(publish).toHaveBeenCalledTimes(1);
   expect(selectDefaults).toHaveBeenCalledTimes(1);
@@ -306,6 +314,7 @@ it('shows mapped legacy rules and provenance and requires an explicit replacemen
         permission_ceiling: { project_policy: access.policy.reference },
       }),
     }),
+    { expectedVersion: 1 },
   );
   expect(resolve).toHaveBeenCalledWith(
     project,
@@ -360,21 +369,98 @@ it('reads the current Project defaults when creating a draft from an already-ope
   expect(await within(picker).findByText('Source only · v3')).toBeTruthy();
 });
 
-it('opens the configuration access field from a Run correction link and permits discarding the draft', async () => {
-  const existing: FactoryConfigurationDetails = structuredClone(baseline);
-  existing.configuration.admission_policy = { project_policy: launch.policy.reference };
-  existing.configuration.permission_ceiling = { project_policy: access.policy.reference };
-  const id = existing.configuration.reference.id;
-  setup(
-    existing,
+it.each(['new version', 'next page'] as const)(
+  'preserves a Run correction draft when list refresh returns a %s',
+  async (change) => {
+    const existing: FactoryConfigurationDetails = structuredClone(baseline);
+    existing.configuration.admission_policy = { project_policy: launch.policy.reference };
+    existing.configuration.permission_ceiling = { project_policy: access.policy.reference };
+    const id = existing.configuration.reference.id;
+    const { api, client } = setup(
+      existing,
+      true,
+      `/factory?configuration_id=${id}&edit_configuration=${id}&focus_field=/permission_ceiling`,
+    );
+    const picker = await screen.findByRole('combobox', { name: 'Access profile' });
+    await waitFor(() =>
+      expect(document.activeElement).toBe(picker.closest('[data-factory-field]')),
+    );
+    const limit = screen.getByRole('spinbutton', { name: 'Maximum active Runs' });
+    await userEvent.clear(limit);
+    await userEvent.type(limit, '7');
+    const current = structuredClone(existing);
+    current.configuration.reference.version = 2;
+    api.getConfiguration.mockImplementation(async (_id, version) =>
+      version === 2 ? current : existing,
+    );
+    const movesToNextPage = change === 'next page';
+    let reveal: (published: FactoryConfigurationDetails) => void = () => {};
+    if (movesToNextPage) {
+      vi.spyOn(api, 'currentConfiguration').mockReturnValue(
+        new Promise<FactoryConfigurationDetails>((resolve) => {
+          reveal = resolve;
+        }),
+      );
+    }
+    api.listConfigurations.mockResolvedValue({
+      items: [
+        {
+          ...current.configuration.reference,
+          ...(movesToNextPage ? { id: '22222222-2222-4222-8222-000000000022', version: 3 } : {}),
+          enabled: current.configuration.enabled,
+          created_at_unix_ms: 1,
+          published_at_unix_ms: 2,
+        },
+      ],
+      total: movesToNextPage ? 2 : 1,
+      next_cursor: movesToNextPage ? 'more' : null,
+    });
+    await client.invalidateQueries({ queryKey: queryKeys.factoryConfigurations(project) });
+    await screen.findByRole('button', {
+      name: `Inspect Factory Configuration · v${movesToNextPage ? 3 : 2}`,
+    });
+    if (movesToNextPage) {
+      expect(api.currentConfiguration).toHaveBeenCalledWith(id, expect.any(AbortSignal));
+      expect(screen.getByRole('spinbutton', { name: 'Maximum active Runs' })).toBe(limit);
+      expect(limit).toHaveProperty('value', '7');
+      await act(async () => reveal(current));
+      await screen.findByRole('button', { name: 'Inspect Factory Configuration · v2' });
+    }
+    expect(screen.getByRole('spinbutton', { name: 'Maximum active Runs' })).toHaveProperty(
+      'value',
+      '7',
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Validate draft' }));
+    expect(api.validateConfiguration).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        definition: expect.objectContaining({
+          wip_limits: expect.objectContaining({ max_active_runs: 7 }),
+        }),
+      }),
+      { expectedVersion: 1 },
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Discard draft' }));
+    expect(await screen.findByRole('button', { name: 'Edit configuration draft' })).toBeTruthy();
+    expect(screen.queryByRole('combobox', { name: 'Access profile' })).toBeNull();
+  },
+);
+
+it('validates a historical Configuration draft against the version it was opened from', async () => {
+  const historical: FactoryConfigurationDetails = structuredClone(baseline);
+  historical.configuration.admission_policy = { project_policy: launch.policy.reference };
+  historical.configuration.permission_ceiling = { project_policy: access.policy.reference };
+  const id = historical.configuration.reference.id;
+  const { api } = setup(
+    historical,
     true,
-    `/factory?configuration_id=${id}&edit_configuration=${id}&focus_field=/permission_ceiling`,
+    `/factory?configuration_id=${id}&configuration_version=1`,
+    2,
   );
-  const picker = await screen.findByRole('combobox', { name: 'Access profile' });
-  await waitFor(() => expect(document.activeElement).toBe(picker.closest('[data-factory-field]')));
-  await userEvent.click(screen.getByRole('button', { name: 'Discard draft' }));
-  expect(await screen.findByRole('button', { name: 'Edit configuration draft' })).toBeTruthy();
-  expect(screen.queryByRole('combobox', { name: 'Access profile' })).toBeNull();
+  await userEvent.click(await screen.findByRole('button', { name: 'Edit configuration draft' }));
+  await userEvent.click(await screen.findByRole('button', { name: 'Validate draft' }));
+  expect(api.validateConfiguration).toHaveBeenCalledWith(expect.objectContaining({ id }), {
+    expectedVersion: 1,
+  });
 });
 
 it('opens retained Flow execution permissions from a correction link', async () => {

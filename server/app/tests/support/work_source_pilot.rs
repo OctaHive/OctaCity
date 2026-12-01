@@ -1,6 +1,7 @@
 //! Composition fixtures only. Native services and private storage remain explicit hermetic peers.
 use super::*;
 use octacity_server_secrets::{CredentialPublication, ProviderCredentialError, ProviderCredentialPublisher};
+use octacity_server_store::testing::factory_configuration_with_project_policies_fixture;
 use std::sync::{Mutex, atomic::AtomicBool};
 
 // Both pilots use identical public operations after installing their immutable target.
@@ -43,12 +44,11 @@ impl PilotStore for octacity_server_store_postgres::PostgresStore {
     let policies =
       octacity_server_store::testing::factory_project_policies(target.reference().project_id(), true, true);
     octacity_server_store::testing::publish_factory_project_policies_fixture(self, &policies).await;
-    let target = target
-      .with_project_policies(
-        policies.launch_policy.reference().clone(),
-        policies.access_profile.reference().clone(),
-      )
-      .unwrap();
+    let (target, draft) = factory_configuration_with_project_policies_fixture(
+      &target,
+      policies.launch_policy.reference().clone(),
+      policies.access_profile.reference().clone(),
+    );
     self
       .create_factory_configuration(octacity_server_store::testing::management_mutation(
         CreateFactoryConfiguration {
@@ -59,18 +59,7 @@ impl PilotStore for octacity_server_store_postgres::PostgresStore {
             id: target.reference().id(),
             project_id: target.reference().project_id(),
             definition_digest: target.reference().definition_digest(),
-            draft: FactoryConfigurationDraft {
-              flow: Some(target.flow().clone()),
-              admission_policy: octacity_server_factory::FactoryPolicySelection::Project {
-                project_policy: policies.launch_policy.reference().clone(),
-              },
-              wip_limits: target.wip_limits(),
-              hard_budget: target.hard_budget(),
-              permission_ceiling: octacity_server_factory::FactoryPolicySelection::Project {
-                project_policy: policies.access_profile.reference().clone(),
-              },
-              enabled: true,
-            },
+            draft,
           },
         },
       ))

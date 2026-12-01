@@ -15,6 +15,160 @@ fn authoring_queries()
 }
 
 #[test]
+fn standalone_flow_rejects_an_oversized_resolved_document() {
+  run_ready(async {
+    let queries = authoring_queries();
+    let id = FlowDefinitionId::generate();
+    let project_id = ProjectId::generate();
+    let validate = |draft| crate::ValidateFactoryFlowDefinitionQuery {
+      expected_current_version: None,
+      id,
+      project_id,
+      draft,
+    };
+    let mut draft = layout_draft();
+    queries.handle_query(&context(), validate(draft.clone())).await.unwrap();
+    draft.data_schemas.extend((0..20).map(|index| {
+      FlowDataSchema::new(
+        key(&format!("extra-schema-{index}")),
+        key("v1"),
+        FlowValueSchema::Enum {
+          values: vec![serde_json::Value::String("x".repeat(56_000))],
+        },
+      )
+      .unwrap()
+    }));
+    let result = queries.handle_query(&context(), validate(draft)).await;
+    let Err(ManagementHandlerError::Application(crate::ApplicationError::FactoryValidation(report))) = result else {
+      panic!("a Flow larger than the Configuration limit must be rejected before publication");
+    };
+    let issue = &report.errors[0];
+    assert_eq!(issue.code, "flow_size_exceeds_ceiling");
+    assert_eq!(issue.resource, Some("document_bytes"));
+    assert_eq!(issue.maximum, Some(1_046_528));
+    assert!(issue.requested.unwrap() > 1_120_000);
+  });
+}
+
+#[test]
+fn replacement_previews_measure_the_next_publication_version() {
+  run_ready(async {
+    let queries = authoring_queries();
+    let id = FlowDefinitionId::generate();
+    let project_id = ProjectId::generate();
+    let validate = |draft| crate::ValidateFactoryFlowDefinitionQuery {
+      expected_current_version: None,
+      id,
+      project_id,
+      draft,
+    };
+    let schema = |index, bytes| {
+      FlowDataSchema::new(
+        key(&format!("zz-size-{index:02}")),
+        key("v1"),
+        FlowValueSchema::Enum {
+          values: vec![serde_json::Value::String("x".repeat(bytes))],
+        },
+      )
+      .unwrap()
+    };
+    let mut draft = layout_draft();
+    draft.data_schemas.extend((0..17).map(|index| schema(index, 60_000)));
+    draft.data_schemas.push(schema(17, 1));
+    let baseline = queries.handle_query(&context(), validate(draft.clone())).await.unwrap();
+    let size = serde_json::to_vec(&baseline).unwrap().len();
+    *draft.data_schemas.last_mut().unwrap() = schema(17, 1_046_528 - size + 1);
+    let preview = queries.handle_query(&context(), validate(draft.clone())).await.unwrap();
+    assert_eq!(serde_json::to_vec(&preview).unwrap().len(), 1_046_528);
+
+    let root = layout_draft().root;
+    let current_version = FlowDefinitionVersion::new(9).unwrap();
+    let root = FlowDefinition::new(FlowDefinitionInput {
+      id,
+      version: current_version,
+      input_schema: root.input_schema,
+      entry: root.entry,
+      nodes: root.nodes,
+      transitions: root.transitions,
+      terminals: root.terminals,
+      context_projections: root.context_projections,
+      data_projections: root.data_projections,
+      execution: root.execution,
+    })
+    .unwrap()
+    .with_name(root.name)
+    .unwrap();
+    let current = octacity_server_store::PublishedFactoryFlowDefinition {
+      project_id,
+      flow: FactoryFlowConfiguration::new(
+        PinnedFlowDefinitionClosure::new(root.reference(), vec![root]).unwrap(),
+        baseline.limits,
+        baseline.data_schemas,
+        baseline.pools,
+      )
+      .unwrap(),
+      published_at: time(1),
+    };
+    let store = super::profile_selection::PublicationChoices::for_publication(
+      FactoryConfigurationChoices::try_new(Default::default()).unwrap(),
+    )
+    .with_predecessor(current);
+    let policy = Arc::new(TrustedNetworkManagementPolicy);
+    let handlers = Arc::new(crate::FactoryFlowDefinitionHandlers::new(
+      Arc::new(store),
+      policy.clone(),
+    ));
+    let queries = AuthorizedQueryHandler::new(policy.clone(), handlers.clone());
+    let commands = AuthorizedCommandHandler::new(policy, handlers);
+    let stale = queries
+      .handle_query(
+        &context(),
+        crate::ValidateFactoryFlowDefinitionQuery {
+          expected_current_version: Some(FlowDefinitionVersion::new(8).unwrap()),
+          ..validate(draft.clone())
+        },
+      )
+      .await;
+    assert!(matches!(
+      stale,
+      Err(ManagementHandlerError::Application(
+        crate::ApplicationError::PreconditionFailed
+      ))
+    ));
+    let preview = queries
+      .handle_query(
+        &context(),
+        crate::ValidateFactoryFlowDefinitionQuery {
+          expected_current_version: Some(current_version),
+          ..validate(draft.clone())
+        },
+      )
+      .await;
+    let publication = commands
+      .handle_command(
+        &context(),
+        crate::ReplaceFactoryFlowDefinitionCommand {
+          id,
+          expected_current_version: current_version,
+          draft,
+          idempotency_key: idempotency("replacement-over-size-limit"),
+          published_at: time(2),
+        },
+      )
+      .await
+      .map(|outcome| outcome.publication.flow);
+    for result in [preview, publication] {
+      let Err(ManagementHandlerError::Application(crate::ApplicationError::FactoryValidation(report))) = result else {
+        panic!("preview and publication must both reject version 10 at the Flow size limit");
+      };
+      assert_eq!(report.errors[0].code, "flow_size_exceeds_ceiling");
+      assert_eq!(report.errors[0].requested, Some(1_046_530));
+      assert_eq!(report.errors[0].maximum, Some(1_046_528));
+    }
+  });
+}
+
+#[test]
 fn flow_preview_rejects_removed_subflows_without_disabling_exact_history() {
   run_ready(async {
     let project = ProjectId::generate();
@@ -22,6 +176,7 @@ fn flow_preview_rejects_removed_subflows_without_disabling_exact_history() {
       .handle_query(
         &context(),
         crate::ValidateFactoryFlowDefinitionQuery {
+          expected_current_version: None,
           id: FlowDefinitionId::generate(),
           project_id: project,
           draft: layout_draft(),
@@ -86,6 +241,7 @@ fn flow_preview_rejects_removed_subflows_without_disabling_exact_history() {
         .handle_query(
           &context(),
           crate::ValidateFactoryFlowDefinitionQuery {
+            expected_current_version: None,
             id: FlowDefinitionId::generate(),
             project_id: project,
             draft: parent.clone(),
@@ -117,6 +273,7 @@ fn incompatible_completion_contract_retains_actionable_validation_diagnostics() 
       .handle_query(
         &context(),
         crate::ValidateFactoryFlowDefinitionQuery {
+          expected_current_version: None,
           id: FlowDefinitionId::generate(),
           project_id: ProjectId::generate(),
           draft,
@@ -140,7 +297,12 @@ fn pipeline_names_round_trip_in_the_immutable_definition_without_changing_legacy
     let project_id = ProjectId::generate();
     let queries = authoring_queries();
     let legacy = layout_draft();
-    let validate = |draft| crate::ValidateFactoryFlowDefinitionQuery { id, project_id, draft };
+    let validate = |draft| crate::ValidateFactoryFlowDefinitionQuery {
+      expected_current_version: None,
+      id,
+      project_id,
+      draft,
+    };
     let original = queries
       .handle_query(&context(), validate(legacy.clone()))
       .await
@@ -182,6 +344,7 @@ fn root_budget_above_admission_names_the_resource_request_and_applicable_maximum
       .handle_query(
         &context(),
         crate::ValidateFactoryFlowDefinitionQuery {
+          expected_current_version: None,
           id: FlowDefinitionId::generate(),
           project_id: ProjectId::generate(),
           draft,
@@ -213,6 +376,7 @@ fn definition_capacity_above_run_wip_names_its_admission_ceiling() {
       .handle_query(
         &context(),
         crate::ValidateFactoryFlowDefinitionQuery {
+          expected_current_version: None,
           id: FlowDefinitionId::generate(),
           project_id: ProjectId::generate(),
           draft,
@@ -246,6 +410,7 @@ fn over_ceiling_step_budget_names_the_enclosing_owner_without_silently_clamping(
       .handle_query(
         &context(),
         crate::ValidateFactoryFlowDefinitionQuery {
+          expected_current_version: None,
           id: FlowDefinitionId::generate(),
           project_id: project,
           draft: draft.clone(),
@@ -279,6 +444,7 @@ fn flow_authoring_identifies_the_incompatible_issue_presentation_field() {
       .handle_query(
         &context(),
         crate::ValidateFactoryFlowDefinitionQuery {
+          expected_current_version: None,
           id: FlowDefinitionId::generate(),
           project_id: ProjectId::generate(),
           draft: serde_json::from_value(wire).unwrap(),
@@ -312,6 +478,7 @@ fn flow_authoring_reports_both_declarations_of_a_conflicting_issue_slot() {
       .handle_query(
         &context(),
         crate::ValidateFactoryFlowDefinitionQuery {
+          expected_current_version: None,
           id: FlowDefinitionId::generate(),
           project_id: ProjectId::generate(),
           draft: serde_json::from_value(wire).unwrap(),
@@ -482,6 +649,7 @@ fn unrelated_three_step_graph_accepts_custom_structural_results_and_explicit_fie
       .handle_query(
         &context(),
         crate::ValidateFactoryFlowDefinitionQuery {
+          expected_current_version: None,
           id: FlowDefinitionId::generate(),
           project_id: project,
           draft: draft.clone(),
@@ -505,6 +673,7 @@ fn unrelated_three_step_graph_accepts_custom_structural_results_and_explicit_fie
         .handle_query(
           &context(),
           crate::ValidateFactoryFlowDefinitionQuery {
+            expected_current_version: None,
             id: FlowDefinitionId::generate(),
             project_id: project,
             draft: invalid
@@ -551,6 +720,7 @@ fn ordinary_document_context_keeps_exact_instruction_and_reference_roles_without
       .handle_query(
         &context(),
         crate::ValidateFactoryFlowDefinitionQuery {
+          expected_current_version: None,
           id: FlowDefinitionId::generate(),
           project_id: ProjectId::generate(),
           draft,
@@ -588,6 +758,7 @@ fn common_process_inputs_freeze_exact_publications_only_for_explicit_step_recipi
       .handle_query(
         &context(),
         crate::ValidateFactoryFlowDefinitionQuery {
+          expected_current_version: None,
           id: FlowDefinitionId::generate(),
           project_id: ProjectId::generate(),
           draft,
@@ -637,6 +808,7 @@ fn explicitly_clearing_process_inputs_detaches_only_owned_entries_and_preserves_
       .handle_query(
         &context(),
         crate::ValidateFactoryFlowDefinitionQuery {
+          expected_current_version: None,
           id,
           project_id: project,
           draft: serde_json::from_value(wire).unwrap(),
@@ -654,6 +826,7 @@ fn explicitly_clearing_process_inputs_detaches_only_owned_entries_and_preserves_
       .handle_query(
         &context(),
         crate::ValidateFactoryFlowDefinitionQuery {
+          expected_current_version: None,
           id,
           project_id: project,
           draft,
@@ -687,6 +860,7 @@ fn editing_process_publications_changes_only_the_new_flow_and_rejects_unknown_re
       .handle_query(
         &context(),
         crate::ValidateFactoryFlowDefinitionQuery {
+          expected_current_version: None,
           id,
           project_id: project,
           draft: serde_json::from_value(wire).unwrap(),
@@ -704,6 +878,7 @@ fn editing_process_publications_changes_only_the_new_flow_and_rejects_unknown_re
       .handle_query(
         &context(),
         crate::ValidateFactoryFlowDefinitionQuery {
+          expected_current_version: None,
           id,
           project_id: project,
           draft,
@@ -731,6 +906,7 @@ fn editing_process_publications_changes_only_the_new_flow_and_rejects_unknown_re
         .handle_query(
           &context(),
           crate::ValidateFactoryFlowDefinitionQuery {
+            expected_current_version: None,
             id,
             project_id: project,
             draft,
@@ -753,6 +929,7 @@ fn publication_rejects_a_declarative_gate_without_explicit_result_data() {
     let incomplete = FlowGateProgram::new(vec![], key("measured")).unwrap();
     draft.root.nodes[0] = original.with_gate(incomplete.binding().unwrap()).unwrap();
     let input = crate::ValidateFactoryFlowDefinitionQuery {
+      expected_current_version: None,
       id: FlowDefinitionId::generate(),
       project_id: ProjectId::generate(),
       draft,
@@ -793,6 +970,7 @@ fn selected_issue_form_cannot_publish_without_an_installed_writer_and_project_ca
       .handle_query(
         &context(),
         crate::ValidateFactoryFlowDefinitionQuery {
+          expected_current_version: None,
           id: FlowDefinitionId::generate(),
           project_id,
           draft,

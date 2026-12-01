@@ -6,13 +6,30 @@ import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ManagementApiError } from '../../api/client';
-import { createConsoleQueryClient } from '../../app/query';
-import { configurationFixture, runFixture } from '../../../tests/fixtures/factory';
+import {
+  createConsoleQueryClient,
+  OPERATOR_ATTENTION_REFRESH_MILLISECONDS,
+  queryKeys,
+} from '../../app/query';
+import { readyRunRead, configurationFixture, runFixture } from '../../../tests/fixtures/factory';
 import { factoryApi, type FactoryApi } from './api';
 import { FactoryRunCommands } from './FactoryRunCommands';
 import type { FactoryActionsApi } from '../../api/factoryActions';
+import type { IssueResultPanelsApi } from '../../api/issueResults';
 
-afterEach(cleanup);
+vi.mock('../../api/issueResults', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../../api/issueResults')>();
+  const api = original.createIssueResultPanelsApi();
+  return { ...original, createIssueResultPanelsApi: () => ({ ...api, artifacts: mockArtifacts }) };
+});
+
+const mockArtifacts = vi.hoisted(() => vi.fn<IssueResultPanelsApi['artifacts']>());
+
+afterEach(() => {
+  cleanup();
+  mockArtifacts.mockReset();
+  vi.useRealTimers();
+});
 
 it.each([
   { code: 'precondition_failed', status: 412 },
@@ -61,6 +78,7 @@ it.each([
       const [version, setVersion] = useState(run.version);
       return (
         <FactoryRunCommands
+          runRead={readyRunRead}
           api={{ ...factoryApi, retryNode }}
           run={{ ...run, version }}
           attempts={[attempt]}
@@ -179,11 +197,37 @@ it.each(['escalation', 'delivery', 'promotion', 'abort'] as const)(
       recorded_at: null,
       observed_at: 3,
     });
-    const router = createMemoryRouter([
-      {
-        path: '*',
-        element: (
+    const client = createConsoleQueryClient();
+    const refresh = vi.fn(async () => {});
+    function Commands() {
+      const [runError, setRunError] = useState<Error | null>(null);
+      return (
+        <>
+          <button
+            onClick={() =>
+              setRunError(
+                new ManagementApiError({
+                  code: 'unavailable',
+                  message: 'Run read failed',
+                  status: 503,
+                  requestId: 'run-read',
+                  retryAfterMilliseconds: null,
+                }),
+              )
+            }
+          >
+            Fail Run refresh
+          </button>
           <FactoryRunCommands
+            runRead={{
+              ...readyRunRead,
+              ready: runError === null,
+              error: runError,
+              refetch: async () => {
+                await refresh();
+                setRunError(null);
+              },
+            }}
             api={{ ...factoryApi, requestNodeOperation, observeNodeAction }}
             run={run}
             configuration={configuration}
@@ -193,11 +237,17 @@ it.each(['escalation', 'delivery', 'promotion', 'abort'] as const)(
             ]}
             onRefresh={async () => {}}
           />
-        ),
+        </>
+      );
+    }
+    const router = createMemoryRouter([
+      {
+        path: '*',
+        element: <Commands />,
       },
     ]);
     render(
-      <QueryClientProvider client={createConsoleQueryClient()}>
+      <QueryClientProvider client={client}>
         <RouterProvider router={router} />
       </QueryClientProvider>,
     );
@@ -209,6 +259,42 @@ it.each(['escalation', 'delivery', 'promotion', 'abort'] as const)(
     const dialog = await screen.findByRole('dialog');
     expect(dialog.textContent).toContain('verified-candidate');
     expect(dialog.textContent).toContain('repository');
+    if (selectedOperation === 'abort') {
+      const observation = await observeNodeAction.mock.results[0]!.value;
+      let finishRead: (value: typeof observation) => void = () => {};
+      observeNodeAction.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishRead = resolve;
+          }),
+      );
+      act(() => {
+        void client.invalidateQueries({
+          queryKey: queryKeys.factoryAction(run.id, attempt.id, {
+            projectId: run.project_id,
+            issueId: null,
+            runVersion: run.version,
+          }),
+        });
+        fireEvent.click(screen.getByText('Fail Run refresh'));
+      });
+      expect(await within(dialog).findByText('Run read failed')).toBeTruthy();
+      expect(
+        within(dialog).getByText('Refresh failed. Showing the last loaded Factory Run.'),
+      ).toBeTruthy();
+      expect(
+        within(dialog).getByRole('button', { name: 'Confirm command' }).matches(':disabled'),
+      ).toBe(true);
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Retry' }));
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(observeNodeAction).toHaveBeenCalledTimes(2);
+      await act(async () => finishRead(observation));
+      await waitFor(() =>
+        expect(
+          within(dialog).getByRole('button', { name: 'Confirm command' }).matches(':disabled'),
+        ).toBe(false),
+      );
+    }
     await userEvent.click(within(dialog).getByRole('button', { name: 'Confirm command' }));
     expect(await within(dialog).findByText('Command recorded.')).toBeTruthy();
     expect(requestNodeOperation.mock.calls[0]?.slice(0, 3)).toEqual([
@@ -240,16 +326,67 @@ it.each([
   { state: 'recorded', hasSummary: true },
   { state: 'waiting', hasSummary: true },
   { state: 'recorded', hasSummary: false },
+  { state: 'waiting', hasSummary: true, plainResponse: true, noConfiguration: true },
+  { state: 'waiting', hasSummary: true, noConfiguration: true },
+  {
+    state: 'waiting',
+    hasSummary: true,
+    plainResponse: true,
+    noConfiguration: true,
+    outsideJournal: true,
+  },
+  { state: 'waiting', hasSummary: true, noConfiguration: true, outsideJournal: true },
+  {
+    state: 'waiting',
+    hasSummary: true,
+    noConfiguration: true,
+    outsideJournal: true,
+    directRetry: true,
+  },
+  {
+    state: 'waiting',
+    hasSummary: true,
+    noConfiguration: true,
+    outsideJournal: true,
+    summaryTarget: true,
+  },
+  { state: 'historical', hasSummary: true, noConfiguration: true },
+  {
+    state: 'historical',
+    hasSummary: true,
+    noConfiguration: true,
+    outsideJournal: true,
+    diagnosticLink: true,
+  },
+  {
+    state: 'historical',
+    hasSummary: true,
+    noConfiguration: true,
+    outsideJournal: true,
+    summaryTarget: true,
+    technicalWait: true,
+  },
 ] as const)(
-  'observes a $state close action after reopening a Run (human action summary: $hasSummary)',
-  async ({ state, hasSummary }) => {
+  'observes a $state action after reopening a Run ($hasSummary, plain response: $plainResponse)',
+  async (scenario) => {
+    const { state, hasSummary } = scenario;
+    const plainResponse = 'plainResponse' in scenario;
+    const noConfiguration = 'noConfiguration' in scenario;
+    const outsideJournal = 'outsideJournal' in scenario;
+    const directRetry = 'directRetry' in scenario;
+    const summaryTarget = 'summaryTarget' in scenario;
+    const technicalWait = 'technicalWait' in scenario;
+    const diagnosticLink = 'diagnosticLink' in scenario;
+    if (plainResponse) vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const run = runFixture();
     if (hasSummary) run.diagnostics.human_actions = [];
     const configuration = configurationFixture();
     const root = configuration.configuration.flow.closure.definitions[0]!;
     const node = root.nodes[0]!;
     node.kind = 'human_gate';
-    node.operator_requests = { operation: 'escalation', outcomes: { abort: 'closed' } };
+    node.operator_requests = plainResponse
+      ? null
+      : { operation: 'escalation', outcomes: { abort: 'closed' } };
     const attempt = {
       id: 'node-a',
       factory_run_id: run.id,
@@ -264,15 +401,29 @@ it.each([
       deadline: 100,
       retry_of: null,
       retryable: false,
-      active: true,
+      active: state !== 'historical',
     };
+    if (summaryTarget) {
+      run.state = 'waiting';
+      run.diagnostics.active_node_count = 1;
+      run.diagnostics.current_nodes = [
+        {
+          id: attempt.id,
+          node: attempt.node_key,
+          flow_run_id: attempt.flow_run_id,
+          cycle_id: attempt.cycle_id,
+          attempt: attempt.number,
+          node_kind: technicalWait ? 'reasoning' : 'human_gate',
+        },
+      ];
+    }
     const observeNodeAction = vi.fn<FactoryActionsApi['observe']>().mockResolvedValue({
       run_id: run.id,
       node_attempt_id: attempt.id,
       run_version: run.version,
       state,
       description:
-        state === 'recorded'
+        state !== 'waiting'
           ? null
           : {
               run_id: run.id,
@@ -287,12 +438,25 @@ it.each([
               candidate: null,
               actionable_at: 1,
               deadline: null,
-              kind: {
-                kind: 'respond',
-                binding: node.operator_requests,
-                outcomes: node.outcomes,
-                schemas: [],
+              context: {
+                instructions: [],
+                review_checks: { public_tests: 'indeterminate' },
+                sources: [
+                  {
+                    record_digest: 'd'.repeat(64),
+                    node_attempt_id: 'retained-review',
+                    node: 'review',
+                  },
+                ],
               },
+              kind: directRetry
+                ? { kind: 'retry' }
+                : {
+                    kind: 'respond',
+                    binding: node.operator_requests,
+                    outcomes: node.outcomes,
+                    schemas: configuration.configuration.flow.data_schemas,
+                  },
             },
       accepted_candidate: false,
       recorded_version: state === 'recorded' ? run.version : null,
@@ -300,34 +464,347 @@ it.each([
       observed_at: 3,
     });
     const requestNodeOperation = vi.fn<FactoryApi['requestNodeOperation']>();
-    const router = createMemoryRouter([
+    const retryNode = vi.fn<FactoryApi['retryNode']>().mockResolvedValue({
+      run_id: run.id,
+      version: 3,
+      state: 'waiting',
+      cancellation_requested: false,
+      disposition: 'applied',
+    });
+    const router = createMemoryRouter(
+      [
+        {
+          path: '*',
+          element: (
+            <FactoryRunCommands
+              runRead={readyRunRead}
+              api={{ ...factoryApi, observeNodeAction, requestNodeOperation, retryNode }}
+              run={run}
+              configuration={noConfiguration ? undefined : configuration}
+              attempts={outsideJournal ? [] : [attempt]}
+              flowRuns={
+                noConfiguration
+                  ? []
+                  : [
+                      {
+                        id: 'flow-a',
+                        factory_run_id: run.id,
+                        definition: root.reference,
+                        parent: null,
+                      },
+                    ]
+              }
+              onRefresh={async () => {}}
+            />
+          ),
+        },
+      ],
       {
-        path: '*',
-        element: (
-          <FactoryRunCommands
-            api={{ ...factoryApi, observeNodeAction, requestNodeOperation }}
-            run={run}
-            configuration={configuration}
-            attempts={[attempt]}
-            flowRuns={[
-              { id: 'flow-a', factory_run_id: run.id, definition: root.reference, parent: null },
-            ]}
-            onRefresh={async () => {}}
-          />
-        ),
+        initialEntries: [
+          diagnosticLink
+            ? '/factory/run?diagnostic=node-attempts&diagnostic_id=node-a&node_attempt_id=node-a'
+            : !summaryTarget && (outsideJournal || state === 'historical')
+              ? '/factory/run?node_attempt_id=node-a'
+              : '/factory/run',
+        ],
       },
-    ]);
+    );
     render(
       <QueryClientProvider client={createConsoleQueryClient()}>
         <RouterProvider router={router} />
       </QueryClientProvider>,
     );
+    if (state === 'historical') {
+      await act(async () => {});
+      expect(observeNodeAction).not.toHaveBeenCalled();
+      return;
+    }
     await waitFor(() => expect(observeNodeAction).toHaveBeenCalledTimes(1));
-    await waitFor(() =>
-      expect(screen.getByRole('textbox', { name: 'Operator reason' }).matches(':disabled')).toBe(
-        state === 'recorded',
+    expect(observeNodeAction).toHaveBeenCalledWith(run.id, attempt.id, expect.any(AbortSignal));
+    if (directRetry) {
+      await userEvent.click(await screen.findByRole('button', { name: 'Request node retry' }));
+      await userEvent.click(
+        within(await screen.findByRole('dialog')).getByRole('button', { name: 'Confirm command' }),
+      );
+      expect(await screen.findByText('Command recorded.')).toBeTruthy();
+      expect(retryNode).toHaveBeenCalledWith(
+        run.id,
+        attempt.id,
+        expect.objectContaining({ 'If-Match': '"2"' }),
+      );
+      return;
+    }
+    await waitFor(() => {
+      const control = plainResponse
+        ? screen.getByRole('combobox', { name: 'Declared HumanGate outcome' })
+        : screen.getByRole('textbox', { name: 'Operator reason' });
+      expect(control.matches(':disabled')).toBe(state === 'recorded');
+    });
+    if (state === 'waiting') {
+      expect(screen.getByText('Public tests: could not establish a result')).toBeTruthy();
+      expect(
+        screen.getByRole('link', { name: /review · Open producing step/ }).getAttribute('href'),
+      ).toContain('retained-review');
+    }
+    expect(requestNodeOperation).not.toHaveBeenCalled();
+    if (plainResponse) {
+      await act(() => vi.advanceTimersByTimeAsync(3 * OPERATOR_ATTENTION_REFRESH_MILLISECONDS));
+      expect(observeNodeAction).toHaveBeenCalledTimes(1);
+    }
+  },
+);
+
+it('keeps paged review materials usable when Run commands are disabled', async () => {
+  const configuration = configurationFixture();
+  const run = { ...runFixture(), state: 'waiting' as const };
+  const issue = {
+    project_id: run.project_id,
+    issue_id: 'issue-1',
+    work_id: run.work_id,
+    run_id: run.id,
+    request_id: null,
+    requirements_version: null,
+  };
+  run.issue_association = issue;
+  run.diagnostics.human_actions = [
+    {
+      run_id: run.id,
+      node_attempt_id: 'review-gate',
+      run_version: run.version,
+      work_id: run.work_id,
+      flow_run_id: 'flow-1',
+      cycle_id: 'cycle-1',
+      contract: configuration.configuration.flow.closure.root,
+      node_key: 'review',
+      input_digest: 'a'.repeat(64),
+      candidate: null,
+      actionable_at: 1,
+      deadline: null,
+      context: {
+        instructions: [],
+        review_checks: {},
+        sources: [{ record_digest: 'd'.repeat(64), node_attempt_id: 'review-1', node: 'review' }],
+      },
+      kind: { kind: 'respond', binding: null, outcomes: [], schemas: [] },
+    },
+  ];
+  const page = {
+    association: issue,
+    run_version: run.version,
+    items: [],
+    coverage: 'partial' as const,
+  };
+  mockArtifacts
+    .mockResolvedValueOnce({ ...page, next_cursor: 'more' })
+    .mockResolvedValueOnce({ ...page, next_cursor: null });
+  const router = createMemoryRouter([
+    {
+      path: '*',
+      element: (
+        <FactoryRunCommands
+          runRead={{ ...readyRunRead, ready: false }}
+          api={factoryApi}
+          run={run}
+          attempts={[]}
+          flowRuns={[]}
+          onRefresh={async () => {}}
+        />
       ),
+    },
+  ]);
+  render(
+    <QueryClientProvider client={createConsoleQueryClient()}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  expect(screen.getByRole('button', { name: 'Request cancellation' }).matches(':disabled')).toBe(
+    true,
+  );
+  const more = await screen.findByRole('button', { name: 'More materials' });
+  await userEvent.click(more);
+  expect(mockArtifacts).toHaveBeenLastCalledWith(
+    issue.project_id,
+    issue.issue_id,
+    issue.work_id,
+    'more',
+    expect.any(AbortSignal),
+  );
+});
+
+it('distinguishes indexed actions and keeps the remaining action selectable after refresh', async () => {
+  const run = runFixture();
+  const root = configurationFixture().configuration.flow.closure.definitions[0]!;
+  run.state = 'waiting';
+  const actions: NonNullable<typeof run.diagnostics.human_actions> = [
+    'first_gate',
+    'second_gate',
+  ].map((node) => ({
+    run_id: run.id,
+    node_attempt_id: node,
+    run_version: run.version,
+    work_id: run.work_id,
+    flow_run_id: `flow-${node}`,
+    cycle_id: `cycle-${node}`,
+    contract: root.reference,
+    node_key: 'review',
+    input_digest: 'a'.repeat(64),
+    candidate: null,
+    actionable_at: 1,
+    deadline: null,
+    context: null,
+    kind: { kind: 'respond', binding: null, outcomes: [], schemas: [] },
+  }));
+  run.diagnostics.human_actions = actions;
+  const observeNodeAction = vi.fn<FactoryApi['observeNodeAction']>();
+  function Commands() {
+    const [refreshed, setRefreshed] = useState(false);
+    const observedRun = refreshed
+      ? {
+          ...run,
+          version: run.version + 1,
+          diagnostics: {
+            ...run.diagnostics,
+            human_actions: actions
+              .slice(0, 1)
+              .map((action) => ({ ...action, run_version: run.version + 1 })),
+          },
+        }
+      : run;
+    return (
+      <>
+        <button onClick={() => setRefreshed(true)}>Refresh Run fixture</button>
+        <FactoryRunCommands
+          runRead={readyRunRead}
+          api={{ ...factoryApi, observeNodeAction }}
+          run={observedRun}
+          attempts={[]}
+          flowRuns={[]}
+          onRefresh={async () => {}}
+        />
+      </>
     );
+  }
+  const router = createMemoryRouter([
+    {
+      path: '*',
+      element: <Commands />,
+    },
+  ]);
+  render(
+    <QueryClientProvider client={createConsoleQueryClient()}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  await userEvent.click(screen.getByRole('combobox', { name: 'Command target node' }));
+  await userEvent.click(screen.getByRole('option', { name: /review.*flow-second_gate/ }));
+  expect(router.state.location.search).toBe('?node_attempt_id=second_gate');
+  expect(observeNodeAction).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole('button', { name: 'Refresh Run fixture' }));
+  await userEvent.click(screen.getByRole('combobox', { name: 'Command target node' }));
+  await userEvent.click(screen.getByRole('option', { name: /review.*flow-first_gate/ }));
+  expect(router.state.location.search).toBe('?node_attempt_id=first_gate');
+});
+
+it.each(['operation', 'response'] as const)(
+  'shows the frozen candidate for a %s and blocks confirmation after a Run refresh',
+  async (kind) => {
+    const run = runFixture();
+    const root = configurationFixture().configuration.flow.closure.definitions[0]!;
+    const candidate = {
+      exact: {
+        project_id: run.project_id,
+        repository_id: 'global-repository',
+        base_revision: 'global-base',
+      },
+      candidate_revision: 'global-candidate',
+      changeset_digest: 'a'.repeat(64),
+    };
+    run.diagnostics.candidate = candidate;
+    const schema = configurationFixture().configuration.flow.data_schemas[0]!;
+    const observeNodeAction = vi.fn<FactoryActionsApi['observe']>().mockResolvedValue({
+      run_id: run.id,
+      node_attempt_id: 'specific-action',
+      run_version: run.version,
+      state: 'waiting',
+      description: {
+        run_id: run.id,
+        node_attempt_id: 'specific-action',
+        run_version: run.version,
+        work_id: run.work_id,
+        flow_run_id: 'flow-a',
+        cycle_id: 'cycle-a',
+        contract: root.reference,
+        node_key: 'specific-action',
+        input_digest: 'b'.repeat(64),
+        candidate: {
+          ...candidate,
+          candidate_revision: 'frozen-candidate',
+          exact: { ...candidate.exact, base_revision: 'frozen-base' },
+        },
+        actionable_at: 1,
+        deadline: null,
+        context: null,
+        kind: {
+          kind: 'respond',
+          binding:
+            kind === 'operation'
+              ? { operation: 'escalation', outcomes: { abort: 'closed' } }
+              : null,
+          outcomes: [{ key: 'approved', kind: 'success', schema: schema.reference }],
+          schemas: [schema],
+        },
+      },
+      accepted_candidate: false,
+      recorded_version: null,
+      recorded_at: null,
+      observed_at: 3,
+    });
+    const respondNode = vi.fn<FactoryApi['respondNode']>();
+    const requestNodeOperation = vi.fn<FactoryApi['requestNodeOperation']>();
+    function Commands() {
+      const [version, setVersion] = useState(run.version);
+      return (
+        <>
+          <button onClick={() => setVersion(run.version + 1)}>Receive refreshed Run</button>
+          <FactoryRunCommands
+            runRead={readyRunRead}
+            api={{ ...factoryApi, observeNodeAction, respondNode, requestNodeOperation }}
+            run={{ ...run, version }}
+            attempts={[]}
+            flowRuns={[]}
+            onRefresh={async () => {}}
+          />
+        </>
+      );
+    }
+    const router = createMemoryRouter([{ path: '*', element: <Commands /> }], {
+      initialEntries: ['/factory/run?node_attempt_id=specific-action'],
+    });
+    render(
+      <QueryClientProvider client={createConsoleQueryClient()}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+    if (kind === 'operation') {
+      await userEvent.type(
+        await screen.findByRole('textbox', { name: 'Operator reason' }),
+        'Close run',
+      );
+      await userEvent.click(screen.getByRole('button', { name: 'Review escalation request' }));
+    } else {
+      await userEvent.click(await screen.findByRole('checkbox', { name: 'Human response' }));
+      await userEvent.click(screen.getByRole('button', { name: 'Review HumanGate response' }));
+    }
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('frozen-candidate');
+    expect(dialog.textContent).toContain('frozen-base');
+    expect(dialog.textContent).not.toContain('global-candidate');
+    const confirm = within(dialog).getByRole('button', { name: 'Confirm command' });
+    expect(confirm).toHaveProperty('disabled', false);
+    fireEvent.click(screen.getByText('Receive refreshed Run'));
+    expect(confirm).toHaveProperty('disabled', true);
+    await userEvent.click(confirm);
+    expect(respondNode).not.toHaveBeenCalled();
     expect(requestNodeOperation).not.toHaveBeenCalled();
   },
 );
@@ -386,6 +863,7 @@ it('keeps two available steps selectable after recording a pinned HumanGate resp
     const [currentRun, setCurrentRun] = useState(run);
     return (
       <FactoryRunCommands
+        runRead={readyRunRead}
         api={{
           ...factoryApi,
           respondNode: async (...args) => {
@@ -494,6 +972,7 @@ it('replays one frozen cancellation intent after a lost response with the origin
       path: '*',
       element: (
         <FactoryRunCommands
+          runRead={readyRunRead}
           api={{ ...factoryApi, cancelRun }}
           run={run}
           configuration={configurationFixture()}
@@ -570,6 +1049,7 @@ it('does not offer delivery for a candidate accepted by a different exact Decisi
       path: '*',
       element: (
         <FactoryRunCommands
+          runRead={readyRunRead}
           api={factoryApi}
           run={run}
           configuration={configuration}
@@ -613,6 +1093,7 @@ it('confirms one exact pending profile intent, prevents duplicate choice and dis
       path: '*',
       element: (
         <FactoryRunCommands
+          runRead={readyRunRead}
           api={{ ...factoryApi, selectProfile }}
           run={run}
           attempts={[]}
@@ -669,6 +1150,7 @@ it.each(['expired', 'cancelled', 'superseded', 'accepted', 'committed'] as const
         path: '*',
         element: (
           <FactoryRunCommands
+            runRead={readyRunRead}
             api={factoryApi}
             run={run}
             attempts={[]}
@@ -701,6 +1183,7 @@ it('expires an open profile confirmation at its original deadline before sending
         path: '*',
         element: (
           <FactoryRunCommands
+            runRead={readyRunRead}
             api={{ ...factoryApi, selectProfile }}
             run={run}
             attempts={[]}

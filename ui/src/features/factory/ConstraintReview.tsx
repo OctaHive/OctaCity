@@ -30,6 +30,8 @@ export const constraintSourceLabels = {
   flow_definition: 'factory.limitSource.flowDefinition',
   node: 'factory.limitSource.node',
   configuration: 'factory.limitSource.configuration',
+  configuration_document: 'factory.limitSource.configurationDocument',
+  flow_document: 'factory.immutableFlow',
   role_profile: 'factory.limitSource.profile',
   profile_budget: 'factory.limitSource.profileBudget',
   configuration_wip: 'factory.limitSource.configurationWip',

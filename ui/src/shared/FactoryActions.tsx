@@ -8,12 +8,18 @@ import type {
   FactoryActionItem,
   FactoryActionObservation,
 } from '../api/factoryActions';
-import { queryKeys, OPERATOR_ATTENTION_REFRESH_MILLISECONDS } from '../app/query';
+import {
+  isCommandQueryReady,
+  queryKeys,
+  OPERATOR_ATTENTION_REFRESH_MILLISECONDS,
+} from '../app/query';
 import { usePresentation } from '../app/presentation/PresentationProvider';
 import { ConfirmedCommand } from './ConfirmedCommand';
 import { requireVersionedMutationHeaders } from './confirmedIntent';
 import { HumanGateResponse, OperatorRequest } from './FactoryNodeResponseFields';
 import { FactoryActionDetails } from './FactoryActionDetails';
+import { factoryNodeConsequence } from './factoryNodeConsequence';
+import { FactoryCommandReviewNotice } from './FactoryCommandReviewNotice';
 import { QueryBackgroundNotice, QueryFailureNotice, QueryLoadingNotice } from './QueryStateNotice';
 import styles from './FactoryActions.module.css';
 type Description = FactoryActionItem['action'];
@@ -52,17 +58,19 @@ function ActionQueue({ api, scope }: { api: FactoryActionsApi; scope: FactoryAct
   const after = params.get('action_after');
   const run = params.get('action_run');
   const attempt = params.get('action_attempt');
+  const pageKey = queryKeys.factoryActions(scope.projectId ?? null, scope.issueId ?? null, after);
+  const selectedKey = queryKeys.factoryAction(run, attempt, {
+    projectId: scope.projectId ?? null,
+    issueId: scope.issueId ?? null,
+  });
   const page = useQuery({
-    queryKey: queryKeys.factoryActions(scope.projectId ?? null, scope.issueId ?? null, after),
+    queryKey: pageKey,
     gcTime: 0,
     retry: false,
     queryFn: ({ signal }) => api.list(scope, after, signal),
   });
   const selected = useQuery<FactoryActionObservation>({
-    queryKey: queryKeys.factoryAction(run, attempt, {
-      projectId: scope.projectId ?? null,
-      issueId: scope.issueId ?? null,
-    }),
+    queryKey: selectedKey,
     enabled: run !== null && attempt !== null,
     gcTime: 0,
     retry: false,
@@ -74,10 +82,16 @@ function ActionQueue({ api, scope }: { api: FactoryActionsApi; scope: FactoryAct
         : false,
     queryFn: ({ signal }) => api.observe(run!, attempt!, signal, scope),
   });
-  const fresh =
-    page.error === null && !page.isFetching && selected.error === null && !selected.isFetching;
+  const pageReady = isCommandQueryReady(page);
+  const selectedReady = isCommandQueryReady(selected);
+  const fresh = pageReady && selectedReady;
   const action = selected.data?.state === 'waiting' ? selected.data.description : null;
   const target = action?.run_id === run && action.node_attempt_id === attempt ? action : null;
+  const reviewCurrent =
+    !!review &&
+    target?.run_id === review.action.run_id &&
+    target.node_attempt_id === review.action.node_attempt_id &&
+    target.run_version === review.action.run_version;
   async function refresh() {
     await Promise.all([page.refetch(), ...(run && attempt ? [selected.refetch()] : [])]);
   }
@@ -269,28 +283,55 @@ function ActionQueue({ api, scope }: { api: FactoryActionsApi; scope: FactoryAct
       {review ? (
         <ConfirmedCommand
           title={t('factory.confirmRunCommand')}
-          consequence={t('factory.nodeConsequence', {
-            run: review.action.run_id,
-            node: review.action.node_key,
-            flow: review.action.flow_run_id,
-            cycle: review.action.cycle_id,
-            version: review.action.run_version,
-            outcome:
-              review.request.kind === 'response'
-                ? review.request.body.outcome
-                : review.request.kind === 'operation'
-                  ? review.request.body.disposition
-                  : 'retry',
-          })}
+          consequence={factoryNodeConsequence(
+            t,
+            review.action,
+            review.action.run_id,
+            review.action.run_version,
+            review.request.kind === 'response'
+              ? review.request.body.outcome
+              : review.request.kind === 'operation'
+                ? review.request.body.disposition
+                : 'retry',
+            review.request.kind === 'retry' ? null : review.action.candidate,
+          )}
           confirmLabel={t('factory.confirmCommand')}
           request={review.request}
           version={review.action.run_version}
           returnFocus={review.returnFocus}
-          ready={
-            fresh &&
-            target?.run_version === review.action.run_version &&
-            target.node_attempt_id === review.action.node_attempt_id
+          ready={fresh && reviewCurrent}
+          blockedNotice={
+            <FactoryCommandReviewNotice
+              current={reviewCurrent}
+              reads={[
+                {
+                  ready: pageReady,
+                  fetchStatus: page.fetchStatus,
+                  error: page.error,
+                  label: t('factoryActions.title'),
+                  refetch: page.refetch,
+                },
+                {
+                  ready: selectedReady,
+                  fetchStatus: selected.fetchStatus,
+                  error: selected.error,
+                  label: t('factoryActions.selected'),
+                  refetch: selected.refetch,
+                },
+              ]}
+            />
           }
+          checkReady={() => {
+            const current = client.getQueryState<FactoryActionObservation>(selectedKey);
+            return (
+              isCommandQueryReady(client.getQueryState(pageKey)) &&
+              isCommandQueryReady(current) &&
+              current?.data?.state === 'waiting' &&
+              current.data.run_id === review.action.run_id &&
+              current.data.node_attempt_id === review.action.node_attempt_id &&
+              current.data.run_version === review.action.run_version
+            );
+          }}
           queryClient={client}
           invalidations={[
             { queryKey: queryKeys.factoryActionsRoot },

@@ -3,7 +3,7 @@ use std::str::FromStr as _;
 use octacity_server_domain::{EntityKind, ProjectId};
 use octacity_server_factory::{
   ExternalWorkIdentity, FactoryConfigurationId, FactoryConfigurationVersion, FactoryKey, FactoryRunId, FactoryRunState,
-  FactoryRunVersion, WorkEnvelopeId,
+  FactoryRunVersion, ImmutableReference, WorkEnvelopeId,
 };
 use octacity_server_store::{
   CurrentFactoryConfigurationPage, CurrentFactoryConfigurationSummary, FactoryRunListVisibility, FactoryRunPage,
@@ -32,7 +32,9 @@ struct ConfigurationSummaryRow {
 #[derive(serde::Deserialize)]
 struct CompletionProjection {
   summary: octacity_server_store::FactoryRunCompletionSummary,
-  schema_identity: FactoryKey,
+  schema: ImmutableReference,
+  #[serde(default)]
+  public_result: bool,
   observation: serde_json::Value,
 }
 
@@ -258,7 +260,7 @@ fn decode_run(row: RunSummaryRow) -> Result<FactoryRunSummary, StoreError> {
     row
       .0
       .summary
-      .with_observation(&row.0.schema_identity, &row.0.observation)
+      .with_observation(&row.0.schema, &row.0.observation, row.0.public_result)
   });
   Ok(FactoryRunSummary {
     issue_association: None,

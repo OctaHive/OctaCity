@@ -58,9 +58,9 @@ mod trigger;
 
 pub(crate) use fixtures::trigger_request;
 pub use fixtures::{
-  compatible_inventory, compatible_snapshot, factory_project_policies, factory_project_policies_with_access,
-  job_spec_template, job_spec_template_with_cache, publish_factory_project_policies_fixture, retry_request,
-  source_free_store_contract_fixture,
+  compatible_inventory, compatible_snapshot, factory_configuration_with_project_policies_fixture,
+  factory_project_policies, factory_project_policies_with_access, job_spec_template, job_spec_template_with_cache,
+  publish_factory_project_policies_fixture, retry_request, source_free_store_contract_fixture,
 };
 pub(crate) use state::*;
 

@@ -2,8 +2,9 @@ import styles from './Factory.module.css';
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
-import { queryKeys, OPERATOR_ATTENTION_REFRESH_MILLISECONDS } from '../../app/query';
+import { isCommandQueryReady, queryKeys } from '../../app/query';
 import { usePresentation } from '../../app/presentation/PresentationProvider';
+import { sameFactoryCandidate } from '../../shared/factoryCandidate';
 import { ConfirmedCommand } from '../../shared/ConfirmedCommand';
 import { requireVersionedMutationHeaders } from '../../shared/confirmedIntent';
 import type { FactoryApi, FactoryRun, FactoryConfigurationDetails, FactoryDiagnostic } from './api';
@@ -13,12 +14,23 @@ import { SelectMenu } from '../../shared/SelectMenu';
 import { HumanGateResponse, OperatorRequest } from '../../shared/FactoryNodeResponseFields';
 import { FactoryActionDetails } from '../../shared/FactoryActionDetails';
 import { QueryFailureNotice } from '../../shared/QueryStateNotice';
+import { factoryNodeConsequence } from '../../shared/factoryNodeConsequence';
+import {
+  FactoryCommandReviewNotice,
+  type CommandRead,
+} from '../../shared/FactoryCommandReviewNotice';
+import type { FactoryActionObservation } from '../../api/factoryActions';
+import { ManagementApiError } from '../../api/client';
 
 export type FactoryAttempt = Extract<FactoryDiagnostic, { kind: 'node_attempt' }>['record'];
 export type FactoryFlowRun = Extract<FactoryDiagnostic, { kind: 'flow_run' }>['record'];
+export type RunCommandRead = Omit<CommandRead, 'label'> & {
+  checkVersion: (version: number) => boolean;
+};
 type Props = {
   api: FactoryApi;
   run: FactoryRun;
+  runRead: RunCommandRead;
   configuration?: FactoryConfigurationDetails | undefined;
   profileSelections?: readonly components['schemas']['FactoryProfileSelectionProjection'][];
   attempts: readonly FactoryAttempt[];
@@ -47,12 +59,32 @@ type Intent =
       inputDigest: string;
       body: components['schemas']['SelectFactoryProfileRequest'];
     };
-type Review = { request: Intent; version: number; returnFocus: HTMLElement; consequence: string };
+type Review = {
+  request: Intent;
+  version: number;
+  returnFocus: HTMLElement;
+  consequence: string;
+  observation?: { nodeId: string; key: ReturnType<typeof queryKeys.factoryAction> };
+};
+
+function matchesObservation(
+  observation: FactoryActionObservation | undefined,
+  runId: string,
+  nodeId: string | undefined,
+  version: number,
+) {
+  return (
+    observation?.run_id === runId &&
+    observation.node_attempt_id === nodeId &&
+    observation.run_version === version
+  );
+}
 
 /** Commands capture exact targets and versions once; only REST can accept a disposition. */
 export function FactoryRunCommands({
   api,
   run,
+  runRead,
   onRefresh,
   configuration,
   attempts,
@@ -67,68 +99,143 @@ export function FactoryRunCommands({
   const [params, setParams] = useSearchParams();
   const selectedId = params.get('node_attempt_id');
   const terminal = run.state === 'cancelled' || run.state === 'completed';
-  const candidate = run.diagnostics.candidate;
-  const decision = run.diagnostics.latest_decision;
-  const acceptedCandidate =
-    candidate !== null &&
-    decision?.outcome === 'accept' &&
-    candidate.candidate_revision === decision.subject.candidate_revision &&
-    candidate.changeset_digest === decision.subject.changeset_digest &&
-    (['project_id', 'repository_id', 'base_revision'] as const).every(
-      (key) => candidate.exact[key] === decision.subject.exact[key],
-    );
+  const commandsDisabled = terminal || !runRead.ready || review !== null;
   const current = attempts.filter(
     (attempt) => attempt.retryable || (attempt.active && attempt.node_kind === 'human_gate'),
   );
-  const selected = selectedId ? current.find((attempt) => attempt.id === selectedId) : current[0];
-  const flow = flowRuns.find((flow) => flow.id === selected?.flow_run_id);
+  const waiting =
+    run.state === 'waiting'
+      ? run.diagnostics.current_nodes.filter(
+          (node) => node.node_kind === 'human_gate' && !attempts.some(({ id }) => id === node.id),
+        )
+      : [];
+  const indexed = run.diagnostics.human_actions;
+  const targetId = selectedId ?? current[0]?.id ?? indexed?.[0]?.node_attempt_id ?? waiting[0]?.id;
+  const loaded = attempts.some(({ id }) => id === targetId);
+  const selectedAttempt = current.find((attempt) => attempt.id === targetId);
+  const flow = flowRuns.find((flow) => flow.id === selectedAttempt?.flow_run_id);
   const definition = configuration?.configuration.flow.closure.definitions.find(
     (definition) =>
       definition.reference.id === flow?.definition.id &&
       definition.reference.version === flow.definition.version &&
       definition.reference.digest === flow.definition.digest,
   );
-  const node = definition?.nodes.find((node) => node.key === selected?.node_key);
-  const humanAction = run.diagnostics.human_actions?.find(
-    (action) => action.node_attempt_id === selected?.id,
-  );
-  const locallyRecorded = recordedNodes.includes(`${run.id}:${selected?.id}`);
+  const node = definition?.nodes.find((node) => node.key === selectedAttempt?.node_key);
+  const humanAction = indexed?.find((action) => action.node_attempt_id === targetId);
+  const locallyRecorded = recordedNodes.includes(`${run.id}:${targetId}`);
+  const diagnosticTarget = params.get('diagnostic_id') === targetId;
+  const knownTarget =
+    run.diagnostics.execution_failure?.node_attempt_id === targetId ||
+    waiting.some(({ id }) => id === targetId);
   // A bounded summary may omit this gate. Observe its exact server eligibility,
   // which also distinguishes a recorded response from a still-active attempt.
   const needsAction =
     !terminal &&
-    selected?.node_kind === 'human_gate' &&
-    !!node?.operator_requests &&
+    !!targetId &&
+    ((!loaded && (!diagnosticTarget || knownTarget)) ||
+      (selectedAttempt?.node_kind === 'human_gate' &&
+        (indexed !== undefined || !!node?.operator_requests))) &&
     !humanAction &&
     !locallyRecorded;
+  const actionKey = queryKeys.factoryAction(run.id, targetId ?? null, {
+    projectId: run.project_id,
+    issueId: null,
+    runVersion: run.version,
+  });
   const action = useQuery({
-    queryKey: queryKeys.factoryAction(run.id, selected?.id ?? null, {
-      projectId: run.project_id,
-      issueId: null,
-      runVersion: run.version,
-    }),
+    queryKey: actionKey,
     enabled: needsAction,
     retry: false,
-    refetchInterval: needsAction ? OPERATOR_ATTENTION_REFRESH_MILLISECONDS : false,
-    queryFn: ({ signal }) => api.observeNodeAction(run.id, selected!.id, signal),
+    // Run refresh already observes changes to the version. A missing index
+    // entry may require one authoritative read, so do not poll this fallback.
+    staleTime: Infinity,
+    queryFn: ({ signal }) => api.observeNodeAction(run.id, targetId!, signal),
   });
-  const observedWaiting =
-    action.error === null &&
-    action.data?.state === 'waiting' &&
-    action.data.run_id === run.id &&
-    action.data.node_attempt_id === selected?.id &&
-    action.data.run_version === run.version &&
-    action.data.description?.kind.kind === 'respond';
-  const nodeRecorded = locallyRecorded || (needsAction && action.data?.state === 'recorded');
+  const status = action.error instanceof ManagementApiError ? action.error.status : undefined;
+  const canDisplayObservation =
+    action.error === null ||
+    status === null ||
+    status === 429 ||
+    (status !== undefined && status >= 500);
+  const observed =
+    canDisplayObservation && matchesObservation(action.data, run.id, targetId, run.version)
+      ? action.data
+      : null;
+  const waitingAction = observed?.state === 'waiting' ? observed.description : null;
+  const actionReady = isCommandQueryReady(action);
+  const reviewObservation = review?.observation;
+  const reviewCurrent =
+    !terminal &&
+    review?.request.runId === run.id &&
+    review.version === run.version &&
+    (!reviewObservation ||
+      (reviewObservation.nodeId === targetId && (!actionReady || !!waitingAction)));
+  const displayedAction = humanAction ?? waitingAction;
+  const selected = selectedAttempt ?? displayedAction;
+  const candidate = displayedAction ? displayedAction.candidate : run.diagnostics.candidate;
+  const decision = run.diagnostics.latest_decision;
+  const acceptedCandidate =
+    decision?.outcome === 'accept' && sameFactoryCandidate(candidate, decision.subject);
+  const label = (node: string, flowId: string, cycleId: string) =>
+    `${node} · ${flowId} · ${cycleId}`;
+  const optionLabels = new Map(
+    indexed?.map((action) => [
+      action.node_attempt_id,
+      label(action.node_key, action.flow_run_id, action.cycle_id),
+    ]),
+  );
+  for (const waitingNode of waiting) {
+    optionLabels.set(
+      waitingNode.id,
+      label(waitingNode.node, waitingNode.flow_run_id, waitingNode.cycle_id),
+    );
+  }
+  if (waitingAction)
+    optionLabels.set(
+      waitingAction.node_attempt_id,
+      label(waitingAction.node_key, waitingAction.flow_run_id, waitingAction.cycle_id),
+    );
+  for (const attempt of current) {
+    optionLabels.set(attempt.id, `${attempt.node_key} · ${attempt.number} · ${attempt.cycle_id}`);
+  }
+  const attemptOptions = Array.from(optionLabels, ([value, label]) => ({ value, label }));
+  if (targetId && optionLabels.size && !optionLabels.has(targetId)) {
+    attemptOptions.unshift({
+      value: targetId,
+      label: attempts.find(({ id }) => id === targetId)?.node_key ?? targetId,
+    });
+  }
+  const response =
+    displayedAction?.kind.kind === 'respond'
+      ? displayedAction.kind
+      : node?.kind === 'human_gate' && configuration
+        ? {
+            binding: node.operator_requests,
+            outcomes: node.outcomes,
+            schemas: configuration.configuration.flow.data_schemas,
+          }
+        : null;
+  const retryable = displayedAction
+    ? displayedAction.kind.kind === 'retry'
+    : selectedAttempt?.retryable;
+  const nodeRecorded = locallyRecorded || (needsAction && observed?.state === 'recorded');
   const openReview = (request: Intent, returnFocus: HTMLElement, consequence: string) =>
-    setReview({ request, returnFocus, consequence, version: run.version });
+    setReview({
+      request,
+      returnFocus,
+      consequence,
+      version: run.version,
+      ...(needsAction && targetId && 'nodeId' in request
+        ? { observation: { nodeId: targetId, key: actionKey } }
+        : {}),
+    });
   return (
     <section className={styles.panel}>
       <h2>{t('factory.runCommands')}</h2>
       <p>{t('factory.commandAuthority')}</p>
       <button
         type="button"
-        disabled={terminal || review !== null}
+        disabled={commandsDisabled}
         onClick={(event) =>
           setReview({
             request: { kind: 'cancel', runId: run.id },
@@ -146,7 +253,7 @@ export function FactoryRunCommands({
           <PendingProfileChoice
             key={`${item.id}:${item.deadline}`}
             selection={item}
-            disabled={terminal || !!review}
+            disabled={commandsDisabled}
             onReview={(profile, target) =>
               openReview(
                 {
@@ -162,97 +269,92 @@ export function FactoryRunCommands({
             }
           />
         ))}
-      {current.length > 0 ? (
+      {targetId ? (
         <>
-          <SelectMenu
-            ariaLabel={t('factory.commandNode')}
-            disabled={terminal || review !== null}
-            value={selected?.id ?? ''}
-            onValueChange={(value) => {
-              const next = new URLSearchParams(params);
-              next.set('node_attempt_id', value);
-              setParams(next);
-            }}
-            options={current.map((attempt) => ({
-              value: attempt.id,
-              label: `${attempt.node_key} · ${attempt.number} · ${attempt.cycle_id}`,
-            }))}
-          />
+          {current.length > 0 || attemptOptions.length > 1 ? (
+            <SelectMenu
+              ariaLabel={t('factory.commandNode')}
+              disabled={terminal || review !== null}
+              value={targetId}
+              onValueChange={(value) => {
+                const next = new URLSearchParams(params);
+                next.set('node_attempt_id', value);
+                setParams(next);
+              }}
+              options={attemptOptions}
+            />
+          ) : null}
+          {displayedAction ? (
+            <FactoryActionDetails action={displayedAction} association={run.issue_association} />
+          ) : null}
           <fieldset
             disabled={
-              terminal ||
-              review !== null ||
-              nodeRecorded ||
-              (selected?.node_kind === 'human_gate' &&
-                (run.diagnostics.human_actions !== undefined || !!node?.operator_requests) &&
-                !humanAction &&
-                !observedWaiting)
+              commandsDisabled || nodeRecorded || (needsAction && (!actionReady || !waitingAction))
             }
           >
-            {humanAction ? (
-              <FactoryActionDetails action={humanAction} association={run.issue_association} />
-            ) : null}
-            {selected?.node_kind === 'human_gate' &&
-            selected.input_summary?.accepted_results.length ? (
+            {selectedAttempt?.node_kind === 'human_gate' &&
+            selectedAttempt.input_summary?.accepted_results.length ? (
               <div>
                 <p>{t('factory.acceptedResults')}</p>
                 <ul>
-                  {selected.input_summary.accepted_results.map(({ node, outcome, digest }) => (
-                    <li key={digest}>{`${node} · ${outcome}`}</li>
-                  ))}
+                  {selectedAttempt.input_summary.accepted_results.map(
+                    ({ node, outcome, digest }) => (
+                      <li key={digest}>{`${node} · ${outcome}`}</li>
+                    ),
+                  )}
                 </ul>
               </div>
             ) : null}
-            {selected && node?.kind === 'human_gate' && !node.operator_requests && configuration ? (
+            {selected && response && !response.binding ? (
               <HumanGateResponse
-                key={selected.id}
-                outcomes={node.outcomes}
-                schemas={configuration.configuration.flow.data_schemas}
+                key={targetId}
+                outcomes={response.outcomes}
+                schemas={response.schemas}
                 onReview={(body, target) =>
                   openReview(
-                    { kind: 'response', runId: run.id, nodeId: selected.id, body },
+                    { kind: 'response', runId: run.id, nodeId: targetId, body },
                     target,
-                    t('factory.nodeConsequence', {
-                      run: run.id,
-                      node: selected.node_key,
-                      flow: selected.flow_run_id,
-                      cycle: selected.cycle_id,
-                      version: run.version,
-                      outcome: body.outcome,
-                    }),
+                    factoryNodeConsequence(
+                      t,
+                      selected,
+                      run.id,
+                      run.version,
+                      body.outcome,
+                      displayedAction?.candidate,
+                    ),
                   )
                 }
               />
             ) : null}
-            {selected && node?.kind === 'human_gate' && node.operator_requests ? (
+            {selected && response?.binding ? (
               <OperatorRequest
-                key={selected.id}
-                binding={node.operator_requests}
+                key={targetId}
+                binding={response.binding}
                 acceptedCandidate={acceptedCandidate}
                 onReview={(body, target) =>
                   openReview(
-                    { kind: 'operation', runId: run.id, nodeId: selected.id, body },
+                    { kind: 'operation', runId: run.id, nodeId: targetId, body },
                     target,
-                    `${t('factory.nodeConsequence', { run: run.id, node: selected.node_key, flow: selected.flow_run_id, cycle: selected.cycle_id, version: run.version, outcome: body.disposition })} · ${run.diagnostics.candidate?.exact.repository_id ?? ''} · ${run.diagnostics.base_revision} · ${run.diagnostics.candidate?.candidate_revision ?? ''}`,
+                    factoryNodeConsequence(
+                      t,
+                      selected,
+                      run.id,
+                      run.version,
+                      body.disposition,
+                      candidate,
+                    ),
                   )
                 }
               />
             ) : null}
-            {selected?.retryable ? (
+            {selected && retryable ? (
               <button
                 type="button"
                 onClick={(event) =>
                   openReview(
-                    { kind: 'retry', runId: run.id, nodeId: selected.id },
+                    { kind: 'retry', runId: run.id, nodeId: targetId },
                     event.currentTarget,
-                    t('factory.nodeConsequence', {
-                      run: run.id,
-                      node: selected.node_key,
-                      flow: selected.flow_run_id,
-                      cycle: selected.cycle_id,
-                      version: run.version,
-                      outcome: 'retry',
-                    }),
+                    factoryNodeConsequence(t, selected, run.id, run.version, 'retry'),
                   )
                 }
               >
@@ -277,9 +379,40 @@ export function FactoryRunCommands({
           confirmLabel={t('factory.confirmCommand')}
           request={review.request}
           version={review.version}
-          ready={!terminal}
+          checkReady={() => {
+            if (!runRead.checkVersion(review.version)) return false;
+            if (!reviewObservation) return true;
+            const current = queryClient.getQueryState<FactoryActionObservation>(
+              reviewObservation.key,
+            );
+            return (
+              isCommandQueryReady(current) &&
+              current?.data?.state === 'waiting' &&
+              !!current.data.description &&
+              matchesObservation(current.data, run.id, reviewObservation.nodeId, review.version)
+            );
+          }}
+          ready={runRead.ready && reviewCurrent && (!reviewObservation || actionReady)}
+          blockedNotice={
+            <FactoryCommandReviewNotice
+              current={reviewCurrent}
+              reads={[
+                { ...runRead, label: t('factory.run') },
+                ...(reviewObservation
+                  ? [
+                      {
+                        ready: actionReady,
+                        fetchStatus: action.fetchStatus,
+                        error: action.error,
+                        label: t('factoryActions.selected'),
+                        refetch: action.refetch,
+                      },
+                    ]
+                  : []),
+              ]}
+            />
+          }
           {...(review.request.kind === 'profile' ? { deadline: review.request.deadline } : {})}
-
           returnFocus={review.returnFocus}
           queryClient={queryClient}
           invalidations={[

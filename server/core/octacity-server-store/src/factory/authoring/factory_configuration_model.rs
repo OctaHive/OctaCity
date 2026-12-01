@@ -1,11 +1,11 @@
 use octacity_server_domain::{ProjectId, Timestamp};
 use octacity_server_factory::{
   FactoryConfiguration, FactoryConfigurationChoices, FactoryConfigurationDraft, FactoryConfigurationId,
-  FactoryConfigurationVersion, FactoryDigest,
+  FactoryConfigurationVersion, FactoryDigest, FactoryError,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{IdempotencyKey, MutationDisposition, StoreError};
+use crate::{IdempotencyKey, MutationDisposition, StoreError, StoreInputError, StoreOperation};
 
 /// Trusted Project-scoped capability state used during configuration validation.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -57,7 +57,7 @@ pub enum FactoryConfigurationMutationIntent {
 
 impl FactoryConfigurationMutationIntent {
   /// Reports whether this immutable caller intent describes the supplied
-  /// resolved configuration and replacement precondition exactly.
+  /// resolved Configuration identity and replacement precondition exactly.
   #[must_use]
   pub fn matches_configuration(
     &self,
@@ -115,6 +115,18 @@ pub struct CreateFactoryConfiguration {
   pub intent: FactoryConfigurationMutationIntent,
 }
 
+impl CreateFactoryConfiguration {
+  /// Checks the mutation identity and the independent document bound before persistence.
+  pub fn validate_publication(&self) -> Result<(), StoreError> {
+    validate_publication(
+      &self.intent,
+      &self.configuration,
+      None,
+      StoreOperation::CreateFactoryConfiguration,
+    )
+  }
+}
+
 /// Atomic request to append exactly the next Factory Configuration version.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReplaceFactoryConfiguration {
@@ -128,6 +140,41 @@ pub struct ReplaceFactoryConfiguration {
   pub published_at: Timestamp,
   /// Exact unresolved intent used for replay consistency checks.
   pub intent: FactoryConfigurationMutationIntent,
+}
+
+impl ReplaceFactoryConfiguration {
+  /// Checks the mutation identity, replacement precondition and document bound before persistence.
+  pub fn validate_publication(&self) -> Result<(), StoreError> {
+    validate_publication(
+      &self.intent,
+      &self.configuration,
+      Some(self.expected_current_version),
+      StoreOperation::ReplaceFactoryConfiguration,
+    )
+  }
+}
+
+fn validate_publication(
+  intent: &FactoryConfigurationMutationIntent,
+  configuration: &FactoryConfiguration,
+  expected_current_version: Option<FactoryConfigurationVersion>,
+  operation: StoreOperation,
+) -> Result<(), StoreError> {
+  if !intent.matches_configuration(configuration, expected_current_version) {
+    return Err(StoreError::invalid(
+      operation,
+      StoreInputError::InvalidFactoryConfiguration,
+    ));
+  }
+  configuration.validate_document_size().map_err(|error| {
+    let source = match error {
+      FactoryError::ConfigurationDocumentTooLarge { actual, maximum } => {
+        StoreInputError::FactoryConfigurationDocumentTooLarge { actual, maximum }
+      }
+      _ => StoreInputError::InvalidFactoryConfiguration,
+    };
+    StoreError::invalid(operation, source)
+  })
 }
 
 /// Result of one Factory Configuration create or replacement command.

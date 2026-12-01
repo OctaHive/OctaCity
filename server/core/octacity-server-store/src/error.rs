@@ -168,6 +168,8 @@ pub enum StoreOperation {
   CreateFactoryConfiguration,
   /// Append exactly the next immutable Factory Configuration version.
   ReplaceFactoryConfiguration,
+  /// Publish an immutable Flow version and its exact reachable closure.
+  PublishFactoryFlowDefinition,
   /// Read one exact immutable Factory Configuration version.
   ReadFactoryConfigurationVersion,
   /// Read the current immutable Factory Configuration version.
@@ -513,6 +515,22 @@ pub enum StoreInputError {
   /// A Factory Configuration mutation intent does not match its resolved version.
   #[error("an immutable Factory Configuration mutation is invalid")]
   InvalidFactoryConfiguration,
+  /// The resolved Configuration exceeds its encoded publication bound.
+  #[error("Factory Configuration document is {actual} bytes, exceeding its {maximum}-byte limit")]
+  FactoryConfigurationDocumentTooLarge {
+    /// Actual compact JSON size in bytes.
+    actual: usize,
+    /// Maximum compact JSON size in bytes.
+    maximum: usize,
+  },
+  /// A new resolved Flow publication exceeds its encoded document bound.
+  #[error("Flow document is {actual} bytes, exceeding its {maximum}-byte limit")]
+  FactoryFlowDocumentTooLarge {
+    /// Actual compact JSON size in bytes.
+    actual: usize,
+    /// Maximum compact JSON size in bytes.
+    maximum: usize,
+  },
   /// Invalid Project AI-agent definition publication.
   #[error("invalid factory role/profile publication")]
   InvalidFactoryRoleProfiles,

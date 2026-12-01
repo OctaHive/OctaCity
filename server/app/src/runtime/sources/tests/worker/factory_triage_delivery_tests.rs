@@ -1,6 +1,7 @@
 //! Accepted result composition through ordinary durable Source, Flow, action and Reporter owners.
 use super::*;
 use crate::runtime::postgres_test_support::TestDatabase;
+use octacity_server_store::testing::factory_configuration_with_project_policies_fixture;
 use octacity_server_store_postgres::PostgresStore;
 use std::collections::BTreeMap;
 
@@ -174,27 +175,16 @@ async fn accepted_reporting_fixture(
     .unwrap()
     .project_policies
     .unwrap();
-  let launch = policies.launch_policy.reference();
-  let access = policies.access_profile.reference();
   let target = configuration_with_flow(
     fixture.input.project_id(),
     FactoryConfigurationId::generate(),
     Some(configured),
-  )
-  .with_project_policies(launch.clone(), access.clone())
-  .unwrap();
-  let draft = FactoryConfigurationDraft {
-    flow: Some(target.flow().clone()),
-    admission_policy: FactoryPolicySelection::Project {
-      project_policy: launch.clone(),
-    },
-    wip_limits: target.wip_limits(),
-    hard_budget: target.hard_budget(),
-    permission_ceiling: FactoryPolicySelection::Project {
-      project_policy: access.clone(),
-    },
-    enabled: true,
-  };
+  );
+  let (target, draft) = factory_configuration_with_project_policies_fixture(
+    &target,
+    policies.launch_policy.reference().clone(),
+    policies.access_profile.reference().clone(),
+  );
   fixture
     .store
     .create_factory_configuration(management_mutation(CreateFactoryConfiguration {

@@ -25,9 +25,12 @@ interface ConfirmedCommandProps<Request, Result> {
     resumeLabel: string;
   };
   renderReview?: React.ReactNode;
+  blockedNotice?: React.ReactNode;
   confirmLabel: string;
   deadline?: number;
   ready?: boolean;
+  /** Rechecks live state immediately before creating a new intent. */
+  checkReady?: () => boolean;
   consequence: string;
   execute: (attempt: ConfirmedMutationAttempt<Request>) => Promise<Result>;
   fallbackFocusRef?: RefObject<HTMLElement | null>;
@@ -53,9 +56,11 @@ type CommandPhase<Result> =
 export function ConfirmedCommand<Request, Result>({
   continuation,
   renderReview,
+  blockedNotice,
   confirmLabel,
   deadline,
   ready = true,
+  checkReady,
   consequence,
   execute,
   fallbackFocusRef,
@@ -107,8 +112,8 @@ export function ConfirmedCommand<Request, Result>({
 
   const submit = async () => {
     if (
-      (!eligible || (deadline !== undefined && Date.now() >= deadline)) &&
-      intentRef.current === null
+      intentRef.current === null &&
+      (!eligible || checkReady?.() === false || (deadline !== undefined && Date.now() >= deadline))
     )
       return;
     const intent =
@@ -202,6 +207,7 @@ export function ConfirmedCommand<Request, Result>({
         <h2 id="confirmed-command-title">{title}</h2>
         <p>{consequence}</p>
         {renderReview}
+        {phase.kind === 'ready' && !ready ? blockedNotice : null}
         {phase.kind === 'succeeded' ? (
           <div aria-live="polite" className={styles.success} role="status">
             {renderSuccess(phase.result)}

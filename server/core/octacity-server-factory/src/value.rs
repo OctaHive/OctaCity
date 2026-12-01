@@ -1,9 +1,27 @@
-use std::{collections::BTreeMap, fmt, str::FromStr};
+use std::{collections::BTreeMap, fmt, io, str::FromStr};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 use sha2::{Digest as _, Sha256};
 
 use crate::{FactoryError, FactoryTextKind, TextRejection};
+
+/// Counts compact JSON bytes without retaining the encoded document.
+pub(crate) fn compact_json_size(value: &impl Serialize) -> serde_json::Result<usize> {
+  #[derive(Default)]
+  struct Counter(usize);
+  impl io::Write for Counter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+      self.0 = self.0.saturating_add(bytes.len());
+      Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+      Ok(())
+    }
+  }
+  let mut count = Counter::default();
+  serde_json::to_writer(&mut count, value)?;
+  Ok(count.0)
+}
 
 /// Maximum UTF-8 bytes in a provider-scoped external Work identity.
 pub const MAX_EXTERNAL_WORK_IDENTITY_BYTES: usize = 256;

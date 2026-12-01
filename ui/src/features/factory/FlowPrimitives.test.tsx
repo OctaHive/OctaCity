@@ -90,7 +90,7 @@ function setup(
       deterministic_gate: {
         policy,
         parameter_contract: 'declarative_gate_v1' as const,
-        max_parameter_bytes: 65536,
+        max_parameter_bytes: 8192,
         resource_modes: ['none' as const],
       },
       human_gates: [
@@ -894,86 +894,89 @@ it('waits for accepted-field normalization before applying a Signal policy', asy
   ).toBeNull();
 });
 
-it('authors an inclusive choice threshold in an ordinary gate using the input enum order', async () => {
-  const user = userEvent.setup();
-  const { api, policy } = setup(undefined, 'deterministic_gate', undefined, undefined, {
-    type: 'object',
-    fields: {
-      effort: {
-        required: true,
-        value: { type: 'enum', values: ['tiny', 'normal', 'big', 'huge'] },
+it.each(['legacy', 'compact'] as const)(
+  'opens a %s threshold and applies a 64-choice catalogue',
+  async (encoding) => {
+    const user = userEvent.setup();
+    const values = Array.from(
+      { length: 64 },
+      (_, index) => `size_${index.toString().padStart(2, '0')}_` + 'x'.repeat(56),
+    );
+    const compact = (choices: string[]) => ({
+      operation: 'for_each' as const,
+      quantifier: 'any' as const,
+      collection: { source: 'literal' as const, value: choices },
+      predicate: {
+        operation: 'compare' as const,
+        comparison: 'equal' as const,
+        left: { source: 'path' as const, path: '/effort' },
+        right: { source: 'item' as const, path: '' },
       },
-    },
-  });
-  api.normalizeGateProgram.mockResolvedValue({
-    policy,
-    parameters: {
-      fallback: 'review',
-      rules: [
-        {
-          outcome: 'accepted',
-          when: {
-            operation: 'any',
-            predicates: ['normal', 'big', 'huge'].map((value) => ({
-              left: { path: '/effort', source: 'path' },
-              right: { value, source: 'literal' },
-              comparison: 'equal',
-              operation: 'compare',
+    });
+    const saved =
+      encoding === 'compact'
+        ? compact(values.slice(-2))
+        : {
+            operation: 'any' as const,
+            predicates: values.slice(-2).map((value) => ({
+              operation: 'compare' as const,
+              comparison: 'equal' as const,
+              left: { source: 'path' as const, path: '/effort' },
+              right: { source: 'literal' as const, value },
             })),
+          };
+    const { api } = setup(
+      {
+        policy: { identity: 'factory.declarative-gate', version: 'v1', digest: 'c'.repeat(64) },
+        parameters: { fallback: 'review', rules: [{ outcome: 'accepted', when: saved }] },
+      },
+      'deterministic_gate',
+      undefined,
+      undefined,
+      {
+        type: 'object',
+        fields: {
+          effort: {
+            required: true,
+            value: { type: 'enum', values },
           },
         },
-      ],
-    },
-  });
-  const editor = within(await screen.findByRole('group', { name: 'Condition check' }));
-  await user.click(editor.getByRole('button', { name: 'Add condition' }));
-  await user.click(editor.getByRole('combobox', { name: 'Choice field' }));
-  await user.click(screen.getByRole('option', { name: 'effort' }));
-  await user.click(editor.getByRole('combobox', { name: 'Starting choice: effort · Check' }));
-  await user.click(screen.getByRole('option', { name: 'normal' }));
-  await user.click(editor.getByRole('combobox', { name: 'Condition outcome' }));
-  await user.click(screen.getByRole('option', { name: 'accepted' }));
-  await user.click(editor.getByRole('combobox', { name: 'If no condition matches' }));
-  await user.click(screen.getByRole('option', { name: 'review' }));
-  await user.click(editor.getByRole('button', { name: 'Validate and use condition' }));
-  await screen.findByText('Condition check is configured');
-  expect(
-    editor.getByRole('combobox', { name: 'Starting choice: effort · Check' }).textContent,
-  ).toBe('normal');
-  expect(api.normalizeGateProgram).toHaveBeenCalledWith(
-    'delivery',
-    expect.objectContaining({
-      program: expect.objectContaining({
-        rules: [
-          {
-            outcome: 'accepted',
-            when: {
-              operation: 'any',
-              predicates: [
-                {
-                  operation: 'compare',
-                  comparison: 'equal',
-                  left: { source: 'path', path: '/effort' },
-                  right: { source: 'literal', value: 'normal' },
-                },
-                {
-                  operation: 'compare',
-                  comparison: 'equal',
-                  left: { source: 'path', path: '/effort' },
-                  right: { source: 'literal', value: 'big' },
-                },
-                {
-                  operation: 'compare',
-                  comparison: 'equal',
-                  left: { source: 'path', path: '/effort' },
-                  right: { source: 'literal', value: 'huge' },
-                },
-              ],
+      },
+    );
+    const editor = within(await screen.findByRole('group', { name: 'Condition check' }));
+    const threshold = editor.getByRole('combobox', { name: 'Starting choice: effort · Check' });
+    expect(threshold.textContent).toBe(values[62]);
+    if (encoding === 'compact')
+      expect(
+        editor.getByText(
+          values
+            .slice(-2)
+            .map((value) => JSON.stringify(value))
+            .join(', '),
+        ),
+      ).toBeTruthy();
+    await user.click(threshold);
+    await user.click(screen.getByRole('option', { name: values[0]! }));
+    expect(
+      editor.getByRole<HTMLButtonElement>('button', { name: 'Validate and use condition' })
+        .disabled,
+    ).toBe(false);
+    await user.click(editor.getByRole('button', { name: 'Validate and use condition' }));
+    await screen.findByText('Condition check is configured');
+    expect(threshold.textContent).toBe(values[0]);
+    expect(api.normalizeGateProgram).toHaveBeenCalledWith(
+      'delivery',
+      expect.objectContaining({
+        program: expect.objectContaining({
+          rules: [
+            {
+              outcome: 'accepted',
+              when: compact(values),
             },
-          },
-        ],
+          ],
+        }),
       }),
-    }),
-    expect.any(AbortSignal),
-  );
-});
+      expect.any(AbortSignal),
+    );
+  },
+);

@@ -302,6 +302,15 @@ async fn prepared_source() -> SourceFixture {
 
 #[test]
 fn native_tester_completion_publishes_a_closed_handoff_and_denies_model_access_to_tests_and_trace() {
+  verify_native_tester_completion(false);
+}
+
+#[test]
+fn native_tester_completion_accepts_a_build_with_the_preupgrade_prompt() {
+  verify_native_tester_completion(true);
+}
+
+fn verify_native_tester_completion(preupgrade: bool) {
   struct CompletionClock(Timestamp);
   impl FactoryExecutionClock for CompletionClock {
     fn now(&self) -> Result<Timestamp, ApplicationError> {
@@ -413,6 +422,14 @@ fn native_tester_completion_publishes_a_closed_handoff_and_denies_model_access_t
       },
     )
     .unwrap();
+    let compiled = if preupgrade {
+      compiled.fixture_with_prompt(
+        "Local TCP availability depends on the sandbox policy. If a local listener is denied, use the project's supported offline collection, loading or compilation mode; do not rewrite project tests to bypass sandbox restrictions.",
+        "Local TCP listeners are unavailable in the author's shell sandbox under its default network policy, including localhost. Use the project's offline collection, loading or compilation mode without starting a development server.",
+      )
+    } else {
+      compiled
+    };
     let f = Box::pin(finish_prepared_source(PreparedSourceInput {
       runs: runs.clone(),
       base: authoritative_store_contract_fixture(),

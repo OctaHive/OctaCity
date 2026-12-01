@@ -3,6 +3,8 @@ use crate::{FactoryDigest, FactoryError, FactoryKey, FactoryRepositoryPath, Fact
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+const MAX_CANDIDATE_DELIVERABLE_CONTRACT_BYTES: usize = 16 * 1024;
+
 /// One configured class of developer-visible changes required for this Work.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -162,7 +164,7 @@ impl CandidateDeliverableContract {
   /// Content-addresses acceptance, predecessor, input and every applicable requirement.
   pub fn digest(&self) -> Result<FactoryDigest, FactoryError> {
     let bytes = serde_json::to_vec(self).map_err(|_| invalid())?;
-    if bytes.len() > crate::MAX_FLOW_SCHEMA_BYTES {
+    if bytes.len() > MAX_CANDIDATE_DELIVERABLE_CONTRACT_BYTES {
       return Err(invalid());
     }
     Ok(FactoryDigest::sha256(

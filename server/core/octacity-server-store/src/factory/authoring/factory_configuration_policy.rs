@@ -1,5 +1,9 @@
 //! Policy contents resolved only from exact Configuration pins or retained legacy mappings.
-use octacity_server_factory::{FactoryAccessProfile, FactoryConfiguration, FactoryLaunchPolicy};
+use octacity_server_domain::ProjectId;
+use octacity_server_factory::{
+  FactoryAccessProfile, FactoryAccessProfileRef, FactoryConfiguration, FactoryLaunchPolicy, FactoryLaunchPolicyRef,
+  FactoryPolicyBinding,
+};
 
 use crate::{
   FactoryLegacyPolicyReference, FactoryProjectPolicyRecord, FactoryProjectPolicyRef, FactoryProjectPolicyStore,
@@ -50,12 +54,27 @@ pub async fn resolve_factory_configuration_policies(
   owner: &dyn FactoryProjectPolicyStore,
   configuration: &FactoryConfiguration,
 ) -> Result<Result<Box<FactoryResolvedConfigurationPolicies>, FactoryPolicyPrerequisite>, StoreError> {
+  resolve_factory_policy_bindings(
+    owner,
+    configuration.reference().project_id(),
+    configuration.admission_policy(),
+    configuration.permission_ceiling(),
+  )
+  .await
+}
+
+/// Reads the exact policies for selected bindings before a Configuration document has been assembled.
+pub async fn resolve_factory_policy_bindings(
+  owner: &dyn FactoryProjectPolicyStore,
+  project: ProjectId,
+  admission_policy: &FactoryPolicyBinding<FactoryLaunchPolicyRef>,
+  permission_ceiling: &FactoryPolicyBinding<FactoryAccessProfileRef>,
+) -> Result<Result<Box<FactoryResolvedConfigurationPolicies>, FactoryPolicyPrerequisite>, StoreError> {
   use FactoryPolicyPrerequisite::*;
-  let project = configuration.reference().project_id();
-  let launch = match configuration.admission_policy().project_policy() {
+  let launch = match admission_policy.project_policy() {
     Some(reference) => FactoryProjectPolicyRef::Launch(reference.clone()),
     None => {
-      let Some(legacy) = configuration.admission_policy().legacy() else {
+      let Some(legacy) = admission_policy.legacy() else {
         return Ok(Err(LaunchUnavailable));
       };
       let Some(mapping) = owner
@@ -76,10 +95,10 @@ pub async fn resolve_factory_configuration_policies(
   {
     return Ok(Err(LaunchUnavailable));
   }
-  let access = match configuration.permission_ceiling().project_policy() {
+  let access = match permission_ceiling.project_policy() {
     Some(reference) => FactoryProjectPolicyRef::Access(reference.clone()),
     None => {
-      let Some(legacy) = configuration.permission_ceiling().legacy() else {
+      let Some(legacy) = permission_ceiling.legacy() else {
         return Ok(Err(AccessUnavailable));
       };
       let Some(mapping) = owner

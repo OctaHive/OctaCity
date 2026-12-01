@@ -3125,17 +3125,26 @@ Ordering is by Run ID and node-attempt ID. Cursors bind the selected Project/Iss
 security partition and all current read scopes; a changed scope requires a new
 first page. These are current collections, not frozen historical snapshots.
 
-`total` counts matching indexed actions; `coverage: incomplete` explicitly warns
-that uncovered source versions may add actions. Complete empty coverage means no
-matching unanswered action at that observation. Expiry uses trusted server time,
-not a query-supplied timestamp. All four resources return `Cache-Control: no-store`
-and never repair an index, reserve execution or contact a provider.
+`total` counts matching indexed actions. `coverage: incomplete` indicates that
+uncovered source versions may add actions. Completed and cancelled Runs contribute
+complete empty coverage without an index timestamp. Expiry uses trusted server
+time. All four resources return `Cache-Control: no-store`. Reads leave the index
+and execution state intact.
 
 Response descriptions include only the frozen data schemas referenced by their
 permitted declared outcomes, plus the existing optional typed operation binding.
-They omit gate inputs, Context, response values and operator reasons. Migration
-0092 clears the older derived projection format so the existing worker rebuilds
-these shapes from authoritative admitted definitions; it changes no Run or Issue.
+Their optional public context includes declared instructions, closed check status
+and preparation causes, verified public check diagnostics, and source coordinates.
+Raw gate inputs, executable Context, response values and operator reasons stay
+out of the description. Artifact content requires a separate authorized read.
+
+Migration 0131 introduces format-revision fencing and stores supplemental
+diagnostics separately from the legacy descriptor. Workers rebuild stale
+descriptions at the existing source version, while migration 0132 keeps backfill
+on visible active Runs. Migration 0133 honors the admitted outcome's explicit
+`public_result` permission for terminal check text. Closed results still show
+their typed cause. A server with an older migration ledger stops passing
+readiness after the newer migrations are applied.
 
 The exact observation distinguishes `waiting`, `recorded`, `consumed` and
 `historical`. `recorded_version` and `recorded_at` retain original acceptance
@@ -3166,6 +3175,15 @@ retain visible data with an explicit notice and disable new commands while stale
 Recorded targets refresh through the existing operator polling interval while the
 view is open. Coverage alone never establishes command authority: existing guarded
 Run commands always revalidate eligibility and concurrency.
+
+The Run page combines indexed actions with the loaded attempts. For a waiting
+Run with incomplete action coverage, the optional `current_nodes[].node_kind`
+identifies an unloaded HumanGate for an exact observation. Migration 0134 fills
+this field from retained attempts, including Runs created before the upgrade.
+The confirmation identifies the candidate frozen for the selected action.
+This applies to both configured operations and ordinary HumanGate responses.
+Indexed actions show their Flow and cycle, and the menu keeps the next action
+reachable while inspecting a completed selection.
 
 Manual creation/editing and existing Run controls remain usable without a provider
 or the optional action service. There is no separate close-action or approve-Issue

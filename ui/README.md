@@ -81,15 +81,14 @@ route-scoped Issue execution selection. Late execution responses read the router
 current Project/Issue match before selecting a result, independently of React's
 deferred page rendering and effect cleanup. The route reader exposes only current
 location and matches; execution requests and continuation identities stay unchanged.
-It measures **1,708,291 JavaScript bytes** and **1,797,841 total static bytes**.
-The aggregate ceilings are **1,708,544 JavaScript bytes** and **1,798,144 total
-static bytes**. The route guard exceeds the previous JavaScript ceiling by 259
-bytes, so this change adds 512 bytes only to that ceiling. Entry (450 KiB), CSS
-(89 KiB), total static output, asset-count (59), network and persistence limits
-stay unchanged. No runtime dependency was added. The
-production-build test checks the actual bundle against this policy. Independent
-near-ceiling fixtures verify that another unplanned KiB exceeds both aggregate
-ceilings.
+The shared public-check diagnostic panel displays the retained command, exit status
+and redacted explanation in Run and human-review views. It adds no runtime dependency.
+The measured bundle is **1,719,107 JavaScript bytes** and **1,808,724 total static
+bytes**, with 60 assets. Aggregate ceilings are **1,719,296 JavaScript bytes**
+and **1,808,896 total static bytes**. The latest draft retention and retry fixes
+added 355 JavaScript bytes within these ceilings. The production-build test
+checks the actual bundle, and the near-ceiling test rejects an additional
+unplanned KiB.
 
 Release packaging consumes this exact `dist/` directory without rebuilding the application:
 

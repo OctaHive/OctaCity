@@ -24,7 +24,7 @@ async fn issue_selection(fixture: &DeliveryFixture) -> FactoryPresetResolutionRe
     preset: page
       .items
       .into_iter()
-      .find(|item| item.reference.identity() == &key("ticket-delivery") && item.reference.version() == &key("v2"))
+      .find(|item| item.reference.identity() == &key("ticket-delivery") && item.reference.version() == &key("v4"))
       .unwrap()
       .reference,
     accepted_predecessor: None,
@@ -149,7 +149,7 @@ fn template_discovery_and_resolution_require_the_configured_choice_threshold() {
       page
         .items
         .iter()
-        .find(|item| item.reference.identity() == &key("ticket-delivery") && item.reference.version() == &key("v2"))
+        .find(|item| item.reference.identity() == &key("ticket-delivery") && item.reference.version() == &key("v4"))
         .unwrap(),
     )
     .unwrap();
@@ -481,6 +481,104 @@ fn issue_delivery_uses_selected_step_permissions_with_a_reusable_profile() {
 }
 
 #[test]
+fn issue_delivery_resolves_with_a_larger_project_choice_catalog() {
+  resolve_larger_project_choice_catalog(40, 12);
+  resolve_larger_project_choice_catalog(64, 64);
+}
+
+fn resolve_larger_project_choice_catalog(count: usize, length: usize) {
+  use octacity_server_store::testing::management_mutation;
+  use octacity_server_store::{
+    IssuePropertyChoice, IssuePropertyKind, PublishIssueProperties, PublishIssuePropertiesIntent,
+  };
+  run_ready(async {
+    let fixture = delivery_fixture().await;
+    let issues = properties(fixture.project).await;
+    let mut definition = issues.issue_properties(fixture.project, None).await.unwrap().definition;
+    let extend = |choices: &mut Vec<IssuePropertyChoice>| {
+      choices.extend((choices.len()..count).map(|id| {
+        let value = format!("custom_{id:02}_{}", "x".repeat(length - 10));
+        IssuePropertyChoice {
+          id: value,
+          name: format!("Choice {id}"),
+          retired: false,
+        }
+      }));
+    };
+    for choices in [
+      &mut definition.priorities,
+      &mut definition.components,
+      &mut definition.sizes,
+    ] {
+      extend(choices);
+    }
+    for property in &mut definition.properties {
+      if let IssuePropertyKind::Choice { choices } = &mut property.kind {
+        extend(choices);
+      }
+    }
+    issues
+      .publish_issue_properties(management_mutation(PublishIssueProperties {
+        intent: PublishIssuePropertiesIntent {
+          project_id: fixture.project,
+          expected_version: 1,
+          definition,
+        },
+        idempotency_key: "more-issue-choices".parse().unwrap(),
+        published_at: Timestamp::from_unix_millis(2).unwrap(),
+      }))
+      .await
+      .unwrap();
+    let mut selection = issue_selection(&fixture).await;
+    let mut issue = issue_input();
+    issue.definition_version = 2;
+    selection.issue_snapshot = Some(issue);
+    let configuration_id = selection.configuration_id.unwrap();
+    let resolved = AuthorizedQueryHandler::new(
+      fixture.policy.clone(),
+      Arc::new(
+        FactoryPresetHandlers::new(fixture.store.clone(), fixture.policy.clone())
+          .with_repositories(fixture.reader.clone())
+          .with_issue_properties(issues.clone()),
+      ),
+    )
+    .handle_query(
+      &fixture.context,
+      ResolveFactoryPresetQuery {
+        project_id: fixture.project,
+        selection,
+      },
+    )
+    .await
+    .unwrap();
+    assert!(resolved.diagnostics.is_empty(), "{:?}", resolved.diagnostics);
+    assert!(resolved.flow.is_some());
+    let draft = resolved.configuration.expect("Delivery also prepares a Configuration");
+    let saved = AuthorizedCommandHandler::new(
+      fixture.policy.clone(),
+      Arc::new(
+        FactoryConfigurationHandlers::with_policy(fixture.store.clone(), fixture.policy.clone())
+          .with_issue_properties(issues),
+      ),
+    )
+    .handle_command(
+      &fixture.context,
+      CreateFactoryConfigurationCommand {
+        id: configuration_id,
+        project_id: fixture.project,
+        definition_digest: FactoryDigest::content_sha256(&serde_json::to_vec(&draft).unwrap()),
+        draft,
+        idempotency_key: "large-catalogue-configuration".parse().unwrap(),
+        published_at: Timestamp::from_unix_millis(3).unwrap(),
+      },
+    )
+    .await
+    .unwrap();
+    assert!(!saved.configuration.configuration.is_enabled());
+  });
+}
+
+#[test]
 fn issue_delivery_resolves_and_publishes_project_contract_without_any_producer() {
   run_ready(async {
     let fixture = delivery_fixture().await;
@@ -559,6 +657,33 @@ fn issue_delivery_resolves_and_publishes_project_contract_without_any_producer()
       shape["fields"]["component"]["value"]["values"],
       serde_json::json!(["compiler", "api"])
     );
+    let implementation = draft
+      .root
+      .nodes
+      .iter()
+      .find(|node| node.key() == &key("implementation"))
+      .unwrap();
+    let implementation_report = draft
+      .data_schemas
+      .iter()
+      .find(|schema| schema.reference() == implementation.outcomes()[0].schema())
+      .unwrap();
+    let FlowValueSchema::Object { fields } = implementation_report.shape() else {
+      panic!("expected Coder report object");
+    };
+    assert_eq!(
+      fields[&key("priority")].value(),
+      &FlowValueSchema::Enum {
+        values: ["blocker", "high", "medium", "low", "urgent_local"]
+          .into_iter()
+          .map(serde_json::Value::from)
+          .collect()
+      }
+    );
+    assert!(matches!(
+      fields[&key("public_checks")].value(),
+      FlowValueSchema::Array { .. }
+    ));
     assert!(
       draft
         .root
@@ -910,10 +1035,11 @@ fn delivery_template_uses_selected_direct_fields_and_their_choice_order_for_cond
     let json = serde_json::to_value(program).unwrap();
     assert_eq!(
       json["rules"],
-      serde_json::json!([{"when":{"operation":"any","predicates":[
-      {"operation":"compare","left":{"source":"path","path":"/size"},"comparison":"equal","right":{"source":"literal","value":"medium"}},
-      {"operation":"compare","left":{"source":"path","path":"/size"},"comparison":"equal","right":{"source":"literal","value":"large"}}
-    ]},"outcome":"specification"}])
+      serde_json::json!([{"when":{
+        "operation":"for_each","quantifier":"any",
+        "collection":{"source":"literal","value":["medium","large"]},
+        "predicate":{"operation":"compare","left":{"source":"path","path":"/size"},"comparison":"equal","right":{"source":"item","path":""}}
+      },"outcome":"specification"}])
     );
   });
 }

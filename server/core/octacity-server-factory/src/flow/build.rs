@@ -18,6 +18,8 @@ pub enum CommandPreparationFailure {
   WorkspaceExhausted,
   /// The check failed before a trustworthy assertion result was obtained.
   CheckExecutionFailed,
+  /// The sandbox or OS denied starting a subprocess (EPERM/EACCES), not a missing dependency.
+  CheckProcessDenied,
   /// Executing the check exhausted its deadline.
   CheckTimedOut,
   /// Captured process output exceeded the bounded private buffer.
@@ -32,13 +34,14 @@ pub enum CommandPreparationFailure {
 
 impl CommandPreparationFailure {
   /// The finite report vocabulary, reused by schema publishers.
-  pub const ALL: [Self; 11] = [
+  pub const ALL: [Self; 12] = [
     Self::DependencyMismatch,
     Self::GeneratedContractMismatch,
     Self::ToolchainUnavailable,
     Self::PreparationTimedOut,
     Self::WorkspaceExhausted,
     Self::CheckExecutionFailed,
+    Self::CheckProcessDenied,
     Self::CheckTimedOut,
     Self::CheckOutputLimitExceeded,
     Self::CheckDependencyUnavailable,

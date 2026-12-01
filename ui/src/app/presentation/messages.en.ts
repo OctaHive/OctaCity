@@ -426,6 +426,7 @@ export const enMessages = {
   'factory.boundResource.tokens': 'Tokens',
   'factory.boundResource.cost': 'Cost (micro-units)',
   'factory.boundResource.output': 'Output (bytes)',
+  'factory.boundResource.document': 'Document size (bytes)',
   'factory.boundResource.active': 'Active steps',
   'factory.showOnIssue': 'Show on Issue',
   'factory.issueCardOff': 'Off',
@@ -467,10 +468,7 @@ export const enMessages = {
     'This projection exceeds the input mapping limits. Select fewer optional fields or use the advanced input editor.',
   'factory.choiceThreshold': 'Starting choice: {field} · {condition}',
   'factory.choiceField': 'Choice field',
-  'factory.inputChoiceThresholdHelp':
-    'This choice and subsequent choices in the input contract order match this condition.',
-  'factory.choiceThresholdHelp':
-    'This choice and later active choices in the reviewed Project order take the configured route.',
+  'factory.choiceThresholdHelp': 'This choice and all later choices match.',
   'factory.snapshotFieldSource': 'Issue input field: {alias}',
   'factory.specificationFromSize': 'Create specifications starting at size',
   'factory.specificationFromSizeHelp':
@@ -635,6 +633,7 @@ export const enMessages = {
   'factory.limitSource.flowDefinition': 'Flow execution policy',
   'factory.limitSource.node': 'Step request',
   'factory.limitSource.configuration': 'Configuration run budget',
+  'factory.limitSource.configurationDocument': 'Configuration',
   'factory.limitSource.profile': 'Role profile',
   'factory.limitSource.profileBudget': 'Profile budget',
   'factory.digest': 'Content digest',
@@ -2265,6 +2264,8 @@ export const enMessages = {
     'The source API contracts or generators differ from the installed verification environment. Update the verification environment for this source version.',
   'factory.preparationToolchainUnavailable':
     'The installed verification tools are missing or damaged. Reinstall the verification environment and select the updated commands.',
+  'factory.checkProcessDenied':
+    'The sandbox denied starting a subprocess (EPERM/EACCES). Public checks did not run reliably. Update the executor sandbox policy and repeat verification; this is an environment failure, not a code verdict.',
   'factory.checkExecutionFailed':
     'Verification could not produce a trustworthy test result. Check the verification script and environment before retrying.',
   'factory.checkTimedOut':
@@ -2299,14 +2300,28 @@ export const enMessages = {
   'factory.activeAttempt': 'Active attempt',
   'factory.retryEligible': 'Retry eligible',
   'factory.runCommands': 'Run commands',
+  'factory.runCommandReadPaused': 'Waiting for a network connection to refresh the command data.',
+  'factory.runCommandReviewStale':
+    'The Run changed. Close this confirmation and review the current action again.',
   'factory.includeObservation': 'Include {label}',
   'factory.addObservation': 'Add observation item',
   'factory.removeObservation': 'Remove observation item',
   'factory.operatorDisposition': 'Configured operator disposition',
   'factory.operatorReason': 'Operator reason',
+  'factoryActions.checkExplanationMissing':
+    'The executor did not include an explanation for this failed command in its report.',
+  'factoryActions.checkFailures': 'What failed',
+  'factoryActions.checkNotStarted': 'The check could not run.',
+  'factoryActions.checkExitCode': 'Exit code: {code}',
   'factoryActions.explanation': 'Why your input is needed',
   'factoryActions.waitingAt': 'Your decision is needed at step “{node}”.',
   'factoryActions.noDeadline': 'Waiting for your decision or cancellation. No response deadline.',
+  'factoryActions.publicCauseNotRetained':
+    'The Reviewer could not establish a public-test result. A more specific cause was not retained; inspect the original public review report and execution details below.',
+  'factoryActions.reviewUncertain':
+    'The Reviewer could not confidently assess this candidate. Inspect its code diff, original request and public review report before deciding.',
+  'factoryActions.retainedClosureOnly':
+    'This Run is pinned to a Flow that only permits closure. Its review materials remain available. Approving or requesting changes requires a new Run using an updated Flow and Configuration.',
   'factoryActions.humanTaskHelp':
     'Human decisions have no response deadline. This text is shown to the operator; do not put secrets or protected test source here.',
   'factoryActions.onlyClose':
@@ -2321,8 +2336,8 @@ export const enMessages = {
   'factoryActions.confirmDisposition': 'Confirm',
   'factoryActions.materials': 'Materials for this decision',
   'factoryActions.moreMaterials': 'More materials',
-  'factoryActions.patchMissing':
-    'No code diff on this page. Older Runs may retain only a change-set bundle; do not approve changes you cannot inspect.',
+  'factoryActions.patchMissing': 'Inspect the diff before approval.',
+  'factoryActions.patchUnavailable': 'Diff unavailable.',
   'factoryActions.openSource': 'Open producing step',
   'factoryActions.check.correctness': 'Correctness',
   'factoryActions.check.maintainability': 'Maintainability',
@@ -2340,7 +2355,7 @@ export const enMessages = {
   'factory.humanResponse': 'Human response',
   'factory.reviewHumanResponse': 'Review HumanGate response',
   'factory.nodeConsequence':
-    'Run {run} · v{version} · Flow {flow} · cycle {cycle} · node {node} · disposition {outcome}. Request this exact configured action; the server remains authoritative.',
+    'Run {run} · v{version} · Flow {flow} · cycle {cycle} · node {node} · disposition {outcome}',
   'factory.commandAuthority':
     'Actions are requests against the displayed version. The server verifies eligibility, current cycle and policy; confirmation does not claim completion.',
   'factory.requestCancellation': 'Request cancellation',
@@ -2617,6 +2632,13 @@ export const enMessages = {
   'factory.publicationReviewStale':
     'The draft changed. Close this review and validate the draft again.',
   'factory.published': 'Immutable version published.',
+  'factory.reviewPublicationBaseline':
+    'Review the changes below and incorporate any you want to keep. Publishing replaces the entire definition.',
+  'factory.publicationChanges': 'Changes since the draft base',
+  'factory.noPublicationChanges': 'The published contents are identical.',
+  'factory.openDraftBase': 'Open draft base (v{version})',
+  'factory.openLatestPublication': 'Open latest version (v{version})',
+  'factory.useReviewedVersion': 'Use reviewed version',
   'factory.openPublished': 'Open published version',
   'factory.normalized': 'Normalized values',
   'factory.definitionCount': 'Definition closure: {count}',

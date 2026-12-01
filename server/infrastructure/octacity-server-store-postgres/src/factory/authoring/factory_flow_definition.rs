@@ -1,16 +1,16 @@
 use crate::{
   database::{classify, unavailable},
-  discovery::{requested_row_limit, require_project, timestamp},
+  discovery::{positive, requested_row_limit, require_project, timestamp},
   mutation::{MutationFacts, MutationIdentity, MutationKind, MutationStart, decode_outcome, encode_outcome},
   read_visibility::sql_read_visibility,
 };
 use octacity_server_domain::{EntityKind, ProjectId};
-use octacity_server_factory::{FlowDefinitionId, FlowDefinitionVersion};
+use octacity_server_factory::{FactoryError, FlowDefinitionId, FlowDefinitionVersion};
 use octacity_server_store::{
   FactoryFlowDefinitionMutationOutcome, FactoryFlowDefinitionPage, FlowDefinitionListVisibility,
   FlowDefinitionPagePosition, ManagementMutation, MutationDisposition, PublishFactoryFlowDefinition,
   PublishedFactoryFlowDefinition, ReadVisibilityKind, ReplaceFactoryConfigurationError, ReplayFactoryFlowDefinition,
-  StoreError,
+  StoreError, StoreInputError, StoreOperation,
 };
 use serde_json::{Value, json};
 use sqlx::{PgPool, types::Json};
@@ -64,6 +64,13 @@ pub(crate) async fn publish(
     MutationStart::Fresh(tx) => tx,
   };
   let publication = request.publication;
+  publication.flow.validate_document_size().map_err(|error| match error {
+    FactoryError::FlowDocumentTooLarge { actual, maximum } => StoreError::InvalidInput {
+      operation: StoreOperation::PublishFactoryFlowDefinition,
+      source: StoreInputError::FactoryFlowDocumentTooLarge { actual, maximum },
+    },
+    _ => StoreError::Unavailable,
+  })?;
   let reference = publication.flow.closure.root();
   // Reconstruct at the persistence boundary, including canonical digest, resource and graph checks.
   if octacity_server_factory::FactoryFlowConfiguration::new(
@@ -156,6 +163,24 @@ pub(crate) async fn publish(
   .await?;
   Ok(outcome)
 }
+pub(crate) async fn read_current_version(
+  pool: &PgPool,
+  project: ProjectId,
+  id: FlowDefinitionId,
+) -> Result<Option<FlowDefinitionVersion>, StoreError> {
+  let version: Option<i64> = sqlx::query_scalar(
+    "SELECT current_version FROM factory_flow_definitions WHERE id=$1 AND project_id=$2 AND NOT deleted",
+  )
+  .bind(id.as_uuid())
+  .bind(project.as_uuid())
+  .fetch_optional(pool)
+  .await
+  .map_err(unavailable)?;
+  version
+    .map(|version| FlowDefinitionVersion::new(positive(version)?).map_err(|_| StoreError::Unavailable))
+    .transpose()
+}
+
 pub(crate) async fn read(
   pool: &PgPool,
   id: FlowDefinitionId,

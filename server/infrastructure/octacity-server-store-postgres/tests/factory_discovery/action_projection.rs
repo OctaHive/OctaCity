@@ -6,6 +6,14 @@ use octacity_server_store::*;
 mod human;
 
 async fn pending_gate(store: &PostgresStore, admission: &PublishedFactoryAdmission) -> NodeAttemptId {
+  pending_gate_with_value(store, admission, serde_json::json!(true)).await
+}
+
+async fn pending_gate_with_value(
+  store: &PostgresStore,
+  admission: &PublishedFactoryAdmission,
+  value: serde_json::Value,
+) -> NodeAttemptId {
   let snapshot = store.factory_run_snapshot(admission.run.id()).await.unwrap();
   let claim = FactoryRunClaimRecord::new(
     snapshot.run.id(),
@@ -47,7 +55,7 @@ async fn pending_gate(store: &PostgresStore, admission: &PublishedFactoryAdmissi
         .admitted_flow
         .data_schema(node.input_schema().unwrap())
         .unwrap(),
-      serde_json::json!(true),
+      value,
     )
     .unwrap(),
   )
@@ -193,11 +201,22 @@ async fn human_action_upgrade_rebuilds_old_deadlines_without_changing_run_author
   let (store, _) = seed_projection_admission(&database, &admission).await;
   let attempt = pending_gate(&store, &admission).await;
   let source = store.factory_run_snapshot(admission.run.id()).await.unwrap();
-  let work = store.factory_action_projection_work(1).await.unwrap().items[0];
-  store.refresh_factory_action_projection(work, time(12)).await.unwrap();
+  let run = admission.run.id();
+  let mut description =
+    serde_json::to_value(FactoryNodeActionDescription::from_snapshot(&source, attempt, time(12)).unwrap()).unwrap();
+  description["deadline"] = serde_json::json!(100);
+  sqlx::query("INSERT INTO factory_action_projections(run_id,source_version,observed_at_millis) VALUES($1,$2,12)")
+    .bind(run.as_uuid())
+    .bind(source.run.version().get() as i64)
+    .execute(&database.pool)
+    .await
+    .unwrap();
   sqlx::query(
-    "UPDATE factory_action_items SET deadline_millis=100, description=jsonb_set(description,'{deadline}','100'::jsonb)",
+    "INSERT INTO factory_action_items(run_id,node_attempt_id,deadline_millis,description) VALUES($1,$2,100,$3)",
   )
+  .bind(run.as_uuid())
+  .bind(attempt.as_uuid())
+  .bind(description)
   .execute(&database.pool)
   .await
   .unwrap();
@@ -220,11 +239,140 @@ async fn human_action_upgrade_rebuilds_old_deadlines_without_changing_run_author
 
 #[tokio::test]
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn diagnostics_upgrade_rebuilds_the_action_index_for_the_same_waiting_run_version() {
+  let database = TestDatabase::empty().await;
+  let before = sqlx::migrate::Migrator::with_migrations(
+    octacity_server_store_postgres::MIGRATOR
+      .iter()
+      .filter(|m| m.version < 130)
+      .cloned()
+      .collect(),
+  );
+  octacity_server_store_postgres::run_migrator(&database.pool, &before)
+    .await
+    .unwrap();
+  let input = serde_json::json!({"preparation_failure":"check_browser_unavailable"});
+  let admission = human::human_fixture_with_input(
+    FlowDataSchema::new(key("operator.response"), key("v1"), FlowValueSchema::Boolean).unwrap(),
+    None,
+    false,
+    FlowDataSchema::new(
+      key("factory.base.code_review"),
+      key("v1"),
+      serde_json::from_value(serde_json::json!({
+        "type":"object", "fields":{"preparation_failure":{"required":true,
+          "value":{"type":"enum","values":["check_browser_unavailable"]}}}
+      }))
+      .unwrap(),
+    )
+    .unwrap(),
+    input.clone(),
+    None,
+  );
+  let (store, _) = seed_projection_admission(&database, &admission).await;
+  let attempt = pending_gate_with_value(&store, &admission, input).await;
+  let run = admission.run.id();
+  let source = store.factory_run_snapshot(run).await.unwrap();
+  let work = FactoryActionProjectionWork {
+    run_id: run,
+    source_version: source.run.version(),
+  };
+  let query = || FactoryActionProjectionQuery::new(run, time(12), None, 1).unwrap();
+  sqlx::query("INSERT INTO factory_action_projections(run_id,source_version,observed_at_millis) VALUES($1,$2,12)")
+    .bind(run.as_uuid())
+    .bind(source.run.version().get() as i64)
+    .execute(&database.pool)
+    .await
+    .unwrap();
+  let mut legacy =
+    serde_json::to_value(FactoryNodeActionDescription::from_snapshot(&source, attempt, time(12)).unwrap()).unwrap();
+  legacy["context"].as_object_mut().unwrap().remove("preparation_failure");
+  sqlx::query(
+    "INSERT INTO factory_action_items(run_id,node_attempt_id,deadline_millis,description) VALUES($1,$2,NULL,$3)",
+  )
+  .bind(run.as_uuid())
+  .bind(attempt.as_uuid())
+  .bind(&legacy)
+  .execute(&database.pool)
+  .await
+  .unwrap();
+  octacity_server_store_postgres::migrate(&database.pool).await.unwrap();
+  let read_legacy_reader = || async {
+    sqlx::query_scalar::<_, serde_json::Value>(
+      "SELECT description FROM factory_action_items WHERE run_id=$1 AND node_attempt_id=$2",
+    )
+    .bind(run.as_uuid())
+    .bind(attempt.as_uuid())
+    .fetch_one(&database.pool)
+    .await
+    .unwrap()
+  };
+  assert_eq!(
+    read_legacy_reader().await,
+    legacy,
+    "migration preserves the old reader's published row"
+  );
+  for _ in 0..2 {
+    // This is the INSERT and conflict update issued by a still-running old worker.
+    sqlx::query("INSERT INTO factory_action_projections(run_id,source_version,observed_at_millis) VALUES($1,$2,12) ON CONFLICT(run_id) DO UPDATE SET source_version=EXCLUDED.source_version,observed_at_millis=EXCLUDED.observed_at_millis")
+      .bind(run.as_uuid()).bind(source.run.version().get() as i64).execute(&database.pool).await.unwrap();
+    assert_eq!(
+      store.read_factory_action_projection(query()).await.unwrap().coverage,
+      FactoryActionProjectionCoverage::Incomplete
+    );
+    assert_eq!(store.factory_action_projection_work(1).await.unwrap().items, [work]);
+    store.refresh_factory_action_projection(work, time(12)).await.unwrap();
+    assert_eq!(
+      read_legacy_reader().await,
+      legacy,
+      "a new worker must publish legacy-compatible JSON"
+    );
+  }
+  let page = store.read_factory_action_projection(query()).await.unwrap();
+  assert_eq!(page.items[0].node_attempt_id, attempt);
+  assert_eq!(
+    page.items[0].context.as_ref().unwrap().preparation_failure,
+    Some(CommandPreparationFailure::CheckBrowserUnavailable)
+  );
+  assert_eq!(page.run_version, source.run.version());
+  assert_eq!(store.factory_run_snapshot(run).await.unwrap(), source);
+  sqlx::query(
+    "UPDATE factory_action_items SET context_diagnostics = context_diagnostics || jsonb_build_object('instructions', '[]'::jsonb)
+     WHERE run_id=$1 AND node_attempt_id=$2",
+  )
+  .bind(run.as_uuid())
+  .bind(attempt.as_uuid())
+  .execute(&database.pool)
+  .await
+  .unwrap();
+  assert!(matches!(
+    store.read_factory_action_projection(query()).await,
+    Err(StoreError::Unavailable)
+  ));
+  let queue = ReadFactoryActionQueue {
+    project_id: None,
+    issue_id: None,
+    after: None,
+    limit: 1,
+    observed_at: time(12),
+    runs: FactoryRunListVisibility::all(),
+    issues: IssueListVisibility::all(),
+    projects: ProjectListVisibility::all(),
+  };
+  assert!(matches!(
+    store.read_factory_action_queue(queue).await,
+    Err(StoreError::Unavailable)
+  ));
+  database.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn action_projection_recovers_publication_and_fences_source_versions_without_blocking_controls() {
   let database = TestDatabase::migrated().await;
   // Keep the current execution journal schema while qualifying only the original
   // read-side upgrade. Current readers cannot run against the pre-0102 authority.
-  sqlx::raw_sql("DROP TABLE factory_action_items; DROP TABLE factory_action_projections; DROP INDEX factory_runs_action_backfill_idx; DELETE FROM _sqlx_migrations WHERE version IN (91, 92)")
+  sqlx::raw_sql("DROP TABLE factory_action_items; DROP TABLE factory_action_projections; DROP FUNCTION invalidate_factory_action_projection_format(); DROP INDEX factory_runs_active_action_backfill_idx; DELETE FROM _sqlx_migrations WHERE version IN (91, 92, 131, 132)")
     .execute(&database.pool).await.unwrap();
   let admission = human::human_fixture_with_contract(
     FlowDataSchema::new(key("operator.response"), key("v1"), FlowValueSchema::Boolean).unwrap(),

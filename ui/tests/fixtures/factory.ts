@@ -129,3 +129,11 @@ export function authoredSchemaShape(
     throw new Error('This fixture requires an authored schema request');
   return request.shape;
 }
+
+export const readyRunRead = {
+  ready: true,
+  fetchStatus: 'idle' as const,
+  error: null,
+  refetch: async () => {},
+  checkVersion: () => true,
+};

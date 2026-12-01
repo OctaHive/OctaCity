@@ -1,12 +1,17 @@
 import { CONSOLE_PATHS } from '../../app/routes';
 import { factoryRunOutcome } from '../../shared/factoryRunOutcome';
 import type { IssueWorkflowsApi } from '../../api/issueWorkflows';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import type { FactoryWorkSources } from './FactoryWorkForm';
 import { FactoryDefinitions } from './FactoryDefinitions';
 import { FactoryRunDiagnostics } from './FactoryRunDiagnostics';
-import { AGENT_ACTIVITY_REFRESH_MILLISECONDS, queryKeys } from '../../app/query';
+import {
+  AGENT_ACTIVITY_REFRESH_MILLISECONDS,
+  isCommandQueryReady,
+  OPERATOR_ATTENTION_REFRESH_MILLISECONDS,
+  queryKeys,
+} from '../../app/query';
 import { usePresentation } from '../../app/presentation/PresentationProvider';
 import { PagedExplorerBranch, useCursorPage } from '../../shared/PagedExplorerBranch';
 import {
@@ -80,12 +85,17 @@ export function FactoryRunView({ api }: { api: FactoryApi }) {
   const { factoryRunId } = useParams();
   const [params] = useSearchParams();
   const { t, preferences, toggleFavorite } = usePresentation();
+  const client = useQueryClient();
+  const runKey = queryKeys.factoryRun(factoryRunId ?? null);
   const query = useQuery<FactoryRun>({
-    queryKey: queryKeys.factoryRun(factoryRunId ?? null),
-    refetchInterval: (query) =>
-      query.state.data?.state === 'running' || query.state.data?.state === 'waiting'
-        ? AGENT_ACTIVITY_REFRESH_MILLISECONDS
-        : false,
+    queryKey: runKey,
+    refetchInterval: (query) => {
+      const state = query.state.data?.state;
+      if (state === 'running' || state === 'waiting') return AGENT_ACTIVITY_REFRESH_MILLISECONDS;
+      return state === 'stopped' || state === 'admitted'
+        ? OPERATOR_ATTENTION_REFRESH_MILLISECONDS
+        : false;
+    },
     queryFn: ({ signal }) => {
       if (factoryRunId === undefined) throw new Error('Factory Run route is missing');
       return api.getRun(factoryRunId, signal);
@@ -127,7 +137,21 @@ export function FactoryRunView({ api }: { api: FactoryApi }) {
         fetching={query.isFetching}
         onRetry={query.refetch}
       />
-      <FactoryRunDiagnostics key={query.data.id} api={api} run={query.data} />
+      <FactoryRunDiagnostics
+        key={query.data.id}
+        api={api}
+        run={query.data}
+        runRead={{
+          ready: isCommandQueryReady(query),
+          fetchStatus: query.fetchStatus,
+          error: query.error,
+          refetch: query.refetch,
+          checkVersion: (version) => {
+            const current = client.getQueryState<FactoryRun>(runKey);
+            return isCommandQueryReady(current) && current?.data?.version === version;
+          },
+        }}
+      />
     </section>
   );
 }

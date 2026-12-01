@@ -4,7 +4,6 @@ use octacity_server_store::{
   CreateFactoryConfiguration, FactoryConfigurationMutationIntent, FactoryConfigurationMutationOutcome,
   ManagementMutation, MutationAuditContext, MutationDisposition, PublishedFactoryConfiguration,
   ReplaceFactoryConfiguration, ReplaceFactoryConfigurationError, ReplayFactoryConfigurationMutation, StoreError,
-  StoreInputError, StoreOperation,
 };
 use serde_json::{Value, json};
 use sqlx::{FromRow, PgPool, Postgres, Transaction, types::Json};
@@ -63,12 +62,7 @@ pub(crate) async fn create(
   request: ManagementMutation<CreateFactoryConfiguration>,
 ) -> Result<FactoryConfigurationMutationOutcome, StoreError> {
   let (request, audit) = request.into_parts();
-  validate_intent(
-    &request.intent,
-    &request.configuration,
-    None,
-    StoreOperation::CreateFactoryConfiguration,
-  )?;
+  request.validate_publication()?;
   let reference = request.configuration.reference();
   let identity = MutationIdentity::new_management(
     &audit,
@@ -122,12 +116,7 @@ pub(crate) async fn replace(
   request: ManagementMutation<ReplaceFactoryConfiguration>,
 ) -> Result<FactoryConfigurationMutationOutcome, ReplaceFactoryConfigurationError> {
   let (request, audit) = request.into_parts();
-  validate_intent(
-    &request.intent,
-    &request.configuration,
-    Some(request.expected_current_version),
-    StoreOperation::ReplaceFactoryConfiguration,
-  )?;
+  request.validate_publication()?;
   let reference = request.configuration.reference();
   let identity = MutationIdentity::new_management(
     &audit,
@@ -230,6 +219,24 @@ pub(crate) async fn read<'e>(
     entity: EntityKind::FactoryConfiguration,
   })?;
   decode_row(id, row)
+}
+
+pub(crate) async fn read_current_version(
+  pool: &PgPool,
+  project: ProjectId,
+  id: FactoryConfigurationId,
+) -> Result<Option<FactoryConfigurationVersion>, StoreError> {
+  let version: Option<i64> = sqlx::query_scalar(
+    "SELECT current_version FROM factory_configurations WHERE id=$1 AND project_id=$2 AND NOT deleted",
+  )
+  .bind(id.as_uuid())
+  .bind(project.as_uuid())
+  .fetch_optional(pool)
+  .await
+  .map_err(unavailable)?;
+  version
+    .map(|version| FactoryConfigurationVersion::new(positive(version)?).map_err(|_| StoreError::Unavailable))
+    .transpose()
 }
 
 pub(crate) async fn read_current(
@@ -355,21 +362,6 @@ async fn require_project(transaction: &mut Transaction<'_, Postgres>, project_id
   found.then_some(()).ok_or(StoreError::NotFound {
     entity: EntityKind::Project,
   })
-}
-
-fn validate_intent(
-  intent: &FactoryConfigurationMutationIntent,
-  configuration: &FactoryConfiguration,
-  expected_current_version: Option<FactoryConfigurationVersion>,
-  operation: StoreOperation,
-) -> Result<(), StoreError> {
-  intent
-    .matches_configuration(configuration, expected_current_version)
-    .then_some(())
-    .ok_or(StoreError::InvalidInput {
-      operation,
-      source: StoreInputError::InvalidFactoryConfiguration,
-    })
 }
 
 fn facts(

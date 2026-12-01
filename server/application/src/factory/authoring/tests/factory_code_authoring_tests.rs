@@ -41,6 +41,7 @@ fn readonly_step_code_rejects_a_writable_source_mount_before_publication() {
         .handle_query(
           &context(),
           crate::ValidateFactoryFlowDefinitionQuery {
+            expected_current_version: None,
             id: FlowDefinitionId::generate(),
             project_id: project,
             draft: serde_json::from_value(draft).unwrap(),
@@ -96,6 +97,7 @@ fn explicit_no_code_step_rejects_source_mount_authority() {
         .handle_query(
           &context(),
           crate::ValidateFactoryFlowDefinitionQuery {
+            expected_current_version: None,
             id: FlowDefinitionId::generate(),
             project_id: project,
             draft: serde_json::from_value(wire).unwrap(),
@@ -138,6 +140,7 @@ fn selected_code_paths_retain_narrowed_visibility_under_readonly_mount_ceiling()
       .handle_query(
         &context(),
         crate::ValidateFactoryFlowDefinitionQuery {
+          expected_current_version: None,
           id: FlowDefinitionId::generate(),
           project_id: project,
           draft: serde_json::from_value(wire).unwrap(),
@@ -177,6 +180,7 @@ fn common_flow_can_declare_an_empty_code_inventory_and_explicit_no_code_steps() 
       .handle_query(
         &context(),
         crate::ValidateFactoryFlowDefinitionQuery {
+          expected_current_version: None,
           id: FlowDefinitionId::generate(),
           project_id: ProjectId::generate(),
           draft: draft.unwrap(),
@@ -292,6 +296,7 @@ fn declared_project_repositories_are_exact_available_choices_without_granting_st
       .handle_query(
         &context(),
         crate::ValidateFactoryFlowDefinitionQuery {
+          expected_current_version: None,
           id: FlowDefinitionId::generate(),
           project_id: project,
           draft: draft.unwrap(),
@@ -319,6 +324,7 @@ fn declared_project_repositories_are_exact_available_choices_without_granting_st
         .handle_query(
           &context(),
           crate::ValidateFactoryFlowDefinitionQuery {
+            expected_current_version: None,
             id: FlowDefinitionId::generate(),
             project_id: project,
             draft: spoofed,
@@ -354,6 +360,7 @@ fn independent_step_code_bindings_use_declared_sources_and_reject_dangling_or_wi
       .handle_query(
         &context(),
         crate::ValidateFactoryFlowDefinitionQuery {
+          expected_current_version: None,
           id: FlowDefinitionId::generate(),
           project_id: project,
           draft: draft.unwrap(),
@@ -380,6 +387,7 @@ fn independent_step_code_bindings_use_declared_sources_and_reject_dangling_or_wi
       .handle_query(
         &context(),
         crate::ValidateFactoryFlowDefinitionQuery {
+          expected_current_version: None,
           id: FlowDefinitionId::generate(),
           project_id: project,
           draft: serde_json::from_value(detached).unwrap(),
@@ -415,6 +423,7 @@ fn independent_step_code_bindings_use_declared_sources_and_reject_dangling_or_wi
         .handle_query(
           &context(),
           crate::ValidateFactoryFlowDefinitionQuery {
+            expected_current_version: None,
             id: FlowDefinitionId::generate(),
             project_id: project,
             draft: serde_json::from_value(invalid).unwrap(),
@@ -460,6 +469,7 @@ fn code_paths_and_line_ranges_can_narrow_but_never_widen_a_declared_source() {
       .handle_query(
         &context(),
         crate::ValidateFactoryFlowDefinitionQuery {
+          expected_current_version: None,
           id: FlowDefinitionId::generate(),
           project_id: project,
           draft: draft.unwrap(),
@@ -500,6 +510,7 @@ fn code_paths_and_line_ranges_can_narrow_but_never_widen_a_declared_source() {
         .handle_query(
           &context(),
           crate::ValidateFactoryFlowDefinitionQuery {
+            expected_current_version: None,
             id: FlowDefinitionId::generate(),
             project_id: project,
             draft: serde_json::from_value(invalid).unwrap(),
@@ -521,6 +532,7 @@ fn code_paths_and_line_ranges_can_narrow_but_never_widen_a_declared_source() {
       .handle_query(
         &context(),
         crate::ValidateFactoryFlowDefinitionQuery {
+          expected_current_version: None,
           id: FlowDefinitionId::generate(),
           project_id: project,
           draft: serde_json::from_value(writable).unwrap(),
@@ -561,6 +573,7 @@ fn configuration_revalidates_available_code_instead_of_trusting_a_prevalidated_f
       .handle_query(
         &context(),
         crate::ValidateFactoryFlowDefinitionQuery {
+          expected_current_version: None,
           id: FlowDefinitionId::generate(),
           project_id: project,
           draft: serde_json::from_value(wire).unwrap(),
@@ -576,6 +589,7 @@ fn configuration_revalidates_available_code_instead_of_trusting_a_prevalidated_f
     let outcome = query(
       &FactoryConfigurationHandlers::new(store.clone()),
       ValidateFactoryConfigurationQuery {
+        expected_current_version: None,
         id: FactoryConfigurationId::generate(),
         project_id: project,
         definition_digest: digest(20),
@@ -594,6 +608,7 @@ fn configuration_revalidates_available_code_instead_of_trusting_a_prevalidated_f
     query(
       &FactoryConfigurationHandlers::new(store.clone()).with_repositories(repositories),
       ValidateFactoryConfigurationQuery {
+        expected_current_version: None,
         id: FactoryConfigurationId::generate(),
         project_id: project,
         definition_digest: digest(20),
@@ -630,6 +645,7 @@ fn step_exact_revision_is_explicit_and_cannot_replace_an_exact_declared_source()
       .handle_query(
         &context(),
         crate::ValidateFactoryFlowDefinitionQuery {
+          expected_current_version: None,
           id: FlowDefinitionId::generate(),
           project_id: project,
           draft: decoded.unwrap(),
@@ -642,6 +658,7 @@ fn step_exact_revision_is_explicit_and_cannot_replace_an_exact_declared_source()
       .handle_query(
         &context(),
         crate::ValidateFactoryFlowDefinitionQuery {
+          expected_current_version: None,
           id: FlowDefinitionId::generate(),
           project_id: project,
           draft: serde_json::from_value(wire).unwrap(),
@@ -675,6 +692,7 @@ fn step_exact_revision_cannot_bypass_repository_selection_policy() {
       .handle_query(
         &context(),
         crate::ValidateFactoryFlowDefinitionQuery {
+          expected_current_version: None,
           id: FlowDefinitionId::generate(),
           project_id: project,
           draft: serde_json::from_value(wire).unwrap(),
@@ -721,6 +739,7 @@ fn candidate_code_selection_names_an_accepted_result_of_the_same_declared_reposi
       .handle_query(
         &context(),
         crate::ValidateFactoryFlowDefinitionQuery {
+          expected_current_version: None,
           id: FlowDefinitionId::generate(),
           project_id: project,
           draft: decoded.unwrap(),
@@ -746,6 +765,7 @@ fn candidate_code_selection_names_an_accepted_result_of_the_same_declared_reposi
         .handle_query(
           &context(),
           crate::ValidateFactoryFlowDefinitionQuery {
+            expected_current_version: None,
             id: FlowDefinitionId::generate(),
             project_id: project,
             draft: serde_json::from_value(invalid).unwrap(),

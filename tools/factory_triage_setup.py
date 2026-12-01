@@ -44,9 +44,9 @@ def prepare_guest_image(root: Path, native: Path, *, delivery: bool = False,
     """Qualify an immutable guest with the public stand CA in its normal trust store.
 
     Delivery extends a separately built, committed-source UI toolchain. Only a
-    public certificate and reviewed sandbox executable enter this derivative
-    build context. Model credentials, gateway keys and workstation configuration never
-    enter image layers.
+    public certificate, reviewed sandbox executable and managed Codex requirements
+    enter this derivative build context. Model credentials, gateway keys and
+    workstation configuration never enter image layers.
     """
     inputs = build_inputs.load_build_inputs(POLICY.parent / "inputs.json", POLICY.parents[2])
     base = inputs["native"]["microsandbox"]["guest_image"]
@@ -61,11 +61,13 @@ def prepare_guest_image(root: Path, native: Path, *, delivery: bool = False,
         sandbox = json.loads((POLICY.parent / "factory-runtime-sandbox.json").read_text())
         if sandbox["version"] != json.loads(runtime.POLICY.read_text())["archive"]["version"]:
             raise ValueError("guest sandbox differs from the installed Codex runtime")
+        requirements = (POLICY.parent / "factory-codex-requirements.toml").read_bytes()
         import factory_delivery_ui
         base = factory_delivery_ui.prepare(root, execute=execute)
         recipe = (f"FROM {base}\nCOPY local-ca.pem /usr/local/share/ca-certificates/octacity-local-ca.crt\n"
             + "RUN update-ca-certificates\n"
             + "COPY --chmod=0555 bwrap /usr/bin/bwrap\n"
+            + "COPY --chmod=0444 codex-requirements.toml /etc/codex/requirements.toml\n"
             + "RUN /usr/local/bin/node --version && /usr/bin/bwrap --version && /usr/bin/cmp --version"
             + " && /usr/bin/git --version && /usr/bin/git diff --no-index /dev/null /dev/null\n")
     repository = f"local.octacity/factory-{name}"
@@ -73,6 +75,7 @@ def prepare_guest_image(root: Path, native: Path, *, delivery: bool = False,
                 "recipe_sha256": hashlib.sha256(recipe.encode()).hexdigest()}
     if sandbox is not None:
         identity["sandbox_sha256"] = sandbox["sha256"]
+        identity["codex_requirements_sha256"] = hashlib.sha256(requirements).hexdigest()
     # Both source-free and repository guests retain their admitted archives.
     work = root / f"{name}-guest" / hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     _publish(work / "inputs.json", identity)
@@ -159,6 +162,7 @@ def prepare_guest_image(root: Path, native: Path, *, delivery: bool = False,
     (context / "Dockerfile").write_text(recipe)
     (context / "local-ca.pem").write_bytes(certificate)
     if sandbox is not None:
+        (context / "codex-requirements.toml").write_bytes(requirements)
         with tempfile.TemporaryDirectory(prefix=".sandbox-", dir=work) as temporary:
             staging = Path(temporary)
             runtime.download(sandbox, staging / "sandbox.tar.gz")

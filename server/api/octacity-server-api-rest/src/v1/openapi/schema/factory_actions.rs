@@ -48,9 +48,17 @@ pub(super) fn insert(schemas: &mut Map<String, Value>) {
   );
   let retry = object([("kind", json!({"const":"retry","type":"string"}))], &["kind"]);
   schemas.insert("FactoryNodeActionKind".into(), json!({"oneOf":[respond,retry]}));
+  let (exit_minimum, exit_maximum) = octacity_server_application::FactoryPublicCheckDiagnostic::exit_code_bounds();
+  schemas.insert("FactoryPublicCheckDiagnostic".into(), object([
+    ("command", json!({"type":"string","minLength":1,"maxLength":octacity_server_application::FactoryPublicCheckDiagnostic::max_text_bytes()})),
+    ("exit_code", json!({"type":"integer","minimum":exit_minimum,"maximum":exit_maximum})),
+    ("diagnostic", json!({"type":"string","minLength":1,"maxLength":octacity_server_application::FactoryPublicCheckDiagnostic::max_text_bytes()})),
+  ], &["command", "exit_code"]));
   schemas.insert("FactoryActionContext".into(), object([
     ("instructions", json!({"type":"array","items":{"type":"string"}})),
     ("review_checks", json!({"type":"object","additionalProperties":{"type":"string","enum":["satisfied","violated","indeterminate"]}})),
+    ("preparation_failure", json!({"type":"string","enum":octacity_server_application::CommandPreparationFailure::ALL})),
+    ("public_check_failures", json!({"type":"array","maxItems":octacity_server_application::FactoryPublicCheckDiagnostic::max_items(),"items":schema_ref("FactoryPublicCheckDiagnostic")})),
     ("sources", json!({"type":"array","items": object([
       ("record_digest", schema_ref("FactoryDigest")), ("node_attempt_id", id()), ("node", non_empty_string()),
     ], &["record_digest", "node_attempt_id", "node"])})),

@@ -12,10 +12,11 @@ impl FactoryActionProjectionStore for InMemoryFactoryConfigurationStore {
       .factory_runs
       .iter()
       .filter(|(id, run)| {
-        state
-          .factory_actions
-          .get(id)
-          .is_none_or(|row| row.source_version != run.run().version())
+        !run.run().state().is_terminal()
+          && state
+            .factory_actions
+            .get(id)
+            .is_none_or(|row| row.source_version != run.run().version())
       })
       .map(|(id, run)| {
         Ok((
@@ -67,6 +68,9 @@ impl FactoryActionProjectionStore for InMemoryFactoryConfigurationStore {
     let run = state.factory_runs.get(&query.run_id).ok_or(StoreError::NotFound {
       entity: EntityKind::FactoryRun,
     })?;
+    if run.run().state().is_terminal() {
+      return Ok(FactoryActionProjectionPage::for_terminal_run(run.run().version()));
+    }
     Ok(FactoryActionProjection::page(
       state.factory_actions.get(&query.run_id),
       run.run().version(),

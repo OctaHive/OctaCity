@@ -390,6 +390,7 @@ async fn typed_classification_publication_rejects_stale_unbound_and_substituted_
   );
   let draft = typed_draft(&issue, &offered);
   let check = |draft| ValidateFactoryFlowDefinitionQuery {
+    expected_current_version: None,
     id: FlowDefinitionId::generate(),
     project_id: issue.project_id,
     draft,

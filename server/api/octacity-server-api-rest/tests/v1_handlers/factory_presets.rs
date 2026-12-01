@@ -350,7 +350,7 @@ async fn presets_discovery_exposes_bounded_release_identity_without_factory_exec
   assert_eq!(response.status(), StatusCode::OK);
   assert_eq!(response.headers()["cache-control"], "no-store");
   let page = json(response).await;
-  assert_eq!(page["total"], 3);
+  assert_eq!(page["total"], 5);
   assert_eq!(page["items"].as_array().unwrap().len(), 1);
   assert_eq!(page["items"][0]["reference"]["identity"], "ticket-delivery");
   assert_eq!(page["items"][0]["reference"]["version"], "v1");
@@ -1204,7 +1204,7 @@ async fn preset_http_contract_bounds_discovery_and_rejects_authority_or_unsuppor
       .unwrap(),
   )
   .await;
-  assert_eq!(page["total"], 3);
+  assert_eq!(page["total"], 5);
   assert_eq!(page["items"], serde_json::json!([]));
   let response = router
     .oneshot(empty_request(

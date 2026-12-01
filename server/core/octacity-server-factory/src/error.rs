@@ -366,6 +366,28 @@ pub enum FactoryError {
     /// Stable field or relationship name safe to expose in diagnostics.
     field: &'static str,
   },
+  /// An editable schema choice could not produce a bounded concrete contract.
+  #[error("invalid Flow schema choice: {choice}")]
+  InvalidFlowSchemaChoice {
+    /// Validated local name of the rejected schema choice.
+    choice: crate::FactoryKey,
+  },
+  /// The complete encoded Factory Configuration exceeds its publication bound.
+  #[error("Factory Configuration document has {actual} bytes with a maximum of {maximum}")]
+  ConfigurationDocumentTooLarge {
+    /// Canonical encoded bytes in the resolved configuration.
+    actual: usize,
+    /// Maximum publication size in bytes.
+    maximum: usize,
+  },
+  /// The resolved Flow document alone exceeds the enclosing Configuration bound.
+  #[error("Flow document has {actual} bytes with a maximum of {maximum}")]
+  FlowDocumentTooLarge {
+    /// Compact JSON bytes in the resolved Flow closure and its contracts.
+    actual: usize,
+    /// Maximum publication size in bytes.
+    maximum: usize,
+  },
   /// A declared Issue card cannot read the requested fields from its outcome schema.
   #[error("incompatible Flow outcome Issue presentation field: {}", context.field)]
   InvalidIssuePresentation {

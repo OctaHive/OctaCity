@@ -517,7 +517,7 @@ impl ManagementInputFactory {
     key: &str,
     now: i64,
   ) -> Result<crate::CreateFactoryFlowDefinitionCommand, ManagementInputError> {
-    let query = self.validate_factory_flow_definition(id, project_id, draft)?;
+    let query = self.validate_factory_flow_definition(id, project_id, draft, None)?;
     Ok(crate::CreateFactoryFlowDefinitionCommand {
       id: query.id,
       project_id: query.project_id,
@@ -586,8 +586,12 @@ impl ManagementInputFactory {
     id: &str,
     project_id: &str,
     draft: Value,
+    expected: Option<u64>,
   ) -> Result<crate::ValidateFactoryFlowDefinitionQuery, ManagementInputError> {
     Ok(crate::ValidateFactoryFlowDefinitionQuery {
+      expected_current_version: expected
+        .map(|value| version(value, "flow definition version"))
+        .transpose()?,
       id: parse(id, "flow definition id")?,
       project_id: parse(project_id, "project id")?,
       draft: factory_decode(draft)?,
@@ -600,9 +604,13 @@ impl ManagementInputFactory {
     id: &str,
     project_id: &str,
     draft: Value,
+    expected: Option<u64>,
   ) -> Result<crate::ValidateFactoryConfigurationQuery, ManagementInputError> {
     let (draft, definition_digest) = configuration_draft(draft)?;
     Ok(crate::ValidateFactoryConfigurationQuery {
+      expected_current_version: expected
+        .map(|value| version(value, "factory configuration version"))
+        .transpose()?,
       id: parse(id, "factory configuration id")?,
       project_id: parse(project_id, "project id")?,
       definition_digest,

@@ -134,6 +134,14 @@ impl FactoryConfigurationStore for PostgresStore {
   ) -> Result<PublishedFactoryConfiguration, StoreError> {
     crate::factory::authoring::factory_configuration::read_current(&self.pool, id).await
   }
+
+  async fn current_factory_configuration_version(
+    &self,
+    project: ProjectId,
+    id: octacity_server_factory::FactoryConfigurationId,
+  ) -> Result<Option<octacity_server_factory::FactoryConfigurationVersion>, StoreError> {
+    crate::factory::authoring::factory_configuration::read_current_version(&self.pool, project, id).await
+  }
 }
 
 #[async_trait]
@@ -304,6 +312,13 @@ impl octacity_server_store::FactoryFlowDefinitionStore for PostgresStore {
     version: Option<octacity_server_factory::FlowDefinitionVersion>,
   ) -> Result<octacity_server_store::PublishedFactoryFlowDefinition, StoreError> {
     crate::factory::authoring::factory_flow_definition::read(&self.pool, id, version).await
+  }
+  async fn current_factory_flow_version(
+    &self,
+    project: ProjectId,
+    id: octacity_server_factory::FlowDefinitionId,
+  ) -> Result<Option<octacity_server_factory::FlowDefinitionVersion>, StoreError> {
+    crate::factory::authoring::factory_flow_definition::read_current_version(&self.pool, project, id).await
   }
   async fn list_factory_flow_definitions(
     &self,

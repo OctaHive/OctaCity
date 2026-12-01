@@ -846,6 +846,7 @@ fn explicit_producer_result_publication_executes_and_recovers_without_issue_clas
       .handle_query(
         &context(),
         ValidateFactoryConfigurationQuery {
+          expected_current_version: None,
           id: delivery_id,
           project_id: issue.project_id,
           definition_digest: FactoryDigest::from_bytes([12; 32]),

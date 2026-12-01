@@ -423,11 +423,7 @@ impl FlowOperand {
     }
     match self {
       Self::Path { path } | Self::Item { path } => validate_pointer(path)?,
-      Self::Literal { value }
-        if value.is_object() || value.is_array() || value.is_number() && value.as_i64().is_none() =>
-      {
-        return Err(invalid());
-      }
+      Self::Literal { value } if !scalar_literal(value) => return Err(invalid()),
       Self::Literal { .. } | Self::ObservationTime => (),
     }
     Ok(())
@@ -446,6 +442,9 @@ impl FlowOperand {
     }
     .ok_or(FlowPredicateFailure::MissingInput)
   }
+}
+fn scalar_literal(value: &Value) -> bool {
+  !value.is_object() && !value.is_array() && (!value.is_number() || value.as_i64().is_some())
 }
 pub(super) fn validate_pointer(path: &str) -> Result<(), FactoryError> {
   if path.len() > MAX_FLOW_POINTER_BYTES || (!path.is_empty() && !path.starts_with('/')) {
@@ -487,7 +486,19 @@ impl FlowPredicate {
       Self::ForEach {
         collection, predicate, ..
       } => {
-        collection.validate(in_item)?;
+        if let FlowOperand::Literal {
+          value: Value::Array(values),
+        } = collection
+        {
+          if values.is_empty()
+            || values.len() > usize::from(crate::MAX_FLOW_SCHEMA_ITEMS)
+            || !values.iter().all(scalar_literal)
+          {
+            return Err(invalid());
+          }
+        } else {
+          collection.validate(in_item)?;
+        }
         predicate.validate(depth + 1, count, true)?;
       }
       Self::Not { predicate } => predicate.validate(depth + 1, count, in_item)?,

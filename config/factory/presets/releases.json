@@ -1,0 +1,9 @@
+{
+  "manifests": [
+    "presets/triage/v4.json",
+    "presets/ticket-delivery/v1.json",
+    "presets/ticket-delivery/v2.json",
+    "presets/ticket-delivery/v3.json",
+    "presets/ticket-delivery/v4.json"
+  ]
+}

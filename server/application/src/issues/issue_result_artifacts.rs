@@ -1,5 +1,6 @@
 //! Optional metadata/content composition over the retained Artifact reader, never publication.
 use super::*;
+use crate::factory::artifacts::factory_review_materials::{captured_candidate_patch, specification_approvals};
 use octacity_server_factory::{EvidenceProducer, FactoryArtifactReference, FactoryDigest};
 use serde::Serialize;
 #[path = "issue_artifact_content.rs"]
@@ -79,6 +80,12 @@ pub struct IssueArtifactProjection {
   pub producer: Option<EvidenceProducer>,
   /// Exact retained producing record; original inputs have none.
   pub record: Option<FactoryDigest>,
+  /// Retained approvals that reference this exact visible specification artifact.
+  #[serde(skip_serializing_if = "Vec::is_empty")]
+  pub specification_approvals: Vec<FactoryDigest>,
+  /// True only for the retained patch from the verified candidate capture.
+  #[serde(skip_serializing_if = "std::ops::Not::not")]
+  pub candidate_patch: bool,
   /// Original candidate when the producing record retains one.
   pub subject: Option<octacity_server_factory::CandidateSubject>,
   /// Safe original metadata when currently readable.
@@ -210,6 +217,8 @@ impl<S: IssueExecutionStore + IssueStore, F: FactoryDiscoveryStore + octacity_se
         group: IssueArtifactGroup::OriginalInput,
         producer: None,
         record: None,
+        specification_approvals: vec![],
+        candidate_patch: false,
         subject: None,
         metadata: None,
         availability: IssueArtifactAvailability::Unavailable,
@@ -219,6 +228,8 @@ impl<S: IssueExecutionStore + IssueStore, F: FactoryDiscoveryStore + octacity_se
       let Some(provenance) = record.build_provenance() else {
         continue;
       };
+      let discovery = record.discovery();
+      let patch = captured_candidate_patch(record, provenance);
       for output in provenance.outputs() {
         items.push(IssueArtifactProjection {
           artifact: output.artifact.clone(),
@@ -229,8 +240,9 @@ impl<S: IssueExecutionStore + IssueStore, F: FactoryDiscoveryStore + octacity_se
           },
           producer: Some(output.producer.clone()),
           record: Some(record.digest().map_err(|_| ApplicationError::invalid())?),
-          subject: record
-            .discovery()
+          specification_approvals: vec![],
+          candidate_patch: Some(output) == patch,
+          subject: discovery
             .and_then(|d| d.candidate_subject())
             .or_else(|| record.input().context().and_then(|c| c.subject().candidate()))
             .cloned(),
@@ -284,7 +296,12 @@ impl<S: IssueExecutionStore + IssueStore, F: FactoryDiscoveryStore + octacity_se
       &membership,
     )?;
     let mut next_cursor = pagination.apply(&mut items);
+    let approvals = specification_approvals(&snapshot, items.iter().map(|item| &item.artifact))
+      .map_err(|_| ApplicationError::invalid())?;
     for item in &mut items {
+      if let Some(records) = approvals.get(&item.artifact) {
+        item.specification_approvals.extend(records);
+      }
       let metadata = self
         .reader
         .metadata(ReadFactoryArtifact {

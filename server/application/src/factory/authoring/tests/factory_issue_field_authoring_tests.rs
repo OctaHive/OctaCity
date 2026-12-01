@@ -73,6 +73,7 @@ fn ordinary_agent_publishes_one_project_form_without_an_apply_node_and_rejects_a
     root.as_object_mut().unwrap().remove("reference");
     let draft:crate::FactoryFlowDefinitionDraft=serde_json::from_value(serde_json::json!({"root":root,"limits":fixture.admission.flow.limits(),"data_schemas":fixture.admission.flow.data_schemas()})).unwrap();
     let query = |draft| crate::ValidateFactoryFlowDefinitionQuery {
+      expected_current_version: None,
       id: definition.reference().id(),
       project_id: project,
       draft,

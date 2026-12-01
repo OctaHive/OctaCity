@@ -5,7 +5,7 @@ import { act, cleanup, render, screen, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createConsoleQueryClient } from '../../app/query';
-import { configurationFixture, runFixture } from '../../../tests/fixtures/factory';
+import { readyRunRead, configurationFixture, runFixture } from '../../../tests/fixtures/factory';
 import { factoryApi, type FactoryApi } from './api';
 import { FactoryRunDiagnostics } from './FactoryRunDiagnostics';
 
@@ -97,7 +97,7 @@ it('replays retained agent messages with the last nonempty line as status, exclu
   };
   function view() {
     const router = createMemoryRouter([
-      { path: '*', element: <FactoryRunDiagnostics api={api} run={run} /> },
+      { path: '*', element: <FactoryRunDiagnostics runRead={readyRunRead} api={api} run={run} /> },
     ]);
     return render(
       <QueryClientProvider client={createConsoleQueryClient()}>
@@ -180,7 +180,10 @@ it('discovers a Build created after opening the running Run without a page reloa
     })),
   };
   const router = createMemoryRouter([
-    { path: '*', element: <FactoryRunDiagnostics api={api} run={runFixture()} /> },
+    {
+      path: '*',
+      element: <FactoryRunDiagnostics runRead={readyRunRead} api={api} run={runFixture()} />,
+    },
   ]);
   render(
     <QueryClientProvider client={createConsoleQueryClient()}>
@@ -229,7 +232,7 @@ it('keeps the active step ahead of retained history even when the Build journal 
     })),
   };
   const router = createMemoryRouter([
-    { path: '*', element: <FactoryRunDiagnostics api={api} run={run} /> },
+    { path: '*', element: <FactoryRunDiagnostics runRead={readyRunRead} api={api} run={run} /> },
   ]);
   render(
     <QueryClientProvider client={createConsoleQueryClient()}>
@@ -298,7 +301,7 @@ it('shows the active step before Build creation and replaces preparation with it
     })),
   };
   const router = createMemoryRouter([
-    { path: '*', element: <FactoryRunDiagnostics api={api} run={run} /> },
+    { path: '*', element: <FactoryRunDiagnostics runRead={readyRunRead} api={api} run={run} /> },
   ]);
   render(
     <QueryClientProvider client={createConsoleQueryClient()}>

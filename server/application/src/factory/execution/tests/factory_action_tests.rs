@@ -48,7 +48,43 @@ async fn pending(
 }
 
 #[test]
-fn human_action_explains_pinned_review_checks_without_publishing_private_prose() {
+fn human_action_does_not_publish_a_custom_schema_with_a_standard_review_name() {
+  crate::factory_flow_tests::run_ready(async {
+    let schema = FlowDataSchema::new(
+      key("factory.base.code_review"),
+      key("v1"),
+      serde_json::from_value(serde_json::json!({"type":"object","fields":{
+        "public_check_failures":{"required":true,"value":{"type":"array","min_items":0,"max_items":1,
+          "item":{"type":"object","fields":{
+            "command":{"required":true,"value":{"type":"string","min_bytes":1,"max_bytes":80}},
+            "exit_code":{"required":true,"value":{"type":"integer","minimum":1,"maximum":255}},
+            "diagnostic":{"required":true,"value":{"type":"string","min_bytes":1,"max_bytes":80}}
+          }}}
+        }
+      }}))
+      .unwrap(),
+    )
+    .unwrap();
+    let admission = human_fixture_support::human_fixture_with_input(
+      FlowDataSchema::new(key("operator.response"), key("v1"), FlowValueSchema::Boolean).unwrap(),
+      None,
+      false,
+      schema,
+      serde_json::json!({"public_check_failures":[{"command":"private-script","exit_code":1,
+        "diagnostic":"private-diagnostic-canary"}]}),
+      None,
+    );
+    let (_, snapshot) = pending(admission).await;
+    let action =
+      crate::FactoryNodeActionDescription::from_snapshot(&snapshot, snapshot.flow.attempts[0].id(), at(12)).unwrap();
+    let wire = serde_json::to_string(&action).unwrap();
+    assert!(!wire.contains("private-script"));
+    assert!(!wire.contains("private-diagnostic-canary"));
+  });
+}
+
+#[test]
+fn human_action_keeps_closed_legacy_diagnostics_without_an_original_report() {
   crate::factory_flow_tests::run_ready(async {
     let source: serde_json::Value = serde_json::from_str(include_str!(
       "../../../../../../config/factory/flows/base-flow/schemas/code_review.json"
@@ -68,6 +104,13 @@ fn human_action_explains_pinned_review_checks_without_publishing_private_prose()
       serde_json::json!({"candidate_revision":"candidate", "candidate_digest":"a".repeat(64),
         "input_digest":"b".repeat(64), "quality":{"correctness":"satisfied", "maintainability":"satisfied",
           "public_tests":"indeterminate", "security":"satisfied"},
+        "preparation_failure":"check_dependency_unavailable",
+        "public_check_failures":[
+          {"command":"python3 -m unittest", "exit_code":-1, "diagnostic":"spawnSync python3 EPERM"},
+          {"command":"node_modules/.bin/vitest run", "exit_code":1, "diagnostic":"Cannot find module vite"},
+          {"command":"node_modules/.bin/tsc --noEmit", "exit_code":2, "diagnostic":"src/public.ts:12 TS7053"},
+          {"command":"project test", "exit_code":-1, "diagnostic":" "}
+        ],
         "findings":["PRIVATE protected test code and credentials must not appear"]}),
       Some(
         FactoryInstructions::new(vec![
@@ -85,6 +128,8 @@ fn human_action_explains_pinned_review_checks_without_publishing_private_prose()
       serde_json::json!(["Inspect the candidate and the public test result before responding."])
     );
     assert_eq!(wire["context"]["review_checks"]["public_tests"], "indeterminate");
+    assert_eq!(wire["context"]["preparation_failure"], "check_dependency_unavailable");
+    assert!(wire["context"].get("public_check_failures").is_none());
     assert_eq!(wire["candidate"]["candidate_revision"], "candidate");
     assert_eq!(wire["candidate"]["changeset_digest"], "a".repeat(64));
     assert!(!wire.to_string().contains("PRIVATE"));

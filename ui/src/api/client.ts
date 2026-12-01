@@ -108,13 +108,18 @@ export function versionedMutationHeaders(
   idempotencyKey: string,
   version: number,
 ): Readonly<{ 'Idempotency-Key': string; 'If-Match': string }> {
+  return Object.freeze({
+    ...idempotencyHeaders(idempotencyKey),
+    ...versionPreconditionHeader(version),
+  });
+}
+
+/** Builds the same strong precondition for validation and mutation requests. */
+export function versionPreconditionHeader(version: number): Readonly<{ 'If-Match': string }> {
   if (!Number.isSafeInteger(version) || version <= 0) {
     throw new TypeError('Invalid resource version');
   }
-  return Object.freeze({
-    ...idempotencyHeaders(idempotencyKey),
-    'If-Match': `"${version}"`,
-  });
+  return { 'If-Match': `"${version}"` };
 }
 
 /** Creates the one OpenAPI-typed transport used by console feature code. */
@@ -249,7 +254,7 @@ function publicValidationIssues(value: unknown): readonly ManagementValidationIs
       typeof issue !== 'object' ||
       !('field' in issue) ||
       typeof issue.field !== 'string' ||
-      !/^\/[a-zA-Z0-9_.~/-]{1,512}$/u.test(issue.field) ||
+      !/^\/[a-zA-Z0-9_.~/-]{0,512}$/u.test(issue.field) ||
       !('code' in issue)
     )
       return [];
@@ -263,6 +268,8 @@ function publicValidationIssues(value: unknown): readonly ManagementValidationIs
         'access_profile_conflict',
         'budget_exceeds_ceiling',
         'concurrency_exceeds_ceiling',
+        'configuration_size_exceeds_ceiling',
+        'flow_size_exceeds_ceiling',
         'ambiguous_issue_presentation_slot',
         'verification_retention_unavailable',
         'execution_contract_unavailable',
@@ -295,6 +302,8 @@ function publicValidationIssues(value: unknown): readonly ManagementValidationIs
               'flow_admission',
               'configuration',
               'configuration_wip',
+              'configuration_document',
+              'flow_document',
               'installation',
               'installed_runtime_policy',
               'project_policy',
@@ -304,7 +313,15 @@ function publicValidationIssues(value: unknown): readonly ManagementValidationIs
     const resource =
       'resource' in issue
         ? (
-            ['attempts', 'elapsed_time', 'tokens', 'cost', 'output_bytes', 'active_nodes'] as const
+            [
+              'attempts',
+              'elapsed_time',
+              'tokens',
+              'cost',
+              'output_bytes',
+              'active_nodes',
+              'document_bytes',
+            ] as const
           ).find((value) => value === issue.resource)
         : undefined;
     const accessConflict =

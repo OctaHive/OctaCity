@@ -32,6 +32,7 @@ pub struct ManagementOperation {
   pub idempotent_mutation: bool,
   /// Whether the operation requires an optimistic `If-Match` precondition.
   pub optimistic_precondition: bool,
+  pub(super) optional_optimistic_precondition: bool,
   /// Requires a separately verified identity and protected transport ingress.
   pub protected_ingress: bool,
   authorization: Option<ManagementOperationAuthorization>,
@@ -189,6 +190,11 @@ impl ManagementOperation {
     self.precondition_failed_response = true;
     self
   }
+
+  const fn with_optional_optimistic_precondition(mut self) -> Self {
+    self.optional_optimistic_precondition = true;
+    self.with_precondition_failed_response()
+  }
 }
 
 macro_rules! operation {
@@ -205,6 +211,7 @@ macro_rules! operation {
       success_status: $status,
       idempotent_mutation: $mutation,
       optimistic_precondition: $precondition,
+      optional_optimistic_precondition: false,
       protected_ingress: false,
       authorization: Some($crate::v1::openapi::operations::authorization::<$target>()),
       visibility: None,
@@ -269,6 +276,7 @@ const EMPTY_OPERATION: ManagementOperation = ManagementOperation {
   success_status: "",
   idempotent_mutation: false,
   optimistic_precondition: false,
+  optional_optimistic_precondition: false,
   protected_ingress: false,
   authorization: None,
   visibility: None,

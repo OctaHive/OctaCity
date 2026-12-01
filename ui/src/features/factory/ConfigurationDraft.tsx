@@ -19,12 +19,10 @@ type Legacy = NonNullable<ReturnType<typeof useConfigurationPolicy>['legacy']>;
 /** Both immutable policies and resolved legacy records initialize the same Project draft. */
 export function ExistingConfigurationDraft({
   baseline,
-  publicationVersion,
   flows,
   api,
 }: {
   baseline: FactoryConfigurationDetails['configuration'];
-  publicationVersion: number;
   flows: readonly FactoryFlowDetails[];
   api: FactoryApi;
 }) {
@@ -52,7 +50,7 @@ export function ExistingConfigurationDraft({
       legacy={{ launch: launch.legacy, access: access.legacy }}
       legacyUnavailable={{ launch: launch.mapping.isError, access: access.mapping.isError }}
       flows={flows}
-      publicationVersion={publicationVersion}
+      publicationVersion={baseline.reference.version}
     />
   );
 }

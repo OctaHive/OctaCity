@@ -619,8 +619,8 @@ pub use octacity_server_factory::{
   flow_issue_builtin_contracts,
 };
 pub use octacity_server_store::{
-  FactoryRunPage as FactoryRunPageProjection, FactoryRunSummary as FactoryRunSummaryProjection,
-  MAX_FACTORY_RUN_SUMMARY_NODES,
+  FactoryPublicCheckDiagnostic, FactoryRunPage as FactoryRunPageProjection,
+  FactoryRunSummary as FactoryRunSummaryProjection, MAX_FACTORY_RUN_SUMMARY_NODES,
 };
 
 pub use factory::authoring::factory_discovery::ListFactoryPhaseReadyQuery;

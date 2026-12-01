@@ -30,7 +30,6 @@ export function FactoryAuthoring({
   onDiscard,
   projectId: newProjectId,
   kind,
-  currentVersion,
   onFlowPublished,
 }: {
   api: FactoryApi;
@@ -39,7 +38,6 @@ export function FactoryAuthoring({
   baseline?: FactoryConfigurationDetails | FactoryFlowDetails;
   projectId?: string;
   kind?: 'flow' | 'configuration';
-  currentVersion?: number;
   onFlowPublished?: (version: number) => void;
   onDiscard: () => void;
 }) {
@@ -127,7 +125,6 @@ export function FactoryAuthoring({
           <ExistingConfigurationDraft
             key={configuration.reference.id}
             baseline={configuration}
-            publicationVersion={currentVersion ?? configuration.reference.version}
             flows={visibleFlows}
             api={api}
           />
@@ -175,7 +172,7 @@ export function FactoryAuthoring({
                   definition: draft,
                 },
               }}
-              {...(flow ? { version: currentVersion ?? flow.closure.root.version } : {})}
+              {...(flow ? { version: flow.closure.root.version } : {})}
             />
           </>
         ) : null

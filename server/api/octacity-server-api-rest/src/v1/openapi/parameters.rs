@@ -331,11 +331,11 @@ pub(super) fn parameters(operation: &ManagementOperation) -> Vec<Value> {
       "schema": {"type": "string", "minLength": 1, "maxLength": MAX_IDEMPOTENCY_KEY_BYTES}
     }));
   }
-  if operation.optimistic_precondition {
+  if operation.optimistic_precondition || operation.optional_optimistic_precondition {
     parameters.push(json!({
       "name": "If-Match",
       "in": "header",
-      "required": !operation.protected_ingress,
+      "required": operation.optimistic_precondition && !operation.protected_ingress,
       "description": "Canonical strong ETag carrying a positive resource version, for example \"7\".",
       "schema": {"type": "string", "pattern": "^\\\"[1-9][0-9]*\\\"$"}
     }));

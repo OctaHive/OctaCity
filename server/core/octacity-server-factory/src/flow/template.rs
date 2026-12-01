@@ -166,14 +166,15 @@ impl FlowDefinitionTemplate {
       .schemas
       .iter()
       .map(|(choice, schema)| {
+        let invalid_choice = |_| FactoryError::InvalidFlowSchemaChoice { choice: choice.clone() };
         let mut remaining = MAX_EXPANDED_SCHEMA_NODES;
+        let shape = schema
+          .shape
+          .resolve(&self.schemas, 0, &mut remaining)
+          .map_err(invalid_choice)?;
         Ok((
           choice.clone(),
-          FlowDataSchema::new(
-            schema.identity.clone(),
-            schema.version.clone(),
-            schema.shape.resolve(&self.schemas, 0, &mut remaining)?,
-          )?,
+          FlowDataSchema::new(schema.identity.clone(), schema.version.clone(), shape).map_err(invalid_choice)?,
         ))
       })
       .collect::<Result<BTreeMap<_, _>, FactoryError>>()

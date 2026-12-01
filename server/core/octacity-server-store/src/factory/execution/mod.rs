@@ -9,6 +9,7 @@ pub(crate) mod factory_execution_input;
 pub(crate) mod factory_job_policy;
 pub(crate) mod factory_phase_discovery;
 pub(crate) mod factory_phase_pool;
+pub(crate) mod factory_public_check_diagnostic;
 pub(crate) mod factory_retention_model;
 pub(crate) mod factory_retention_port;
 pub(crate) mod factory_run_control;

@@ -545,6 +545,30 @@ requirements, unrouted outcomes and absent completions before the server request
 Budget failures identify the resource, requested value and enclosing ceiling;
 technical field paths remain under Details. A server rejection belongs only to
 the exact draft validated; after an edit, validate again before publication.
+New Flow publications allow 1,046,528 compact JSON bytes for the resolved
+closure, schema catalogue and Flow settings. This leaves 2 KiB for the mandatory
+fields of a Configuration. The complete Configuration has a 1 MiB limit that
+includes the selected Flow and its own settings. The server resolves retained
+legacy policy references to exact Project policies before
+measuring the Configuration. The editor uses the version the draft was opened
+from for the strong `If-Match` on preview and replacement. If that baseline is
+stale, preview returns HTTP 412 before measuring the draft size. Select
+**Refresh current data**. If either publication read fails, **Retry** reloads
+the comparison. Editing the draft or dismissing a rejected publication preserves
+the version conflict. **Changes since the draft base** shows old values with a
+minus sign and current published values with a plus sign. Bring any changes
+you want to keep into your draft. Publication replaces the entire definition.
+Select **Use reviewed version**, validate the draft again, then review and
+confirm publication. A successful publication becomes the baseline for further
+validation in an open editor. Correction links from Run details pin the
+initially selected version before opening a draft. The editor remains open if
+its selected identity moves outside the loaded discovery pages.
+The server reads the current version from Project-scoped metadata.
+Requests without the header can still preview the next visible version of an
+existing identity or version 1 of a new identity.
+If a document exceeds the limit, the validation panel shows the actual and
+maximum byte counts for the whole document.
+Historical publications remain readable by exact version.
 
 Validate and review **Effective constraints**, their scopes and limiting sources.
 Each candidate Profile has a separate access/resource ceiling, including its
@@ -730,7 +754,7 @@ publication receipt in the Run. Check the corresponding cards in the Issue's **O
 reproducible test environment, see [ticket delivery qualification](../testing/manual-factory-authoring.md#ticket-delivery-qualification).
 
 To use the optional example, choose **Add pipeline → Start from an example →
-Ticket delivery · v2**. This immediately opens the ordinary graph editor.
+Ticket delivery · v4**. This immediately opens the ordinary graph editor.
 Choose **Configure Issue snapshot** to inspect the Project definition version
 and required Issue fields. Under **Snapshot admission**, map priority choices to
 scheduling scores, map risk choices, and allow the supported `work_kind` values
@@ -821,8 +845,8 @@ and set the publisher's **published → Edit result → Show on Issue → Pull r
 to expose the confirmed PR in the Issue's Overview. Save the result, then validate
 and publish. Create a Configuration for this
 exact Flow with **Standard** launch policy and **Delivery** access profile, review
-and explicitly enable it. No triage Flow or Run is selected. `v1` remains available
-for intentional exact-producer use. The [headless resolver contract](../../config/factory/presets/ticket-delivery/README.md#current-v2-issue-snapshot-example)
+and explicitly enable it. No triage Flow or Run is selected. `v3` is the current exact-producer variant.
+Previously discovered v1/v2 references still resolve their original content. The [headless resolver contract](../../config/factory/presets/ticket-delivery/README.md#current-v4-issue-snapshot-example)
 remains an alternative for API clients.
 
 Review/start the Issue against its current revision and returned snapshot

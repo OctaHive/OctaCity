@@ -3206,10 +3206,17 @@ remaining exact filesystem artifacts.
 
 ## Protected author loading without local TCP listeners
 
-The Codex compiler must explain the native shell's default network restriction
-to protected test authors: even a loopback TCP listener can fail with `EPERM`.
-The author selects its project's offline collection/loading/compilation command,
-finishes after successful loading and leaves baseline/assertion execution to
+The observations below describe the retained restricted-network runtime. Current
+Delivery images install managed Codex requirements with local binding support.
+Authoring guidance treats local TCP availability as policy-dependent and suggests
+an offline loading mode only when a listener is denied. It still leaves final
+baseline/assertion execution to the independent verifier. See
+[shared public diagnostics](delivery-public-diagnostics.md) for the current checks.
+
+The retained compiler guidance explained that even a loopback TCP listener could
+fail with `EPERM` under the older default policy. In that environment the author
+selected its project's offline collection/loading/compilation command,
+finished after successful loading and left baseline/assertion execution to
 the independent verifier. Ordinary coding tasks keep responsibility for public
 regression checks. This compiler guidance applies with retained role instructions;
 it does not mutate their pins or require a Flow/Configuration publication.

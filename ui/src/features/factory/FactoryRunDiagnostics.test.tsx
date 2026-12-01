@@ -6,7 +6,7 @@ import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createConsoleQueryClient } from '../../app/query';
-import { configurationFixture, runFixture } from '../../../tests/fixtures/factory';
+import { readyRunRead, configurationFixture, runFixture } from '../../../tests/fixtures/factory';
 import { factoryApi, type FactoryApi } from './api';
 import { ManagementApiError } from '../../api/client';
 import { FactoryRunDiagnostics } from './FactoryRunDiagnostics';
@@ -126,7 +126,7 @@ it('shows a stop and a pending usage observation only on their exact attempts', 
     })),
   };
   const router = createMemoryRouter([
-    { path: '*', element: <FactoryRunDiagnostics api={api} run={run} /> },
+    { path: '*', element: <FactoryRunDiagnostics runRead={readyRunRead} api={api} run={run} /> },
   ]);
   render(
     <QueryClientProvider client={createConsoleQueryClient()}>
@@ -323,7 +323,7 @@ it('reads pinned arbitrary nodes and distinguishes a typed advisory signal from 
     listDiagnostics,
   };
   const router = createMemoryRouter(
-    [{ path: '*', element: <FactoryRunDiagnostics api={api} run={run} /> }],
+    [{ path: '*', element: <FactoryRunDiagnostics runRead={readyRunRead} api={api} run={run} /> }],
     { initialEntries: [`/factory/${run.id}`] },
   );
   render(
@@ -408,7 +408,7 @@ it('reopens an exact diagnostic from a later bounded page without scanning earli
     listDiagnostics,
   };
   const router = createMemoryRouter(
-    [{ path: '*', element: <FactoryRunDiagnostics api={api} run={run} /> }],
+    [{ path: '*', element: <FactoryRunDiagnostics runRead={readyRunRead} api={api} run={run} /> }],
     {
       initialEntries: [
         `/factory/${run.id}?diagnostic=node-attempts&diagnostic_after=after-first&diagnostic_id=later-node`,
@@ -484,6 +484,7 @@ it('identifies unavailable historical signal metadata without inventing purpose 
         path: '*',
         element: (
           <FactoryRunDiagnostics
+            runRead={readyRunRead}
             api={{ ...factoryApi, listDiagnostics, getConfiguration: async () => configuration }}
             run={run}
           />
@@ -528,7 +529,12 @@ it.each(['node-attempts', 'node-completions', 'node-stops'] as const)(
       }),
     };
     const router = createMemoryRouter(
-      [{ path: '*', element: <FactoryRunDiagnostics api={api} run={run} /> }],
+      [
+        {
+          path: '*',
+          element: <FactoryRunDiagnostics runRead={readyRunRead} api={api} run={run} />,
+        },
+      ],
       { initialEntries: [`/factory/${run.id}?diagnostic=audit`] },
     );
     render(
@@ -591,7 +597,7 @@ it('does not label a stopped attempt as merely recorded when stop details are un
     }),
   };
   const router = createMemoryRouter([
-    { path: '*', element: <FactoryRunDiagnostics api={api} run={run} /> },
+    { path: '*', element: <FactoryRunDiagnostics runRead={readyRunRead} api={api} run={run} /> },
   ]);
   render(
     <QueryClientProvider client={createConsoleQueryClient()}>
@@ -637,7 +643,12 @@ it('copies a later-page Flow link with its cursor and filters and reopens the se
   };
   const mount = (url: string) => {
     const router = createMemoryRouter(
-      [{ path: '*', element: <FactoryRunDiagnostics api={api} run={run} /> }],
+      [
+        {
+          path: '*',
+          element: <FactoryRunDiagnostics runRead={readyRunRead} api={api} run={run} />,
+        },
+      ],
       { initialEntries: [url] },
     );
     render(
@@ -712,7 +723,7 @@ async function assertRetainedTriage(version: 'v1' | 'v2') {
     })),
   };
   const router = createMemoryRouter(
-    [{ path: '*', element: <FactoryRunDiagnostics api={api} run={run} /> }],
+    [{ path: '*', element: <FactoryRunDiagnostics runRead={readyRunRead} api={api} run={run} /> }],
     { initialEntries: [`/factory/${run.id}`] },
   );
   render(

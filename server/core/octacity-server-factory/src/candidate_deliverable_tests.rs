@@ -2,6 +2,30 @@ use crate::flow_test_support::*;
 use crate::*;
 
 #[test]
+fn frozen_deliverable_contract_retains_its_independent_byte_limit() {
+  let required: Vec<_> = (0..24).map(|category| serde_json::json!({
+    "kind": format!("category-{category:02}"),
+    "min_files": 1,
+    "paths": (0..8).map(|path| format!("src/category-{category}/path-{path}/{}", "x".repeat(80))).collect::<Vec<_>>(),
+  })).collect();
+  let policy: CandidateDeliverablePolicy = serde_json::from_value(serde_json::json!({
+    "permitted_paths": ["src"], "forbidden_paths": [], "required": required,
+  }))
+  .unwrap();
+  let subject = FactoryTaskSubject::Exact(work().subject().repository().unwrap().clone());
+  assert!(
+    CandidateDeliverableContract::new(
+      FactoryDigest::from_bytes([1; 32]),
+      subject,
+      FactoryDigest::from_bytes([2; 32]),
+      policy
+    )
+    .is_err(),
+    "a valid path policy can still exceed the 16 KiB frozen contract limit"
+  );
+}
+
+#[test]
 fn immutable_candidate_deliverables_require_declared_public_changes_and_reject_disclosure() {
   let policy: CandidateDeliverablePolicy = serde_json::from_value(serde_json::json!({
     "permitted_paths":["docs","src","tests/public","tools"],"forbidden_paths":["tests/private"],

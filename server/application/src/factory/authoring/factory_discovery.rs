@@ -14,7 +14,9 @@ pub use diagnostics::{
 };
 use octacity_server_domain::ProjectId;
 use octacity_server_store::{
-  FactoryDiscoveryStore, FactoryRunFilter, FactoryRunListVisibility, FactoryRunPagePosition, ListFactoryRuns,
+  FactoryActionProjectionCoverage, FactoryActionProjectionQuery, FactoryActionProjectionStore, FactoryDiscoveryStore,
+  FactoryNodeActionKind, FactoryRunFilter, FactoryRunListVisibility, FactoryRunPagePosition, ListFactoryRuns,
+  MAX_FACTORY_RUN_SUMMARY_NODES,
 };
 pub use profile_selections::{
   FactoryProfileBuildProjection, FactoryProfileCandidateProjection, FactoryProfileControlProjection,
@@ -69,6 +71,10 @@ pub struct FactoryDiscoveryHandlers<S> {
   profile_catalog: Option<Arc<dyn octacity_server_store::FactoryConfigurationStore>>,
   profile_packages: Option<Arc<dyn octacity_server_store::FactoryRoleInvocationStore>>,
   issue_associations: Option<Arc<dyn octacity_server_store::IssueExecutionStore>>,
+  action_projection: Option<(
+    Arc<dyn FactoryActionProjectionStore>,
+    Arc<dyn crate::FactoryExecutionClock>,
+  )>,
   store: Arc<S>,
   policy: Arc<dyn crate::ManagementAuthorizationPolicy>,
 }
@@ -84,6 +90,7 @@ impl<S> FactoryDiscoveryHandlers<S> {
       store,
       policy,
       issue_associations: None,
+      action_projection: None,
       profile_catalog: None,
       profile_packages: None,
     }
@@ -100,6 +107,15 @@ impl<S> FactoryDiscoveryHandlers<S> {
   /// Adds optional task navigation without making Run discovery depend on Issue availability.
   pub fn with_issue_associations(mut self, store: Arc<dyn octacity_server_store::IssueExecutionStore>) -> Self {
     self.issue_associations = Some(store);
+    self
+  }
+  /// Reads ready human actions from the existing version-fenced index.
+  pub fn with_action_projection(
+    mut self,
+    store: Arc<dyn FactoryActionProjectionStore>,
+    clock: Arc<dyn crate::FactoryExecutionClock>,
+  ) -> Self {
+    self.action_projection = Some((store, clock));
     self
   }
 }
@@ -304,6 +320,22 @@ impl<S: FactoryDiscoveryStore + octacity_server_store::FactoryRunStore + 'static
         .completion
         .as_ref()
         .is_some_and(|row| row.kind == octacity_server_factory::FlowOutcomeKind::Failure);
+    if summary.state == octacity_server_factory::FactoryRunState::Waiting
+      && summary.diagnostics.active_node_count > 0
+      && summary.diagnostics.human_actions.is_empty()
+      && let Some((reader, clock)) = &self.action_projection
+      && let Ok(at) = clock.now()
+      && let Ok(query) = FactoryActionProjectionQuery::new(query.run_id, at, None, MAX_FACTORY_RUN_SUMMARY_NODES as u16)
+      && let Ok(page) = reader.read_factory_action_projection(query).await
+      && page.run_version == summary.version
+      && page.coverage == FactoryActionProjectionCoverage::Complete
+    {
+      summary.diagnostics.human_actions = page
+        .items
+        .into_iter()
+        .filter(|action| matches!(action.kind, FactoryNodeActionKind::Respond { .. }))
+        .collect();
+    }
     if failed
       && let Ok(snapshot) = self.store.factory_run_snapshot(query.run_id).await
       && snapshot.run.version() == summary.version
@@ -361,4 +393,4 @@ impl<S: FactoryDiscoveryStore> FactoryDiscoveryHandlers<S> {
 
 #[cfg(test)]
 #[path = "discovery_execution_tests.rs"]
-mod execution_tests;
+pub(crate) mod execution_tests;

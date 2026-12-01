@@ -624,7 +624,7 @@ it('links a field error to its existing control without copying draft values int
   expect(router.state.location.search).not.toContain('Bad');
 });
 
-it('publishes a historical Flow draft against the current version and reopens the saved criteria', async () => {
+it('reviews the current version before publishing a historical Flow draft and reopens the saved criteria', async () => {
   const configuration = configurationFixture();
   const projectId = configuration.configuration.reference.project_id;
   const historical = {
@@ -664,7 +664,18 @@ it('publishes a historical Flow draft against the current version and reopens th
     listFlows: vi.fn(async () => ({ items: [latest], total: 1, next_cursor: null })),
     getFlow: vi.fn(async (_id: string, version: number) => (version === 1 ? historical : latest)),
     listChoices: vi.fn(async () => ({ items: [], total: 0, next_cursor: null })),
-    validateFlow: vi.fn(async () => historical.flow),
+    currentFlow: vi.fn(async () => latest),
+    validateFlow: vi.fn<FactoryApi['validateFlow']>(async (_request, options) => {
+      if (options?.expectedVersion !== 7)
+        throw new ManagementApiError({
+          code: 'precondition_failed',
+          message: 'Current Flow version changed',
+          status: 412,
+          requestId: 'stale-flow',
+          retryAfterMilliseconds: null,
+        });
+      return historical.flow;
+    }),
     replaceFlow,
   };
   const router = createMemoryRouter([
@@ -684,6 +695,12 @@ it('publishes a historical Flow draft against the current version and reopens th
   const criteriaLabel = { name: 'Acceptance criteria from admitted Work' };
   await userEvent.click(screen.getByRole('checkbox', criteriaLabel));
   await userEvent.click(await screen.findByRole('button', { name: 'Validate draft' }));
+  await userEvent.click(await screen.findByRole('button', { name: 'Refresh current data' }));
+  expect(api.validateFlow.mock.calls[0]?.[1]).toEqual({ expectedVersion: 1 });
+  expect(replaceFlow).not.toHaveBeenCalled();
+  await userEvent.click(await screen.findByRole('button', { name: 'Use reviewed version' }));
+  expect(screen.getByRole('checkbox', criteriaLabel)).toHaveProperty('checked', true);
+  await userEvent.click(screen.getByRole('button', { name: 'Validate draft' }));
   await userEvent.click(screen.getByRole('button', { name: 'Review publication' }));
   await userEvent.click(screen.getByRole('button', { name: 'Confirm publish' }));
   await waitFor(() => expect(router.state.location.search).toContain('flow_version=8'));

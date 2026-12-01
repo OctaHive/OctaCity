@@ -16,6 +16,7 @@ from pathlib import Path
 import sys
 import threading
 import time
+import tomllib
 import unittest
 import urllib.error
 import urllib.request
@@ -39,7 +40,7 @@ class FactoryStandTriageTests(unittest.TestCase):
         self.assertFalse(mapping["require_body"])
 
     @unittest.skipUnless(os.name == "posix", "private stand initialization requires POSIX ownership and modes")
-    def test_guest_image_contains_only_the_public_ca_and_returns_the_verified_msb_identity(self):
+    def test_guest_image_contains_only_reviewed_inputs_and_returns_the_verified_msb_identity(self):
         import factory_triage_setup as setup
         import types
         with tempfile.TemporaryDirectory() as temporary:
@@ -57,7 +58,17 @@ class FactoryStandTriageTests(unittest.TestCase):
                     context = Path(arguments[-1])
                     expected = {"Dockerfile", "local-ca.pem"}
                     if "factory-delivery" in arguments[arguments.index("--tag") + 1]:
-                        expected.add("bwrap")
+                        expected.update(("bwrap", "codex-requirements.toml"))
+                        requirements = (context / "codex-requirements.toml").read_bytes()
+                        self.assertEqual(tomllib.loads(requirements.decode())["experimental_network"], {
+                            "enabled": True, "managed_allowed_domains_only": True, "allow_local_binding": True,
+                            "allow_upstream_proxy": False, "dangerously_allow_all_unix_sockets": False,
+                            "dangerously_allow_non_loopback_proxy": False,
+                        })
+                        self.assertIn("COPY --chmod=0444 codex-requirements.toml /etc/codex/requirements.toml",
+                            (context / "Dockerfile").read_text())
+                        identity = json.loads((context.parent / "inputs.json").read_text())
+                        self.assertEqual(identity["codex_requirements_sha256"], hashlib.sha256(requirements).hexdigest())
                         self.assertEqual((context / "bwrap").read_bytes(), b"qualified sandbox")
                         self.assertIn("/usr/bin/bwrap --version", (context / "Dockerfile").read_text())
                         self.assertIn("/usr/bin/git --version", (context / "Dockerfile").read_text(),

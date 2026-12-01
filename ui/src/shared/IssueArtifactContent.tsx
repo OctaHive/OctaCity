@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react';
+import type { ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { queryKeys } from '../app/query';
 import { usePresentation } from '../app/presentation/PresentationProvider';
@@ -15,11 +16,13 @@ export function IssueArtifactContent({
   issue,
   work,
   artifact,
+  previewWarning,
 }: {
   api: Pick<IssueResultPanelsApi, 'content'>;
   issue: Issue;
   work: string;
   artifact: ArtifactTarget;
+  previewWarning?: ReactNode;
 }) {
   const { t } = usePresentation();
   const [preview, setPreview] = useState(false);
@@ -33,8 +36,17 @@ export function IssueArtifactContent({
         {t(download ? 'issueResults.closeDownload' : 'artifacts.download')}
       </button>
       {preview ? (
-        <Expansion api={api} issue={issue} work={work} artifact={artifact} mode="preview" />
-      ) : null}
+        <Expansion
+          api={api}
+          issue={issue}
+          work={work}
+          artifact={artifact}
+          mode="preview"
+          warning={previewWarning}
+        />
+      ) : (
+        previewWarning
+      )}
       {download ? (
         <Expansion api={api} issue={issue} work={work} artifact={artifact} mode="download" />
       ) : null}
@@ -47,12 +59,14 @@ function Expansion({
   work,
   artifact,
   mode,
+  warning,
 }: {
   api: Pick<IssueResultPanelsApi, 'content'>;
   issue: Issue;
   work: string;
   artifact: ArtifactTarget;
   mode: 'preview' | 'download';
+  warning?: ReactNode;
 }) {
   const { t } = usePresentation();
   const query = useQuery({
@@ -73,15 +87,21 @@ function Expansion({
     },
   });
   return query.isPending ? (
-    <QueryLoadingNotice
-      label={t(mode === 'preview' ? 'issueResults.preview' : 'artifacts.download')}
-    />
+    <>
+      {warning}
+      <QueryLoadingNotice
+        label={t(mode === 'preview' ? 'issueResults.preview' : 'artifacts.download')}
+      />
+    </>
   ) : !query.data ? (
-    <QueryFailureNotice
-      title={t(mode === 'preview' ? 'issueResults.preview' : 'artifacts.download')}
-      error={query.error}
-      onRetry={query.refetch}
-    />
+    <>
+      {warning}
+      <QueryFailureNotice
+        title={t(mode === 'preview' ? 'issueResults.preview' : 'artifacts.download')}
+        error={query.error}
+        onRetry={query.refetch}
+      />
+    </>
   ) : query.data.text !== null ? (
     <pre className={styles.prose}>{query.data.text}</pre>
   ) : query.data.blob ? (

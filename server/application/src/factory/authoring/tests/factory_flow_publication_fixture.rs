@@ -83,7 +83,16 @@ impl FactoryConfigurationStore for PublicationChoices {
     &self,
     _: FactoryConfigurationId,
   ) -> Result<PublishedFactoryConfiguration, StoreError> {
-    unreachable!("root validation needs no configuration read")
+    Err(StoreError::NotFound {
+      entity: octacity_server_domain::EntityKind::FactoryConfiguration,
+    })
+  }
+  async fn current_factory_configuration_version(
+    &self,
+    _: ProjectId,
+    _: FactoryConfigurationId,
+  ) -> Result<Option<FactoryConfigurationVersion>, StoreError> {
+    Ok(None)
   }
 }
 #[async_trait]
@@ -122,6 +131,16 @@ impl FactoryFlowDefinitionStore for PublicationChoices {
       .ok_or(StoreError::NotFound {
         entity: octacity_server_domain::EntityKind::FlowDefinition,
       })
+  }
+  async fn current_factory_flow_version(
+    &self,
+    project: ProjectId,
+    id: FlowDefinitionId,
+  ) -> Result<Option<FlowDefinitionVersion>, StoreError> {
+    Ok(self.predecessor.as_ref().and_then(|current| {
+      let root = current.flow.closure.root();
+      (self.current_available && current.project_id == project && root.id() == id).then_some(root.version())
+    }))
   }
   async fn list_factory_flow_definitions(
     &self,

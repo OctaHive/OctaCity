@@ -48,6 +48,315 @@ use support::TestDatabase;
 
 #[tokio::test]
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn configuration_canonical_byte_limit_survives_postgres_publication() {
+  use octacity_server_factory::{FlowDataSchema, FlowValueSchema};
+  let database = TestDatabase::migrated().await;
+  let project = ProjectId::generate();
+  let other_project = ProjectId::generate();
+  seed_projects(&database.pool, project, other_project).await;
+  let store = PostgresStore::new(database.pool.clone());
+  let mut original = fixture(project);
+  let schema = |index, bytes| {
+    FlowDataSchema::new(
+      format!("zz-extra-schema-{index:02}").parse().unwrap(),
+      "v1".parse().unwrap(),
+      FlowValueSchema::Enum {
+        values: vec![Value::String("x".repeat(bytes))],
+      },
+    )
+    .unwrap()
+  };
+  let flow = original.draft.flow.as_mut().unwrap();
+  flow.data_schemas.extend((0..17).map(|index| schema(index, 60_000)));
+  flow.data_schemas.push(schema(17, 1));
+  flow
+    .data_schemas
+    .sort_by(|left, right| left.reference().cmp(right.reference()));
+  let id = FactoryConfigurationId::generate();
+  let publish = |draft| {
+    FactoryConfiguration::publish(
+      id,
+      FactoryConfigurationVersion::INITIAL,
+      project,
+      digest(31),
+      draft,
+      &original.choices,
+    )
+    .unwrap()
+  };
+  let baseline = serde_json::to_vec(&publish(original.draft.clone())).unwrap().len();
+  let schemas = &mut original.draft.flow.as_mut().unwrap().data_schemas;
+  *schemas.last_mut().unwrap() = schema(17, 1_048_576 - baseline - 127);
+  let configuration = publish(original.draft.clone());
+  let database_text_bytes: i32 = sqlx::query_scalar("SELECT octet_length($1::jsonb::text)")
+    .bind(Json(&configuration))
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+  assert!(
+    database_text_bytes > 1_048_576,
+    "fixture crosses the old PostgreSQL text limit"
+  );
+  let publication = CreateFactoryConfiguration {
+    intent: FactoryConfigurationMutationIntent::Create {
+      id,
+      project_id: project,
+      definition_digest: digest(31),
+      draft: original.draft,
+    },
+    configuration: configuration.clone(),
+    idempotency_key: idempotency("large-configuration"),
+    published_at: time(2),
+  };
+  let mut oversized = serde_json::to_value(&configuration).unwrap();
+  oversized["flow"]["data_schemas"]
+    .as_array_mut()
+    .unwrap()
+    .push(serde_json::to_value(schema(18, 60_000)).unwrap());
+  let oversized: FactoryConfiguration = serde_json::from_value(oversized).unwrap();
+  let actual = serde_json::to_vec(&oversized).unwrap().len();
+  let error = store
+    .create_factory_configuration(management_mutation_with_request(
+      CreateFactoryConfiguration {
+        configuration: oversized,
+        ..publication.clone()
+      },
+      "large-configuration",
+    ))
+    .await
+    .unwrap_err();
+  let octacity_server_store::StoreError::InvalidInput { source, .. } = error else {
+    panic!("expected a size rejection before persistence, got {error:?}");
+  };
+  assert_eq!(
+    source,
+    octacity_server_store::StoreInputError::FactoryConfigurationDocumentTooLarge {
+      actual,
+      maximum: 1_048_576,
+    }
+  );
+  store
+    .create_factory_configuration(management_mutation_with_request(publication, "large-configuration"))
+    .await
+    .unwrap();
+  assert_eq!(
+    store.current_factory_configuration_version(project, id).await.unwrap(),
+    Some(FactoryConfigurationVersion::INITIAL)
+  );
+  assert_eq!(
+    store
+      .current_factory_configuration_version(other_project, id)
+      .await
+      .unwrap(),
+    None
+  );
+  assert_eq!(
+    store.current_factory_configuration(id).await.unwrap().configuration,
+    configuration
+  );
+  database.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn configuration_with_a_large_flow_definition_survives_postgres_publication() {
+  use octacity_server_factory::{
+    FactoryFlowConfiguration, FactoryPermissionSet, FlowActionBinding, FlowAdmissionLimits, FlowDataSchema,
+    FlowDefinition, FlowDefinitionId, FlowDefinitionInput, FlowDefinitionVersion, FlowExecutionPolicy,
+    FlowNodeDefinition, FlowNodeDefinitionInput, FlowNodeKind, FlowOutcomeDefinition, FlowOutcomeKind,
+    FlowTerminalDefinition, FlowTransition, FlowTransitionTarget, FlowValueSchema, PinnedFlowDefinitionClosure,
+  };
+  let database = TestDatabase::migrated().await;
+  let project = ProjectId::generate();
+  seed_projects(&database.pool, project, ProjectId::generate()).await;
+  let store = PostgresStore::new(database.pool.clone());
+  let mut original = fixture(project);
+  let schema = FlowDataSchema::new(key("result"), key("v1"), FlowValueSchema::Boolean).unwrap();
+  let permissions = FactoryPermissionSet::deny_all();
+  let step_budget = BudgetLimit::new(1, 1, 0, 0, 0).unwrap();
+  let budget = BudgetLimit::new(1_000, 1_000, 0, 0, 0).unwrap();
+  // Individually bounded action parameters make JSONB add enough separator spaces
+  // to cross one MiB on the Flow row alone, with only one small schema.
+  let action = FlowActionBinding::new(
+    ImmutableReference::new(key("fixture"), key("v1"), digest(6)),
+    key("check"),
+    serde_json::json!({"entries": vec![0; 3850]}),
+  )
+  .unwrap();
+  let steps: Vec<_> = (0..92).map(|index| key(&format!("step-{index:02}"))).collect();
+  let nodes = steps
+    .iter()
+    .map(|step| {
+      FlowNodeDefinition::new(FlowNodeDefinitionInput {
+        key: step.clone(),
+        kind: FlowNodeKind::TrustedAction,
+        input_schema: None,
+        outcomes: vec![FlowOutcomeDefinition::new(
+          key("done"),
+          FlowOutcomeKind::Success,
+          schema.reference().clone(),
+        )],
+        budget: step_budget,
+        permissions: permissions.clone(),
+        required: true,
+        subflow: None,
+      })
+      .unwrap()
+      .with_action(action.clone())
+      .unwrap()
+    })
+    .collect();
+  let transitions = steps
+    .iter()
+    .enumerate()
+    .map(|(index, step)| {
+      FlowTransition::new(
+        step.clone(),
+        key("done"),
+        steps.get(index + 1).cloned().map_or_else(
+          || FlowTransitionTarget::Terminal(key("end")),
+          FlowTransitionTarget::Node,
+        ),
+      )
+    })
+    .collect();
+  let definition = FlowDefinition::new(FlowDefinitionInput {
+    id: FlowDefinitionId::generate(),
+    version: FlowDefinitionVersion::INITIAL,
+    input_schema: None,
+    entry: steps[0].clone(),
+    nodes,
+    transitions,
+    terminals: vec![FlowTerminalDefinition::new(key("end"), schema.reference().clone())],
+    context_projections: vec![],
+    data_projections: vec![],
+    execution: FlowExecutionPolicy::new(budget, permissions.clone(), 1).unwrap(),
+  })
+  .unwrap();
+  let normalized_bytes: i32 = sqlx::query_scalar("SELECT octet_length($1::jsonb::text)")
+    .bind(Json(&definition))
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+  assert!(
+    normalized_bytes > 1_048_576,
+    "fixture crosses the old Flow-row text limit"
+  );
+  original.draft.hard_budget = budget;
+  original.draft.flow = Some(
+    FactoryFlowConfiguration::new(
+      PinnedFlowDefinitionClosure::new(definition.reference(), vec![definition]).unwrap(),
+      FlowAdmissionLimits::product_defaults(1, budget, permissions).unwrap(),
+      vec![schema],
+      Default::default(),
+    )
+    .unwrap(),
+  );
+  let id = FactoryConfigurationId::generate();
+  let configuration = FactoryConfiguration::publish(
+    id,
+    FactoryConfigurationVersion::INITIAL,
+    project,
+    digest(31),
+    original.draft.clone(),
+    &original.choices,
+  )
+  .unwrap();
+  store
+    .create_factory_configuration(management_mutation_with_request(
+      CreateFactoryConfiguration {
+        intent: FactoryConfigurationMutationIntent::Create {
+          id,
+          project_id: project,
+          definition_digest: digest(31),
+          draft: original.draft,
+        },
+        configuration: configuration.clone(),
+        idempotency_key: idempotency("configuration-large-flow"),
+        published_at: time(2),
+      },
+      "configuration-large-flow",
+    ))
+    .await
+    .unwrap();
+  assert_eq!(
+    store.current_factory_configuration(id).await.unwrap().configuration,
+    configuration
+  );
+  database.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn standalone_flow_above_the_compact_limit_cannot_be_published() {
+  use octacity_server_factory::{FlowDataSchema, FlowValueSchema};
+  use octacity_server_store::{
+    FactoryFlowDefinitionStore as _, PublishFactoryFlowDefinition, PublishedFactoryFlowDefinition,
+  };
+  let database = TestDatabase::migrated().await;
+  let project = ProjectId::generate();
+  seed_projects(&database.pool, project, ProjectId::generate()).await;
+  let store = PostgresStore::new(database.pool.clone());
+  let flow = fixture(project).draft.flow.unwrap();
+  let root = flow.closure.root();
+  let mut oversized = flow.clone();
+  oversized.data_schemas.extend((0..20).map(|index| {
+    FlowDataSchema::new(
+      key(&format!("zz-document-{index:02}")),
+      key("v1"),
+      FlowValueSchema::Enum {
+        values: vec![Value::String("x".repeat(56_000))],
+      },
+    )
+    .unwrap()
+  }));
+  let publication = |flow| {
+    management_mutation_with_request(
+      PublishFactoryFlowDefinition {
+        intent_digest: digest(33),
+        publication: PublishedFactoryFlowDefinition {
+          project_id: project,
+          flow,
+          published_at: time(2),
+        },
+        expected_current_version: None,
+        idempotency_key: idempotency("flow-size"),
+      },
+      "flow-size",
+    )
+  };
+  let actual = serde_json::to_vec(&oversized).unwrap().len();
+  let error = store
+    .publish_factory_flow_definition(publication(oversized))
+    .await
+    .unwrap_err();
+  assert_eq!(
+    error,
+    octacity_server_store::ReplaceFactoryConfigurationError::Store(octacity_server_store::StoreError::InvalidInput {
+      operation: octacity_server_store::StoreOperation::PublishFactoryFlowDefinition,
+      source: octacity_server_store::StoreInputError::FactoryFlowDocumentTooLarge {
+        actual,
+        maximum: 1_046_528
+      },
+    },)
+  );
+  store
+    .publish_factory_flow_definition(publication(flow.clone()))
+    .await
+    .unwrap();
+  assert_eq!(
+    store
+      .factory_flow_definition(root.id(), Some(root.version()))
+      .await
+      .unwrap()
+      .flow,
+    flow
+  );
+  database.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn deleted_flow_blocks_fresh_admission_through_an_old_configuration_but_preserves_replay() {
   use octacity_server_store::{
     DeleteFactoryDefinition, FactoryDefinitionKind, FactoryDefinitionStore as _, FactoryFlowDefinitionStore as _,
@@ -530,9 +839,9 @@ async fn run_discovery_filters_authoritative_decisions_and_delivery_states() {
   assert_configured_node_discovery("delivery").await;
 }
 
-async fn resolve_generic_node_journal(store: &PostgresStore, run_id: FactoryRunId) {
+async fn resolve_generic_node_journal(store: &impl octacity_server_store::FactoryRunStore, run_id: FactoryRunId) {
   use octacity_server_factory::*;
-  use octacity_server_store::{FactoryRunStore as _, *};
+  use octacity_server_store::*;
   let snapshot = store.factory_run_snapshot(run_id).await.unwrap();
   let claim = snapshot.current_claim.as_ref().unwrap();
   let version = FactoryRunVersion::new(snapshot.run.version().get() + 1).unwrap();
@@ -1127,6 +1436,20 @@ async fn representative_factory_discovery_plans_use_only_justified_indexes() {
   )
   .await;
   assert_plan_uses(&state_plan, "factory_runs_state_discovery_idx");
+
+  let backfill = sqlx::query_scalar::<_, Json<Value>>(
+    "EXPLAIN (FORMAT JSON, COSTS OFF)
+     SELECT r.id,r.version FROM factory_runs r
+     LEFT JOIN factory_action_projections p ON p.run_id=r.id AND p.source_version=r.version AND p.format_revision=$2
+     WHERE r.visible AND r.state NOT IN ('completed','cancelled') AND p.run_id IS NULL
+     ORDER BY r.updated_at,r.id LIMIT $1",
+  )
+  .bind(9_i64)
+  .bind(2_i16)
+  .fetch_one(&mut *transaction)
+  .await
+  .unwrap();
+  assert_plan_uses(&backfill.0, "factory_runs_active_action_backfill_idx");
 
   let source_plan = explain_text(
     &mut transaction,

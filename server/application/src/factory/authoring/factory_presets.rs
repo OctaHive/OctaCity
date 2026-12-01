@@ -669,7 +669,7 @@ impl<S: FactoryConfigurationStore + octacity_server_store::FactoryRoleProfileSto
     let (template, children) = effects::compose(template, p.effects, p.flow_id.unwrap())?;
     let published = template
       .instantiate(p.flow_id.unwrap(), FlowDefinitionVersion::INITIAL, &command_bindings)
-      .map_err(|_| FactoryValidationDiagnostics::invalid("/profiles"))?;
+      .map_err(FactoryValidationDiagnostics::from_factory_error)?;
     // Examples start without code attachments. Operators attach sources explicitly
     // in the same editor; the Work's immutable subject remains independent.
     let definition = published

@@ -213,6 +213,20 @@ class LocalStandContextTests(unittest.TestCase):
             with self.assertRaisesRegex(VERIFY.ContextError, part):
                 VERIFY.validate_repository(root)
 
+    def test_context_preflight_follows_the_release_catalog(self):
+        catalog = "config/factory/presets/releases.json"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for relative in (".dockerignore", *VERIFY.required_context_paths(REPOSITORY)):
+                destination = root / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(REPOSITORY / relative, destination)
+            document = json.loads((root / catalog).read_text()) if (root / catalog).exists() else {"manifests": []}
+            document["manifests"].append("presets/ticket-delivery/v999.json")
+            (root / catalog).write_text(json.dumps(document))
+            with self.assertRaisesRegex(VERIFY.ContextError, "ticket-delivery/v999.json"):
+                VERIFY.validate_repository(root)
+
     def test_openapi_wire_examples_are_available_in_the_filtered_build_context(self):
         rules = VERIFY.validate_dockerignore(REPOSITORY / ".dockerignore")
         fixture = "server/api/octacity-server-api-rest/fixtures/v1/integration-contracts.json"

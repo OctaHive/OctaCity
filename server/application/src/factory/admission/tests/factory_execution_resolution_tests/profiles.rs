@@ -230,6 +230,7 @@ fn assert_profile_resolution(narrow_capture: bool, validate_publication: bool) {
           .handle_query(
             &context(),
             crate::ValidateFactoryFlowDefinitionQuery {
+              expected_current_version: None,
               id: published_flow_id,
               project_id: project,
               draft: draft.clone(),
@@ -291,6 +292,7 @@ fn assert_profile_resolution(narrow_capture: bool, validate_publication: bool) {
           .handle_query(
             &context(),
             crate::ValidateFactoryConfigurationQuery {
+              expected_current_version: None,
               id: configuration.reference().id(),
               project_id: project,
               definition_digest: digest(96),

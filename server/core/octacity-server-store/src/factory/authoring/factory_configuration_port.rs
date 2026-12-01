@@ -89,4 +89,11 @@ pub trait FactoryConfigurationStore: Send + Sync {
     &self,
     id: FactoryConfigurationId,
   ) -> Result<PublishedFactoryConfiguration, StoreError>;
+
+  /// Reads the current version of a live Configuration in the specified Project.
+  async fn current_factory_configuration_version(
+    &self,
+    project: ProjectId,
+    id: FactoryConfigurationId,
+  ) -> Result<Option<FactoryConfigurationVersion>, StoreError>;
 }

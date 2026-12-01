@@ -3,9 +3,10 @@ use std::num::NonZeroU16;
 use octacity_server_domain::{ProjectId, Timestamp};
 use octacity_server_factory::{
   ExternalWorkIdentity, FactoryConfigurationId, FactoryConfigurationVersion, FactoryKey, FactoryRunId, FactoryRunState,
-  FactoryRunVersion, WorkEnvelopeId,
+  FactoryRunVersion, ImmutableReference, WorkEnvelopeId,
 };
 
+use crate::factory::execution::factory_public_check_diagnostic::{class_preparation_failure, terminal_check_report};
 use crate::{
   FactoryConfigurationListVisibility, FactoryRunListVisibility, StoreError, StoreInputError, StoreOperation,
 };
@@ -286,15 +287,23 @@ pub struct FactoryRunCompletionSummary {
   /// Closed actionable cause, available only for a verified unavailable command environment.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub preparation_failure: Option<octacity_server_factory::CommandPreparationFailure>,
+  /// Public, producer-redacted check failures preserved by the observation contract.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub public_check_failures: Vec<crate::FactoryPublicCheckDiagnostic>,
 }
 impl FactoryRunCompletionSummary {
-  /// Adds only typed, closed diagnostics from an owner-verified observation.
+  /// Adds typed reasons and explicitly public check diagnostics from an owner-verified observation.
   /// Shared by snapshot and bounded PostgreSQL discovery; private result data
   /// and unrecognized status/reason text never enter the public summary.
   #[must_use]
-  pub fn with_observation(mut self, schema_identity: &FactoryKey, payload: &serde_json::Value) -> Self {
+  pub fn with_observation(
+    mut self,
+    schema: &ImmutableReference,
+    payload: &serde_json::Value,
+    public_result: bool,
+  ) -> Self {
     let command_status = matches!(
-      schema_identity.as_str(),
+      schema.identity().as_str(),
       "factory.command-observation" | "factory.review-environment"
     )
     .then(|| payload.get("status").cloned())
@@ -310,14 +319,16 @@ impl FactoryRunCompletionSummary {
         if self.kind != octacity_server_factory::FlowOutcomeKind::Failure {
           return None;
         }
-        let classes: Vec<octacity_server_factory::CommandClassResult> =
-          serde_json::from_value(payload.get("classes")?.clone()).ok()?;
-        classes.into_iter().find_map(|item| {
-          (item.outcome == octacity_server_factory::DeterministicGateOutcome::Indeterminate)
-            .then_some(item.preparation_failure)
-            .flatten()
-        })
+        class_preparation_failure(payload.get("classes"))
       });
+    self.public_check_failures = if public_result
+      && self.kind == octacity_server_factory::FlowOutcomeKind::Failure
+      && terminal_check_report(schema)
+    {
+      crate::FactoryPublicCheckDiagnostic::from_report(payload.get("public_check_failures"))
+    } else {
+      vec![]
+    };
     self.command_status = command_status;
     self.preparation_failure = preparation_failure;
     self
@@ -381,6 +392,9 @@ pub struct FactoryRunNodeSummary {
   pub cycle_id: octacity_server_factory::WorkflowCycleId,
   /// Caller-configured logical node key.
   pub node: FactoryKey,
+  /// Retained node kind when available from the active-attempt projection.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub node_kind: Option<octacity_server_factory::FlowNodeKind>,
   /// Positive attempt number.
   pub attempt: u64,
 }
@@ -500,6 +514,7 @@ impl FactoryRunSummaryDiagnostics {
         flow_run_id: attempt.flow_run_id(),
         cycle_id: attempt.workflow_cycle_id(),
         node: attempt.node_key().clone(),
+        node_kind: Some(attempt.node_kind()),
         attempt: attempt.number().get(),
       })
       .collect::<Vec<_>>();
@@ -586,8 +601,13 @@ impl FactoryRunSummaryDiagnostics {
             kind: outcome.kind(),
             command_status: None,
             preparation_failure: None,
+            public_check_failures: vec![],
           }
-          .with_observation(outcome.schema().identity(), record.payload().value()),
+          .with_observation(
+            record.payload().schema(),
+            record.payload().value(),
+            outcome.public_result(),
+          ),
         )
       })
       .transpose()?;

@@ -8,7 +8,8 @@ pub use flow::{
   compile_codex_flow_task_with_options,
 };
 pub(crate) use flow::{
-  PROTECTED_TEST_HANDOFF, protected_test_model_schema, protected_test_outputs, valid_protected_test_policy,
+  PROTECTED_TEST_HANDOFF, compile_codex_flow_task_for_observation, protected_test_model_schema, protected_test_outputs,
+  valid_protected_test_policy,
 };
 pub(crate) use flow::{RolePrompt, candidate_capture_task_digest, render_role_prompt, render_selected_context};
 
@@ -160,6 +161,28 @@ pub struct CompiledCodexTask {
 }
 
 impl CompiledCodexTask {
+  #[cfg(test)]
+  pub(crate) fn fixture_with_prompt(mut self, current: &str, historical: &str) -> Self {
+    let original = std::str::from_utf8(self.document(FactoryProtectedDocumentKind::Prompt).bytes()).unwrap();
+    assert!(original.contains(current));
+    let prompt = original.replace(current, historical);
+    let original_json = serde_json::to_string(original).unwrap();
+    let historical_json = serde_json::to_string(&prompt).unwrap();
+    for document in &mut self.documents {
+      match document.kind {
+        FactoryProtectedDocumentKind::Prompt => document.bytes = prompt.as_bytes().to_vec(),
+        FactoryProtectedDocumentKind::Octafile => {
+          let octafile = std::str::from_utf8(&document.bytes).unwrap();
+          assert!(octafile.contains(&original_json));
+          document.bytes = octafile.replace(&original_json, &historical_json).into_bytes();
+        }
+        _ => continue,
+      }
+      document.content_digest = content_digest(&document.bytes);
+    }
+    self
+  }
+
   /// Binds a published manifest to these exact generated documents. Publication
   /// itself is performed by the fenced input publisher, before Build acceptance.
   pub fn managed_program(

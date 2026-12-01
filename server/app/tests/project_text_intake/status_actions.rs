@@ -503,6 +503,7 @@ async fn issue_status_flow_authoring_preserves_exact_pins_and_stale_publication_
       .unwrap();
   let id = FlowDefinitionId::generate();
   let validation = ValidateFactoryFlowDefinitionQuery {
+    expected_current_version: None,
     id,
     project_id: issue.project_id,
     draft: draft.clone(),
@@ -1078,6 +1079,7 @@ async fn classification_publication_reuses_project_mapping_and_rejects_substitut
   let mut root = serde_json::to_value(&flow.closure.definitions()[0]).unwrap();
   root.as_object_mut().unwrap().remove("reference");
   let validate = |root: serde_json::Value| ValidateFactoryFlowDefinitionQuery {
+    expected_current_version: None,
     id: FlowDefinitionId::generate(),
     project_id: issue.project_id,
     draft: serde_json::from_value(

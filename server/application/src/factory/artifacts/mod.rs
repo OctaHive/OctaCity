@@ -8,6 +8,7 @@ pub(crate) mod factory_execution_input_retention;
 pub(crate) mod factory_issue_inputs;
 pub(crate) mod factory_node_capture;
 pub(crate) mod factory_node_capture_build;
+pub(crate) mod factory_review_materials;
 pub(crate) mod factory_stored_candidate_context;
 #[cfg(test)]
 pub(crate) mod tests;

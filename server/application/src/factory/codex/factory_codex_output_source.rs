@@ -363,10 +363,10 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
     )
     .await
     .map_err(|_| Invalid)?;
-    let compiled = compile_codex_flow_task_with_options(
+    let compiled = super::factory_codex::compile_codex_flow_task_for_observation(
       intent,
       &snapshot.admitted_flow,
-      &profile.instructions,
+      (&profile.instructions, managed.protected_inputs()),
       &profile.credentials,
       profile.consumer,
       &profile.usage_policy,

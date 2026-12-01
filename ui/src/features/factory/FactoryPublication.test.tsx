@@ -6,7 +6,7 @@ import { createMemoryRouter, MemoryRouter, RouterProvider } from 'react-router-d
 import { useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createConsoleQueryClient } from '../../app/query';
-import { ManagementApiError } from '../../api/client';
+import { createManagementApiClient, ManagementApiError } from '../../api/client';
 import type { FactoryApi } from './api';
 import { factoryApi } from './api';
 import { FlowGraphEditor } from './FlowGraphEditor';
@@ -563,6 +563,176 @@ it('requires fresh authoritative validation and replays one frozen publication w
   expect(replaceFlow.mock.calls[0]?.[2]['If-Match']).toBe('"1"');
   expect(await within(dialog).findByText('Immutable version published.')).toBeTruthy();
 });
+
+function staleFlowDraft() {
+  const { config, request } = setup();
+  const base = structuredClone(config.flow);
+  base.closure.root.version = 9;
+  base.closure.definitions[0]!.reference.version = 9;
+  const head = {
+    ...config.flow,
+    closure: {
+      ...config.flow.closure,
+      root: { ...config.flow.closure.root, version: 10 },
+      definitions: config.flow.closure.definitions.map((definition) => ({
+        ...definition,
+        name: 'Concurrent title',
+        reference: { ...definition.reference, version: 10 },
+        nodes: definition.nodes.map((node) => ({
+          ...node,
+          budget: { ...node.budget, max_elapsed_millis: 51_000 },
+        })),
+      })),
+    },
+  };
+  const candidate = {
+    ...head,
+    closure: {
+      ...head.closure,
+      root: { ...head.closure.root, version: 11 },
+    },
+  };
+  const api = {
+    ...factoryApi,
+    validateFlow: vi
+      .fn<FactoryApi['validateFlow']>()
+      .mockRejectedValueOnce(
+        new ManagementApiError({
+          code: 'precondition_failed',
+          message: 'Current version changed',
+          status: 412,
+          requestId: 'stale-preview',
+          retryAfterMilliseconds: null,
+        }),
+      )
+      .mockResolvedValue(candidate),
+    getFlow: vi
+      .fn<FactoryApi['getFlow']>()
+      .mockResolvedValue({ flow: base, project_id: request.project_id, published_at_unix_ms: 0 }),
+    currentFlow: vi.fn<FactoryApi['currentFlow']>(),
+    replaceFlow: vi.fn<FactoryApi['replaceFlow']>(),
+  };
+  const published = { flow: head, project_id: request.project_id, published_at_unix_ms: 1 };
+  api.currentFlow.mockResolvedValue(published);
+  return { api, request };
+}
+
+it('requires explicit review of concurrent changes before validating against a newer publication', async () => {
+  const { api, request } = staleFlowDraft();
+  const router = createMemoryRouter([
+    {
+      path: '*',
+      element: <FactoryPublication api={api} subject={{ kind: 'flow', request }} version={9} />,
+    },
+  ]);
+  render(
+    <QueryClientProvider client={createConsoleQueryClient()}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  await userEvent.click(screen.getByRole('button', { name: 'Validate draft' }));
+  expect(await screen.findByText('Current version changed')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Review publication' })).toHaveProperty(
+    'disabled',
+    true,
+  );
+  await userEvent.click(screen.getByRole('button', { name: 'Refresh current data' }));
+  expect(api.currentFlow).toHaveBeenCalledWith(request.id);
+  const changes = await screen.findByLabelText('Changes since the draft base');
+  expect(changes.textContent).toContain(
+    '- /closure/definitions/0/nodes/0/budget/max_elapsed_millis = 10000',
+  );
+  expect(changes.textContent).toContain(
+    '+ /closure/definitions/0/nodes/0/budget/max_elapsed_millis = 51000',
+  );
+  expect(
+    (await screen.findByRole('link', { name: 'Open latest version (v10)' })).getAttribute('href'),
+  ).toContain('flow_version=10');
+  expect(screen.getByRole('link', { name: 'Open draft base (v9)' }).getAttribute('href')).toContain(
+    'flow_version=9',
+  );
+  expect(screen.getByRole('button', { name: 'Validate draft' }).matches(':disabled')).toBe(true);
+  expect(api.validateFlow).toHaveBeenCalledTimes(1);
+  expect(api.replaceFlow).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole('button', { name: 'Use reviewed version' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Validate draft' }));
+  expect(await screen.findByText('Authoritative validation passed.')).toBeTruthy();
+  expect(api.validateFlow).toHaveBeenNthCalledWith(1, request, { expectedVersion: 9 });
+  expect(api.validateFlow).toHaveBeenNthCalledWith(2, request, { expectedVersion: 10 });
+  await userEvent.click(screen.getByRole('button', { name: 'Review publication' }));
+  await userEvent.click(
+    within(screen.getByRole('dialog')).getByRole('button', { name: 'Confirm publish' }),
+  );
+  expect(api.replaceFlow.mock.calls[0]?.[2]['If-Match']).toBe('"10"');
+});
+
+it('keeps the baseline conflict after draft edits and retries a failed version read', async () => {
+  const { api, request } = staleFlowDraft();
+  api.currentFlow.mockRejectedValueOnce(
+    new ManagementApiError({
+      code: 'unavailable',
+      message: 'Baseline read temporarily failed',
+      status: 503,
+      requestId: 'temporary-baseline',
+      retryAfterMilliseconds: null,
+    }),
+  );
+  function Editor() {
+    const [draft, setDraft] = useState(request);
+    return (
+      <>
+        <button
+          onClick={() =>
+            setDraft({
+              ...request,
+              definition: {
+                ...request.definition,
+                limits: { ...request.definition.limits, max_wip: 2 },
+              },
+            })
+          }
+        >
+          Edit Flow limit
+        </button>
+        <FactoryPublication api={api} subject={{ kind: 'flow', request: draft }} version={9} />
+      </>
+    );
+  }
+  const router = createMemoryRouter([
+    {
+      path: '*',
+      element: <Editor />,
+    },
+  ]);
+  render(
+    <QueryClientProvider client={createConsoleQueryClient()}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  await userEvent.click(screen.getByRole('button', { name: 'Validate draft' }));
+  expect(await screen.findByText('Current version changed')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Review publication' })).toHaveProperty(
+    'disabled',
+    true,
+  );
+  await userEvent.click(screen.getByRole('button', { name: 'Edit Flow limit' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Refresh current data' }));
+  expect(await screen.findByText('Baseline read temporarily failed')).toBeTruthy();
+  await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  const useReviewedVersion = await screen.findByRole('button', { name: 'Use reviewed version' });
+  expect(api.currentFlow).toHaveBeenCalledTimes(2);
+  expect(api.validateFlow).toHaveBeenCalledTimes(1);
+  await userEvent.click(useReviewedVersion);
+  await userEvent.click(screen.getByRole('button', { name: 'Validate draft' }));
+  expect(api.validateFlow).toHaveBeenLastCalledWith(
+    {
+      ...request,
+      definition: { ...request.definition, limits: { ...request.definition.limits, max_wip: 2 } },
+    },
+    { expectedVersion: 10 },
+  );
+});
+
 it.each([
   ['/root/input_schema', 'Input schema'],
   ['/context_binding/work_task', 'Task from admitted Work'],
@@ -682,68 +852,83 @@ it('creates a first immutable Flow after confirmation and abandons a reviewed in
   );
   expect(createFlow.mock.calls[0]?.[1]).not.toHaveProperty('If-Match');
 });
-it('refreshes a stale baseline explicitly, preserves draft values and requires a new validation before a new intent', async () => {
-  const { config, request } = setup();
-  const current = {
-    flow: {
-      ...config.flow,
-      closure: { ...config.flow.closure, root: { ...config.flow.closure.root, version: 2 } },
-    },
-    project_id: request.project_id,
-    published_at_unix_ms: 2,
-  };
-  const replaceFlow = vi
-    .fn()
-    .mockRejectedValueOnce(
-      new ManagementApiError({
-        code: 'precondition_failed',
-        message: 'Stale baseline',
-        requestId: null,
-        retryAfterMilliseconds: null,
-        status: 412,
-      }),
-    )
-    .mockResolvedValueOnce({ disposition: 'applied', resource: current });
-  const api = {
-    ...factoryApi,
-    validateFlow: vi.fn(async () => config.flow),
-    replaceFlow,
-    currentFlow: vi.fn(async () => current),
-  };
-  const router = createMemoryRouter([
-    {
-      path: '*',
-      element: <FactoryPublication api={api} subject={{ kind: 'flow', request }} version={1} />,
-    },
-  ]);
-  render(
-    <QueryClientProvider client={createConsoleQueryClient()}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
-  await userEvent.click(screen.getByRole('button', { name: 'Validate draft' }));
-  await userEvent.click(screen.getByRole('button', { name: 'Review publication' }));
-  await userEvent.click(
-    within(await screen.findByRole('dialog')).getByRole('button', { name: 'Confirm publish' }),
-  );
-  await userEvent.click(await screen.findByRole('button', { name: 'Refresh current data' }));
-  expect(screen.getByRole('button', { name: 'Review publication' })).toHaveProperty(
-    'disabled',
-    true,
-  );
-  expect(api.currentFlow).toHaveBeenCalledWith(request.id);
-  await userEvent.click(screen.getByRole('button', { name: 'Validate draft' }));
-  await userEvent.click(screen.getByRole('button', { name: 'Review publication' }));
-  await userEvent.click(
-    within(await screen.findByRole('dialog')).getByRole('button', { name: 'Confirm publish' }),
-  );
-  expect(await screen.findByText('Immutable version published.')).toBeTruthy();
-  expect(replaceFlow.mock.calls[1]?.[1]).toEqual({ definition: request.definition });
-  expect(replaceFlow.mock.calls[1]?.[2]['If-Match']).toBe('"2"');
-  expect(replaceFlow.mock.calls[1]?.[2]['Idempotency-Key']).not.toBe(
-    replaceFlow.mock.calls[0]?.[2]['Idempotency-Key'],
-  );
-});
+it.each([false, true])(
+  'refreshes a stale baseline before a new intent (dialog dismissed: %s)',
+  async (dismissed) => {
+    const { config, request } = setup();
+    const current = {
+      flow: {
+        ...config.flow,
+        closure: { ...config.flow.closure, root: { ...config.flow.closure.root, version: 2 } },
+      },
+      project_id: request.project_id,
+      published_at_unix_ms: 2,
+    };
+    const replaceFlow = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new ManagementApiError({
+          code: 'precondition_failed',
+          message: 'Stale baseline',
+          requestId: null,
+          retryAfterMilliseconds: null,
+          status: 412,
+        }),
+      )
+      .mockResolvedValueOnce({ disposition: 'applied', resource: current });
+    const api = {
+      ...factoryApi,
+      validateFlow: vi.fn(async () => config.flow),
+      replaceFlow,
+      getFlow: vi.fn(async () => ({ ...current, flow: config.flow })),
+      currentFlow: vi.fn(async () => current),
+    };
+    const router = createMemoryRouter([
+      {
+        path: '*',
+        element: <FactoryPublication api={api} subject={{ kind: 'flow', request }} version={1} />,
+      },
+    ]);
+    render(
+      <QueryClientProvider client={createConsoleQueryClient()}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Validate draft' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Review publication' }));
+    await userEvent.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Confirm publish' }),
+    );
+    await within(screen.getByRole('dialog')).findByRole('button', { name: 'Refresh current data' });
+    if (dismissed) {
+      await userEvent.click(
+        within(screen.getByRole('dialog')).getByRole('button', { name: 'Abandon' }),
+      );
+      expect(screen.getByRole('button', { name: 'Review publication' })).toHaveProperty(
+        'disabled',
+        true,
+      );
+    }
+    await userEvent.click(await screen.findByRole('button', { name: 'Refresh current data' }));
+    expect(screen.getByRole('button', { name: 'Review publication' })).toHaveProperty(
+      'disabled',
+      true,
+    );
+    expect(api.currentFlow).toHaveBeenCalledWith(request.id);
+    await userEvent.click(await screen.findByRole('button', { name: 'Use reviewed version' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Validate draft' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Review publication' }));
+    await userEvent.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Confirm publish' }),
+    );
+    expect(await screen.findByText('Immutable version published.')).toBeTruthy();
+    expect(replaceFlow.mock.calls[1]?.[1]).toEqual({ definition: request.definition });
+    expect(replaceFlow.mock.calls[1]?.[2]['If-Match']).toBe('"2"');
+    expect(replaceFlow.mock.calls[1]?.[2]['Idempotency-Key']).not.toBe(
+      replaceFlow.mock.calls[0]?.[2]['Idempotency-Key'],
+    );
+  },
+);
 
 it('reviews a disabled configuration with server-derived capability and permission diagnostics and replaces its immutable version', async () => {
   const { config } = setup();
@@ -815,6 +1000,124 @@ it('reviews a disabled configuration with server-derived capability and permissi
   expect(await screen.findByText('Immutable version published.')).toBeTruthy();
   expect(replaceConfiguration.mock.calls[0]?.[1]).toEqual({ definition: request.definition });
   expect(replaceConfiguration.mock.calls[0]?.[2]['If-Match']).toBe('"1"');
+  await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' }));
+  expect(screen.getByRole('button', { name: 'Review publication' })).toHaveProperty(
+    'disabled',
+    true,
+  );
+  await userEvent.click(screen.getByRole('button', { name: 'Validate draft' }));
+  expect(api.validateConfiguration).toHaveBeenNthCalledWith(2, request, { expectedVersion: 2 });
+});
+
+it('shows Configuration limit changes before accepting a new publication base', async () => {
+  const { config } = setup();
+  const request = {
+    id: config.reference.id,
+    project_id: config.reference.project_id,
+    definition: {
+      enabled: false,
+      admission_policy: 'admission',
+      permission_ceiling: 'permissions',
+      flow: config.flow,
+      hard_budget: config.hard_budget,
+      wip_limits: config.wip_limits,
+    },
+  };
+  const base = { configuration: config, published_at_unix_ms: 1 };
+  const head = structuredClone(base);
+  head.configuration.reference.version = 2;
+  head.configuration.wip_limits.max_active_runs = 7;
+
+  const api = {
+    ...factoryApi,
+    getConfiguration: vi.fn<FactoryApi['getConfiguration']>().mockResolvedValue(base),
+    currentConfiguration: vi.fn<FactoryApi['currentConfiguration']>().mockResolvedValue(head),
+    validateConfiguration: vi.fn<FactoryApi['validateConfiguration']>().mockRejectedValue(
+      new ManagementApiError({
+        code: 'precondition_failed',
+        message: 'New Configuration version',
+        status: 412,
+        requestId: null,
+        retryAfterMilliseconds: null,
+      }),
+    ),
+  };
+  render(
+    <QueryClientProvider client={createConsoleQueryClient()}>
+      <MemoryRouter>
+        <FactoryPublication api={api} subject={{ kind: 'configuration', request }} version={1} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  await userEvent.click(screen.getByRole('button', { name: 'Validate draft' }));
+  await userEvent.click(await screen.findByRole('button', { name: 'Refresh current data' }));
+  const changes = await screen.findByLabelText('Changes since the draft base');
+  expect(changes.textContent).toContain('- /wip_limits/max_active_runs = 2');
+  expect(changes.textContent).toContain('+ /wip_limits/max_active_runs = 7');
+  expect(api.getConfiguration).toHaveBeenCalledWith(request.id, 1);
+});
+
+it('explains a whole Configuration size rejection with actual bytes and the limit', async () => {
+  const { config } = setup();
+  const request = {
+    id: config.reference.id,
+    project_id: config.reference.project_id,
+    definition: {
+      enabled: false,
+      admission_policy: 'admission',
+      permission_ceiling: 'permissions',
+      flow: config.flow,
+      hard_budget: config.hard_budget,
+      wip_limits: config.wip_limits,
+    },
+  };
+  const transport = createManagementApiClient(async () =>
+    Response.json(
+      {
+        code: 'invalid_request',
+        message: 'Rejected',
+        request_id: 'configuration-size-request',
+        diagnostics: {
+          errors: [
+            {
+              field: '/',
+              code: 'configuration_size_exceeds_ceiling',
+              ceiling: 'configuration_document',
+              resource: 'document_bytes',
+              requested: 1_120_000,
+              maximum: 1_048_576,
+            },
+          ],
+        },
+      },
+      { status: 422 },
+    ),
+  );
+  const api = {
+    ...factoryApi,
+    validateConfiguration: async () => {
+      await transport.POST('/api/v1/factory-configurations/validate', { body: request });
+      throw new Error('Expected Configuration validation to fail');
+    },
+  };
+  render(
+    <QueryClientProvider client={createConsoleQueryClient()}>
+      <MemoryRouter>
+        <FactoryPublication api={api} subject={{ kind: 'configuration', request }} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  await userEvent.click(screen.getByRole('button', { name: 'Validate draft' }));
+  expect(
+    await screen.findByText(
+      'Document size (bytes): requested 1,120,000; maximum 1,048,576. Limit: Configuration.',
+    ),
+  ).toBeTruthy();
+  expect(within(screen.getByRole('alert')).queryByRole('button')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Review publication' })).toHaveProperty(
+    'disabled',
+    true,
+  );
 });
 
 it('reviews each exact candidate profile ceiling alongside step access and unresolved runtime limits', async () => {

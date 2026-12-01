@@ -944,7 +944,8 @@ pub(super) const OPERATIONS: &[ManagementOperation] = &[
     false,
     false
   )
-  .with_no_store_response(),
+  .with_no_store_response()
+  .with_optional_optimistic_precondition(),
   operation!(
     ValidateFactoryConfigurationQuery,
     "POST",
@@ -958,7 +959,8 @@ pub(super) const OPERATIONS: &[ManagementOperation] = &[
     false,
     false
   )
-  .with_capability_unavailable_response(),
+  .with_capability_unavailable_response()
+  .with_optional_optimistic_precondition(),
   operation!(
     ReplaceFactoryConfigurationCommand,
     "POST",

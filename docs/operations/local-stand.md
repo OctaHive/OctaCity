@@ -1273,16 +1273,18 @@ keep test files, reports and caches in scratch.
 The stand's selected generated-test author/verifier pair uses a two-phase shell
 contract. Before submitting test bytes, the author must run its complete script
 with `OCTACITY_TEST_PHASE=preflight` against the prepared source and correct
-loading errors within its budget. The native Codex shell's default network
-policy also denies local TCP listeners (`listen EPERM` on `127.0.0.1`). The
-author must not start a development server or run baseline assertions there.
-For Vite-based loading, use middleware mode with HMR disabled; another project's
-framework must select its own equivalent offline loading command. Once loading
-succeeds, finish authoring rather than attempting an extra baseline run. The
-independent verifier owns browser/server execution. This execution guidance is
+loading errors within its budget. The current Delivery guest permits loopback
+listeners. Retained guests with a stricter policy can return `listen EPERM`.
+When a listener is denied, use a project-supported offline loading mode, such
+as Vite middleware with HMR disabled. Finish authoring after successful loading.
+The independent verifier owns baseline and acceptance assertions, including any
+browser/server execution they require. This execution guidance is
 added by the compiler for protected authors, including retained profiles; it
 does not change their semantic contract or require republishing a Flow or
-Configuration. Already accepted Builds keep their frozen invocation.
+Configuration. When observing an already accepted Build, the server selects the
+exact wording by the prompt digest and size in the retained Job manifest.
+New Builds use the current guidance. The observer still checks every generated
+document and the Codex provenance against the accepted invocation.
 
 The script chooses a project-native
 collection, loading or compilation command without executing acceptance
@@ -1462,8 +1464,8 @@ the shared **Standard** launch policy; each step requests its own narrower scope
    priority/type choices and supported custom fields. Retain stable IDs and the
    catalog version. Configure **Sizes** in increasing order (initially
    `small`, `medium`, `large`) and review the Delivery specification threshold. For the complete
-   `ticket-delivery/v2` example, also publish its required semantic fields from
-   the [resolver prerequisites](../../config/factory/presets/ticket-delivery/README.md#current-v2-issue-snapshot-example).
+   `ticket-delivery/v4` example, also publish its required semantic fields from
+   the [resolver prerequisites](../../config/factory/presets/ticket-delivery/README.md#current-v4-issue-snapshot-example).
 2. Prepare requirements/acceptance and classification in Issue **Properties**,
    or explicitly configure
    [Apply classification to Issue](factory.md#explicit-local-issue-classification-actions)
@@ -1478,7 +1480,7 @@ the shared **Standard** launch policy; each step requests its own narrower scope
    [operator walkthrough](factory-pipeline-authoring.md#author-ticket-delivery)
    and [headless sequence](../reference/issues.md#headless-issue-snapshot-sequence).
    The generic editor includes admission controls; **Start from an example →
-   Ticket delivery · v2** collects the same selections and opens an editable Flow. Keep automatic Source input and
+   Ticket delivery · v4** collects the same selections and opens an editable Flow. Keep automatic Source input and
    Reporter effects disabled for this manual trial.
 4. In **Documents**, create an Issue-owned publication and a new immutable
    version. Verify they are absent from Project documents/step selectors and

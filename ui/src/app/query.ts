@@ -1,4 +1,4 @@
-import { QueryClient } from '@tanstack/react-query';
+import { QueryClient, type QueryState } from '@tanstack/react-query';
 
 export const queryKeys = {
   agentHistory: (id: string, after: number | null) =>
@@ -301,6 +301,11 @@ export const queryInvalidations = {
 export const READINESS_REFRESH_MILLISECONDS = 10_000;
 export const OPERATOR_ATTENTION_REFRESH_MILLISECONDS = 15_000;
 export const RESOURCE_SEARCH_DEBOUNCE_MILLISECONDS = 250;
+
+/** A new versioned command needs a completed authoritative read, including after reconnect. */
+export function isCommandQueryReady(query: Pick<QueryState, 'status' | 'fetchStatus'> | undefined) {
+  return query?.status === 'success' && query.fetchStatus === 'idle';
+}
 
 /** Creates an in-memory query client with conservative automatic retry behavior. */
 export function createConsoleQueryClient() {

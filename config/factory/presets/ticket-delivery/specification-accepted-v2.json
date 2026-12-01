@@ -1,0 +1,93 @@
+{
+  "schemas": {
+    "delivery_spec_acceptance": {
+      "identity": "factory.ticket-delivery.specification-acceptance",
+      "version": "v2",
+      "shape": {
+        "type": "object",
+        "fields": {
+          "decision": {"required": true, "value": {"type": "reference", "schema": "summary"}},
+          "specification": {"required": true, "value": {"type": "reference", "schema": "spec_result"}}
+        }
+      }
+    }
+  },
+  "nodes": [
+    {
+      "key": "specification_accepted",
+      "kind": "deterministic_gate",
+      "input_schema": "delivery_spec_acceptance",
+      "outcomes": [
+        {
+          "key": "accepted",
+          "kind": "success",
+          "schema": "delivery_specification_result",
+          "issue_presentation": {
+            "kind": "custom_v1",
+            "title": "Specifications",
+            "conclusion_field": "conclusion",
+            "references": [{"field": "manifest", "kind": "artifact"}, {"field": "bundle", "kind": "artifact"}]
+          }
+        }
+      ],
+      "budget": {
+        "max_attempts": 1,
+        "max_elapsed_millis": 1000,
+        "max_tokens": 0,
+        "max_cost_micro_units": 0,
+        "max_output_bytes": 1048576
+      },
+      "required": true,
+      "input_binding": {
+        "sources": {
+          "specification": {"source": "predecessor", "view": "payload", "path": ""},
+          "decision": {
+            "source": "record",
+            "node": "requirements_needed",
+            "outcome": "specification",
+            "view": "input_payload",
+            "path": ""
+          }
+        },
+        "mapping": {
+          "value": {
+            "mapping": "object",
+            "fields": {
+              "decision": {"mapping": "pointer", "path": "/decision"},
+              "specification": {"mapping": "pointer", "path": "/specification"}
+            }
+          }
+        }
+      },
+      "gate": {
+        "rules": [],
+        "fallback": "accepted",
+        "default_output": {
+          "value": {
+            "mapping": "object",
+            "fields": {
+              "conclusion": {"mapping": "constant", "value": "Specification changes are ready for requirements review."},
+              "manifest": {"mapping": "pointer", "path": "/specification/artifacts/manifest"},
+              "bundle": {"mapping": "pointer", "path": "/specification/artifacts/bundle"},
+              "summary": {
+                "mapping": "object",
+                "fields": {
+                  "work_kind": {"mapping": "pointer", "path": "/decision/work_kind"},
+                  "size": {"mapping": "pointer", "path": "/decision/size"},
+                  "risk": {"mapping": "pointer", "path": "/decision/risk"},
+                  "recommended_route": {"mapping": "pointer", "path": "/decision/recommended_route"},
+                  "component": {"mapping": "pointer", "path": "/decision/component"},
+                  "severity": {"mapping": "pointer", "path": "/decision/severity"},
+                  "dependencies": {"mapping": "pointer", "path": "/decision/dependencies"},
+                  "specification": {"mapping": "pointer", "path": "/specification"},
+                  "priority": {"mapping": "pointer", "path": "/decision/priority"},
+                  "reproducibility": {"mapping": "pointer", "path": "/decision/reproducibility"}
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

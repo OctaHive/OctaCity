@@ -356,7 +356,8 @@
   height: 1rem;
   padding: 0;
 }
-.skillPreview {
+.skillPreview,
+.publicationChanges {
   max-height: 24rem;
   max-width: 100%;
   overflow: auto;

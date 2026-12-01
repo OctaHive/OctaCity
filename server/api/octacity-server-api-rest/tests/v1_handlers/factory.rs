@@ -743,6 +743,53 @@ async fn replaces_a_factory_configuration_only_with_a_strong_current_version_pre
 }
 
 #[tokio::test]
+async fn publication_previews_reject_a_weak_version_precondition() {
+  let application = Arc::new(RecordingApplication::successful_workflow());
+  let routes = management_router_with_application(
+    || true,
+    recording_management_application(application.clone(), application.clone()),
+  );
+  let spec = openapi_document();
+  let configuration: serde_json::Value = serde_json::from_str(CREATE_CONFIGURATION).unwrap();
+  let flow = &configuration["definition"]["flow"];
+  let mut root = flow["closure"]["definitions"][0].clone();
+  root.as_object_mut().unwrap().remove("reference");
+  let graph = serde_json::json!({
+    "id": flow["closure"]["root"]["id"], "project_id": configuration["project_id"],
+    "definition": {"root":root,"limits":flow["limits"],"data_schemas":flow["data_schemas"]}
+  });
+  for (path, body) in [
+    ("/api/v1/flow-definitions/validate", graph.to_string()),
+    ("/api/v1/factory-configurations/validate", configuration.to_string()),
+  ] {
+    let operation = &spec["paths"][path]["post"];
+    let header = operation["parameters"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .find(|parameter| parameter["name"] == "If-Match")
+      .unwrap();
+    assert_eq!(header["required"], false);
+    assert!(operation["responses"]["412"].is_object());
+    let response = routes
+      .clone()
+      .oneshot(json_request("POST", path, "unused", Some("W/\"9\""), &body))
+      .await
+      .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+    let body: serde_json::Value =
+      serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert!(
+      body["message"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("one strong positive version")
+    );
+  }
+  assert!(application.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn flow_validation_rejects_an_undeclared_primitive() {
   let application = Arc::new(RecordingApplication::successful_workflow());
   let routes = management_router_with_application(

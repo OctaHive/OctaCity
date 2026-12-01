@@ -1,8 +1,8 @@
 # Ticket delivery Flow branches
 
-## Current v2 Issue snapshot example
+## Current v4 Issue snapshot example
 
-`v2.json` is the Issue-snapshot `ticket-delivery` release. Resolve its exact
+`v4.json` is the current Issue-snapshot `ticket-delivery` release. Resolve its exact
 reference from the Project preset catalog through the resolver API. Select the
 Project's published field-definition version and an explicit admission policy:
 
@@ -30,14 +30,23 @@ existing dependency references, and ordinary properties `impact`, `risk`, `route
 and `repro`. `parameters-v1.json` owns these example selections and existing Flow
 projections; none is a required classification role. Publish those definitions first.
 The resolver derives the shared result/input types from that exact catalog;
-operators do not copy its enums into each step. No `accepted_predecessor`,
+operators do not copy its enums into each step. Each derived Flow schema must
+fit the 64 KiB encoded schema limit. The limit covers concrete expansion of
+the default selected fields even with 64 choices and 64-byte identifiers.
+The schema entry, nesting and execution payload bounds apply independently.
+The resolver names the rejected schema choice if a different expansion exceeds
+the bound.
+Configuration publication checks the complete canonical document against one
+MiB. The candidate deliverable contract retains its independent 16 KiB bound.
+No `accepted_predecessor`,
 producing Flow/terminal/schema or triage Run is required. Passing a predecessor
 alongside this mode is rejected. An eligible manually prepared Issue uses the
 same contract as an Issue classified by any authorized triage implementation.
 
 Project sizes are ordered from smallest to largest. `choice_thresholds.requirements_needed`
 selects an active stable choice ID; it and every greater active size require
-specification authoring. The resolver compiles that suffix into the ordinary
+specification authoring. The resolver compiles that suffix as a bounded list
+of choices evaluated by the ordinary
 `requirements_needed` gate and freezes the exact input vocabulary. For
 `xs, small, medium, large, xl`, threshold `large` includes both `large` and `xl`.
 Renaming labels never infers a route, and subsequent Project reordering does not
@@ -62,11 +71,21 @@ selects no comment or document text. Add any required ordinary fields, explicit
 materials/evidence and per-step projections through the generic Flow contract;
 prose grants no evidence or approval authority. The generic Flow editor supports
 Issue field/material selections and explicit admission mappings. Its **Start from
-an example → Ticket delivery · v2** action opens the ordinary Flow editor
+an example → Ticket delivery · v4** action opens the ordinary Flow editor
 immediately. Configure Project fields, admission, executors, commands and the
 publication target in that editor. API resolution/publication remains available; see the
 [operator walkthrough](../../../../docs/operations/factory-pipeline-authoring.md#author-ticket-delivery).
-Choose `v1` only when the intended input is an exact producer result.
+Choose `v3` when the intended input is an exact producer result.
+
+Releases v3 and v4 add shared public-check and preparation-diagnostic
+contracts. The implementation gate reads the check list and whether the report
+declared a requirements defect. It carries the accepted Issue summary once
+for downstream routing. The v4 specification gate also composes the accepted
+summary and specification in a single contract, preserving its output and artifact
+references. The catalog retains the original compiled templates and exact
+digests of v1 and v2. The generic base Flow and standalone v1
+requirements example retain their original schema catalogs. Existing preset
+selections and published Flow references resolve in their original forms.
 
 ## Retained v1 producer-result example
 

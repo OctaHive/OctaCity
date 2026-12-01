@@ -7,7 +7,11 @@ import {
 import type { components, operations } from '../../../.generated/api/schema';
 import type { IdempotencyRequestHeaders } from '../../api/client';
 import type { VersionedMutationHeaders } from '../../shared/confirmedIntent';
-import { managementApi, requireManagementResponse } from '../../api/client';
+import {
+  managementApi,
+  requireManagementResponse,
+  versionPreconditionHeader,
+} from '../../api/client';
 
 export type FactoryRun = components['schemas']['FactoryRunSummaryResource'];
 export type FactoryDiagnosticCollection =
@@ -16,6 +20,15 @@ export type FactoryDiagnostic = components['schemas']['FactoryDiagnosticPage']['
 export type FactoryConfiguration = components['schemas']['FactoryConfigurationSummaryResource'];
 export type FactoryConfigurationDetails = components['schemas']['FactoryConfigurationDetails'];
 export type FactoryFlowDetails = components['schemas']['FactoryFlowDefinitionDetails'];
+type PublicationPreviewOptions = { expectedVersion?: number; signal?: AbortSignal };
+function publicationPreviewOptions({ expectedVersion, signal }: PublicationPreviewOptions = {}) {
+  return {
+    signal: signal ?? null,
+    params: {
+      header: expectedVersion === undefined ? {} : versionPreconditionHeader(expectedVersion),
+    },
+  };
+}
 export type FactoryFilters = Omit<
   NonNullable<operations['listFactoryRuns']['parameters']['query']>,
   'after' | 'limit'
@@ -75,11 +88,11 @@ export interface FactoryApi extends FactoryNodeControlApi, JobEventSource {
   ): Promise<components['schemas']['FactoryAdmissionResponse']>;
   validateConfiguration(
     request: components['schemas']['CreateFactoryConfigurationRequest'],
-    signal?: AbortSignal,
+    options?: PublicationPreviewOptions,
   ): Promise<components['schemas']['FactoryConfigurationValidation']>;
   validateFlow(
     request: components['schemas']['CreateFactoryFlowDefinitionRequest'],
-    signal?: AbortSignal,
+    options?: PublicationPreviewOptions,
   ): Promise<components['schemas']['FactoryFlowDefinitionValidation']>;
   createConfiguration(
     request: components['schemas']['CreateFactoryConfigurationRequest'],
@@ -250,17 +263,17 @@ export const factoryApi: FactoryApi = {
     });
     return requireManagementResponse(data);
   },
-  async validateConfiguration(body, signal) {
+  async validateConfiguration(body, options) {
     const { data } = await managementApi.POST('/api/v1/factory-configurations/validate', {
       body,
-      signal: signal ?? null,
+      ...publicationPreviewOptions(options),
     });
     return requireManagementResponse(data);
   },
-  async validateFlow(body, signal) {
+  async validateFlow(body, options) {
     const { data } = await managementApi.POST('/api/v1/flow-definitions/validate', {
       body,
-      signal: signal ?? null,
+      ...publicationPreviewOptions(options),
     });
     return requireManagementResponse(data);
   },

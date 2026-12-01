@@ -93,6 +93,8 @@ pub(super) fn insert(schemas: &mut Map<String, Value>) {
         ("producer", nullable(schema_ref("IssueEvidenceProducer"))),
         ("record", nullable(digest())),
         ("subject", nullable(schema_ref("FactoryCandidateSubject"))),
+        ("specification_approvals", json!({"type":"array","items":digest()})),
+        ("candidate_patch", json!({"type":"boolean"})),
         ("metadata", nullable(schema_ref("IssueArtifactMetadata"))),
         ("availability", schema_ref("IssueArtifactAvailability")),
       ],

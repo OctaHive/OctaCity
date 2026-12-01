@@ -142,6 +142,7 @@ impl FactoryNodeExecutor for Operation {
   ) -> Result<FactoryNodeExecutionStep, ApplicationError> {
     if self.0.swap(false, Ordering::SeqCst) {
       return Ok(FactoryNodeExecutionStep::ExecutionStopped {
+        execution_timed_out: false,
         execution_not_started: false,
         credential_check_failed: false,
         credential_check_failure: None,

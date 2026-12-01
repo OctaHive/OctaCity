@@ -14,10 +14,24 @@ fn requirements_template(extra_parts: &[&str], issue_input: bool) -> FlowDefinit
   let manifest = std::fs::read(root.join("presets/ticket-delivery/requirements-v1.json"))
     .expect("ticket delivery provides a configurable requirements Flow");
   let mut manifest: Value = serde_json::from_slice(&manifest).unwrap();
+  let diagnostics = issue_input || extra_parts.contains(&"presets/ticket-delivery/implementation-capture-gate-v2.json");
+  if diagnostics {
+    let parts = manifest["parts"].as_array_mut().unwrap();
+    parts.push(json!("flows/base-flow/schemas/public_check_results.json"));
+    let summary = parts
+      .iter_mut()
+      .find(|part| *part == "flows/base-flow/schemas/summary.json")
+      .unwrap();
+    *summary = json!("flows/base-flow/schemas/summary_public_checks.json");
+  }
   if issue_input {
+    manifest["parts"]
+      .as_array_mut()
+      .unwrap()
+      .push(json!("presets/ticket-delivery/specification-accepted-v4.json"));
     for part in manifest["parts"].as_array_mut().unwrap() {
       *part = match part.as_str().unwrap() {
-        "flows/base-flow/schemas/summary.json" => json!("presets/ticket-delivery/issue-summary-v2.json"),
+        "flows/base-flow/schemas/summary_public_checks.json" => json!("presets/ticket-delivery/issue-summary-v4.json"),
         "presets/ticket-delivery/requirements-branch-v1.json" => {
           json!("presets/ticket-delivery/requirements-branch-v2.json")
         }
@@ -588,7 +602,11 @@ fn ticket_delivery_requirements_approval_pins_the_review_before_protected_tests(
 }
 
 fn delivery_preparation_template(extra_parts: &[&str]) -> FlowDefinitionTemplate {
-  let mut template = delivery_requirements_template(
+  preparation_template(extra_parts, false)
+}
+
+fn preparation_template(extra_parts: &[&str], issue_input: bool) -> FlowDefinitionTemplate {
+  let mut template = requirements_template(
     &[
       "flows/base-flow/schemas/test_correction_input.json",
       "flows/base-flow/schemas/protected_author_input.json",
@@ -609,6 +627,7 @@ fn delivery_preparation_template(extra_parts: &[&str]) -> FlowDefinitionTemplate
     .into_iter()
     .chain(extra_parts.iter().copied())
     .collect::<Vec<_>>(),
+    issue_input,
   );
   for edge in &mut template.transitions {
     if edge.target() == &FlowTransitionTarget::Terminal(key("ready")) {
@@ -697,7 +716,7 @@ fn ticket_delivery_protected_preparation_requires_observed_behavioral_failure() 
         .reports
         .insert(key("tests_on_base"), baseline_report(exact, status, finding));
       let execution = Arc::new(execution);
-      let registry = delivery_execution_registry(&admission, &execution);
+      let registry = delivery_execution_registry(&admission, &execution, false);
       let store = Arc::new(testing::InMemoryFactoryConfigurationStore::new());
       let audit = testing::management_mutation_with_request((), "ticket-delivery-baseline")
         .audit()
@@ -785,9 +804,14 @@ fn delivery_development_template() -> FlowDefinitionTemplate {
 }
 
 fn delivery_development_template_with(extra_parts: &[&str]) -> FlowDefinitionTemplate {
+  development_template(extra_parts, false)
+}
+
+fn development_template(extra_parts: &[&str], issue_input: bool) -> FlowDefinitionTemplate {
   let parts = [
     "flows/base-flow/schemas/candidate_subject.json",
-    "flows/base-flow/schemas/code_review.json",
+    "flows/base-flow/schemas/review_preparation_failure.json",
+    "flows/base-flow/schemas/code_review_diagnostics.json",
     "flows/base-flow/schemas/code_review_input.json",
     "flows/base-flow/schemas/spec_review_facts.json",
     "flows/base-flow/schemas/execution_gate_input.json",
@@ -802,22 +826,22 @@ fn delivery_development_template_with(extra_parts: &[&str]) -> FlowDefinitionTem
     "flows/base-flow/schemas/validation_diagnostic_input.json",
     "flows/base-flow/schemas/validation_classification.json",
     "flows/base-flow/schemas/validation_classification_input.json",
-    "presets/ticket-delivery/implementation-capture-gate-v1.json",
+    "presets/ticket-delivery/implementation-capture-gate-v2.json",
     "flows/base-flow/nodes/implementation_rework_entry.json",
     "flows/base-flow/nodes/review.json",
     "flows/base-flow/nodes/protected_validation.json",
     "flows/base-flow/nodes/protected_validation_gate.json",
     "flows/base-flow/nodes/validation_classification.json",
     "flows/base-flow/gate-programs.json",
-    "presets/ticket-delivery/agent-result-gates-v1.json",
+    "presets/ticket-delivery/agent-result-gates-v2.json",
     "presets/ticket-delivery/development-v1.json",
   ];
-  let mut template = delivery_preparation_template(&[parts.as_slice(), extra_parts].concat());
+  let mut template = preparation_template(&[parts.as_slice(), extra_parts].concat(), issue_input);
   // The development fixture uses the released full-Flow budget, not the smaller
   // requirements-only prefix used to compose its schemas and preparation nodes.
   let release: Value = serde_json::from_slice(include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../config/factory/presets/ticket-delivery/v1.json"
+    "/../../config/factory/presets/ticket-delivery/v3.json"
   )))
   .unwrap();
   template.execution = serde_json::from_value(release["execution"].clone()).unwrap();
@@ -839,12 +863,12 @@ fn ticket_delivery_capture_gate_requires_fresh_pinned_evidence() {
   let accepted = json!({"work_kind":"defect","size":"small","risk":"low","admission_risk":"low",
     "recommended_route":"requirements","research_required":false,"research_accepted":false,
     "component":"api","severity":"low","dependencies":[]});
-  let mut input = json!({
-    "result": accepted, "accepted": accepted, "primary_output":"codex-run-result", "primary_fresh_until": 100,
+  let input = json!({
+    "result":{"requirements_defect":false, "public_checks":[{"command":"project test","exit_code":0}]},
+    "accepted": accepted, "primary_output":"codex-run-result", "primary_fresh_until": 100,
     "expected_input":"a".repeat(64),
     "capture":{"candidate_revision":"new-revision", "candidate_digest":"b".repeat(64), "input_digest":"a".repeat(64), "fresh_until": 100}
   });
-  input["result"]["public_checks"] = json!([{"command":"project test","exit_code":0}]);
   let select = |input| {
     gate
       .select_at(&FlowPayload::new(schema, input).unwrap(), at(50))
@@ -862,10 +886,7 @@ fn ticket_delivery_capture_gate_requires_fresh_pinned_evidence() {
     assert_eq!(select(forged), key("invalid"), "{path}");
   }
   let mut correction = input;
-  correction["result"]["requirements_defect"] = json!({
-    "reason":"Acceptance needs clarification", "candidate_revision":"new-revision",
-    "evidence":[{"artifact_id":"00000000-0000-0000-0000-000000000012","content_digest":"d".repeat(64),"encoded_size":100}]
-  });
+  correction["result"]["requirements_defect"] = json!(true);
   assert_eq!(select(correction), key("requirements_defect"));
 }
 
@@ -884,7 +905,7 @@ fn ticket_delivery_requires_successful_public_checks_before_review() {
   let accepted = json!({"work_kind":"defect","size":"small","risk":"low","admission_risk":"low",
     "recommended_route":"requirements","research_required":false,"research_accepted":false,
     "component":"api","severity":"low","dependencies":[]});
-  let input = json!({"result":accepted,"accepted":accepted,"primary_output":"codex-run-result","primary_fresh_until":100,
+  let input = json!({"result":{"requirements_defect":false,"public_checks":[]},"accepted":accepted,"primary_output":"codex-run-result","primary_fresh_until":100,
     "expected_input":"a".repeat(64),"capture":{"candidate_revision":"new-revision","candidate_digest":"b".repeat(64),"input_digest":"a".repeat(64),"fresh_until":100}});
   let select = |value| {
     gate
@@ -945,13 +966,25 @@ fn ticket_delivery_unavailable_public_check_is_blocked_before_candidate_review()
     assert_eq!(
       report.payload().value()["public_checks"],
       json!([{
-        "command":"project test", "exit_code":-1
+        "command":"project test", "exit_code":-1, "diagnostic":"tool launcher refused the command: EACCES"
       }])
     );
     let completion = FactoryRunSummaryDiagnostics::from_snapshot(&snapshot)
       .unwrap()
       .completion
       .unwrap();
+    assert_eq!(
+      serde_json::to_value(&completion).unwrap()["public_check_failures"][0]["command"],
+      "project test"
+    );
+    assert_eq!(
+      serde_json::to_value(&completion).unwrap()["public_check_failures"][0]["exit_code"],
+      -1
+    );
+    assert_eq!(
+      serde_json::to_value(&completion).unwrap()["public_check_failures"][0]["diagnostic"],
+      "tool launcher refused the command: EACCES"
+    );
     assert_eq!(
       completion.command_status,
       Some(FactoryRunCommandStatus::EnvironmentUnavailable)
@@ -1145,45 +1178,68 @@ fn ticket_delivery_profiled_implementation_reworks_review_feedback_in_a_new_gene
 #[test]
 fn ticket_delivery_retains_the_review_environment_cause_until_run_details() {
   crate::factory_flow_tests::run_ready(async {
-    let checks = TicketDeliveryChecks {
-      review: ["missing_public_dependency", "satisfied"],
-      repository: ["passed"; 2],
-      candidates: Mutex::default(),
-      review_ttl_millis: None,
-      validation_ttl_millis: None,
-    };
-    let (snapshot, terminal, _) =
-      ticket_delivery_development_snapshot(delivery_development_template(), checks, None).await;
-    assert_eq!(terminal, key("review_environment_unavailable"));
-    assert!(
-      !snapshot
-        .flow
-        .attempts
-        .iter()
-        .any(|a| a.node_kind() == FlowNodeKind::HumanGate)
-    );
-    assert_eq!(
-      snapshot
-        .flow
-        .data
-        .build_intents
-        .iter()
-        .filter(|i| i.input().node() == &key("implementation"))
-        .count(),
-      1
-    );
-    let summary = FactoryRunSummaryDiagnostics::from_snapshot(&snapshot).unwrap();
-    let completion = summary.completion.unwrap();
-    assert_eq!(
-      completion.command_status,
-      Some(FactoryRunCommandStatus::EnvironmentUnavailable)
-    );
-    assert_eq!(
-      completion.preparation_failure,
-      Some(octacity_server_factory::CommandPreparationFailure::CheckDependencyUnavailable)
-    );
-    let wire = serde_json::to_string(&completion).unwrap();
-    assert!(!wire.contains("private-environment-canary"));
+    for (state, expected_reason) in [
+      ("missing_public_dependency", "check_dependency_unavailable"),
+      ("subprocess_denied", "check_process_denied"),
+    ] {
+      let checks = TicketDeliveryChecks {
+        review: [state, "satisfied"],
+        repository: ["passed"; 2],
+        candidates: Mutex::default(),
+        review_ttl_millis: None,
+        validation_ttl_millis: None,
+      };
+      let (snapshot, terminal, _) =
+        ticket_delivery_development_snapshot(delivery_development_template(), checks, None).await;
+      assert_eq!(terminal, key("review_environment_unavailable"));
+      assert!(
+        !snapshot
+          .flow
+          .attempts
+          .iter()
+          .any(|a| a.node_kind() == FlowNodeKind::HumanGate)
+      );
+      assert_eq!(
+        snapshot
+          .flow
+          .data
+          .build_intents
+          .iter()
+          .filter(|i| i.input().node() == &key("implementation"))
+          .count(),
+        1
+      );
+      let summary = FactoryRunSummaryDiagnostics::from_snapshot(&snapshot).unwrap();
+      let completion = summary.completion.unwrap();
+      assert_eq!(
+        completion.command_status,
+        Some(FactoryRunCommandStatus::EnvironmentUnavailable)
+      );
+      assert_eq!(
+        serde_json::to_value(&completion).unwrap()["preparation_failure"].as_str(),
+        Some(expected_reason)
+      );
+      let expected_message = if state == "subprocess_denied" {
+        "spawnSync python3 EPERM"
+      } else {
+        "python3 executable is unavailable"
+      };
+      assert_eq!(
+        serde_json::to_value(&completion).unwrap()["public_check_failures"][0]["command"],
+        "python3 -m unittest"
+      );
+      assert_eq!(
+        serde_json::to_value(&completion).unwrap()["public_check_failures"][0]["diagnostic"],
+        expected_message
+      );
+      let wire = serde_json::to_string(&completion).unwrap();
+      let restored: octacity_server_store::FactoryRunCompletionSummary = serde_json::from_str(&wire).unwrap();
+      assert_eq!(
+        serde_json::to_value(restored).unwrap()["public_check_failures"][0]["diagnostic"],
+        expected_message
+      );
+      assert!(!wire.contains("private-environment-canary"));
+    }
   });
 }
 
@@ -1271,7 +1327,7 @@ fn ticket_delivery_default_budget_can_reach_five_complete_validation_attempts() 
 fn ticket_delivery_allows_five_implementation_attempts_before_requesting_closure() {
   crate::factory_flow_tests::run_ready(async {
     let checks = TicketDeliveryChecks {
-      review: ["violated"; 2],
+      review: ["public_checks_failed", "ambiguous_public_failure"],
       repository: ["passed"; 2],
       candidates: Mutex::default(),
       review_ttl_millis: None,
@@ -1294,6 +1350,239 @@ fn ticket_delivery_allows_five_implementation_attempts_before_requesting_closure
       );
     }
     assert_eq!(snapshot.run.state(), FactoryRunState::Waiting);
+    let summary = FactoryRunSummaryDiagnostics::from_snapshot(&snapshot).unwrap();
+    let action = summary
+      .human_actions
+      .iter()
+      .find(|action| action.node_key == key("implementation_rework_exhausted"))
+      .unwrap();
+    assert_eq!(action.candidate, summary.candidate);
+    let wire = serde_json::to_value(action).unwrap();
+    assert_eq!(
+      wire["context"]["public_check_failures"],
+      json!([{
+        "command":"node_modules/.bin/tsc --noEmit", "exit_code":2,
+        "diagnostic":"src/public.ts:12: TS7053: index expression has type string"
+      }])
+    );
+  });
+}
+
+#[test]
+fn ticket_delivery_protected_validation_wait_shows_retained_preparation_failure() {
+  crate::factory_flow_tests::run_ready(async {
+    let checks = TicketDeliveryChecks {
+      review: ["satisfied"; 2],
+      repository: ["browser_unavailable", "passed"],
+      candidates: Mutex::default(),
+      review_ttl_millis: None,
+      validation_ttl_millis: None,
+    };
+    let (snapshot, terminal, store) =
+      ticket_delivery_development_snapshot(delivery_development_template(), checks, None).await;
+    assert_eq!(terminal, key("validation_needs_human_input"));
+    assert_eq!(snapshot.run.state(), FactoryRunState::Waiting);
+    let bounded = store
+      .factory_run_summary(snapshot.run.id(), FactoryRunListVisibility::all())
+      .await
+      .unwrap();
+    let summary = crate::factory::authoring::factory_discovery::execution_tests::waiting_run_from_bounded_summary(
+      bounded, snapshot, store,
+    )
+    .await
+    .diagnostics;
+    let candidate = summary
+      .candidate
+      .as_ref()
+      .expect("protected validation has a pinned candidate");
+    let action = summary
+      .human_actions
+      .iter()
+      .find(|action| action.node_key == key("validation_needs_human_input"))
+      .unwrap();
+    let wire = serde_json::to_value(action).unwrap();
+    assert_eq!(wire["context"]["preparation_failure"], "check_browser_unavailable");
+    assert!(wire["context"].get("classes").is_none());
+    assert_eq!(action.candidate.as_ref(), Some(candidate));
+  });
+}
+
+#[test]
+fn ticket_delivery_issue_snapshot_retains_coder_failure_in_blocked_and_exhausted_runs() {
+  crate::factory_flow_tests::run_ready(async {
+    for (state, terminal, code, reason) in [
+      (
+        "implementation_unavailable",
+        "implementation_checks_unavailable",
+        -1,
+        "tool launcher refused the command: EACCES",
+      ),
+      (
+        "implementation_failed",
+        "implementation_rework_exhausted",
+        1,
+        "public regression failed",
+      ),
+    ] {
+      let mut template = development_template(&[], true);
+      // The public report's enclosing Issue summary is specialized when the
+      // Project catalog replaces generic field shapes with finite choices.
+      let FlowValueSchema::Object { fields } = &mut template.schemas.get_mut(&key("summary")).unwrap().shape else {
+        panic!("expected Issue summary");
+      };
+      fields.insert(
+        key("priority"),
+        FlowFieldSchema::required(FlowValueSchema::Enum {
+          values: vec![json!("low"), json!("high")],
+        }),
+      );
+      let edge = template
+        .transitions
+        .iter_mut()
+        .find(|edge| edge.predecessor() == &key("implementation_rework_entry"))
+        .unwrap();
+      let mut configured = serde_json::to_value(&*edge).unwrap();
+      configured["max_repeats"] = json!(1);
+      *edge = serde_json::from_value(configured).unwrap();
+      let checks = TicketDeliveryChecks {
+        review: [state; 2],
+        repository: ["passed"; 2],
+        candidates: Mutex::default(),
+        review_ttl_millis: None,
+        validation_ttl_millis: None,
+      };
+      let (snapshot, step, _) = run_development(template, checks, None, None, 0, "small", true).await;
+      assert_eq!(step, key(terminal));
+      let summary = FactoryRunSummaryDiagnostics::from_snapshot(&snapshot).unwrap();
+      let wire = serde_json::to_value(summary).unwrap();
+      let diagnostics = if code == -1 {
+        &wire["completion"]
+      } else {
+        &wire["human_actions"][0]["context"]
+      };
+      assert_eq!(
+        diagnostics["public_check_failures"],
+        json!([{
+          "command":"project test", "exit_code":code, "diagnostic":reason
+        }])
+      );
+    }
+  });
+}
+
+#[test]
+fn ticket_delivery_retains_public_checks_from_specialized_v2_reports() {
+  crate::factory_flow_tests::run_ready(async {
+    assert_eq!(
+      exhausted_issue_coder_checks(true, true).await,
+      json!([{"command":"project test", "exit_code":1}])
+    );
+  });
+}
+
+#[test]
+fn ticket_delivery_hides_specialized_checks_without_verified_capture() {
+  crate::factory_flow_tests::run_ready(async {
+    assert!(exhausted_issue_coder_checks(false, false).await.is_null());
+  });
+}
+
+async fn exhausted_issue_coder_checks(legacy: bool, verified_capture: bool) -> Value {
+  let mut template = development_template(&[], true);
+  if legacy {
+    let release: Value = serde_json::from_str(include_str!(concat!(
+      env!("CARGO_MANIFEST_DIR"),
+      "/../../config/factory/presets/ticket-delivery/issue-summary-v2.json"
+    )))
+    .unwrap();
+    template.schemas.insert(
+      key("summary"),
+      serde_json::from_value(release["schemas"]["summary"].clone()).unwrap(),
+    );
+  }
+  let FlowValueSchema::Object { fields } = &mut template.schemas.get_mut(&key("summary")).unwrap().shape else {
+    panic!("expected Issue summary");
+  };
+  fields.insert(
+    key("priority"),
+    FlowFieldSchema::required(FlowValueSchema::Enum {
+      values: vec![json!("low"), json!("high")],
+    }),
+  );
+  let edge = template
+    .transitions
+    .iter_mut()
+    .find(|edge| edge.predecessor() == &key("implementation_rework_entry"))
+    .unwrap();
+  let mut configured = serde_json::to_value(&*edge).unwrap();
+  configured["max_repeats"] = json!(1);
+  *edge = serde_json::from_value(configured).unwrap();
+  let checks = TicketDeliveryChecks {
+    review: [if legacy {
+      "legacy_implementation_failed"
+    } else {
+      "implementation_failed"
+    }; 2],
+    repository: ["passed"; 2],
+    candidates: Mutex::default(),
+    review_ttl_millis: None,
+    validation_ttl_millis: None,
+  };
+  let (snapshot, step, _) = run_development(template, checks, None, None, 0, "small", verified_capture).await;
+  assert_eq!(step, key("implementation_rework_exhausted"));
+  let summary = FactoryRunSummaryDiagnostics::from_snapshot(&snapshot).unwrap();
+  serde_json::to_value(summary).unwrap()["human_actions"][0]["context"]["public_check_failures"].clone()
+}
+
+#[test]
+fn ticket_delivery_human_review_keeps_specification_references_out_of_the_run_description() {
+  crate::factory_flow_tests::run_ready(async {
+    let checks = TicketDeliveryChecks {
+      review: ["indeterminate", "satisfied"],
+      repository: ["passed"; 2],
+      candidates: Mutex::default(),
+      review_ttl_millis: None,
+      validation_ttl_millis: None,
+    };
+    let (snapshot, step, store) =
+      run_development(development_template(&[], true), checks, None, None, 0, "large", false).await;
+    assert_eq!(step, key("code_review_needs_human_input"));
+    let approved = snapshot
+      .flow
+      .data
+      .records
+      .iter()
+      .find(|record| record.input().node() == &key("specification_accepted"))
+      .unwrap();
+    let references = approved.payload().value();
+    let details = crate::AuthorizedQueryHandler::new(
+      Arc::new(crate::TrustedNetworkManagementPolicy),
+      Arc::new(crate::FactoryDiscoveryHandlers::new(store)),
+    )
+    .handle_query(
+      &delivery_context(),
+      crate::GetFactoryRunQuery {
+        run_id: snapshot.run.id(),
+      },
+    )
+    .await
+    .unwrap();
+    let action = &details.diagnostics.human_actions[0];
+    assert_eq!(action.node_key, key("code_review_needs_human_input"));
+    let wire = serde_json::to_string(action).unwrap();
+    for field in ["manifest", "bundle"] {
+      let artifact = serde_json::from_value(references[field].clone()).unwrap();
+      let approvals = crate::factory::artifacts::factory_review_materials::specification_approvals(
+        &snapshot,
+        std::iter::once(&artifact),
+      )
+      .unwrap();
+      assert_eq!(approvals[&artifact], [approved.digest().unwrap()].into());
+      assert!(
+        !wire.contains(references[field]["artifact_id"].as_str().unwrap()),
+        "Run details must not disclose artifact references"
+      );
+    }
   });
 }
 
@@ -1565,8 +1854,14 @@ impl FactoryTestOutputBuilder for TicketDeliveryChecks {
     let report = match schema.identity().as_str() {
       "factory.base.summary" | "factory.ticket-delivery.issue-summary" if c.profile.node == key("implementation") => {
         let mut result = input["accepted"].clone();
-        result["public_checks"] = json!([{"command":"project test","exit_code":
-          if self.review[0] == "implementation_unavailable" { -1 } else { 0 }}]);
+        result["public_checks"] = match self.review[0] {
+          "implementation_unavailable" => json!([{"command":"project test","exit_code":-1,
+            "diagnostic":"tool launcher refused the command: EACCES"}]),
+          "implementation_failed" => json!([{"command":"project test","exit_code":1,
+            "diagnostic":"public regression failed"}]),
+          "legacy_implementation_failed" => json!([{"command":"project test","exit_code":1}]),
+          _ => json!([{"command":"project test","exit_code":0}]),
+        };
         Some(result)
       }
       "factory.base.protected_test_handoff" => Some(json!({
@@ -1586,6 +1881,7 @@ impl FactoryTestOutputBuilder for TicketDeliveryChecks {
         let correctness = if matches!(
           state,
           "environment_unavailable"
+            | "subprocess_denied"
             | "missing_public_dependency"
             | "public_checks_failed"
             | "ambiguous_public_failure"
@@ -1598,7 +1894,7 @@ impl FactoryTestOutputBuilder for TicketDeliveryChecks {
         };
         let public_tests = if matches!(
           state,
-          "environment_unavailable" | "missing_public_dependency" | "ambiguous_public_failure"
+          "environment_unavailable" | "subprocess_denied" | "missing_public_dependency" | "ambiguous_public_failure"
         ) {
           "indeterminate"
         } else if state == "public_checks_failed" {
@@ -1613,11 +1909,19 @@ impl FactoryTestOutputBuilder for TicketDeliveryChecks {
           "indeterminate" => vec!["Could not verify response status for a missing fixture"],
           _ => vec![],
         }});
-        if matches!(state, "missing_public_dependency" | "false_public_environment") {
-          report["preparation_failure"] = json!("check_dependency_unavailable");
+        if matches!(
+          state,
+          "subprocess_denied" | "missing_public_dependency" | "false_public_environment"
+        ) {
+          report["preparation_failure"] = json!(if state == "subprocess_denied" {
+            "check_process_denied"
+          } else {
+            "check_dependency_unavailable"
+          });
+          report["findings"] = json!(["private-environment-canary"]);
           report["public_check_failures"] = json!([{
             "command":"python3 -m unittest", "exit_code":-1,
-            "diagnostic":"python3 executable is unavailable: private-environment-canary"
+            "diagnostic":if state == "subprocess_denied" {"spawnSync python3 EPERM"} else {"python3 executable is unavailable"}
           }]);
         }
         if matches!(
@@ -1626,7 +1930,9 @@ impl FactoryTestOutputBuilder for TicketDeliveryChecks {
         ) {
           report["public_check_failures"] = json!([{
             "command":"node_modules/.bin/tsc --noEmit", "exit_code":2,
-            "diagnostic":"src/public.ts:12: TS7053: index expression has type string"
+            "diagnostic":if state == "public_checks_failed" && self.review[1] == "ambiguous_public_failure" {
+              "first candidate: obsolete type failure"
+            } else { "src/public.ts:12: TS7053: index expression has type string" }
           }]);
         }
         Some(report)
@@ -1637,7 +1943,9 @@ impl FactoryTestOutputBuilder for TicketDeliveryChecks {
           .iter()
           .position(|candidate| candidate == &input["candidate_revision"])
           .expect("a candidate must be reviewed before validation");
-        let repository = if self.repository[index.min(self.repository.len() - 1)] == "failed" {
+        let repository = if self.repository[index.min(self.repository.len() - 1)] == "browser_unavailable" {
+          json!({"class":"repository.checks","outcome":"indeterminate","preparation_failure":"check_browser_unavailable"})
+        } else if self.repository[index.min(self.repository.len() - 1)] == "failed" {
           json!({"class":"repository.checks","outcome":"failed","assertions":[{"acceptance_line":2,"comparison":"equal","expected":1,"actual":0}]})
         } else {
           json!({"class":"repository.checks","outcome":self.repository[index.min(self.repository.len() - 1)]})
@@ -1735,20 +2043,52 @@ async fn ticket_delivery_development_after_wait(
   template: FlowDefinitionTemplate,
   outputs: impl FactoryTestOutputBuilder + 'static,
   publisher: Option<Arc<Publisher>>,
-  mut human_response: Option<&str>,
+  human_response: Option<&str>,
   wait_millis: i64,
 ) -> (
   FactoryRunSnapshot,
   FactoryKey,
   Arc<testing::InMemoryFactoryConfigurationStore>,
 ) {
-  let summary = json!({"work_kind":"defect","size":"small","risk":"low","admission_risk":"low",
-    "recommended_route":"requirements","research_required":false,"research_accepted":false,
-    "component":"api","severity":"low","dependencies":[]});
-  let (admission, execution, _) = delivery_fixture_with_profiles(
-    without_protected_test_pool(template),
-    json!({"summary":summary,"priority_assessment":50}),
-    |node, profile| {
+  run_development(
+    template,
+    outputs,
+    publisher,
+    human_response,
+    wait_millis,
+    "small",
+    false,
+  )
+  .await
+}
+
+async fn run_development(
+  template: FlowDefinitionTemplate,
+  outputs: impl FactoryTestOutputBuilder + 'static,
+  publisher: Option<Arc<Publisher>>,
+  mut human_response: Option<&str>,
+  wait_millis: i64,
+  size: &str,
+  verified_capture: bool,
+) -> (
+  FactoryRunSnapshot,
+  FactoryKey,
+  Arc<testing::InMemoryFactoryConfigurationStore>,
+) {
+  let mut summary = json!({"work_kind":"defect","size":size,"risk":"low",
+    "recommended_route":"requirements","component":"api","severity":"low","dependencies":[]});
+  let input = if template.schemas[&key("summary")].identity == key("factory.ticket-delivery.issue-summary") {
+    summary["priority"] = json!("low");
+    summary["reproducibility"] = json!("unknown");
+    summary
+  } else {
+    summary["admission_risk"] = json!("low");
+    summary["research_required"] = json!(false);
+    summary["research_accepted"] = json!(false);
+    json!({"summary":summary,"priority_assessment":50})
+  };
+  let (admission, execution, _) =
+    delivery_fixture_with_profiles(without_protected_test_pool(template), input, |node, profile| {
       if node.key == key("replacement") {
         let schemas = crate::factory_node_test_support::fixtures::supplied_base_flow_template()
           .data_schemas()
@@ -1787,8 +2127,7 @@ async fn ticket_delivery_development_after_wait(
       if matches!(node.key.as_str(), "prepare_pull_request" | "implementation") {
         pin_delivery_profile(node, profile);
       }
-    },
-  );
+    });
   let mut execution = Arc::try_unwrap(execution).ok().unwrap();
   execution.output_builder = Some(Arc::new(outputs));
   let exact = admission.work.subject().repository().unwrap();
@@ -1840,7 +2179,7 @@ async fn ticket_delivery_development_after_wait(
       .unwrap(),
     )
   } else {
-    delivery_execution_registry(&admission, &execution)
+    delivery_execution_registry(&admission, &execution, verified_capture)
   };
   let project = admission.work.subject().project_id();
   store.seed_project(project).unwrap();
@@ -2281,6 +2620,35 @@ fn ticket_delivery_publication_keeps_the_configured_review_provenance_and_deadli
         "a delayed connector must receive the review cutoff, not only the later validation cutoff"
       );
     }
+  });
+}
+
+#[test]
+fn ticket_delivery_pending_human_review_is_visible_in_run_details() {
+  crate::factory_flow_tests::run_ready(async {
+    let checks = TicketDeliveryChecks {
+      review: ["indeterminate", "satisfied"],
+      repository: ["passed"; 2],
+      candidates: Mutex::default(),
+      review_ttl_millis: None,
+      validation_ttl_millis: None,
+    };
+    let (snapshot, step, _) = ticket_delivery_development_snapshot(delivery_development_template(), checks, None).await;
+    assert_eq!(step, key("code_review_needs_human_input"));
+    let summary = FactoryRunSummaryDiagnostics::from_snapshot(&snapshot).unwrap();
+    assert_eq!(
+      summary.human_actions.len(),
+      1,
+      "Run details must describe the active human gate"
+    );
+    let action = &summary.human_actions[0];
+    assert_eq!(action.node_key, key("code_review_needs_human_input"));
+    assert_eq!(action.candidate, summary.candidate);
+    assert_eq!(
+      serde_json::to_value(action.context.as_ref().unwrap()).unwrap()["review_checks"]["correctness"],
+      "indeterminate"
+    );
+    assert!(!action.context.as_ref().unwrap().sources.is_empty());
   });
 }
 
@@ -3132,16 +3500,62 @@ fn baseline_report(exact: &ExactSubject, status: &str, finding: &str) -> Value {
 fn delivery_execution_registry(
   admission: &PublishedFactoryAdmission,
   execution: &Arc<Execution>,
+  verified_capture: bool,
 ) -> Arc<FactoryNodeExecutorRegistry> {
   let adapter = Arc::new(FactoryNodeBuildAdapter::new(execution.clone(), execution.clone()));
+  let reasoning: Arc<dyn crate::FactoryNodeExecutor> = if verified_capture {
+    Arc::new(CaptureObservationFixture(adapter.clone()))
+  } else {
+    adapter.clone()
+  };
   let tool = NodeExecutionIdentity::External(fixtures_build_tool(admission));
   Arc::new(
     FactoryNodeExecutorRegistry::new(vec![
-      (FlowNodeKind::Reasoning, tool.clone(), adapter.clone()),
+      (FlowNodeKind::Reasoning, tool.clone(), reasoning),
       (FlowNodeKind::BuildCommand, tool, adapter),
     ])
     .unwrap(),
   )
+}
+
+// The common execution fixture substitutes the capture adapter's owner
+// observation. Its real bundle and manifest validation has separate tests.
+struct CaptureObservationFixture(Arc<FactoryNodeBuildAdapter<Execution, Execution>>);
+
+#[async_trait::async_trait]
+impl crate::FactoryNodeExecutor for CaptureObservationFixture {
+  async fn cancel(
+    &self,
+    request: crate::FactoryNodeExecutionRequest<'_>,
+    requested_at: octacity_server_domain::Timestamp,
+  ) -> Result<crate::FactoryNodeCancellationStep, ApplicationError> {
+    crate::FactoryNodeExecutor::cancel(self.0.as_ref(), request, requested_at).await
+  }
+
+  async fn observe(
+    &self,
+    request: crate::FactoryNodeExecutionRequest<'_>,
+  ) -> Result<crate::FactoryNodeExecutionStep, ApplicationError> {
+    let repository =
+      (request.input.node() == &key("implementation")).then(|| request.work.subject().repository().unwrap().clone());
+    let mut observation = self.0.observe(request).await?;
+    if let Some(repository) = repository
+      && let crate::FactoryNodeExecutionStep::Completed { record, .. } = &mut observation
+    {
+      let metadata = record.metadata().unwrap();
+      let captured = &metadata["build"]["outputs"]["candidate_facts"]["data"]["payload"]["value"];
+      let subject = CandidateSubject::new(
+        repository,
+        serde_json::from_value(captured["candidate_revision"].clone()).unwrap(),
+        serde_json::from_value(captured["candidate_digest"].clone()).unwrap(),
+      );
+      **record = (**record)
+        .clone()
+        .with_discovery(FlowDiscoveryFacts::candidate(subject))
+        .unwrap();
+    }
+    Ok(observation)
+  }
 }
 
 fn assert_delivery_card(snapshot: &FactoryRunSnapshot, record: &FlowNodeRecord, title: &str, artifacts: &[Value]) {

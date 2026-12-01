@@ -47,6 +47,7 @@ fn configuration_hard_budget_rejection_retains_requested_value_maximum_and_owner
     let error = query(
       &FactoryConfigurationHandlers::new(store.clone()),
       ValidateFactoryConfigurationQuery {
+        expected_current_version: None,
         id: FactoryConfigurationId::generate(),
         project_id: project,
         definition_digest: digest(20),
@@ -70,6 +71,53 @@ fn configuration_hard_budget_rejection_retains_requested_value_maximum_and_owner
 }
 
 #[test]
+fn configuration_validation_reports_the_total_document_size_and_limit() {
+  use octacity_server_factory::{FlowDataSchema, FlowValueSchema};
+  run_ready(async {
+    let project = ProjectId::generate();
+    let mut fixture = fixture(project);
+    let schemas = &mut fixture.draft.flow.as_mut().unwrap().data_schemas;
+    schemas.extend((0..20).map(|index| {
+      FlowDataSchema::new(
+        FactoryKey::new(format!("extra-schema-{index}")).unwrap(),
+        FactoryKey::new("v1").unwrap(),
+        FlowValueSchema::Enum {
+          values: vec![serde_json::Value::String("x".repeat(56_000))],
+        },
+      )
+      .unwrap()
+    }));
+    schemas.sort_by(|left, right| left.reference().cmp(right.reference()));
+    let store = Arc::new(InMemoryFactoryConfigurationStore::new());
+    store.seed_project(project).unwrap();
+    store.enable_project(project, fixture.choices).unwrap();
+    let error = query(
+      &FactoryConfigurationHandlers::new(store),
+      ValidateFactoryConfigurationQuery {
+        expected_current_version: None,
+        id: FactoryConfigurationId::generate(),
+        project_id: project,
+        definition_digest: digest(20),
+        draft: fixture.draft,
+      },
+    )
+    .await
+    .unwrap_err();
+    let crate::ApplicationError::FactoryValidation(report) = error else {
+      panic!("expected a public Configuration size issue, got {error:?}");
+    };
+    assert_eq!(report.errors.len(), 1);
+    let issue = &report.errors[0];
+    assert_eq!(issue.code, "configuration_size_exceeds_ceiling");
+    assert_eq!(issue.field, "/");
+    assert_eq!(issue.ceiling, Some("configuration_document"));
+    assert_eq!(issue.resource, Some("document_bytes"));
+    assert_eq!(issue.maximum, Some(1_048_576));
+    assert!(issue.requested.unwrap() > 1_120_000);
+  });
+}
+
+#[test]
 fn configuration_wip_rejection_names_the_global_node_ceiling_and_preserves_the_request() {
   run_ready(async {
     let project = ProjectId::generate();
@@ -82,6 +130,7 @@ fn configuration_wip_rejection_names_the_global_node_ceiling_and_preserves_the_r
     let error = query(
       &FactoryConfigurationHandlers::new(store.clone()),
       ValidateFactoryConfigurationQuery {
+        expected_current_version: None,
         id: FactoryConfigurationId::generate(),
         project_id: project,
         definition_digest: digest(20),
@@ -117,6 +166,7 @@ fn configuration_constraints_keep_global_and_per_run_concurrency_separate_withou
     let validation = query(
       &FactoryConfigurationHandlers::new(store.clone()),
       ValidateFactoryConfigurationQuery {
+        expected_current_version: None,
         id: FactoryConfigurationId::generate(),
         project_id: project,
         definition_digest: digest(20),
@@ -212,6 +262,86 @@ fn choice(kind: FactoryChoiceKind, alias: &str, identity: &str, value: u8) -> Fa
     alias: key(alias),
     reference: exact(identity, "v1", value),
   }
+}
+
+#[test]
+fn configuration_replacement_previews_measure_the_next_publication_version() {
+  use octacity_server_factory::{FactoryConfiguration, FlowDataSchema, FlowValueSchema};
+  run_ready(async {
+    let project_id = ProjectId::generate();
+    let id = FactoryConfigurationId::generate();
+    let mut fixture = fixture(project_id);
+    let current_version = FactoryConfigurationVersion::new(9).unwrap();
+    let definition_digest = digest(20);
+    let publish_at = |version, draft| {
+      FactoryConfiguration::publish(id, version, project_id, definition_digest, draft, &fixture.choices).unwrap()
+    };
+    let current = publish_at(current_version, fixture.draft.clone());
+    let schema = |index, bytes| {
+      FlowDataSchema::new(
+        key(&format!("zz-size-{index:02}")),
+        key("v1"),
+        FlowValueSchema::Enum {
+          values: vec![serde_json::Value::String("x".repeat(bytes))],
+        },
+      )
+      .unwrap()
+    };
+    let schemas = &mut fixture.draft.flow.as_mut().unwrap().data_schemas;
+    schemas.extend((0..17).map(|index| schema(index, 60_000)));
+    schemas.push(schema(17, 1));
+    schemas.sort_by(|left, right| left.reference().cmp(right.reference()));
+    let initial = publish_at(FactoryConfigurationVersion::INITIAL, fixture.draft.clone());
+    let size = serde_json::to_vec(&initial).unwrap().len();
+    *fixture.draft.flow.as_mut().unwrap().data_schemas.last_mut().unwrap() = schema(17, 1_048_576 - size + 1);
+    let store = Arc::new(InMemoryFactoryConfigurationStore::new());
+    store.seed_project(project_id).unwrap();
+    store.enable_project(project_id, fixture.choices).unwrap();
+    store
+      .seed_factory_configuration_version(octacity_server_store::PublishedFactoryConfiguration {
+        configuration: current,
+        published_at: time(1),
+      })
+      .unwrap();
+    let handlers = FactoryConfigurationHandlers::new(store);
+    let draft_query = ValidateFactoryConfigurationQuery {
+      expected_current_version: Some(current_version),
+      id,
+      project_id,
+      definition_digest,
+      draft: fixture.draft.clone(),
+    };
+    let stale = query(
+      &handlers,
+      ValidateFactoryConfigurationQuery {
+        expected_current_version: Some(FactoryConfigurationVersion::new(8).unwrap()),
+        ..draft_query.clone()
+      },
+    )
+    .await;
+    assert!(matches!(stale, Err(crate::ApplicationError::PreconditionFailed)));
+    let preview = query(&handlers, draft_query).await;
+    let publication = command(
+      &handlers,
+      ReplaceFactoryConfigurationCommand {
+        id,
+        expected_current_version: current_version,
+        definition_digest,
+        draft: fixture.draft,
+        idempotency_key: idempotency("configuration-replacement-over-size-limit"),
+        published_at: time(2),
+      },
+    )
+    .await;
+    for result in [preview.map(|_| ()), publication.map(|_| ())] {
+      let Err(crate::ApplicationError::FactoryValidation(report)) = result else {
+        panic!("preview and publication must both reject version 10 at the Configuration size limit");
+      };
+      assert_eq!(report.errors[0].code, "configuration_size_exceeds_ceiling");
+      assert_eq!(report.errors[0].requested, Some(1_048_577));
+      assert_eq!(report.errors[0].maximum, Some(1_048_576));
+    }
+  });
 }
 
 fn fixture(build_project_id: ProjectId) -> Fixture {
@@ -331,6 +461,7 @@ fn immutable_creation_replacement_discovery_and_replay_are_atomic() {
     let validation = query(
       &handlers,
       ValidateFactoryConfigurationQuery {
+        expected_current_version: None,
         id,
         project_id,
         definition_digest: digest(20),
@@ -446,6 +577,7 @@ fn invalid_configuration_and_disabled_mode_fail_before_mutation_but_history_stay
     let invalid = query(
       &handlers,
       ValidateFactoryConfigurationQuery {
+        expected_current_version: None,
         id,
         project_id,
         definition_digest: digest(30),
@@ -476,6 +608,7 @@ fn invalid_configuration_and_disabled_mode_fail_before_mutation_but_history_stay
     let disabled = query(
       &handlers,
       ValidateFactoryConfigurationQuery {
+        expected_current_version: None,
         id: FactoryConfigurationId::generate(),
         project_id,
         definition_digest: digest(32),
@@ -1069,6 +1202,7 @@ fn configuration_validation_cannot_resolve_an_alias_hidden_from_the_actor() {
         &context(),
         &ManagementAuthorizationGrant::new(ManagementVisibility::all()),
         ValidateFactoryConfigurationQuery {
+          expected_current_version: None,
           id: FactoryConfigurationId::generate(),
           project_id: project,
           definition_digest: digest(11),
@@ -1099,6 +1233,7 @@ fn configuration_validation_rejects_an_unlisted_exact_node_capability() {
     let error = query(
       &handlers,
       ValidateFactoryConfigurationQuery {
+        expected_current_version: None,
         id: FactoryConfigurationId::generate(),
         project_id: project,
         definition_digest: digest(11),
@@ -1131,6 +1266,7 @@ fn configuration_validation_rejects_a_capability_from_another_choice_category() 
     let error = query(
       &handlers,
       ValidateFactoryConfigurationQuery {
+        expected_current_version: None,
         id: FactoryConfigurationId::generate(),
         project_id: project,
         definition_digest: digest(11),
@@ -1252,6 +1388,7 @@ fn configuration_validation_preserves_plugin_parameter_objects_that_resemble_ref
       query(
         &handlers,
         ValidateFactoryConfigurationQuery {
+          expected_current_version: None,
           id: FactoryConfigurationId::generate(),
           project_id: project,
           definition_digest: digest(11),
@@ -1276,6 +1413,7 @@ fn validation_explains_an_unavailable_alias_without_disclosing_catalogue_choices
     let error = query(
       &FactoryConfigurationHandlers::new(store),
       ValidateFactoryConfigurationQuery {
+        expected_current_version: None,
         id: FactoryConfigurationId::generate(),
         project_id: project,
         definition_digest: digest(11),
@@ -1371,6 +1509,7 @@ fn configuration_validation_rejects_an_unavailable_typed_data_handling_policy() 
     let error = query(
       &FactoryConfigurationHandlers::new(store),
       ValidateFactoryConfigurationQuery {
+        expected_current_version: None,
         id: FactoryConfigurationId::generate(),
         project_id: project,
         definition_digest: digest(11),
@@ -1489,6 +1628,7 @@ fn configuration_publication_rejects_stage_source_effects_without_an_installed_a
     store.seed_project(project).unwrap();
     store.enable_project(project, fixture.choices).unwrap();
     let candidate = ValidateFactoryConfigurationQuery {
+      expected_current_version: None,
       id: FactoryConfigurationId::generate(),
       project_id: project,
       definition_digest: digest(33),
@@ -1558,6 +1698,7 @@ fn issue_status_action_publication_requires_workflow_authorization() {
     let error = query(
       &FactoryConfigurationHandlers::new(store.clone()),
       ValidateFactoryConfigurationQuery {
+        expected_current_version: None,
         id: FactoryConfigurationId::generate(),
         project_id: project,
         definition_digest: digest(33),
@@ -1624,6 +1765,7 @@ fn issue_status_publication_uses_visible_retained_workflows_and_rejects_model_se
     ));
     let handlers = FactoryConfigurationHandlers::new(store.clone()).with_issue_status_actions(queries);
     let candidate = ValidateFactoryConfigurationQuery {
+      expected_current_version: None,
       id: FactoryConfigurationId::generate(),
       project_id: project,
       definition_digest: digest(38),

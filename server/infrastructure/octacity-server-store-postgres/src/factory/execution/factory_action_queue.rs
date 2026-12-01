@@ -1,4 +1,5 @@
 //! Current source/visibility join; collection counts and pages share one observation.
+use super::factory_action_projection::{ACTION_PROJECTION_FORMAT, decode_action};
 use crate::{PostgresStore, database::unavailable, read_visibility::sql_read_visibility};
 use octacity_server_domain::EntityKind;
 use octacity_server_store::{
@@ -14,11 +15,13 @@ fn observation(request: &ReadFactoryActionQueue) -> QueryBuilder<Postgres> {
   let issues = sql_read_visibility(request.issues.view(), |id| id.as_uuid());
   let projects = sql_read_visibility(request.projects.view(), |id| id.as_uuid());
   let mut sql = QueryBuilder::new(
-    "WITH visible AS (SELECT r.id,r.version,w.project_id,a.document AS association,COALESCE(p.source_version=r.version AND p.observed_at_millis<=",
+    "WITH visible AS (SELECT r.id,r.version,w.project_id,a.document AS association,COALESCE(p.source_version=r.version AND p.format_revision=",
   );
   sql
+    .push_bind(ACTION_PROJECTION_FORMAT)
+    .push(" AND p.observed_at_millis<=")
     .push_bind(request.observed_at.unix_millis())
-    .push(",FALSE) AS indexed FROM factory_runs r JOIN factory_work_envelopes w ON w.id=r.work_envelope_id LEFT JOIN issue_work_associations a ON a.run_id=r.id LEFT JOIN factory_action_projections p ON p.run_id=r.id WHERE r.visible AND (")
+    .push(",FALSE) AS indexed FROM factory_runs r JOIN factory_work_envelopes w ON w.id=r.work_envelope_id LEFT JOIN issue_work_associations a ON a.run_id=r.id LEFT JOIN factory_action_projections p ON p.run_id=r.id WHERE r.visible AND r.state NOT IN ('completed','cancelled') AND (")
     .push_bind(request.project_id.map(|id| id.as_uuid()))
     .push("::uuid IS NULL OR w.project_id=")
     .push_bind(request.project_id.map(|id| id.as_uuid()))
@@ -38,7 +41,7 @@ fn observation(request: &ReadFactoryActionQueue) -> QueryBuilder<Postgres> {
     .push_bind(issues.all)
     .push(" OR a.issue_id=ANY(")
     .push_bind(issues.identities)
-    .push("::uuid[]))), eligible AS (SELECT v.project_id,v.association,i.run_id,i.node_attempt_id,i.description FROM visible v JOIN factory_action_items i ON i.run_id=v.id WHERE v.indexed AND (i.deadline_millis IS NULL OR i.deadline_millis>=")
+    .push("::uuid[]))), eligible AS (SELECT v.project_id,v.association,i.run_id,i.node_attempt_id,i.description,i.context_diagnostics FROM visible v JOIN factory_action_items i ON i.run_id=v.id WHERE v.indexed AND (i.deadline_millis IS NULL OR i.deadline_millis>=")
     .push_bind(request.observed_at.unix_millis())
     .push(")) ");
   sql
@@ -100,7 +103,7 @@ impl FactoryActionQueueStore for PostgresStore {
     let rows = rows_sql.build().fetch_all(&mut *tx).await.map_err(unavailable)?;
     let mut items = Vec::new();
     for row in rows {
-      let Json(action) = row.try_get("description").map_err(unavailable)?;
+      let action = decode_action(&row)?;
       let association: Option<Json<octacity_server_store::IssueWorkAssociation>> =
         row.try_get("association").map_err(unavailable)?;
       let item = FactoryActionQueueItem {

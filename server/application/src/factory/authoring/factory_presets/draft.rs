@@ -78,7 +78,7 @@ impl<S: FactoryConfigurationStore> ManagementQueryUseCase<OpenFactoryPresetDraft
     }
     let published = template
       .draft(query.flow_id, FlowDefinitionVersion::INITIAL)
-      .map_err(|_| ApplicationError::invalid())?;
+      .map_err(FactoryValidationDiagnostics::from_factory_error)?;
     let definition = published
       .definition
       .without_code()

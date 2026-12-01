@@ -283,9 +283,11 @@ impl FactoryFlowDefinitionDraft {
     })
   }
 }
-/// Non-mutating authoritative graph and exact closure validation.
+/// Non-mutating validation of the next visible publication and its exact closure.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ValidateFactoryFlowDefinitionQuery {
+  /// Current version the caller intends to replace, when supplied.
+  pub expected_current_version: Option<FlowDefinitionVersion>,
   /// Prospective stable root identity.
   pub id: FlowDefinitionId,
   /// Owning Project.
@@ -457,6 +459,9 @@ impl<S: FactoryFlowDefinitionStore + octacity_server_store::FactoryConfiguration
     .map_err(|error| {
       crate::FactoryValidationDiagnostics::flow_validation_error(&error).unwrap_or_else(ApplicationError::invalid)
     })?;
+    flow
+      .validate_document_size()
+      .map_err(crate::FactoryValidationDiagnostics::from_factory_error)?;
     crate::factory::authoring::factory_configuration_choices::validate_flow_choices(
       &flow,
       &choices,
@@ -526,14 +531,21 @@ impl<S: FactoryFlowDefinitionStore + octacity_server_store::FactoryConfiguration
     _grant: &crate::ManagementAuthorizationGrant,
     query: ValidateFactoryFlowDefinitionQuery,
   ) -> Result<FactoryFlowConfiguration, ApplicationError> {
+    let baseline = super::publication_preview_baseline(
+      self.policy.as_ref(),
+      context,
+      ManagementResourceKind::FlowDefinition,
+      query.id,
+      query.expected_current_version,
+      self.store.current_factory_flow_version(query.project_id, query.id),
+    )
+    .await?;
+    let version = baseline
+      .map(next_flow_version)
+      .transpose()?
+      .unwrap_or(FlowDefinitionVersion::INITIAL);
     self
-      .resolve(
-        context,
-        query.id,
-        FlowDefinitionVersion::INITIAL,
-        query.project_id,
-        query.draft,
-      )
+      .resolve(context, query.id, version, query.project_id, query.draft)
       .await
   }
 }
@@ -647,6 +659,13 @@ fn draft_digest(
     &[&serde_json::to_vec(draft).map_err(|_| ApplicationError::invalid())?],
   ))
 }
+fn next_flow_version(current: FlowDefinitionVersion) -> Result<FlowDefinitionVersion, ApplicationError> {
+  current
+    .get()
+    .checked_add(1)
+    .and_then(|next| FlowDefinitionVersion::new(next).ok())
+    .ok_or_else(ApplicationError::invalid)
+}
 #[async_trait]
 impl<S: FactoryFlowDefinitionStore + octacity_server_store::FactoryConfigurationStore + 'static>
   crate::ManagementCommandUseCase<CreateFactoryFlowDefinitionCommand> for FactoryFlowDefinitionHandlers<S>
@@ -732,14 +751,7 @@ impl<S: FactoryFlowDefinitionStore + octacity_server_store::FactoryConfiguration
     if current.flow.closure.root().version() != command.expected_current_version {
       return Err(ApplicationError::PreconditionFailed);
     }
-    let version = FlowDefinitionVersion::new(
-      command
-        .expected_current_version
-        .get()
-        .checked_add(1)
-        .ok_or_else(ApplicationError::invalid)?,
-    )
-    .map_err(|_| ApplicationError::invalid())?;
+    let version = next_flow_version(command.expected_current_version)?;
     let flow = self
       .resolve(context, command.id, version, current.project_id, command.draft)
       .await?;

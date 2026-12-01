@@ -1,5 +1,6 @@
 //! Pure descriptions over retained execution authority; no queue, provider or control owner.
-use crate::FactoryRunSnapshot;
+use super::factory_public_check_diagnostic::{class_preparation_failure, report_field};
+use crate::{FactoryPublicCheckDiagnostic, FactoryRunSnapshot};
 use octacity_server_domain::Timestamp;
 use octacity_server_factory::*;
 use serde::{Deserialize, Serialize};
@@ -34,6 +35,12 @@ pub struct FactoryActionContext {
   pub instructions: Vec<String>,
   /// Allowlisted checks from the standard code-review contract only.
   pub review_checks: BTreeMap<String, FactoryActionReviewStatus>,
+  /// Closed environment cause only; detailed report bytes require a separate authorized read.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub preparation_failure: Option<CommandPreparationFailure>,
+  /// Producer-redacted public check errors; never arbitrary findings or protected test reports.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub public_check_failures: Vec<FactoryPublicCheckDiagnostic>,
   /// Accepted input ancestry. Artifact visibility remains independently enforced.
   pub sources: Vec<FactoryActionSource>,
 }
@@ -48,9 +55,14 @@ impl FactoryActionContext {
       .map(|task| task.entries().to_vec())
       .unwrap_or_default();
     let mut review_checks = BTreeMap::new();
-    if input.payload().schema().identity().as_str() == "factory.base.code_review"
-      && input.payload().schema().version().as_str() == "v1"
-    {
+    let mut preparation_failure = None;
+    let mut public_check_failures = vec![];
+    if has_schema(input.payload(), "factory.base.code_review") {
+      preparation_failure = input
+        .payload()
+        .value()
+        .get("preparation_failure")
+        .and_then(|value| serde_json::from_value(value.clone()).ok());
       for check in ["correctness", "maintainability", "public_tests", "security"] {
         if let Some(value) = input
           .payload()
@@ -62,7 +74,20 @@ impl FactoryActionContext {
           review_checks.insert(check.to_owned(), status);
         }
       }
+    } else if has_schema(input.payload(), "factory.base.validation_diagnostic_input") {
+      preparation_failure = class_preparation_failure(input.payload().value().get("classes"));
     }
+    let feedback = if has_schema(input.payload(), "factory.base.implementation_input") {
+      input
+        .payload()
+        .value()
+        .get("public_feedback")
+        .and_then(|value| serde_json::from_value::<Vec<FactoryArtifactReference>>(value.clone()).ok())
+        .unwrap_or_default()
+    } else {
+      vec![]
+    };
+    let mut feedback_reports = BTreeMap::new();
     let mut sources = Vec::new();
     let mut seen = BTreeSet::new();
     let mut pending = input.sources().to_vec();
@@ -80,15 +105,59 @@ impl FactoryActionContext {
         node_attempt_id: record.node_attempt_id(),
         node: record.input().node().clone(),
       });
+      if let Some(output) = record.primary_build_output()
+        && output.output_kind == EvidenceOutputKind::Report
+        && output.schema == *record.payload().schema()
+        && let Some(field) = report_field(record, &snapshot.admitted_flow)
+      {
+        if field == "public_check_failures" && record.payload() == input.payload() {
+          public_check_failures = FactoryPublicCheckDiagnostic::from_report(record.payload().value().get(field));
+        }
+        if let Some(index) = feedback.iter().position(|artifact| artifact == &output.artifact) {
+          feedback_reports.insert(index, (record.payload(), field));
+        }
+      }
       pending.extend_from_slice(record.input().sources());
+    }
+    // Rework already pins the public reports in priority order. Resolve only
+    // those exact artifacts from the input ancestry, excluding older candidates.
+    for (report, field) in feedback_reports.into_values() {
+      public_check_failures = FactoryPublicCheckDiagnostic::from_report(report.value().get(field));
+      if !public_check_failures.is_empty() {
+        break;
+      }
     }
     sources.sort_by_key(|source| source.record_digest);
     Self {
       instructions,
       review_checks,
+      preparation_failure,
+      public_check_failures,
       sources,
     }
   }
+}
+
+fn has_schema(payload: &FlowPayload, identity: &str) -> bool {
+  payload.schema().identity().as_str() == identity && payload.schema().version().as_str() == "v1"
+}
+
+fn frozen_candidate(input: &FlowNodeInput) -> Option<CandidateSubject> {
+  let payload = input.payload();
+  let identity = if has_schema(payload, "factory.base.code_review")
+    || has_schema(payload, "factory.base.validation_diagnostic_input")
+  {
+    payload.value()
+  } else if has_schema(payload, "factory.base.implementation_input") {
+    payload.value().get("parent")?
+  } else {
+    return None;
+  };
+  Some(CandidateSubject::new(
+    input.subject().repository().ok()?.clone(),
+    serde_json::from_value(identity.get("candidate_revision")?.clone()).ok()?,
+    serde_json::from_value(identity.get("candidate_digest")?.clone()).ok()?,
+  ))
 }
 
 /// Existing control family and its exact admitted responses, never a lifecycle setter.
@@ -217,19 +286,7 @@ impl FactoryNodeActionDescription {
         .context()
         .and_then(|context| context.subject().candidate())
         .cloned()
-        .or_else(|| {
-          // A human receives a public review report, not an executable model Context.
-          (input.payload().schema().identity().as_str() == "factory.base.code_review"
-            && input.payload().schema().version().as_str() == "v1")
-            .then(|| {
-              Some(CandidateSubject::new(
-                input.subject().repository().ok()?.clone(),
-                serde_json::from_value(input.payload().value().get("candidate_revision")?.clone()).ok()?,
-                serde_json::from_value(input.payload().value().get("candidate_digest")?.clone()).ok()?,
-              ))
-            })
-            .flatten()
-        }),
+        .or_else(|| frozen_candidate(input)),
       actionable_at,
       deadline,
       kind,

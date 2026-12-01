@@ -20,15 +20,39 @@ function choiceFields(shape: S['FactoryFlowValueSchema'], parts: string[] = []):
     },
   ];
 }
-const comparison = (path: string, value: string): Predicate => ({
-  operation: 'compare',
-  comparison: 'equal',
-  left: { source: 'path', path },
-  right: { source: 'literal', value },
-});
-function pathOf(value: Predicate): string | null {
-  const first = value.operation === 'any' ? value.predicates[0] : value;
-  return first?.operation === 'compare' && first.left.source === 'path' ? first.left.path : null;
+function choiceComparison(value: Predicate | undefined) {
+  if (
+    value?.operation === 'compare' &&
+    value.comparison === 'equal' &&
+    value.left.source === 'path'
+  )
+    return { path: value.left.path, operand: value.right };
+}
+function readThreshold(value: Predicate) {
+  if (value.operation === 'for_each') {
+    const test = choiceComparison(value.predicate);
+    if (
+      value.quantifier === 'any' &&
+      value.collection.source === 'literal' &&
+      Array.isArray(value.collection.value) &&
+      test?.operand.source === 'item' &&
+      test.operand.path === ''
+    )
+      return { path: test.path, choices: value.collection.value };
+    return;
+  }
+  const tests = (value.operation === 'any' ? value.predicates : [value]).map(choiceComparison);
+  const first = tests[0];
+  if (
+    first &&
+    tests.every((test) => test?.path === first.path && test.operand.source === 'literal')
+  )
+    return {
+      path: first.path,
+      choices: tests.map((test) =>
+        test?.operand.source === 'literal' ? test.operand.value : null,
+      ),
+    };
 }
 
 /** Compile an inclusive ordered choice range into the ordinary editable predicate grammar. */
@@ -46,21 +70,17 @@ export function ChoiceThreshold({
   const { t } = usePresentation();
   const [path, setPath] = useState<string | null>(null);
   const fields = choiceFields(shape);
-  const selected = fields.find((field) => field.path === (path ?? pathOf(value)));
-  const equal = (predicate: Predicate | undefined, path: string, choice: string) =>
-    predicate?.operation === 'compare' &&
-    predicate.comparison === 'equal' &&
-    predicate.left.source === 'path' &&
-    predicate.left.path === path &&
-    predicate.right.source === 'literal' &&
-    predicate.right.value === choice;
-  const threshold = selected?.values.find((_, index) => {
-    const suffix = selected.values.slice(index);
-    return value.operation === 'any'
-      ? value.predicates.length === suffix.length &&
-          suffix.every((choice, at) => equal(value.predicates[at], selected.path, choice))
-      : suffix.length === 1 && equal(value, selected.path, suffix[0]!);
-  });
+  const saved = readThreshold(value);
+  const selected = fields.find((field) => field.path === (path ?? saved?.path));
+  const start =
+    selected && saved?.path === selected.path ? selected.values.length - saved.choices.length : -1;
+  const threshold =
+    start >= 0 &&
+    selected &&
+    saved &&
+    selected.values.slice(start).every((choice, index) => choice === saved.choices[index])
+      ? selected.values[start]
+      : undefined;
   if (!fields.length) return null;
   return (
     <>
@@ -85,15 +105,20 @@ export function ChoiceThreshold({
             const start = selected.values.indexOf(value);
             if (start >= 0)
               onChange({
-                operation: 'any',
-                predicates: selected.values
-                  .slice(start)
-                  .map((value) => comparison(selected.path, value)),
+                operation: 'for_each',
+                quantifier: 'any',
+                collection: { source: 'literal', value: selected.values.slice(start) },
+                predicate: {
+                  operation: 'compare',
+                  comparison: 'equal',
+                  left: { source: 'path', path: selected.path },
+                  right: { source: 'item', path: '' },
+                },
               });
           }}
         />
       ) : null}
-      <p>{t('factory.inputChoiceThresholdHelp')}</p>
+      <p>{t('factory.choiceThresholdHelp')}</p>
     </>
   );
 }

@@ -1,0 +1,119 @@
+{
+  "schemas": {
+    "implementation_capture_gate_input": {
+      "identity": "factory.delivery.implementation_capture_gate_input",
+      "version": "v1",
+      "shape": {
+        "type": "object",
+        "fields": {
+          "result": {"required": true, "value": {"type": "object", "fields": {
+            "requirements_defect": {"required": true, "value": {"type": "boolean"}},
+            "public_checks": {"required": true, "value": {"type": "reference", "schema": "public_check_results"}}
+          }}},
+          "accepted": {"required": true, "value": {"type": "reference", "schema": "summary"}},
+          "capture": {"required": true, "value": {"type": "reference", "schema": "candidate_capture_facts"}},
+          "expected_input": {"required": true, "value": {"type": "string", "min_bytes": 64, "max_bytes": 64}},
+          "primary_output": {"required": true, "value": {"type": "string", "min_bytes": 1, "max_bytes": 128}},
+          "primary_fresh_until": {"required": true, "value": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}}
+        }
+      }
+    }
+  },
+  "nodes": [
+    {
+      "key": "implementation_result_gate",
+      "kind": "deterministic_gate",
+      "input_schema": "implementation_capture_gate_input",
+      "outcomes": [
+        {"key": "continue", "kind": "success", "schema": "summary"},
+        {"key": "requirements_defect", "kind": "failure", "schema": "summary"},
+        {"key": "invalid", "kind": "failure", "schema": "summary"},
+        {"key": "changes_required", "kind": "failure", "schema": "summary"},
+        {"key": "blocked", "kind": "failure", "schema": "review_environment_diagnostic", "public_result": true}
+      ],
+      "budget": {"max_attempts": 1, "max_elapsed_millis": 1000, "max_tokens": 0, "max_cost_micro_units": 0, "max_output_bytes": 1048576},
+      "required": true,
+      "input_binding": {
+        "sources": {
+          "result": {"source": "predecessor", "view": "payload", "path": ""},
+          "metadata": {"source": "predecessor", "view": "metadata", "path": ""},
+          "accepted": {"source": "predecessor", "view": "input_payload", "path": "/accepted"}
+        },
+        "mapping": {
+          "value": {
+            "mapping": "object",
+            "fields": {
+              "result": {"mapping": "object", "fields": {
+                "requirements_defect": {"mapping": "if_present", "path": "/result/requirements_defect",
+                  "then": {"mapping": "constant", "value": true},
+                  "otherwise": {"mapping": "constant", "value": false}},
+                "public_checks": {"mapping": "if_present", "path": "/result/public_checks",
+                  "then": {"mapping": "pointer", "path": "/result/public_checks"},
+                  "otherwise": {"mapping": "constant", "value": []}}
+              }},
+              "accepted": {"mapping": "pointer", "path": "/accepted"},
+              "capture": {"mapping": "pointer", "path": "/metadata/build/outputs/candidate_facts/data/payload/value"},
+              "expected_input": {"mapping": "pointer", "path": "/metadata/input_digest"},
+              "primary_output": {"mapping": "pointer", "path": "/metadata/build/profile/result_output"},
+              "primary_fresh_until": {"mapping": "pointer", "path": "/metadata/build/primary_fresh_until"}
+            }
+          }
+        }
+      },
+      "gate": {
+        "precondition": {
+          "operation": "all",
+          "predicates": [
+            {"operation": "compare", "left": {"source": "path", "path": "/primary_output"}, "comparison": "equal", "right": {"source": "literal", "value": "codex-run-result"}},
+            {
+              "operation": "compare",
+              "left": {"source": "path", "path": "/capture/input_digest"},
+              "comparison": "equal",
+              "right": {"source": "path", "path": "/expected_input"}
+            },
+            {"operation": "compare", "left": {"source": "path", "path": "/capture/fresh_until"}, "comparison": "greater", "right": {"source": "observation_time"}},
+            {"operation": "compare", "left": {"source": "path", "path": "/primary_fresh_until"}, "comparison": "greater", "right": {"source": "observation_time"}}
+          ]
+        },
+        "rules": [
+          {"outcome": "requirements_defect", "when": {"operation": "compare", "left": {"source": "path", "path": "/result/requirements_defect"}, "comparison": "equal", "right": {"source": "literal", "value": true}}},
+          {"outcome": "blocked", "when": {"operation": "absent", "path": "/result/public_checks/0"}},
+          {
+            "outcome": "blocked",
+            "when": {
+              "operation": "for_each",
+              "collection": {"source": "path", "path": "/result/public_checks"},
+              "quantifier": "any",
+              "predicate": {"operation": "compare", "left": {"source": "item", "path": "/exit_code"}, "comparison": "equal", "right": {"source": "literal", "value": -1}}
+            }
+          },
+          {
+            "outcome": "changes_required",
+            "when": {
+              "operation": "for_each",
+              "collection": {"source": "path", "path": "/result/public_checks"},
+              "quantifier": "any",
+              "predicate": {"operation": "compare", "left": {"source": "item", "path": "/exit_code"}, "comparison": "greater", "right": {"source": "literal", "value": 0}}
+            }
+          },
+          {
+            "outcome": "continue",
+            "when": {
+              "operation": "for_each",
+              "collection": {"source": "path", "path": "/result/public_checks"},
+              "quantifier": "every",
+              "predicate": {"operation": "compare", "left": {"source": "item", "path": "/exit_code"}, "comparison": "equal", "right": {"source": "literal", "value": 0}}
+            }
+          }
+        ],
+        "fallback": "invalid",
+        "default_output": {"value": {"mapping": "pointer", "path": "/accepted"}},
+        "outputs": {"blocked": {"value": {"mapping":"object","fields":{
+          "status":{"mapping":"constant","value":"environment_unavailable"},
+          "preparation_failure":{"mapping":"constant","value":"check_execution_failed"},
+          "public_check_failures":{"mapping":"pointer","path":"/result/public_checks"}
+        }}}}
+      }
+    }
+  ]
+}

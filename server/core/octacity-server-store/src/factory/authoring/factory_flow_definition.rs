@@ -103,6 +103,12 @@ pub trait FactoryFlowDefinitionStore: Send + Sync {
     id: FlowDefinitionId,
     version: Option<FlowDefinitionVersion>,
   ) -> Result<PublishedFactoryFlowDefinition, StoreError>;
+  /// Reads the current version of a live Flow in the specified Project.
+  async fn current_factory_flow_version(
+    &self,
+    project: ProjectId,
+    id: FlowDefinitionId,
+  ) -> Result<Option<FlowDefinitionVersion>, StoreError>;
   /// Applies visibility before newest-first pagination and counts.
   async fn list_factory_flow_definitions(
     &self,

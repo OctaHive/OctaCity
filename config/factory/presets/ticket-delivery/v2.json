@@ -63,6 +63,7 @@
     "flows/base-flow/nodes/specification_author.json",
     "flows/base-flow/nodes/specification_gate.json",
     "presets/ticket-delivery/requirements-branch-v2.json",
+    "presets/ticket-delivery/specification-accepted-v2.json",
     "presets/ticket-delivery/requirements-approval-v2.json",
     "flows/base-flow/schemas/test_correction_input.json",
     "flows/base-flow/schemas/protected_author_input.json",

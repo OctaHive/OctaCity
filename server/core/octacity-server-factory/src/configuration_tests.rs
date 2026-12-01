@@ -667,6 +667,105 @@ fn a_simple_flow_publishes_without_candidate_review_or_delivery_configuration() 
 }
 
 #[test]
+fn configuration_preview_rejects_an_oversized_catalogue_of_valid_schemas() {
+  use crate::{FlowDataSchema, FlowValueSchema};
+  let mut fixture = valid_fixture();
+  let flow = fixture.draft.flow.as_mut().unwrap();
+  for index in 0..20 {
+    flow.data_schemas.push(
+      FlowDataSchema::new(
+        key(&format!("extra-schema-{index}")),
+        key("v1"),
+        FlowValueSchema::Enum {
+          values: vec![serde_json::Value::String("x".repeat(56_000))],
+        },
+      )
+      .unwrap(),
+    );
+  }
+  flow
+    .data_schemas
+    .sort_by(|left, right| left.reference().cmp(right.reference()));
+  assert!(
+    FactoryConfiguration::publish(
+      FactoryConfigurationId::generate(),
+      FactoryConfigurationVersion::INITIAL,
+      fixture.project_id,
+      digest(11),
+      fixture.draft,
+      &fixture.choices,
+    )
+    .is_err(),
+    "the Configuration exceeds one MiB even though every schema is valid"
+  );
+}
+
+#[test]
+fn standalone_flow_limit_leaves_room_for_configuration_fields() {
+  use crate::{FlowDataSchema, FlowValueSchema};
+  let mut fixture = valid_fixture();
+  let schema = |index, bytes| {
+    FlowDataSchema::new(
+      key(&format!("zz-size-{index:02}")),
+      key("v1"),
+      FlowValueSchema::Enum {
+        values: vec![serde_json::Value::String("x".repeat(bytes))],
+      },
+    )
+    .unwrap()
+  };
+  let flow = fixture.draft.flow.as_mut().unwrap();
+  flow.data_schemas.extend((0..17).map(|index| schema(index, 60_000)));
+  flow.data_schemas.push(schema(17, 1));
+  flow
+    .data_schemas
+    .sort_by(|left, right| left.reference().cmp(right.reference()));
+  let baseline = serde_json::to_vec(flow).unwrap().len();
+  *flow.data_schemas.last_mut().unwrap() = schema(17, 1_048_576 - baseline + 1);
+  assert_eq!(serde_json::to_vec(flow).unwrap().len(), 1_048_576);
+  let Err(FactoryError::FlowDocumentTooLarge { actual, maximum }) = flow.validate_document_size() else {
+    panic!("a Flow filling the entire Configuration document must be rejected before publication");
+  };
+  assert_eq!(actual, 1_048_576);
+  assert_eq!(maximum, 1_046_528);
+  *flow.data_schemas.last_mut().unwrap() = schema(17, maximum - baseline + 1);
+  assert!(flow.validate_document_size().is_ok());
+
+  // Use the largest supported legacy names, budget, WIP and version fields.
+  // This also guards the reserve against growth in the Configuration format.
+  let long_key = "a".repeat(crate::MAX_FACTORY_KEY_BYTES);
+  let mut choices = fixture.choices.entries();
+  for choice in &mut choices.references {
+    if matches!(
+      choice.kind,
+      FactoryChoiceKind::AdmissionPolicy | FactoryChoiceKind::PermissionCeiling
+    ) {
+      choice.reference = exact(&long_key, &long_key, 91);
+    }
+  }
+  fixture.draft.wip_limits =
+    FactoryWipLimits::new(crate::MAX_FACTORY_ACTIVE_RUNS, crate::MAX_FACTORY_ACTIVE_NODES).unwrap();
+  fixture.draft.hard_budget = BudgetLimit::new(
+    crate::MAX_FACTORY_ATTEMPTS,
+    crate::MAX_FACTORY_ELAPSED_MILLIS,
+    crate::MAX_FACTORY_TOKENS,
+    crate::MAX_FACTORY_COST_MICRO_UNITS,
+    crate::MAX_FACTORY_OUTPUT_BYTES,
+  )
+  .unwrap();
+  let choices = FactoryConfigurationChoices::try_new(choices).unwrap();
+  FactoryConfiguration::publish(
+    FactoryConfigurationId::generate(),
+    FactoryConfigurationVersion::new(u64::MAX).unwrap(),
+    fixture.project_id,
+    digest(11),
+    fixture.draft,
+    &choices,
+  )
+  .expect("the largest publishable Flow fits with the Configuration fields");
+}
+
+#[test]
 fn runtime_admission_requires_the_exact_data_catalogue_even_before_execution() {
   let (_, admitted, _, _, _) = crate::flow_test_support::execution_fixture(FlowNodeKind::BuildCommand);
   let incomplete = AdmittedFlow::new(

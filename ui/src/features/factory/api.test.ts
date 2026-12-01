@@ -215,6 +215,8 @@ it('validates without mutation headers and publishes immutable configuration and
   const headers = { 'Idempotency-Key': '44444444-4444-4444-8444-444444444444', 'If-Match': '"7"' };
   await factoryApi.validateConfiguration(create);
   await factoryApi.validateFlow(flow);
+  await factoryApi.validateConfiguration(create, { expectedVersion: 7 });
+  await factoryApi.validateFlow(flow, { expectedVersion: 7 });
   await factoryApi.createConfiguration(create, headers);
   await factoryApi.replaceConfiguration(create.id, { definition: config }, headers);
   await factoryApi.createFlow(flow, headers);
@@ -236,6 +238,8 @@ it('validates without mutation headers and publishes immutable configuration and
         request.headers.get('If-Match'),
       ]),
   ).toEqual([
+    ['POST', '/api/v1/factory-configurations/validate', null, '"7"'],
+    ['POST', '/api/v1/flow-definitions/validate', null, '"7"'],
     ['POST', '/api/v1/factory-configurations', headers['Idempotency-Key'], null],
     [
       'POST',

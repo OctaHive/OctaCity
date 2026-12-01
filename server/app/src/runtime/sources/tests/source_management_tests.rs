@@ -1,7 +1,10 @@
 //! Protected Source publication against PostgreSQL; setup uses existing public store contracts.
 use octacity_server_domain::*;
 use octacity_server_factory::*;
-use octacity_server_store::{testing::management_mutation, *};
+use octacity_server_store::{
+  testing::{factory_configuration_with_project_policies_fixture, management_mutation},
+  *,
+};
 use octacity_server_store_postgres::PostgresStore;
 use serde_json::{Value, json};
 
@@ -33,21 +36,12 @@ pub(in crate::runtime) async fn assert_input_publication(
     FactoryConfigurationId::generate(),
     None,
     FactoryWipLimits::new(4, 8).unwrap(),
-  )
-  .with_project_policies(policies.standard_launch.clone(), policies.standard_access.clone())
-  .unwrap();
-  let draft = FactoryConfigurationDraft {
-    flow: Some(configuration.flow().clone()),
-    admission_policy: FactoryPolicySelection::Project {
-      project_policy: policies.standard_launch,
-    },
-    wip_limits: configuration.wip_limits(),
-    hard_budget: configuration.hard_budget(),
-    permission_ceiling: FactoryPolicySelection::Project {
-      project_policy: policies.standard_access,
-    },
-    enabled: true,
-  };
+  );
+  let (configuration, draft) = factory_configuration_with_project_policies_fixture(
+    &configuration,
+    policies.standard_launch,
+    policies.standard_access,
+  );
   store
     .create_factory_configuration(management_mutation(CreateFactoryConfiguration {
       intent: FactoryConfigurationMutationIntent::Create {

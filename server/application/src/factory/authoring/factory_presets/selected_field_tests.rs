@@ -345,10 +345,11 @@ fn issue_example_opens_with_project_snapshot_fields_before_admission_or_executor
       .unwrap();
     assert_eq!(
       gate.parameters()["rules"][0]["when"],
-      serde_json::json!({"operation":"any","predicates":[
-        {"operation":"compare","comparison":"equal","left":{"source":"path","path":"/size"},"right":{"source":"literal","value":"large"}},
-        {"operation":"compare","comparison":"equal","left":{"source":"path","path":"/size"},"right":{"source":"literal","value":"xl"}}
-      ]})
+      serde_json::json!({
+        "operation":"for_each","quantifier":"any",
+        "collection":{"source":"literal","value":["large","xl"]},
+        "predicate":{"operation":"compare","comparison":"equal","left":{"source":"path","path":"/size"},"right":{"source":"item","path":""}}
+      })
     );
     assert!(
       opened.root.nodes.iter().all(|node| node.key() != &key("reproduction")),

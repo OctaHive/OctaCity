@@ -67,6 +67,7 @@ const resources = {
   cost: 'factory.boundResource.cost',
   output_bytes: 'factory.boundResource.output',
   active_nodes: 'factory.boundResource.active',
+  document_bytes: 'factory.boundResource.document',
 } satisfies Record<NonNullable<ManagementValidationIssue['resource']>, MessageKey>;
 /** Closed public bound metadata only; private server messages and identities remain absent. */
 export function LimitFailure({ issue }: { issue: DraftIssue | ManagementValidationIssue }) {

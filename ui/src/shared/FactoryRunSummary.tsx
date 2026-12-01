@@ -8,23 +8,11 @@ type FactoryRun = Pick<
 > & { issue_association?: components['schemas']['IssueWorkAssociation'] | null };
 import { FactoryExecutionFailureDetails } from './FactoryExecutionFailureDetails';
 import { AccessProfileConflict } from './AccessProfileConflict';
+import { FactoryPublicCheckDiagnostics } from './FactoryPublicCheckDiagnostics';
 import { FactoryActionDetails } from './FactoryActionDetails';
 import styles from './FactoryRead.module.css';
 import notice from './QueryStateNotice.module.css';
-
-const preparationMessages = {
-  dependency_mismatch: 'factory.preparationDependencyMismatch',
-  generated_contract_mismatch: 'factory.preparationContractMismatch',
-  toolchain_unavailable: 'factory.preparationToolchainUnavailable',
-  preparation_timed_out: 'factory.preparationTimedOut',
-  workspace_exhausted: 'factory.preparationWorkspaceExhausted',
-  check_execution_failed: 'factory.checkExecutionFailed',
-  check_timed_out: 'factory.checkTimedOut',
-  check_output_limit_exceeded: 'factory.checkOutputLimitExceeded',
-  check_dependency_unavailable: 'factory.checkDependencyUnavailable',
-  check_browser_unavailable: 'factory.checkBrowserUnavailable',
-  assertion_result_missing: 'factory.assertionResultMissing',
-} as const;
+import { preparationFailureMessages } from './preparationFailureMessages';
 
 const budgetResourceMessages = {
   attempts: 'factory.budgetAttempts',
@@ -117,13 +105,14 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
             <p>{t('factory.failureStep', { node: execution?.node ?? completion.node })}</p>
             <p>
               {completion.preparation_failure
-                ? t(preparationMessages[completion.preparation_failure])
+                ? t(preparationFailureMessages[completion.preparation_failure])
                 : completion.command_status === 'environment_unavailable'
                   ? t('factory.environmentUnavailable')
                   : completion.command_status === 'needs_input'
                     ? t('factory.verificationNeedsInput')
                     : t('factory.terminalReached', { terminal: completion.terminal })}
             </p>
+            <FactoryPublicCheckDiagnostics failures={completion.public_check_failures} />
             <Link to={stepHref(execution?.node_attempt_id ?? completion.node_attempt_id)}>
               {t('factory.openStepDiagnostics')}
             </Link>

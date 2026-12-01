@@ -16,7 +16,7 @@ import { FlowGraphOverview } from './FlowGraphOverview';
 import { FactoryRunSummary } from '../../shared/FactoryRunSummary';
 import { FactoryFlowRunGraph } from './FactoryFlowRunGraph';
 import { FactoryPools } from './FactoryPools';
-import { FactoryRunCommands } from './FactoryRunCommands';
+import { FactoryRunCommands, type RunCommandRead } from './FactoryRunCommands';
 import styles from './Factory.module.css';
 import {
   DIAGNOSTIC_LABELS,
@@ -71,7 +71,15 @@ function DiagnosticDependencyNotice({
 }
 
 /** The pinned closure describes configuration; journal collections describe authoritative execution. */
-export function FactoryRunDiagnostics({ api, run }: { api: FactoryApi; run: FactoryRun }) {
+export function FactoryRunDiagnostics({
+  api,
+  run,
+  runRead,
+}: {
+  api: FactoryApi;
+  run: FactoryRun;
+  runRead: RunCommandRead;
+}) {
   const { t } = usePresentation();
   const queryClient = useQueryClient();
   useEffect(() => {
@@ -291,6 +299,7 @@ export function FactoryRunDiagnostics({ api, run }: { api: FactoryApi; run: Fact
       <FactoryRunCommands
         api={api}
         run={run}
+        runRead={runRead}
         configuration={configuration.data}
         profileSelections={
           (collection === 'profile-selections' ? records : selections).data?.pages

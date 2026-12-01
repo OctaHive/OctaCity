@@ -199,6 +199,54 @@ pub fn compile_codex_flow_task_with_options(
   usage_policy: &FactoryCodexUsagePolicy,
   options: FactoryCodexFlowCompilationOptions<'_>,
 ) -> Result<CompiledCodexTask, CodexCompilationError> {
+  compile_with_prompt_pin(
+    intent,
+    admitted,
+    (instructions, None),
+    profiles,
+    consumer,
+    usage_policy,
+    options,
+  )
+}
+
+pub(crate) fn compile_codex_flow_task_for_observation(
+  intent: &FlowBuildIntent,
+  admitted: &AdmittedFlow,
+  retained: (&FactoryText, &octacity_protocol::ProtectedInputManifestV3),
+  profiles: &FactoryCredentialProfiles,
+  consumer: FactoryCredentialConsumer,
+  usage_policy: &FactoryCodexUsagePolicy,
+  options: FactoryCodexFlowCompilationOptions<'_>,
+) -> Result<CompiledCodexTask, CodexCompilationError> {
+  let (instructions, inputs) = retained;
+  compile_with_prompt_pin(
+    intent,
+    admitted,
+    (
+      instructions,
+      inputs
+        .inputs
+        .iter()
+        .find(|input| input.destination == PROMPT_DESTINATION),
+    ),
+    profiles,
+    consumer,
+    usage_policy,
+    options,
+  )
+}
+
+fn compile_with_prompt_pin(
+  intent: &FlowBuildIntent,
+  admitted: &AdmittedFlow,
+  prompt: (&FactoryText, Option<&octacity_protocol::ProtectedInputV3>),
+  profiles: &FactoryCredentialProfiles,
+  consumer: FactoryCredentialConsumer,
+  usage_policy: &FactoryCodexUsagePolicy,
+  options: FactoryCodexFlowCompilationOptions<'_>,
+) -> Result<CompiledCodexTask, CodexCompilationError> {
+  let (instructions, retained_prompt) = prompt;
   if options.context.is_some() && options.candidate_context.is_some() {
     return Err(CodexCompilationError::NodeBindings);
   }
@@ -245,6 +293,7 @@ pub fn compile_codex_flow_task_with_options(
       role: options.role,
       mcp_configurations: options.mcp_configurations,
       protected_tests: options.protected_tests,
+      retained_prompt,
     },
   )
 }
@@ -332,6 +381,7 @@ struct RenderedCompilationOptions<'a> {
   candidate_capture_tool: Option<&'a octacity_server_factory::ImmutableReference>,
   reviewer: Option<FactoryCodexReviewCompilation<'a>>,
   protected_tests: Option<&'a crate::FactoryProtectedTestAuthoringPolicy>,
+  retained_prompt: Option<&'a octacity_protocol::ProtectedInputV3>,
 }
 
 fn compile_flow_task(
@@ -655,17 +705,31 @@ fn compile_flow_task(
     }),
   )?;
   if !private_paths.is_empty() {
-    // This is a native execution constraint, not a change to the pinned role's
-    // instructions or its selected project tools. The verifier owns assertions.
-    prompt.push_str(
-      "\n\nProtected test authoring environment: Local TCP listeners are unavailable in the author's shell sandbox under its default network policy, including localhost. Use the project's offline collection, loading or compilation mode without starting a development server. Do not run the baseline or acceptance assertions here; the independent verifier owns their execution environment. Write and preflight the complete check, then return the prepared acknowledgement as soon as loading succeeds.\n",
-    );
+    const CURRENT: &str = "Local TCP availability depends on the sandbox policy. If a local listener is denied, use the project's supported offline collection, loading or compilation mode; do not rewrite project tests to bypass sandbox restrictions.";
+    const LEGACY: &str = "Local TCP listeners are unavailable in the author's shell sandbox under its default network policy, including localhost. Use the project's offline collection, loading or compilation mode without starting a development server.";
+    prompt.push_str("\n\nProtected test authoring environment: ");
+    let guidance = prompt.len()..prompt.len() + CURRENT.len();
+    prompt.push_str(CURRENT);
+    prompt.push_str(" Do not run the baseline or acceptance assertions here; the independent verifier owns their execution environment. Write and preflight the complete check, then return the prepared acknowledgement as soon as loading succeeds.\n");
     prompt.push_str(
       "\n\nWrite the protected checks only to the following paths. Return only the prepared acknowledgement.\n",
     );
     for path in &private_paths {
       prompt.push_str(path);
       prompt.push('\n');
+    }
+    if let Some(pin) = options.retained_prompt {
+      let matches = |prompt: &str| {
+        pin.size_bytes == prompt.len() as u64 && pin.sha256 == content_digest(prompt.as_bytes()).to_string()
+      };
+      if !matches(&prompt) {
+        // The signed Job manifest distinguishes prompts emitted under the same
+        // task digest. Rebuild exact bytes for observation only.
+        prompt.replace_range(guidance, LEGACY);
+        if !matches(&prompt) {
+          return Err(CodexCompilationError::NodeBindings);
+        }
+      }
     }
     if prompt.len() > MAX_CODEX_PROMPT_BYTES {
       return Err(CodexCompilationError::InvalidPrompt);

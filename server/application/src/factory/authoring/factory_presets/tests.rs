@@ -533,6 +533,7 @@ fn resolved_delivery_is_an_editable_ordinary_flow_with_no_implicit_activation() 
       .handle_query(
         &context,
         ValidateFactoryConfigurationQuery {
+          expected_current_version: None,
           id: FactoryConfigurationId::generate(),
           project_id: project,
           definition_digest: FactoryDigest::from_bytes([80; 32]),
@@ -744,6 +745,7 @@ fn resolved_delivery_is_an_editable_ordinary_flow_with_no_implicit_activation() 
         .handle_query(
           &context,
           ValidateFactoryFlowDefinitionQuery {
+            expected_current_version: None,
             id: flow_id,
             project_id: project,
             draft,
@@ -835,6 +837,7 @@ fn resolved_delivery_is_an_editable_ordinary_flow_with_no_implicit_activation() 
       .handle_query(
         &context,
         ValidateFactoryFlowDefinitionQuery {
+          expected_current_version: None,
           id: flow_id,
           project_id: project,
           draft: legacy_draft,
@@ -1062,6 +1065,7 @@ fn native_observation_command_is_selectable_with_its_exact_report_and_evidence()
       )),
     );
     let validate = |draft| ValidateFactoryFlowDefinitionQuery {
+      expected_current_version: None,
       id: FlowDefinitionId::generate(),
       project_id: project,
       draft,
@@ -1275,7 +1279,7 @@ fn preset_discovery_retains_versions_with_lossless_pagination() {
       .collect::<Vec<_>>();
     assert_eq!(
       versions,
-      ["v1", "v2"],
+      ["v1", "v2", "v3", "v4"],
       "the usable Console release must remain discoverable alongside the Issue example"
     );
     let mut after = None;
@@ -1291,13 +1295,15 @@ fn preset_discovery_retains_versions_with_lossless_pagination() {
       if after.is_none() {
         break;
       }
-      assert!(references.len() < 4, "version cursors must progress");
+      assert!(references.len() < 6, "version cursors must progress");
     }
     assert_eq!(
       references,
       [
         ("ticket-delivery".into(), "v1".into()),
         ("ticket-delivery".into(), "v2".into()),
+        ("ticket-delivery".into(), "v3".into()),
+        ("ticket-delivery".into(), "v4".into()),
         ("triage".into(), "v4".into())
       ]
     );

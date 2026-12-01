@@ -7,8 +7,7 @@ use std::{
 use async_trait::async_trait;
 use octacity_server_domain::{EntityKind, ProjectId};
 use octacity_server_factory::{
-  ExternalWorkIdentity, FactoryConfiguration, FactoryConfigurationChoices, FactoryConfigurationId,
-  FactoryConfigurationVersion, FactoryDigest,
+  ExternalWorkIdentity, FactoryConfigurationChoices, FactoryConfigurationId, FactoryConfigurationVersion, FactoryDigest,
 };
 
 use crate::factory::execution::testing::factory_run_testing::StoredFactoryRun;
@@ -373,12 +372,7 @@ impl FactoryConfigurationStore for InMemoryFactoryConfigurationStore {
     let (request, audit) = request.into_parts();
     let scope = "create-factory-configuration";
     let idempotency = audit.scoped_idempotency_key(&request.idempotency_key);
-    validate_configuration_intent(
-      &request.intent,
-      &request.configuration,
-      None,
-      StoreOperation::CreateFactoryConfiguration,
-    )?;
+    request.validate_publication()?;
     let reference = request.configuration.reference();
     let id = reference.id();
     let project_id = reference.project_id();
@@ -428,12 +422,7 @@ impl FactoryConfigurationStore for InMemoryFactoryConfigurationStore {
     let (request, audit) = request.into_parts();
     let scope = "replace-factory-configuration";
     let idempotency = audit.scoped_idempotency_key(&request.idempotency_key);
-    validate_configuration_intent(
-      &request.intent,
-      &request.configuration,
-      Some(request.expected_current_version),
-      StoreOperation::ReplaceFactoryConfiguration,
-    )?;
+    request.validate_publication()?;
     let reference = request.configuration.reference();
     let id = reference.id();
     let project_id = reference.project_id();
@@ -521,6 +510,20 @@ impl FactoryConfigurationStore for InMemoryFactoryConfigurationStore {
       .get(&(id, version))
       .cloned()
       .ok_or(StoreError::Unavailable)
+  }
+
+  async fn current_factory_configuration_version(
+    &self,
+    project: ProjectId,
+    id: FactoryConfigurationId,
+  ) -> Result<Option<FactoryConfigurationVersion>, StoreError> {
+    let state = self.lock()?;
+    Ok(state.current_versions.get(&id).copied().filter(|version| {
+      state
+        .versions
+        .get(&(id, *version))
+        .is_some_and(|publication| publication.configuration.reference().project_id() == project)
+    }))
   }
 }
 
@@ -884,18 +887,6 @@ fn mutation_scope(intent: &FactoryConfigurationMutationIntent) -> &'static str {
     FactoryConfigurationMutationIntent::Create { .. } => "create-factory-configuration",
     FactoryConfigurationMutationIntent::Replace { .. } => "replace-factory-configuration",
   }
-}
-
-fn validate_configuration_intent(
-  intent: &FactoryConfigurationMutationIntent,
-  configuration: &FactoryConfiguration,
-  expected_current_version: Option<FactoryConfigurationVersion>,
-  operation: StoreOperation,
-) -> Result<(), StoreError> {
-  intent
-    .matches_configuration(configuration, expected_current_version)
-    .then_some(())
-    .ok_or_else(|| StoreError::invalid(operation, crate::StoreInputError::InvalidFactoryConfiguration))
 }
 
 fn not_found(entity: EntityKind) -> StoreError {

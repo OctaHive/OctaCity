@@ -28,6 +28,7 @@ async fn validate(
   .handle_query(
     &context(),
     crate::ValidateFactoryFlowDefinitionQuery {
+      expected_current_version: None,
       id: configuration.flow().closure.root().id(),
       project_id: configuration.reference().project_id(),
       draft: draft(configuration),

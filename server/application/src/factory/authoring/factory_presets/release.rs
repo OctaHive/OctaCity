@@ -4,7 +4,13 @@ use octacity_server_factory::*;
 
 macro_rules! asset {
   ($path:literal) => {
-    include_bytes!(concat!("../../../../../../config/factory/", $path))
+    include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/factory/", $path))
+  };
+}
+
+macro_rules! manifest {
+  ($path:literal) => {
+    ($path, asset!($path))
   };
 }
 
@@ -36,7 +42,10 @@ bundled_parts!(
   "presets/triage/selected-fields-v1.json",
   "presets/triage/assignments-v4.json",
   "flows/base-flow/schemas/declared_requirements.json",
+  "flows/base-flow/schemas/public_check_results.json",
+  "flows/base-flow/schemas/review_preparation_failure.json",
   "flows/base-flow/schemas/summary.json",
+  "flows/base-flow/schemas/summary_public_checks.json",
   "flows/base-flow/schemas/spec_manifest.json",
   "flows/base-flow/schemas/spec_handoff.json",
   "flows/base-flow/schemas/spec_facts.json",
@@ -47,7 +56,10 @@ bundled_parts!(
   "flows/base-flow/nodes/specification_gate.json",
   "presets/ticket-delivery/assignments-v1.json",
   "presets/ticket-delivery/issue-summary-v2.json",
+  "presets/ticket-delivery/issue-summary-v4.json",
   "presets/ticket-delivery/requirements-branch-v2.json",
+  "presets/ticket-delivery/specification-accepted-v2.json",
+  "presets/ticket-delivery/specification-accepted-v4.json",
   "presets/ticket-delivery/requirements-approval-v2.json",
   "presets/ticket-delivery/requirements-branch-v1.json",
   "presets/ticket-delivery/requirements-approval-v1.json",
@@ -60,6 +72,7 @@ bundled_parts!(
   "flows/base-flow/schemas/candidate_capture_facts.json",
   "flows/base-flow/schemas/candidate_subject.json",
   "flows/base-flow/schemas/code_review.json",
+  "flows/base-flow/schemas/code_review_diagnostics.json",
   "flows/base-flow/schemas/code_review_input.json",
   "flows/base-flow/schemas/spec_review_facts.json",
   "flows/base-flow/schemas/execution_gate_input.json",
@@ -89,7 +102,9 @@ bundled_parts!(
   "presets/ticket-delivery/issue-route-v1.json",
   "presets/ticket-delivery/protected-preparation-v1.json",
   "presets/ticket-delivery/implementation-capture-gate-v1.json",
+  "presets/ticket-delivery/implementation-capture-gate-v2.json",
   "presets/ticket-delivery/agent-result-gates-v1.json",
+  "presets/ticket-delivery/agent-result-gates-v2.json",
   "presets/ticket-delivery/development-v1.json",
   "presets/ticket-delivery/pull-request-v1.json",
 );
@@ -97,7 +112,7 @@ bundled_parts!(
 pub(super) const TRIAGE: Release = Release {
   identity: "triage",
   version: "v4",
-  manifest: asset!("presets/triage/v4.json"),
+  manifest: manifest!("presets/triage/v4.json"),
   completion: asset!("presets/triage/completion-v3.json"),
   name: Some("Triage"),
   issue_snapshot: false,
@@ -106,7 +121,7 @@ pub(super) const TRIAGE: Release = Release {
 pub(super) const TICKET_DELIVERY: Release = Release {
   identity: "ticket-delivery",
   version: "v1",
-  manifest: asset!("presets/ticket-delivery/v1.json"),
+  manifest: manifest!("presets/ticket-delivery/v1.json"),
   completion: asset!("presets/ticket-delivery/completion-v1.json"),
   name: Some("Ticket delivery"),
   issue_snapshot: false,
@@ -116,18 +131,30 @@ pub(super) const TICKET_DELIVERY: Release = Release {
 const ISSUE_DELIVERY: Release = Release {
   identity: "ticket-delivery",
   version: "v2",
-  manifest: asset!("presets/ticket-delivery/v2.json"),
+  manifest: manifest!("presets/ticket-delivery/v2.json"),
   completion: asset!("presets/ticket-delivery/completion-v1.json"),
   name: Some("Ticket delivery"),
   issue_snapshot: true,
   parameters: Some(asset!("presets/ticket-delivery/setup-v1.json")),
 };
 
+const PREDECESSOR_DELIVERY_DIAGNOSTICS: Release = Release {
+  version: "v3",
+  manifest: manifest!("presets/ticket-delivery/v3.json"),
+  ..TICKET_DELIVERY
+};
+
+const ISSUE_DELIVERY_DIAGNOSTICS: Release = Release {
+  version: "v4",
+  manifest: manifest!("presets/ticket-delivery/v4.json"),
+  ..ISSUE_DELIVERY
+};
+
 #[derive(Clone, Copy)]
 pub(super) struct Release {
   identity: &'static str,
   version: &'static str,
-  manifest: &'static [u8],
+  manifest: (&'static str, &'static [u8]),
   pub(super) completion: &'static [u8],
   pub(super) name: Option<&'static str>,
   pub(super) issue_snapshot: bool,
@@ -160,7 +187,13 @@ pub(super) struct Incoming {
 }
 
 // Two explicit consumer input modes and one selected-field producer example.
-pub(super) const RELEASES: [Release; 3] = [TICKET_DELIVERY, ISSUE_DELIVERY, TRIAGE];
+pub(super) const RELEASES: [Release; 5] = [
+  TICKET_DELIVERY,
+  ISSUE_DELIVERY,
+  PREDECESSOR_DELIVERY_DIAGNOSTICS,
+  ISSUE_DELIVERY_DIAGNOSTICS,
+  TRIAGE,
+];
 
 impl Release {
   pub(super) fn cursor(self) -> FactoryKey {
@@ -168,7 +201,7 @@ impl Release {
   }
 
   pub(super) fn load(self) -> Result<(FlowDefinitionTemplate, ImmutableReference), ApplicationError> {
-    let template = FlowDefinitionTemplate::from_manifest(self.manifest, |path| {
+    let template = FlowDefinitionTemplate::from_manifest(self.manifest.1, |path| {
       bundled_part(path.as_str())
         .map(<[u8]>::to_vec)
         .ok_or(FactoryError::InvalidConfiguration {

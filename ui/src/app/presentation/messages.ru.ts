@@ -435,6 +435,7 @@ export const ruMessages = {
   'factory.boundResource.tokens': 'Токены',
   'factory.boundResource.cost': 'Стоимость (микроединицы)',
   'factory.boundResource.output': 'Результат (байты)',
+  'factory.boundResource.document': 'Размер документа (байты)',
   'factory.boundResource.active': 'Активные шаги',
   'factory.showOnIssue': 'Показывать в задаче',
   'factory.issueCardOff': 'Выключено',
@@ -476,10 +477,7 @@ export const ruMessages = {
     'Проекция превышает лимит входного mapping. Выберите меньше необязательных полей или используйте расширенный редактор входа.',
   'factory.choiceThreshold': 'Начиная с варианта: {field} · {condition}',
   'factory.choiceField': 'Поле с вариантами',
-  'factory.inputChoiceThresholdHelp':
-    'Выбранный и следующие варианты в порядке входного контракта направляются по этому условию.',
-  'factory.choiceThresholdHelp':
-    'Этот вариант и последующие активные варианты в порядке Project направляются по настроенному маршруту.',
+  'factory.choiceThresholdHelp': 'Условие включает выбранный и все следующие варианты.',
   'factory.snapshotFieldSource': 'Поле входа Issue: {alias}',
   'factory.specificationFromSize': 'Создавать спецификации начиная с размера',
   'factory.specificationFromSizeHelp':
@@ -644,6 +642,7 @@ export const ruMessages = {
   'factory.limitSource.flowDefinition': 'Политика выполнения Flow',
   'factory.limitSource.node': 'Запрос шага',
   'factory.limitSource.configuration': 'Бюджет Run конфигурации',
+  'factory.limitSource.configurationDocument': 'Конфигурация',
   'factory.limitSource.profile': 'Профиль роли',
   'factory.limitSource.profileBudget': 'Бюджет профиля',
   'factory.digest': 'Хеш содержимого',
@@ -2281,6 +2280,8 @@ export const ruMessages = {
     'Контракты или генераторы API в исходниках отличаются от установленного окружения проверки. Обновите окружение проверки для этой версии кода.',
   'factory.preparationToolchainUnavailable':
     'Установленные инструменты проверки отсутствуют или повреждены. Переустановите окружение и выберите обновлённые команды проверки.',
+  'factory.checkProcessDenied':
+    'Песочница запретила запуск дочернего процесса (EPERM/EACCES). Публичные проверки не смогли достоверно выполниться. Обновите политику песочницы исполнителя и повторите проверку; это ошибка окружения, а не вердикт о коде.',
   'factory.checkExecutionFailed':
     'Проверка не смогла получить достоверный результат тестов. Проверьте сценарий и окружение проверки перед повтором.',
   'factory.checkTimedOut':
@@ -2316,14 +2317,28 @@ export const ruMessages = {
   'factory.activeAttempt': 'Активная попытка',
   'factory.retryEligible': 'Повтор доступен',
   'factory.runCommands': 'Команды запуска',
+  'factory.runCommandReadPaused': 'Ожидаем подключения к сети, чтобы обновить данные команды.',
+  'factory.runCommandReviewStale':
+    'Запуск изменился. Закройте подтверждение и откройте актуальное действие заново.',
   'factory.includeObservation': 'Включить {label}',
   'factory.addObservation': 'Добавить элемент наблюдения',
   'factory.removeObservation': 'Удалить элемент наблюдения',
   'factory.operatorDisposition': 'Настроенное действие оператора',
   'factory.operatorReason': 'Причина оператора',
+  'factoryActions.checkExplanationMissing':
+    'Исполнитель не указал в отчёте объяснение сбоя этой команды.',
+  'factoryActions.checkFailures': 'Что не удалось',
+  'factoryActions.checkNotStarted': 'Проверка не смогла выполниться.',
+  'factoryActions.checkExitCode': 'Код завершения: {code}',
   'factoryActions.explanation': 'Почему требуется ваше решение',
   'factoryActions.waitingAt': 'Требуется ваше решение на шаге «{node}».',
   'factoryActions.noDeadline': 'Ожидается ваше решение или отмена. Срок ответа не ограничен.',
+  'factoryActions.publicCauseNotRetained':
+    'Reviewer не смог получить достоверный результат публичных тестов. Более точная причина не сохранена; откройте исходный публичный отчёт ревью и подробности исполнения ниже.',
+  'factoryActions.reviewUncertain':
+    'Reviewer не смог уверенно оценить этого кандидата. Перед решением просмотрите изменения кода, исходную задачу и публичный отчёт ревью.',
+  'factoryActions.retainedClosureOnly':
+    'Этот Run закреплён за Flow, допускающим только закрытие. Материалы ревью доступны. Для одобрения или возврата на доработку нужен новый Run с обновлёнными Flow и Configuration.',
   'factoryActions.humanTaskHelp':
     'Решение человека ожидается без срока. Этот текст показывается оператору; не включайте секреты или код защищённых тестов.',
   'factoryActions.onlyClose':
@@ -2338,8 +2353,8 @@ export const ruMessages = {
   'factoryActions.confirmDisposition': 'Подтвердить',
   'factoryActions.materials': 'Материалы для этого решения',
   'factoryActions.moreMaterials': 'Ещё материалы',
-  'factoryActions.patchMissing':
-    'На этой странице нет diff кода. У старого Run мог сохраниться только пакет изменений; не одобряйте изменения, которые не удалось просмотреть.',
+  'factoryActions.patchMissing': 'Перед одобрением откройте diff.',
+  'factoryActions.patchUnavailable': 'Diff недоступен.',
   'factoryActions.openSource': 'Открыть шаг с исходным результатом',
   'factoryActions.check.correctness': 'Корректность',
   'factoryActions.check.maintainability': 'Сопровождаемость',
@@ -2356,7 +2371,7 @@ export const ruMessages = {
   'factory.humanResponse': 'Ответ человека',
   'factory.reviewHumanResponse': 'Просмотреть ответ HumanGate',
   'factory.nodeConsequence':
-    'Run {run} · v{version} · Flow {flow} · цикл {cycle} · узел {node} · действие {outcome}. Запросить точное настроенное действие; полномочия остаются у сервера.',
+    'Run {run} · v{version} · Flow {flow} · цикл {cycle} · узел {node} · действие {outcome}',
   'factory.commandAuthority':
     'Действия — запросы к показанной версии. Сервер проверяет допустимость, текущий цикл и политику; подтверждение не означает завершение.',
   'factory.requestCancellation': 'Запросить отмену',
@@ -2636,6 +2651,13 @@ export const ruMessages = {
   'factory.publicationReviewStale':
     'Черновик изменился. Закройте окно и проверьте черновик заново.',
   'factory.published': 'Неизменяемая версия опубликована.',
+  'factory.reviewPublicationBaseline':
+    'Проверьте изменения ниже и перенесите в черновик те, которые хотите сохранить. Публикация заменяет определение целиком.',
+  'factory.publicationChanges': 'Изменения с исходной версии черновика',
+  'factory.noPublicationChanges': 'Содержимое публикаций совпадает.',
+  'factory.openDraftBase': 'Открыть исходную версию черновика (v{version})',
+  'factory.openLatestPublication': 'Открыть последнюю версию (v{version})',
+  'factory.useReviewedVersion': 'Использовать проверенную версию',
   'factory.openPublished': 'Открыть опубликованную версию',
   'factory.normalized': 'Нормализованные значения',
   'factory.definitionCount': 'Замыкание определений: {count}',

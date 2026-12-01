@@ -163,14 +163,15 @@ pub fn issue_choice_threshold(
     .iter()
     .position(|value| value == starting_at)
     .ok_or_else(crate::ApplicationError::invalid)?;
-  Ok(FlowPredicate::Any {
-    predicates: values[start..]
-      .iter()
-      .map(|value| FlowPredicate::Compare {
-        left: FlowOperand::Path { path: path.into() },
-        comparison: FlowComparison::Equal,
-        right: FlowOperand::Literal { value: value.clone() },
-      })
-      .collect(),
+  Ok(FlowPredicate::ForEach {
+    collection: FlowOperand::Literal {
+      value: serde_json::Value::Array(values[start..].to_vec()),
+    },
+    quantifier: FlowQuantifier::Any,
+    predicate: Box::new(FlowPredicate::Compare {
+      left: FlowOperand::Path { path: path.into() },
+      comparison: FlowComparison::Equal,
+      right: FlowOperand::Item { path: String::new() },
+    }),
   })
 }

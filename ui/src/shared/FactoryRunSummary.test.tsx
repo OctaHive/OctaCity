@@ -165,6 +165,13 @@ it.each(['check_execution_failed', 'check_timed_out', 'check_dependency_unavaila
           kind: 'failure' as const,
           command_status: 'environment_unavailable' as const,
           preparation_failure: reason,
+          public_check_failures: [
+            {
+              command: 'project-check --verify',
+              exit_code: -1,
+              diagnostic: 'Tool reported EIO while opening its input',
+            },
+          ],
         },
         failure_context: {
           node_attempt_id: 'verification-attempt',
@@ -1030,48 +1037,63 @@ it('shows verified step token consumption and the frozen execution limit from Ru
   expect(alert.textContent).not.toContain('Detailed rejection metadata was not retained');
 });
 
-it('shows a Reviewer dependency failure as blocked and keeps the cause after reloading Run details', async () => {
-  const original = runFixture();
-  const retained = {
-    ...original,
-    state: 'completed',
-    diagnostics: {
-      ...original.diagnostics,
-      completion: {
-        terminal: 'review_environment_unavailable',
-        node_attempt_id: 'review-gate',
-        node: 'review_environment_gate',
-        outcome: 'blocked',
-        kind: 'failure',
-        command_status: 'environment_unavailable',
-        preparation_failure: 'check_dependency_unavailable',
+it.each([
+  ['check_dependency_unavailable', 'Verification reported a missing or unavailable module'],
+  ['check_process_denied', 'The sandbox denied starting a subprocess (EPERM/EACCES)'],
+])(
+  'retains the specific Reviewer cause %s after reloading Run details',
+  async (reason, message) => {
+    const original = runFixture();
+    const retained = {
+      ...original,
+      state: 'completed',
+      diagnostics: {
+        ...original.diagnostics,
+        completion: {
+          terminal: 'review_environment_unavailable',
+          node_attempt_id: 'review-gate',
+          node: 'review_environment_gate',
+          outcome: 'blocked',
+          kind: 'failure',
+          command_status: 'environment_unavailable',
+          preparation_failure: reason,
+          public_check_failures: [
+            {
+              command: 'project-check --verify',
+              exit_code: -1,
+              diagnostic: 'Tool reported EIO while opening its input',
+            },
+          ],
+        },
       },
-    },
-  };
-  const api = createManagementApiClient(
-    async () =>
-      new Response(JSON.stringify(retained), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      }),
-  );
-  for (let reload = 0; reload < 2; reload++) {
-    const { data: run } = await api.GET('/api/v1/factory-runs/{factory_run_id}', {
-      params: { path: { factory_run_id: original.id } },
-    });
-    if (!run) throw new Error('Run details must be returned');
-    const view = render(
-      <RouterProvider
-        router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
-      />,
+    };
+    const api = createManagementApiClient(
+      async () =>
+        new Response(JSON.stringify(retained), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
     );
-    const alert = screen.getByRole('alert');
-    expect(alert.textContent).toContain('Run outcome: blocked');
-    expect(alert.textContent).toContain('Verification reported a missing or unavailable module');
-    expect(alert.textContent).not.toContain('Run outcome: completed');
-    view.unmount();
-  }
-});
+    for (let reload = 0; reload < 2; reload++) {
+      const { data: run } = await api.GET('/api/v1/factory-runs/{factory_run_id}', {
+        params: { path: { factory_run_id: original.id } },
+      });
+      if (!run) throw new Error('Run details must be returned');
+      const view = render(
+        <RouterProvider
+          router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+        />,
+      );
+      const alert = screen.getByRole('alert');
+      expect(alert.textContent).toContain('Run outcome: blocked');
+      expect(alert.textContent).toContain(message);
+      expect(within(alert).getByText('project-check --verify')).toBeTruthy();
+      expect(within(alert).getByText('Tool reported EIO while opening its input')).toBeTruthy();
+      expect(alert.textContent).not.toContain('Run outcome: completed');
+      view.unmount();
+    }
+  },
+);
 
 it('keeps a specific execution journal refusal visible after loading Run details', async () => {
   const original = runFixture();

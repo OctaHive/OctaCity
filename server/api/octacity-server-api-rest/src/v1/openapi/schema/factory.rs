@@ -138,10 +138,10 @@ pub(super) fn insert_factory_schemas(schemas: &mut Map<String, Value>) {
   schemas.insert("FactoryValidationDiagnostics".to_owned(), object([
     ("constraints",schema_ref("FactoryEffectiveConstraints")),
     ("errors", json!({"type":"array","maxItems":2,"items":object([
-      ("field",non_empty_string()),("code",json!({"enum":["unavailable_reference","unmapped_legacy_policy","launch_policy_denied","invalid_contract","budget_exceeds_ceiling","concurrency_exceeds_ceiling","permission_exceeds_ceiling","access_profile_conflict","ambiguous_issue_presentation_slot","verification_retention_unavailable","execution_contract_unavailable","retained_execution_unavailable","issue_snapshot_missing_value","issue_snapshot_incompatible_value","issue_snapshot_semantic_binding_changed","issue_snapshot_inapplicable","issue_snapshot_evidence_unavailable","issue_snapshot_policy_ineligible","issue_snapshot_encoding_limit_exceeded","issue_snapshot_material_limit_exceeded","issue_snapshot_material_unavailable"]})),
-      ("ceiling",json!({"enum":["flow_definition","flow_admission","configuration","configuration_wip","installation","installed_runtime_policy","project_policy"]})),
+      ("field",non_empty_string()),("code",json!({"enum":["unavailable_reference","unmapped_legacy_policy","launch_policy_denied","invalid_contract","budget_exceeds_ceiling","concurrency_exceeds_ceiling","configuration_size_exceeds_ceiling","flow_size_exceeds_ceiling","permission_exceeds_ceiling","access_profile_conflict","ambiguous_issue_presentation_slot","verification_retention_unavailable","execution_contract_unavailable","retained_execution_unavailable","issue_snapshot_missing_value","issue_snapshot_incompatible_value","issue_snapshot_semantic_binding_changed","issue_snapshot_inapplicable","issue_snapshot_evidence_unavailable","issue_snapshot_policy_ineligible","issue_snapshot_encoding_limit_exceeded","issue_snapshot_material_limit_exceeded","issue_snapshot_material_unavailable"]})),
+      ("ceiling",json!({"enum":["flow_definition","flow_admission","configuration","configuration_wip","configuration_document","flow_document","installation","installed_runtime_policy","project_policy"]})),
       ("access_conflict",schema_ref("FactoryAccessProfileConflict")),
-      ("resource",json!({"enum":["attempts","elapsed_time","tokens","cost","output_bytes","active_nodes"]})),
+      ("resource",json!({"enum":["attempts","elapsed_time","tokens","cost","output_bytes","active_nodes","document_bytes"]})),
       ("requested",non_negative_integer()),("maximum",non_negative_integer()),
       ("definition",schema_ref("FactoryFlowDefinitionReference")),("node",non_empty_string()),("issue_slot",non_empty_string()),("outcome",non_empty_string())
     ], &["field","code"])})),
@@ -344,6 +344,7 @@ pub(super) fn insert_factory_schemas(schemas: &mut Map<String, Value>) {
       ("flow_run_id", non_empty_string()),
       ("cycle_id", non_empty_string()),
       ("node", key()),
+      ("node_kind", schema_ref("FactoryFlowNodeKind")),
       ("attempt", positive_integer()),
     ],
     &["id", "flow_run_id", "cycle_id", "node", "attempt"],
@@ -472,6 +473,7 @@ pub(super) fn insert_factory_schemas(schemas: &mut Map<String, Value>) {
                 "command_status",
                 nullable(json!({"type":"string","enum":["environment_unavailable","needs_input"]})),
               ),
+              ("public_check_failures", json!({"type":"array","maxItems":octacity_server_application::FactoryPublicCheckDiagnostic::max_items(),"items":schema_ref("FactoryPublicCheckDiagnostic")})),
               (
                 "preparation_failure",
                 nullable(json!({"type":"string",

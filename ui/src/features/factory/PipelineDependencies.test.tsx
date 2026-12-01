@@ -1546,11 +1546,12 @@ it('repairs the time limit in one dependency update using an otherwise identical
   expect(different.problems).toHaveLength(1);
 });
 
-it('repairs the published stand Tester pair despite step-owned credential purposes', async () => {
+it('requires explicit selection when the published stand Tester pair has different token budgets', async () => {
   const { execFileSync } = await import('node:child_process');
   const { fileURLToPath } = await import('node:url');
   const { resolve, dirname } = await import('node:path');
-  const { dependencyGroups, prepareDependencies } = await import('./dependencyUpdates');
+  const { dependencyGroups, dependencyUseKey, prepareDependencies } =
+    await import('./dependencyUpdates');
   // Read the actual installer definitions rather than cloning one AI profile.
   const [verification, preparation]: S['FactoryRoleProfileDefinition'][] = JSON.parse(
     execFileSync(
@@ -1574,13 +1575,16 @@ print(json.dumps([profiles[mode]['ceiling'] for mode in (setup.TESTER_ANALYZE_MO
   );
   expect(verification!.credential_purpose).toBe('model');
   expect(preparation!.credential_purpose).toBe('evaluator');
+  expect(preparation!.budget.max_tokens).toBeGreaterThan(verification!.budget.max_tokens);
   const { choice } = factoryRoleFixture();
   const flow = factoryProfileConfigurationFixture().configuration.flow;
   const { reference: _reference, ...root } = structuredClone(flow.closure.definitions[0]!);
   void _reference;
   const node = root.nodes[0]!;
-  node.budget.max_elapsed_millis = 901000;
-  node.profile_selection!.selection_budget.elapsed_millis = 1000;
+  const selectionTime = 1000;
+  const stepTime = preparation!.budget.max_elapsed_millis + selectionTime;
+  node.budget.max_elapsed_millis = stepTime;
+  node.profile_selection!.selection_budget.elapsed_millis = selectionTime;
   const candidate = node.profile_selection!.candidates.default!;
   candidate.profile.definition = verification!;
   candidate.build.execution_contract = {
@@ -1617,14 +1621,17 @@ print(json.dumps([profiles[mode]['ceiling'] for mode in (setup.TESTER_ANALYZE_MO
     getProfile: vi.fn(async () => author),
     resolveExecutionBinding: vi.fn(async () => ({ build: candidate.build, incompatibility: null })),
   };
-  const repaired = await prepareDependencies(
-    draft,
-    [{ group, target: group.targets[0]! }],
-    { api, projectId: author.reference.project_id },
-    new AbortController().signal,
-  );
+  const updates = [{ group, target: group.targets[0]! }];
+  const services = { api, projectId: author.reference.project_id };
+  const signal = new AbortController().signal;
+  const preview = await prepareDependencies(draft, updates, services, signal);
+  expect(preview.problems).toHaveLength(1);
+  expect(api.resolveExecutionBinding).not.toHaveBeenCalled();
+  const repaired = await prepareDependencies(draft, updates, services, signal, {
+    [dependencyUseKey(group.uses[0]!)]: author,
+  });
   expect(repaired.problems).toEqual([]);
-  expect(repaired.draft.root.nodes[0]!.budget.max_elapsed_millis).toBe(901000);
+  expect(repaired.draft.root.nodes[0]!.budget.max_elapsed_millis).toBe(stepTime);
   expect(repaired.draft.root.nodes[0]!.profile_selection!.candidates.default!.profile).toEqual(
     author,
   );

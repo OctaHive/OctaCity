@@ -212,12 +212,16 @@ function OperandEditor({
         </label>
       ) : null}
       {value.source === 'literal' ? (
-        <ScalarEditor
-          value={value.value}
-          onChange={(next) => onChange({ source: 'literal', value: next })}
-          typeLabel={t('factory.constantType')}
-          valueLabel={t('factory.constantValue')}
-        />
+        Array.isArray(value.value) ? (
+          <code>{value.value.map((item) => JSON.stringify(item)).join(', ')}</code>
+        ) : (
+          <ScalarEditor
+            value={value.value}
+            onChange={(next) => onChange({ source: 'literal', value: next })}
+            typeLabel={t('factory.constantType')}
+            valueLabel={t('factory.constantValue')}
+          />
+        )
       ) : null}
     </fieldset>
   );

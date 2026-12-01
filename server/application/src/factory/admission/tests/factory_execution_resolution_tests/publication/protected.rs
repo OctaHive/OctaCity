@@ -26,6 +26,7 @@ fn publication_qualifies_protected_author_without_historical_metadata() {
     let artifact =
       FactoryArtifactReference::new(octacity_server_domain::ArtifactId::generate(), digest(88), 100).unwrap();
     let mut request = crate::ValidateFactoryFlowDefinitionQuery {
+      expected_current_version: None,
       id: root.reference().id(),
       project_id: base.reference().project_id(),
       draft: draft(&base),
