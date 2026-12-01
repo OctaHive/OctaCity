@@ -37,15 +37,15 @@ class LocalStandInputTests(unittest.TestCase):
 
     def test_pins_the_released_octa_with_typed_codex_diagnostics(self):
         octa = self.document["native"]["octa"]
-        self.assertEqual(octa["version"], "0.11.2")
-        self.assertEqual(octa["source_revision"], "0dea9c1c1c546e72bf16cf82258e0376a51840c4")
+        self.assertEqual(octa["version"], "0.11.3")
+        self.assertEqual(octa["source_revision"], "14949a4fb3408e15207e7107e454515cb4fae466")
         self.assertEqual(
             octa["sha256"],
-            "659e45e37c681b8c74028e974b1b99a3efdc2a6abdf84d3e5f58e5ed63cb87a2",
+            "696ca16b72c8d9181f0dd7f2130b40584b6ee4714aa3e183fd2120ff2660695c",
         )
         self.assertEqual(
             octa["source_archive_sha256"],
-            "422c08a71803268205f26f80ab3fa54a0084803128e780dc76151414be2cc0c8",
+            "2e95b5ad2636b53a941fab9adf3ab937b5c9974f1be41203baad7d4ffae28d99",
         )
         self.assertEqual(octa["codex"]["required_capabilities"], [
             "codex.blocking-pre-tool-authorization.v1",

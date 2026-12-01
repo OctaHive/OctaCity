@@ -2533,7 +2533,7 @@ user Keychain. Never bypass certificate validation or trust the private key.
   production security review, disaster-recovery rehearsal, or release
   qualification.
 
-The native Factory stand uses published [Octa 0.11.2](https://github.com/OctaHive/octa/releases/tag/v0.11.2).
+The native Factory stand uses published [Octa 0.11.3](https://github.com/OctaHive/octa/releases/tag/v0.11.3).
 The pinned release archive, upstream source revision, checksums and GitHub build
 provenance form its installation identity. The Codex adapter observes
 exited child processes when Unix child-exit notifications are blocked or missed,
