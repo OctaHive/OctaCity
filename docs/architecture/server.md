@@ -1212,6 +1212,24 @@ Escalation exposes its immutable identity without reason text. Null means no
 verified fact is retained, rather than inferring a disposition from a logical node
 name, advisory signal, payload field or prose.
 
+Run details can include a closed runner failure code from the recorded
+completion of one ordinary Job. The Factory diagnostics read port matches the
+completing lease and the single failed runner step. PostgreSQL uses a partial
+index of terminal execution events and error diagnostics to read the code
+without loading full event bodies into the application. The same index covers
+retained journals. Only diagnostics from schemas v4 and v5 use the exact
+historical phrases. In schema v6 the reader uses the closed code. Additional diagnostics with
+unrecognized causes cannot replace a recognized cause from the same failed step.
+The final Job can still have an infrastructure failure when an Agent's
+output preparation or publication fails after a recorded runner failure.
+Run details can show the runner's recorded cause from that same completing
+lease while the Job retains its infrastructure classification.
+Agent release manifests accept Octa event schemas 5 and 6. The installed
+runner's declared schema is pinned into each JobSpec.
+The Agent preserves known typed codes and fixed causal metadata during
+redaction. Free-form diagnostic messages, command text and scope labels
+continue through the secret filter.
+
 Trusted action adapters can attach `FlowDiscoveryFacts` to the common result.
 The owner checks the exact Work subject before committing those facts under the
 same result digest, completion fence and immutable journal. Candidate publication
@@ -1359,12 +1377,20 @@ checks every visible immutable-object reference before an operator starts the
 normal runtime. Artifact reads independently repeat published-object integrity
 verification. Optional search rebuild preserves the committed watermark while
 resetting the indexed watermark, so freshness remains false until replay.
-Recurring
-migration readiness performs a read-only compatibility check
-and takes the migration lock only while the schema is an exact older prefix.
+Recurring migration readiness checks schema compatibility. When an upgrade
+is pending, it starts or observes one background migration per server
+process. The readiness deadline limits the wait for the migration and the
+probe can return unready while the upgrade continues. The migrator takes the
+PostgreSQL advisory lock while applying an exact older prefix.
 A failed, newer, gapped, reordered, or checksum-mismatched history remains
-unready. Failed migration sessions are discarded so their PostgreSQL advisory
-locks cannot poison the connection pool. Rollback to the previous binary uses
+unready. Migration sessions close on completion, failure, or cancellation.
+The migration session caps the interval for checking client disconnects at
+one second so PostgreSQL can release the advisory lock even during an index
+lock wait. On platforms without socket polling support, the session caps lock
+waits at three seconds. The caps apply to disabled or longer settings, and
+shorter configured values are preserved. Running statements keep their normal
+execution budget.
+Rollback to the previous binary uses
 the declared pre-upgrade database snapshot boundary; it never runs that binary
 against an unknown newer schema. The monitor logs
 only initial state and transitions, with a stable non-secret dependency name

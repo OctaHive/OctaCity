@@ -230,7 +230,9 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
                                   })
                                 : rejection?.kind === 'schema'
                                   ? t('factory.failureSchema')
-                                  : t('factory.failureUnknown')}
+                                  : failure?.runner_failure
+                                    ? t(`factory.runnerFailure.${failure.runner_failure}`)
+                                    : t('factory.failureUnknown')}
               </p>
             )}
             {execution ? <FactoryExecutionFailureDetails run={run} context={execution} /> : null}

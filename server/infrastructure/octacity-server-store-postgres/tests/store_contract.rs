@@ -1,3 +1,5 @@
+#[path = "store_contract/runner_failure.rs"]
+mod runner_failure;
 #[path = "store_contract/source_free_lifecycle.rs"]
 mod source_free_lifecycle;
 use support::authoritative_fixture;

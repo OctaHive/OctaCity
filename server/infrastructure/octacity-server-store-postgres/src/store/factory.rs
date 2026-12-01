@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 use octacity_observability::Operation;
-use octacity_server_domain::ProjectId;
+use octacity_server_domain::{AttemptId, JobId, ProjectId};
 use octacity_server_store::*;
 
 use super::{PostgresAuthoritativeStore, PostgresStore};
@@ -201,6 +201,21 @@ impl FactoryDiscoveryStore for PostgresStore {
     visibility: FactoryRunListVisibility,
   ) -> Result<FactoryRunSummary, StoreError> {
     crate::factory::authoring::factory_discovery::read_run(&self.pool, run_id, visibility).await
+  }
+}
+
+#[async_trait]
+impl FactoryRunnerFailureReadStore for PostgresStore {
+  async fn read_terminal_runner_failure(
+    &self,
+    job: JobId,
+    attempt: AttemptId,
+    visibility: JobEventReadVisibility,
+  ) -> Result<Option<FactoryRunnerFailure>, StoreError> {
+    crate::factory::authoring::factory_runner_failure::read_terminal_runner_failure(
+      &self.pool, job, attempt, visibility,
+    )
+    .await
   }
 }
 

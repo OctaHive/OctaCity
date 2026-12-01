@@ -30,6 +30,23 @@ impl TestDatabase {
     database
   }
 
+  /// Opens the last schema without the runner failure evidence index.
+  #[allow(dead_code)]
+  pub async fn before_runner_failure_index() -> Self {
+    let database = Self::empty().await;
+    let migrator = sqlx::migrate::Migrator::with_migrations(
+      octacity_server_store_postgres::MIGRATOR
+        .iter()
+        .filter(|migration| migration.version < 137)
+        .cloned()
+        .collect(),
+    );
+    octacity_server_store_postgres::run_migrator(&database.pool, &migrator)
+      .await
+      .unwrap();
+    database
+  }
+
   /// Rehearses the last schema before the frozen legacy Work migration.
   #[allow(dead_code)]
   pub async fn before_issue_backfill() -> Self {

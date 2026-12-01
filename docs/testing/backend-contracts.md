@@ -2560,14 +2560,63 @@ full per-inference trajectory capture or run a Delivery pipeline on the stand.
 
 The release boundary also checks the Agent's packaged event-schema range.
 `python3 -m unittest tools.tests.test_package_release.PackageReleaseTests.test_agent_archives_support_the_pinned_octa_event_schema`
-packages all supported Agent platforms and requires schema v5, as advertised by
-Octa v0.10.0. The public policy regression is
+packages all supported Agent platforms and checks event schema support for v5
+and v6. The public policy regression is
 `cargo test --locked -p octacity-release-harness --test harness derives_policy_for_message_history_schema`:
 the current Agent bundle must derive and verify a JobSpec policy with an Octa
-runner advertising only schema v5. This catches an unchanged packaging contract
+runner advertising only schema v5. The release harness also exercises selection
+of each version independently. These tests catch an unchanged packaging contract
 even when the SDK and native release pins were updated together. The harness's
 `canonical_contract_tracks_compiled_protocol_versions` test separately checks
 the canonical release contract against the compiled protocol constants.
+
+The Agent redaction test `redacts_diagnostic_text_without_changing_causal_event_metadata`
+checks that a secret overlapping the runner's error code and terminal markers
+is removed from free-form text while causal metadata stays usable.
+`runner_failure_belongs_to_the_completing_lease_and_failed_step` in the
+PostgreSQL `store_contract` suite verifies v5 and v6 recovery, lease fencing,
+visibility and the selective index used to reopen a stopped Run. Run it against
+an explicitly disposable PostgreSQL service with `OCTACITY_POSTGRES_URL` set.
+The same suite checks that an infrastructure failure during output publication
+preserves a recorded decoder cause and that invalid v6 codes cannot replace a
+valid cause. It also checks that a later unclassified diagnostic leaves the
+recognized v4 or v5 cause intact and that matching historical prose in v6 is
+insufficient to establish a decoder failure. The migration tests hold a PostgreSQL table lock to exercise
+readiness during an index upgrade and verify that cancelling an upgrade releases
+its session advisory lock while another session still holds the table lock.
+The migration settings regression checks a shorter configured interval, a longer
+interval and a disabled check by capturing the effective values during a migration.
+It probes the database before configuring the test connection. When PostgreSQL
+rejects socket disconnect polling, it exercises the same public migrator and
+checks the effective fallback `lock_timeout`. It expects a configured 100 ms
+timeout to survive and expects a disabled or longer timeout to be capped at 3 s.
+
+To run the fallback case on Linux, start the disposable PostgreSQL fixture
+below from the repository root. It builds PostgreSQL 18.6 with `poll()` and
+without `POLLRDHUP`, so PostgreSQL itself rejects a nonzero disconnect interval.
+The source, build and test database live on the container's temporary filesystem.
+
+```shell
+docker run --rm -d --name octacity-postgres-fallback-test \
+  -p 127.0.0.1:15433:5432 --tmpfs /build:rw,exec,size=2g,mode=1777 \
+  --mount "type=bind,source=$PWD/tools/tests/fixtures/postgres-no-socket-polling.sh,target=/fixture.sh,readonly" \
+  -e POSTGRES_USER=octacity -e POSTGRES_PASSWORD=contract-fixture \
+  --entrypoint /bin/sh postgres:18.6-bookworm /fixture.sh
+```
+
+Once `docker exec octacity-postgres-fallback-test pg_isready -h 127.0.0.1 -U octacity`
+reports readiness, run the regression and remove the disposable service. Setting
+`OCTACITY_POSTGRES_REQUIRE_LOCK_TIMEOUT_FALLBACK` requires SQLSTATE `22023`
+from the probe. The test fails if the connection points to a PostgreSQL build
+that supports socket disconnect polling.
+
+```shell
+OCTACITY_POSTGRES_REQUIRE_LOCK_TIMEOUT_FALLBACK=1 \
+OCTACITY_POSTGRES_URL=postgres://octacity:contract-fixture@127.0.0.1:15433/postgres \
+  cargo test --locked -p octacity-server-store-postgres --test migrations \
+  migration_preserves_stricter_postgres_timeouts -- --ignored --exact
+docker stop octacity-postgres-fallback-test
+```
 
 #### Red/Green evidence for agent history (2026-11-23)
 

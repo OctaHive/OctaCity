@@ -116,9 +116,13 @@ mod tests {
       output["$defs"]["hello"]["properties"]["protocol_version"]["const"],
       RUNNER_PROTOCOL_VERSION
     );
-    assert_eq!(
-      output["$defs"]["event"]["properties"]["event"]["properties"]["schema_version"]["const"],
-      RUNNER_EVENT_SCHEMA_VERSION
+    let event_version = &output["$defs"]["event"]["properties"]["event"]["properties"]["schema_version"];
+    let compiled = serde_json::json!(RUNNER_EVENT_SCHEMA_VERSION);
+    assert!(
+      event_version["const"] == compiled
+        || event_version["enum"]
+          .as_array()
+          .is_some_and(|supported| supported.contains(&compiled))
     );
   }
 

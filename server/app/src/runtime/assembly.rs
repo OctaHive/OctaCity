@@ -7,7 +7,8 @@ use octacity_server_application::{AgentEnrollmentSecretKey, CacheCredentialKey, 
 use octacity_server_job::{JobSpecSigner, MAX_JOB_SPEC_TOOLCHAIN_POLICY_BYTES};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use thiserror::Error;
-use tokio::io::AsyncReadExt as _;
+use tokio::{io::AsyncReadExt as _, sync::Mutex};
+use tokio_util::task::AbortOnDropHandle;
 use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::{
@@ -133,7 +134,7 @@ impl RuntimeResources {
 
     let signing_key = Arc::new(inputs.signing_key);
     let readiness = ReadinessChecks::new(
-      Arc::new(MigrationCheck { pool: pool.clone() }),
+      Arc::new(MigrationCheck::new(pool.clone())),
       Arc::new(PostgresCheck { pool: pool.clone() }),
       Arc::new(ObjectStorageCheck(Arc::clone(&object_storage))),
       Arc::new(SigningMaterialCheck(signing_key.clone())),
@@ -223,6 +224,16 @@ async fn load_job_spec_toolchain(path: &Path) -> Result<JobSpecToolchainPolicy, 
 
 struct MigrationCheck {
   pool: sqlx::PgPool,
+  upgrade: Mutex<Option<AbortOnDropHandle<bool>>>,
+}
+
+impl MigrationCheck {
+  fn new(pool: sqlx::PgPool) -> Self {
+    Self {
+      pool,
+      upgrade: Mutex::default(),
+    }
+  }
 }
 
 #[async_trait]
@@ -236,7 +247,23 @@ impl ReadinessCheck for MigrationCheck {
 
     match octacity_server_store_postgres::migration_status(&self.pool).await {
       Ok(MigrationStatus::Current) => true,
-      Ok(MigrationStatus::Pending) => octacity_server_store_postgres::migrate(&self.pool).await.is_ok(),
+      Ok(MigrationStatus::Pending) => {
+        let mut upgrade = self.upgrade.lock().await;
+        if upgrade.as_ref().is_some_and(AbortOnDropHandle::is_finished) {
+          *upgrade = None;
+        }
+        // A probe may time out while waiting for the task. The next probe
+        // still observes the same migration. Dropping this check aborts it.
+        let task = upgrade.get_or_insert_with(|| {
+          let pool = self.pool.clone();
+          AbortOnDropHandle::new(tokio::spawn(async move {
+            octacity_server_store_postgres::migrate(&pool).await.is_ok()
+          }))
+        });
+        let ready = task.await.unwrap_or(false);
+        *upgrade = None;
+        ready
+      }
       Ok(MigrationStatus::Incompatible) | Err(_) => false,
     }
   }
@@ -505,6 +532,41 @@ mod tests {
   use std::os::unix::fs::{PermissionsExt as _, symlink};
 
   use super::*;
+
+  #[tokio::test]
+  #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+  async fn a_readiness_probe_leaves_the_blocked_index_upgrade_running() {
+    use std::time::Duration;
+
+    use octacity_server_store_postgres::{MigrationStatus, migration_status};
+
+    let database = crate::runtime::postgres_test_support::TestDatabase::before_runner_failure_index().await;
+    let mut blocker = database.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE job_events IN ACCESS EXCLUSIVE MODE")
+      .execute(&mut *blocker)
+      .await
+      .unwrap();
+    let check = MigrationCheck::new(database.pool.clone());
+    let before = tokio::time::timeout(Duration::from_secs(1), check.check())
+      .await
+      .unwrap_or(false);
+    blocker.rollback().await.unwrap();
+
+    // Observe the database without triggering another health probe. The
+    // migration started by the first probe must continue on its own.
+    let finished = tokio::time::timeout(Duration::from_secs(5), async {
+      while migration_status(&database.pool).await.unwrap() != MigrationStatus::Current {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+      }
+    })
+    .await;
+    database.cleanup().await;
+    assert!(!before, "the table lock prevented readiness");
+    assert!(
+      finished.is_ok(),
+      "the index upgrade must complete after the table lock is released"
+    );
+  }
 
   #[tokio::test]
   async fn credential_files_must_be_regular_owner_only_files() {

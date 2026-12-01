@@ -455,6 +455,56 @@ pub struct ResourceUsageSnapshot {
   pub network_transmitted_bytes: Option<u64>,
 }
 
+/// Octa event schema that introduced typed step diagnostics.
+pub const RUNNER_FAILURE_EVENT_SCHEMA_VERSION: u16 = 6;
+
+/// Allowlisted causes of an Octa runner failure recognized by OctaCity.
+/// The generic stream rejection code comes from retained pre-v6 messages.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunnerFailureCode {
+  /// The runner rejected the Codex event stream.
+  CodexOutputInvalid,
+  /// The Codex stream ended before reporting its terminal event.
+  CodexOutputMissingTerminal,
+  /// A Codex frame was not valid JSON.
+  CodexOutputMalformedJson,
+  /// A Codex frame exceeded the byte limit.
+  CodexOutputFrameTooLarge,
+  /// A Codex event had an invalid envelope.
+  CodexOutputInvalidEnvelope,
+  /// The Codex stream contained two terminal events.
+  CodexOutputDuplicateTerminal,
+  /// A Codex event followed the terminal event.
+  CodexOutputAfterTerminal,
+  /// The Codex event sequence could no longer be represented.
+  CodexOutputTooManyEvents,
+}
+impl RunnerFailureCode {
+  /// Wire values supported by OctaCity.
+  pub const ALL: [Self; 8] = [
+    Self::CodexOutputInvalid,
+    Self::CodexOutputMissingTerminal,
+    Self::CodexOutputMalformedJson,
+    Self::CodexOutputFrameTooLarge,
+    Self::CodexOutputInvalidEnvelope,
+    Self::CodexOutputDuplicateTerminal,
+    Self::CodexOutputAfterTerminal,
+    Self::CodexOutputTooManyEvents,
+  ];
+
+  /// Decodes a structured runner code. The legacy fallback is server-derived.
+  pub fn from_diagnostic(value: &serde_json::Value) -> Option<Self> {
+    let code = Self::deserialize(value).ok()?;
+    code.is_structured().then_some(code)
+  }
+
+  /// Whether this code belongs to structured Octa diagnostics.
+  pub fn is_structured(self) -> bool {
+    self != Self::CodexOutputInvalid
+  }
+}
+
 /// Complete runner event retained without rewriting its schema or sequence.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]

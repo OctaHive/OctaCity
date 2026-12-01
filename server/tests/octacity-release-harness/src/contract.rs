@@ -94,7 +94,9 @@ mod tests {
     assert_exact(agent, "agent", octacity_protocol::AGENT_PROTOCOL_VERSION);
     assert_exact(agent, "artifact", octacity_protocol::ARTIFACT_PROTOCOL_VERSION);
     assert_exact(agent, "coordinator", octacity_protocol::COORDINATOR_PROTOCOL_VERSION);
-    assert_exact(agent, "octa_event_schema", octacity_runner::RUNNER_EVENT_SCHEMA_VERSION);
+    let event_schemas = agent.protocols["octa_event_schema"];
+    assert_eq!(event_schemas, ProtocolRange { min: 5, max: 6 });
+    assert!((event_schemas.min..=event_schemas.max).contains(&octacity_runner::RUNNER_EVENT_SCHEMA_VERSION));
     assert_exact(agent, "octa_runner", octacity_runner::RUNNER_PROTOCOL_VERSION);
     assert_exact(
       agent,

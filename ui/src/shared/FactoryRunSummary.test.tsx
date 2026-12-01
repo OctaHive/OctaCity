@@ -9,6 +9,39 @@ import { createManagementApiClient } from '../api/client';
 
 afterEach(cleanup);
 
+it.each([
+  ['codex_output_invalid', 'Octa could not read the Codex event stream.'],
+  ['codex_output_missing_terminal', 'Codex closed its event stream before reporting the result.'],
+  ['codex_output_malformed_json', 'Codex emitted a malformed JSON event.'],
+  ['codex_output_frame_too_large', 'A Codex event exceeded the frame size limit.'],
+  ['codex_output_invalid_envelope', 'A Codex event had an invalid structure.'],
+  ['codex_output_duplicate_terminal', 'Codex reported the end of the stream twice.'],
+  ['codex_output_after_terminal', 'Codex emitted an event after reporting the result.'],
+  ['codex_output_too_many_events', 'The Codex event stream exceeded the event count limit.'],
+] as const)('shows retained %s directly in the Run summary', (runner_failure, message) => {
+  const original = runFixture();
+  const run = {
+    ...original,
+    state: 'stopped' as const,
+    diagnostics: {
+      ...original.diagnostics,
+      execution_failure: {
+        node_attempt_id: 'attempt',
+        node: 'protected_tests',
+        build_id: 'build',
+        rejection: null,
+        runner_failure,
+      },
+    },
+  };
+  render(
+    <RouterProvider
+      router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+    />,
+  );
+  expect(screen.getByRole('alert').textContent).toContain(message);
+});
+
 it('shows a permanent Flow preparation failure as blocked without requiring a Build or attempt', () => {
   const original = runFixture();
   const run = {

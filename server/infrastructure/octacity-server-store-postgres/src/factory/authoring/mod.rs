@@ -8,4 +8,5 @@ pub(crate) mod factory_project_provision;
 pub(crate) mod factory_role_deletion;
 pub(crate) mod factory_role_package;
 pub(crate) mod factory_role_profiles;
+pub(crate) mod factory_runner_failure;
 pub(crate) mod factory_runtime_settings;

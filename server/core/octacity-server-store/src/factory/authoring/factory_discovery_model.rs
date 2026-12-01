@@ -343,6 +343,8 @@ pub enum FactoryRunCommandStatus {
   /// The selected verification requires additional input.
   NeedsInput,
 }
+pub use octacity_protocol::RunnerFailureCode as FactoryRunnerFailure;
+
 /// Safe journal-derived failure facts for the current workflow cycle.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
@@ -371,6 +373,9 @@ pub struct FactoryRunFailureSummary {
   /// Positive terminal deadline evidence, independent of incomplete usage.
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub execution_timed_out: bool,
+  /// Safe classification recovered from the exact failed Job's retained events.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub runner_failure: Option<FactoryRunnerFailure>,
   /// Exact failed attempt for navigation.
   pub node_attempt_id: octacity_server_factory::NodeAttemptId,
   /// Caller-configured step name.
@@ -571,6 +576,7 @@ impl FactoryRunSummaryDiagnostics {
         environment_failure: stop.environment_failure(),
         execution_not_started: stop.execution_not_started(),
         execution_timed_out: stop.execution_timed_out(),
+        runner_failure: None,
         node_attempt_id: attempt.id(),
         node: attempt.node_key().clone(),
         build_id: snapshot

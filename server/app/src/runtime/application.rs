@@ -269,6 +269,7 @@ pub(super) fn management_application(
     Arc::new(
       octacity_server_application::FactoryDiscoveryHandlers::with_policy(store.clone(), management_policy.clone())
         .with_issue_associations(store.clone())
+        .with_runner_diagnostics(store.clone())
         .with_action_projection(
           store.clone(),
           Arc::new(octacity_server_application::SystemFactoryExecutionClock),

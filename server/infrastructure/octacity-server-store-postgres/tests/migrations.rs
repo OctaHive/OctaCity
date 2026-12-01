@@ -16,6 +16,140 @@ use support::TestDatabase;
 
 #[tokio::test]
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn migration_preserves_stricter_postgres_timeouts() {
+  let require_fallback = std::env::var_os("OCTACITY_POSTGRES_REQUIRE_LOCK_TIMEOUT_FALLBACK").is_some();
+  for (configured, expected_polling, expected_fallback) in [(100, 100, 100), (5_000, 1_000, 3_000), (0, 1_000, 3_000)] {
+    let database = TestDatabase::empty().await;
+    // Probe the disposable backend itself. A no-polling build rejects a
+    // nonzero interval even when supplied as a startup option.
+    let (polling_interval, lock_timeout, expected) = match sqlx::query("SET client_connection_check_interval = '100ms'")
+      .execute(&database.pool)
+      .await
+    {
+      Ok(_) => {
+        assert!(
+          !require_fallback,
+          "expected SQLSTATE 22023 for a nonzero disconnect interval, but PostgreSQL accepted it"
+        );
+        (configured, 100, [expected_polling, 100])
+      }
+      Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some("22023") => {
+        (0, configured, [0, expected_fallback])
+      }
+      Err(error) => panic!("could not probe PostgreSQL socket polling: {error}"),
+    };
+    let worker = sqlx::postgres::PgPoolOptions::new()
+      .max_connections(1)
+      .connect_with((*database.pool.connect_options()).clone().options([
+        ("client_connection_check_interval", polling_interval.to_string()),
+        ("lock_timeout", lock_timeout.to_string()),
+      ]))
+      .await
+      .unwrap();
+    let migrator = Migrator::with_migrations(vec![Migration::new(
+      1,
+      "record effective migration settings".into(),
+      MigrationType::Simple,
+      "CREATE TABLE migration_settings AS SELECT name, setting::integer AS millis FROM pg_settings
+       WHERE name IN ('client_connection_check_interval', 'lock_timeout')"
+        .into_sql_str(),
+      false,
+    )]);
+    octacity_server_store_postgres::run_migrator(&worker, &migrator)
+      .await
+      .unwrap();
+    let actual: Vec<i32> = sqlx::query_scalar("SELECT millis FROM migration_settings ORDER BY name")
+      .fetch_all(&database.pool)
+      .await
+      .unwrap();
+    worker.close().await;
+    database.cleanup().await;
+    assert_eq!(
+      actual, expected,
+      "configured disconnect interval: {polling_interval} ms, configured lock timeout: {lock_timeout} ms"
+    );
+  }
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn cancelled_index_migration_releases_its_session_lock() {
+  use std::time::Duration;
+
+  let database = TestDatabase::before_runner_failure_index().await;
+  let mut blocker = database.pool.begin().await.unwrap();
+  sqlx::query("LOCK TABLE job_events IN ACCESS EXCLUSIVE MODE")
+    .execute(&mut *blocker)
+    .await
+    .unwrap();
+  let worker = sqlx::postgres::PgPoolOptions::new()
+    .max_connections(1)
+    .connect_with((*database.pool.connect_options()).clone())
+    .await
+    .unwrap();
+  let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+    .fetch_one(&worker)
+    .await
+    .unwrap();
+  let running = tokio::spawn({
+    let worker = worker.clone();
+    async move { octacity_server_store_postgres::migrate(&worker).await }
+  });
+  tokio::time::timeout(Duration::from_secs(5), async {
+    loop {
+      let blocked: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE pid = $1 AND locktype = 'relation'
+          AND relation = 'job_events'::regclass AND NOT granted)",
+      )
+      .bind(pid)
+      .fetch_one(&mut *blocker)
+      .await
+      .unwrap();
+      if blocked {
+        break;
+      }
+      tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+  })
+  .await
+  .expect("index migration must be waiting while holding the migration lock");
+
+  running.abort();
+  assert!(running.await.unwrap_err().is_cancelled());
+  // Keep the table lock held until PostgreSQL has discarded the cancelled
+  // session. Otherwise the index statement can wake up and mask a lock leak.
+  let released = tokio::time::timeout(Duration::from_secs(5), async {
+    loop {
+      let held: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE pid = $1 AND locktype = 'advisory' AND granted)",
+      )
+      .bind(pid)
+      .fetch_one(&mut *blocker)
+      .await
+      .unwrap();
+      if !held {
+        break;
+      }
+      tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+  })
+  .await;
+  blocker.rollback().await.unwrap();
+  let completed = tokio::time::timeout(
+    Duration::from_secs(3),
+    octacity_server_store_postgres::migrate(&database.pool),
+  )
+  .await;
+  worker.close().await;
+  database.cleanup().await;
+  released.expect("cancellation must release the advisory lock while the index table is still blocked");
+  completed
+    .expect("another session must acquire the cancelled migration's lock")
+    .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn source_work_producer_review_has_bounded_native_lookup_indexes() {
   let database = TestDatabase::migrated().await;
   let definitions: Vec<String> =

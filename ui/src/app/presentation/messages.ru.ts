@@ -2271,6 +2271,18 @@ export const ruMessages = {
     'Выполнение превысило лимит времени. Проверьте срок выполнения шага и историю исполнения перед повтором.',
   'factory.failureUnknown':
     'Выполнение шага завершилось с ошибкой. Подробная причина не сохранена; откройте шаг для просмотра выполнения.',
+  'factory.runnerFailure.codex_output_invalid': 'Octa не смог прочитать поток событий Codex.',
+  'factory.runnerFailure.codex_output_missing_terminal':
+    'Codex закрыл поток событий, не сообщив итог выполнения.',
+  'factory.runnerFailure.codex_output_malformed_json': 'Codex передал событие с некорректным JSON.',
+  'factory.runnerFailure.codex_output_frame_too_large':
+    'Событие Codex превысило лимит размера кадра.',
+  'factory.runnerFailure.codex_output_invalid_envelope': 'Событие Codex имеет неверную структуру.',
+  'factory.runnerFailure.codex_output_duplicate_terminal':
+    'Codex дважды сообщил о завершении потока.',
+  'factory.runnerFailure.codex_output_after_terminal':
+    'Codex передал событие после сообщения об итоге.',
+  'factory.runnerFailure.codex_output_too_many_events': 'Поток Codex превысил лимит числа событий.',
   'factory.failureOpenStep': 'Открыть шаг с ошибкой',
   'factory.executionFailed': 'Выполнение остановлено',
   'factory.runOutcome': 'Итог запуска: {outcome}',

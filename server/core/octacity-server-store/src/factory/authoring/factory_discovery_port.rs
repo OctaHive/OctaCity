@@ -1,9 +1,10 @@
 use async_trait::async_trait;
+use octacity_server_domain::{AttemptId, JobId};
 use octacity_server_factory::FactoryRunId;
 
 use crate::{
-  CurrentFactoryConfigurationPage, FactoryRunListVisibility, FactoryRunPage, FactoryRunSummary, ListFactoryRuns,
-  ListProjectFactoryConfigurations, StoreError,
+  CurrentFactoryConfigurationPage, FactoryRunListVisibility, FactoryRunPage, FactoryRunSummary, FactoryRunnerFailure,
+  JobEventReadVisibility, ListFactoryRuns, ListProjectFactoryConfigurations, StoreError,
 };
 
 /// Backend-neutral authorization-safe Factory management discovery.
@@ -30,4 +31,16 @@ pub trait FactoryDiscoveryStore: Send + Sync {
     run_id: FactoryRunId,
     visibility: FactoryRunListVisibility,
   ) -> Result<FactoryRunSummary, StoreError>;
+}
+
+/// Safe runner evidence used by the Factory Run details projection.
+#[async_trait]
+pub trait FactoryRunnerFailureReadStore: Send + Sync {
+  /// Returns a safe code tied to the exact terminal Job lease and failed step.
+  async fn read_terminal_runner_failure(
+    &self,
+    job: JobId,
+    attempt: AttemptId,
+    visibility: JobEventReadVisibility,
+  ) -> Result<Option<FactoryRunnerFailure>, StoreError>;
 }

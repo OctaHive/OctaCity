@@ -145,6 +145,27 @@ impl FactoryRunControlStore for LegacyDiscovery {
   }
 }
 
+struct RetainedRunnerFailure {
+  job: octacity_server_domain::JobId,
+  attempt: octacity_server_domain::AttemptId,
+  cause: FactoryRunnerFailure,
+}
+
+#[async_trait]
+impl FactoryRunnerFailureReadStore for RetainedRunnerFailure {
+  async fn read_terminal_runner_failure(
+    &self,
+    job: octacity_server_domain::JobId,
+    attempt: octacity_server_domain::AttemptId,
+    visibility: JobEventReadVisibility,
+  ) -> Result<Option<FactoryRunnerFailure>, StoreError> {
+    assert_eq!(job, self.job);
+    assert_eq!(attempt, self.attempt);
+    assert!(visibility.allows(&job));
+    Ok(Some(self.cause))
+  }
+}
+
 #[test]
 fn run_details_recover_stopped_execution_evidence_from_the_journal_behind_a_legacy_summary() {
   crate::factory::execution::tests::factory_reconciliation_tests::run_to_completion(async {
@@ -183,15 +204,34 @@ fn run_details_recover_stopped_execution_evidence_from_the_journal_behind_a_lega
         FlowNodeStopReason::ExecutionFailed,
         fixture.attempt.started_at(),
         BudgetUsage::default(),
-        None,
+        Some(&fixture.execution),
       )
       .unwrap(),
     );
     snapshot.flow.attempts.push(fixture.attempt.clone());
     snapshot.flow.data.inputs.push(fixture.input.clone());
+    snapshot.flow.data.build_executions.push(fixture.execution.clone());
     summary.state = FactoryRunState::Stopped;
     summary.version = snapshot.run.version();
-    for unavailable in [false, true] {
+    for (unavailable, cause, expected) in [
+      (false, FactoryRunnerFailure::CodexOutputInvalid, "codex_output_invalid"),
+      (
+        false,
+        FactoryRunnerFailure::CodexOutputMissingTerminal,
+        "codex_output_missing_terminal",
+      ),
+      (
+        false,
+        FactoryRunnerFailure::CodexOutputMalformedJson,
+        "codex_output_malformed_json",
+      ),
+      (true, FactoryRunnerFailure::CodexOutputInvalid, ""),
+    ] {
+      let events = Arc::new(RetainedRunnerFailure {
+        job: fixture.execution.jobs()[0],
+        attempt: fixture.execution.attempt_id(),
+        cause,
+      });
       let store = Arc::new(LegacyDiscovery {
         summary: summary.clone(),
         snapshot: snapshot.clone(),
@@ -200,7 +240,7 @@ fn run_details_recover_stopped_execution_evidence_from_the_journal_behind_a_lega
       });
       let query = crate::AuthorizedQueryHandler::new(
         Arc::new(crate::TrustedNetworkManagementPolicy),
-        Arc::new(FactoryDiscoveryHandlers::new(store.clone())),
+        Arc::new(FactoryDiscoveryHandlers::new(store.clone()).with_runner_diagnostics(events)),
       );
       let details = query
         .handle_query(
@@ -216,6 +256,7 @@ fn run_details_recover_stopped_execution_evidence_from_the_journal_behind_a_lega
         assert!(wire.get("failure_context").is_none());
         assert_eq!(details.state, FactoryRunState::Stopped);
       } else {
+        assert_eq!(wire["execution_failure"]["runner_failure"], expected);
         assert_eq!(
           wire["execution_failure"]["node_attempt_id"],
           serde_json::json!(fixture.attempt.id())

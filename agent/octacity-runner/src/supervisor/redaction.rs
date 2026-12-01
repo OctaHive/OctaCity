@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use octacity_protocol::{RUNNER_FAILURE_EVENT_SCHEMA_VERSION, RunnerFailureCode};
 use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::{
@@ -242,7 +243,40 @@ impl RunnerRedactions {
   }
 
   fn redact_event(&mut self, index: usize) -> Result<(), RunnerSupervisionError> {
-    redact_map(&mut self.pending[index].event.data, &self.values);
+    let event = &mut self.pending[index].event;
+    let data = &event.data;
+    // These fixed literals describe causal metadata. Free-form diagnostic,
+    // command, and scope text is still passed through the normal redactor.
+    let preserve: &[&str] = match event.category.as_str() {
+      "diagnostic" if data.get("level").and_then(serde_json::Value::as_str) == Some("error") => {
+        if event.schema_version == RUNNER_FAILURE_EVENT_SCHEMA_VERSION
+          && data.get("run_id").and_then(serde_json::Value::as_u64).is_some()
+          && data.get("step_id").and_then(serde_json::Value::as_u64).is_some()
+          && data
+            .get("failure_code")
+            .and_then(RunnerFailureCode::from_diagnostic)
+            .is_some()
+        {
+          &["level", "failure_code"]
+        } else {
+          &["level"]
+        }
+      }
+      "execution"
+        if matches!(
+          data.get("type").and_then(serde_json::Value::as_str),
+          Some("run_finished" | "step_finished")
+        ) =>
+      {
+        if data.get("status").and_then(serde_json::Value::as_str) == Some("failed") {
+          &["type", "status"]
+        } else {
+          &["type"]
+        }
+      }
+      _ => &[],
+    };
+    redact_map(&mut event.data, &self.values, preserve);
     self.refresh_event_size(index)
   }
 
@@ -555,7 +589,7 @@ impl std::fmt::Debug for RunnerRedactions {
   }
 }
 
-fn redact_map(map: &mut serde_json::Map<String, serde_json::Value>, values: &[Zeroizing<Vec<u8>>]) {
+fn redact_map(map: &mut serde_json::Map<String, serde_json::Value>, values: &[Zeroizing<Vec<u8>>], preserve: &[&str]) {
   // Byte console payloads are encoded, so replacing only JSON strings would
   // miss the most direct `cat /run/octa-identity` output path.
   if matches!(
@@ -567,8 +601,10 @@ fn redact_map(map: &mut serde_json::Map<String, serde_json::Value>, values: &[Ze
     redact_bytes(&mut bytes, values);
     *encoded = STANDARD.encode(bytes);
   }
-  for value in map.values_mut() {
-    redact_value(value, values);
+  for (key, value) in map {
+    if !preserve.contains(&key.as_str()) {
+      redact_value(value, values);
+    }
   }
 }
 
@@ -582,7 +618,7 @@ fn redact_value(value: &mut serde_json::Value, values: &[Zeroizing<Vec<u8>>]) {
         redact_value(item, values);
       }
     }
-    serde_json::Value::Object(map) => redact_map(map, values),
+    serde_json::Value::Object(map) => redact_map(map, values, &[]),
     serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {}
   }
 }
@@ -636,6 +672,52 @@ fn redaction_limit(kind: &str) -> RunnerSupervisionError {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn redacts_diagnostic_text_without_changing_causal_event_metadata() {
+    let mut redactions = RunnerRedactions::new([b"output".as_slice(), b"error", b"failed", b"finished"]);
+    let diagnostic = serde_json::from_value(serde_json::json!({
+      "schema_version": 6,
+      "sequence": 1,
+      "timestamp": "2026-09-14T00:00:00Z",
+      "category": "diagnostic",
+      "data": {
+        "run_id": 0, "step_id": 0, "scope": {"id": 1, "parent_id": null, "name": "output"},
+        "level": "error", "failure_code": "codex_output_malformed_json", "message": "output error"
+      }
+    }))
+    .unwrap();
+    let event = redactions.events(diagnostic).unwrap().pop().unwrap();
+    assert_eq!(event.data["failure_code"], "codex_output_malformed_json");
+    assert_eq!(event.data["level"], "error");
+    assert!(!event.data["message"].as_str().unwrap().contains("output"));
+    assert!(!event.data["message"].as_str().unwrap().contains("error"));
+    assert_ne!(event.data["scope"]["name"], "output");
+
+    let terminal = serde_json::from_value(serde_json::json!({
+      "schema_version": 6,
+      "sequence": 2,
+      "timestamp": "2026-09-14T00:00:01Z",
+      "category": "execution",
+      "data": {"type": "run_finished", "run_id": 0, "status": "failed", "command": "output"}
+    }))
+    .unwrap();
+    let event = redactions.events(terminal).unwrap().pop().unwrap();
+    assert_eq!(event.data["type"], "run_finished");
+    assert_eq!(event.data["status"], "failed");
+    assert_ne!(event.data["command"], "output");
+
+    let diagnostic = serde_json::from_value(serde_json::json!({
+      "schema_version": 6,
+      "sequence": 3,
+      "timestamp": "2026-09-14T00:00:02Z",
+      "category": "diagnostic",
+      "data": {"run_id": 0, "step_id": 0, "level": "error", "failure_code": "output", "message": "error"}
+    }))
+    .unwrap();
+    let event = redactions.events(diagnostic).unwrap().pop().unwrap();
+    assert_ne!(event.data["failure_code"], "output");
+  }
 
   #[test]
   fn redacts_strings_byte_payloads_and_debug_output() {

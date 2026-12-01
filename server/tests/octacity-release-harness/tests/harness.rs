@@ -132,14 +132,19 @@ fn selects_protocol_versions_supported_by_both_agent_and_runner() {
   let capabilities_path = bundles.octa.join("octa-runner-capabilities.json");
   let mut capabilities: Value = serde_json::from_slice(&fs::read(&capabilities_path).unwrap()).unwrap();
   capabilities["runner_protocols"] = json!([9, 3]);
-  capabilities["event_schemas"] = json!([9, 5]);
-  write_json(&capabilities_path, &capabilities);
-  write_checksums(&bundles.octa);
+  for event_schema in [5, 6] {
+    capabilities["event_schemas"] = json!([9, event_schema]);
+    write_json(&capabilities_path, &capabilities);
+    write_checksums(&bundles.octa);
 
-  let installed = install(&bundles, &temporary.path().join("compatible-protocols")).unwrap();
-
-  assert_eq!(installed.toolchain.runner_protocol, 3);
-  assert_eq!(installed.toolchain.event_schema, 5);
+    let installed = install(
+      &bundles,
+      &temporary.path().join(format!("compatible-protocols-{event_schema}")),
+    )
+    .unwrap();
+    assert_eq!(installed.toolchain.runner_protocol, 3);
+    assert_eq!(installed.toolchain.event_schema, event_schema);
+  }
 }
 
 #[test]
@@ -674,7 +679,7 @@ fn fixture(root: &Path) -> ReleaseBundles {
       "type": "capabilities",
       "octa_version": "0.5.1",
       "runner_protocols": [3],
-      "event_schemas": [octacity_runner::RUNNER_EVENT_SCHEMA_VERSION],
+      "event_schemas": [5],
       "plugin_protocols": [2],
       "octafile_versions": [1, 3],
       "platform": "linux-x86_64",

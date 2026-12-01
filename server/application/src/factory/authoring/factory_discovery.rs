@@ -2,6 +2,7 @@ mod diagnostics;
 mod issue_fields;
 pub use issue_fields::{FactoryIssueFieldApplication, FactoryIssueFieldApplicationStatus};
 mod profile_selections;
+mod runner_failure;
 use crate::{
   ApplicationError, ManagementAction, ManagementAuthorizationMapping, ManagementAuthorizationTarget,
   ManagementResourceKind, ManagementResourceResult, Query, management_security::owned_collection_resource,
@@ -71,6 +72,7 @@ pub struct FactoryDiscoveryHandlers<S> {
   profile_catalog: Option<Arc<dyn octacity_server_store::FactoryConfigurationStore>>,
   profile_packages: Option<Arc<dyn octacity_server_store::FactoryRoleInvocationStore>>,
   issue_associations: Option<Arc<dyn octacity_server_store::IssueExecutionStore>>,
+  runner_diagnostics: Option<Arc<dyn octacity_server_store::FactoryRunnerFailureReadStore>>,
   action_projection: Option<(
     Arc<dyn FactoryActionProjectionStore>,
     Arc<dyn crate::FactoryExecutionClock>,
@@ -90,6 +92,7 @@ impl<S> FactoryDiscoveryHandlers<S> {
       store,
       policy,
       issue_associations: None,
+      runner_diagnostics: None,
       action_projection: None,
       profile_catalog: None,
       profile_packages: None,
@@ -107,6 +110,14 @@ impl<S> FactoryDiscoveryHandlers<S> {
   /// Adds optional task navigation without making Run discovery depend on Issue availability.
   pub fn with_issue_associations(mut self, store: Arc<dyn octacity_server_store::IssueExecutionStore>) -> Self {
     self.issue_associations = Some(store);
+    self
+  }
+  /// Recovers safe failure reasons from authorized ordinary Job events.
+  pub fn with_runner_diagnostics(
+    mut self,
+    events: Arc<dyn octacity_server_store::FactoryRunnerFailureReadStore>,
+  ) -> Self {
+    self.runner_diagnostics = Some(events);
     self
   }
   /// Reads ready human actions from the existing version-fenced index.
@@ -339,8 +350,14 @@ impl<S: FactoryDiscoveryStore + octacity_server_store::FactoryRunStore + 'static
     if failed
       && let Ok(snapshot) = self.store.factory_run_snapshot(query.run_id).await
       && snapshot.run.version() == summary.version
-      && let Ok(diagnostics) = octacity_server_store::FactoryRunSummaryDiagnostics::from_snapshot(&snapshot)
+      && let Ok(mut diagnostics) = octacity_server_store::FactoryRunSummaryDiagnostics::from_snapshot(&snapshot)
     {
+      if let Some(reader) = &self.runner_diagnostics
+        && let Some(failure) = &mut diagnostics.execution_failure
+      {
+        failure.runner_failure =
+          runner_failure::read(reader.as_ref(), self.policy.as_ref(), context, &snapshot, failure).await;
+      }
       summary.diagnostics = diagnostics;
     }
     Ok(summary)

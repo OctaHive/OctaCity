@@ -620,7 +620,7 @@ pub use octacity_server_factory::{
 };
 pub use octacity_server_store::{
   FactoryPublicCheckDiagnostic, FactoryRunPage as FactoryRunPageProjection,
-  FactoryRunSummary as FactoryRunSummaryProjection, MAX_FACTORY_RUN_SUMMARY_NODES,
+  FactoryRunSummary as FactoryRunSummaryProjection, FactoryRunnerFailure, MAX_FACTORY_RUN_SUMMARY_NODES,
 };
 
 pub use factory::authoring::factory_discovery::ListFactoryPhaseReadyQuery;

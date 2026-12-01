@@ -179,7 +179,7 @@ class PackageReleaseTests(unittest.TestCase):
                 self.assertEqual(checked, files - {"SHA256SUMS"})
 
     def test_agent_archives_support_the_pinned_octa_event_schema(self):
-        # Octa v0.10.0 advertises only schema v5, including model-message events.
+        # The pinned release uses v5. The next runner adds typed diagnostics in v6.
         for platform in PACKAGE_RELEASE.PLATFORMS:
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
@@ -191,7 +191,7 @@ class PackageReleaseTests(unittest.TestCase):
                 else:
                     with tarfile.open(output, "r:gz") as archive:
                         manifest = json.load(archive.extractfile("release-manifest.json"))
-                self.assertEqual(manifest["protocols"]["octa_event_schema"], {"min": 5, "max": 5})
+                self.assertEqual(manifest["protocols"]["octa_event_schema"], {"min": 5, "max": 6})
 
     def test_windows_archive_contains_service_install_and_removal(self):
         with tempfile.TemporaryDirectory() as temporary:
