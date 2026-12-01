@@ -83,12 +83,11 @@ deferred page rendering and effect cleanup. The route reader exposes only curren
 location and matches; execution requests and continuation identities stay unchanged.
 The shared public-check diagnostic panel displays the retained command, exit status
 and redacted explanation in Run and human-review views. It adds no runtime dependency.
-The measured bundle is **1,719,107 JavaScript bytes** and **1,808,724 total static
+The measured bundle is **1,719,267 JavaScript bytes** and **1,808,884 total static
 bytes**, with 60 assets. Aggregate ceilings are **1,719,296 JavaScript bytes**
-and **1,808,896 total static bytes**. The latest draft retention and retry fixes
-added 355 JavaScript bytes within these ceilings. The production-build test
-checks the actual bundle, and the near-ceiling test rejects an additional
-unplanned KiB.
+and **1,808,896 total static bytes**. Artifact preview controls use the retained
+media type and fit within these ceilings. The production-build test checks the
+actual bundle, and the near-ceiling test rejects an additional unplanned KiB.
 
 Release packaging consumes this exact `dist/` directory without rebuilding the application:
 

@@ -8,7 +8,18 @@ import type { IssueResultPanelsApi } from '../api/issueResults';
 import styles from './IssueArtifactContent.module.css';
 type Issue = { project_id: string; id: string };
 
-type ArtifactTarget = { id: string; name: string | undefined };
+type ArtifactTarget = { id: string; name: string | undefined; media_type?: string };
+
+// Match the server's safe_preview formats using the retained artifact metadata.
+const previewMediaTypes = [
+  'text/plain',
+  'application/json',
+  'text/markdown',
+  'text/x-diff',
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+];
 
 /** Bytes live only in an explicitly opened expansion and are released on close/leave. */
 export function IssueArtifactContent({
@@ -27,15 +38,19 @@ export function IssueArtifactContent({
   const { t } = usePresentation();
   const [preview, setPreview] = useState(false);
   const [download, setDownload] = useState(false);
+  const canPreview =
+    artifact.media_type === undefined || previewMediaTypes.includes(artifact.media_type);
   return (
     <>
-      <button onClick={() => setPreview(!preview)} aria-expanded={preview}>
-        {t(preview ? 'issueResults.closePreview' : 'issueResults.preview')}
-      </button>
+      {canPreview ? (
+        <button onClick={() => setPreview(!preview)} aria-expanded={preview}>
+          {t(preview ? 'issueResults.closePreview' : 'issueResults.preview')}
+        </button>
+      ) : null}
       <button onClick={() => setDownload(!download)} aria-expanded={download}>
         {t(download ? 'issueResults.closeDownload' : 'artifacts.download')}
       </button>
-      {preview ? (
+      {canPreview && preview ? (
         <Expansion
           api={api}
           issue={issue}

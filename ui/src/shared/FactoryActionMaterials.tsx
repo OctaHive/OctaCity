@@ -39,7 +39,7 @@ export function FactoryActionMaterials({
     queryFn: ({ signal }) => api.artifacts(projectId, issueId, workId, after, signal),
   });
   const page = query.data;
-  const canPreview = !query.error && page?.coverage === 'partial';
+  const canReadContent = !query.error && page?.coverage === 'partial';
   const candidateReview = codeReview || candidate != null;
   const items =
     page?.items.filter((item) => {
@@ -53,7 +53,7 @@ export function FactoryActionMaterials({
       return sameFactoryCandidate(item.subject, candidate);
     }) ?? [];
   const candidatePatch =
-    candidateReview && canPreview
+    candidateReview && canReadContent
       ? items.find(
           (item) =>
             item.candidate_patch === true &&
@@ -85,12 +85,12 @@ export function FactoryActionMaterials({
             </p>
           ) : null}
           {item.record ? <p>{item.record}</p> : null}
-          {canPreview && item.availability === 'available' && item.metadata ? (
+          {canReadContent && item.availability === 'available' && item.metadata ? (
             <IssueArtifactContent
               api={api}
               issue={{ project_id: projectId, id: issueId }}
               work={workId}
-              artifact={{ id: item.artifact.artifact_id, name: item.metadata.name }}
+              artifact={{ ...item.metadata, id: item.artifact.artifact_id }}
               previewWarning={canApprove && item === candidatePatch ? previewWarning : undefined}
             />
           ) : null}

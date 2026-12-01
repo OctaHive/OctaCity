@@ -86,7 +86,7 @@ export function IssueArtifacts({
                           api={api}
                           issue={issue}
                           work={work}
-                          artifact={{ id: item.artifact.artifact_id, name: item.metadata.name }}
+                          artifact={{ ...item.metadata, id: item.artifact.artifact_id }}
                         />
                       ) : null}
                       <details>

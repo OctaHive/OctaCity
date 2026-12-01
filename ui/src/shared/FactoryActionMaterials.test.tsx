@@ -12,6 +12,57 @@ import { FactoryActionMaterials } from './FactoryActionMaterials';
 
 afterEach(cleanup);
 
+it('offers a download for the candidate bundle and a preview for its patch', async () => {
+  const page = artifactsPage();
+  const patch = page.items[0]!;
+  patch.group = 'output';
+  patch.record = record;
+  patch.subject = subject;
+  patch.candidate_patch = true;
+  patch.metadata = { ...patch.metadata!, name: 'change-set.patch', media_type: 'text/x-diff' };
+  const bundle = {
+    ...patch,
+    candidate_patch: false,
+    artifact: { ...patch.artifact, artifact_id: 'candidate-bundle' },
+    metadata: {
+      ...patch.metadata,
+      name: 'change-set.bundle',
+      media_type: 'application/vnd.octacity.changeset-git-bundle.v1',
+    },
+  };
+  page.items = [bundle, patch];
+  const content = vi
+    .fn()
+    .mockResolvedValue(new BinaryBlob(['candidate diff'], { type: 'text/plain' }));
+  render(
+    <QueryClientProvider client={createConsoleQueryClient()}>
+      <FactoryActionMaterials
+        api={{ artifacts: vi.fn().mockResolvedValue(page), content }}
+        projectId="delivery"
+        issueId="original-issue"
+        workId="original-work"
+        records={[record]}
+        candidate={subject}
+        codeReview
+      />
+    </QueryClientProvider>,
+  );
+  await screen.findByText('change-set.bundle');
+  expect(screen.getAllByRole('button', { name: 'Download' })).toHaveLength(2);
+  expect(screen.getAllByRole('button', { name: 'Preview' })).toHaveLength(1);
+  expect(content).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  expect(await screen.findByText('candidate diff')).toBeTruthy();
+  expect(content).toHaveBeenCalledWith(
+    'delivery',
+    'original-issue',
+    'original-work',
+    patch.artifact.artifact_id,
+    'preview',
+    expect.any(AbortSignal),
+  );
+});
+
 it('keeps the warning after previewing a different diff from the same candidate', async () => {
   const page = artifactsPage();
   const [other] = page.items;
