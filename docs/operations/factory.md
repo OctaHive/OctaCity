@@ -1379,6 +1379,9 @@ That local copy survives delivery acknowledgement, timeout, lease loss and
 workspace/recovery cleanup. It is not uploaded as a workload output or silently
 made available to another step. The UI continues to read its independently
 authorized server event history; the host copy remains an operator recovery file.
+If Codex exits before emitting a terminal event, updated Octa includes the
+known process exit status in the diagnostic event. For startup messages, find
+the `codex_stderr` row in the local archive for the matching Job attempt.
 
 The stable integration path is **Factory Run → node attempt → Build → Job →
 execution events / published artifacts**. Original event schema versions,

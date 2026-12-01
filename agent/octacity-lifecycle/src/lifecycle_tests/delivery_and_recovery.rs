@@ -182,6 +182,39 @@ async fn diagnostic_retention_evicts_old_attempts_but_preserves_active_and_forei
 }
 
 #[tokio::test]
+#[cfg(unix)]
+async fn octa_stderr_survives_workspace_cleanup_in_the_private_attempt_archive() {
+  let state = tempfile::tempdir().unwrap();
+  let work = tempfile::tempdir().unwrap();
+  let coordinator = Arc::new(LifecycleCoordinator {
+    retain_codex_stderr: true,
+    ..Default::default()
+  });
+  let (_cache, lifecycle, lease, snapshot) = lifecycle_fixture(
+    coordinator.clone(),
+    Arc::new(NoopOutputPublisher),
+    state.path(),
+    work.path(),
+    false,
+  );
+  let outcome = lifecycle.run(lease, snapshot, CancellationToken::new()).await.unwrap();
+  assert_eq!(outcome.status, JobCompletionStatus::Succeeded);
+  assert_eq!(fs::read_dir(work.path()).unwrap().count(), 0);
+  let archive = fs::read_dir(state.path().join("diagnostics"))
+    .unwrap()
+    .next()
+    .unwrap()
+    .unwrap()
+    .path();
+  let archive = fs::read_to_string(archive).unwrap();
+  let rows = archive.lines().map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap());
+  assert!(rows.into_iter().any(|row| row["type"] == "codex_stderr"
+    && row["message"] == "Codex could not read the requirements\n"), "{archive}");
+  let delivered = serde_json::to_string(&*coordinator.events.lock().unwrap()).unwrap();
+  assert!(!delivered.contains("Codex could not read"));
+}
+
+#[tokio::test]
 async fn diagnostic_byte_limit_marks_a_prefix_without_changing_job_outcome() {
   let state = tempfile::tempdir().unwrap();
   let work = tempfile::tempdir().unwrap();

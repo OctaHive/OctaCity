@@ -173,6 +173,7 @@ impl FinishingAttempt<'_> {
     Vec<serde_json::Value>,
     Result<(), String>,
   ) {
+    self.events.spool.lock().await.retain_codex_stderr(&completion);
     if !self.events.running {
       let result = self
         .events

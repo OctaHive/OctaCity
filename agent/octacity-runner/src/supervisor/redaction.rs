@@ -323,7 +323,8 @@ impl RunnerRedactions {
     }
   }
 
-  pub(super) fn message(&self, message: String) -> String {
+  /// Redacts known values in one complete diagnostic message.
+  pub fn message(&self, message: String) -> String {
     redact_string(message, &self.values)
   }
 }

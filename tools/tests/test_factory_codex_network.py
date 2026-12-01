@@ -66,6 +66,19 @@ peer.listen(0, '127.0.0.2', () => {
 
 
 class FactoryCodexNetworkTests(unittest.TestCase):
+    def test_delivery_agent_can_read_managed_requirements_as_non_root(self):
+        image = os.getenv("OCTACITY_TEST_CODEX_IMAGE")
+        if not image:
+            self.skipTest("requires the local Delivery image")
+        result = subprocess.run([
+            "docker", "run", "--rm", "--pull=never", "--network", "none", "--read-only",
+            "--user", "65534:65534", "--entrypoint", "/bin/sh", image, "-ec",
+            "test \"$(id -u)\" -ne 0; cat /etc/codex/requirements.toml; "
+            "test ! -w /etc/codex; test ! -w /etc/codex/requirements.toml",
+        ], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("managed_allowed_domains_only = true", result.stdout)
+
     def test_managed_guest_ignores_a_system_domain_allow_and_preserves_local_checks(self):
         image = os.getenv("OCTACITY_TEST_CODEX_IMAGE")
         executable = os.getenv("OCTACITY_TEST_CODEX_EXECUTABLE")

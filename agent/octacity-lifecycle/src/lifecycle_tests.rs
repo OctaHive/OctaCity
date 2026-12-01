@@ -200,6 +200,7 @@ struct LifecycleCoordinator {
   fail_backend_start: Arc<AtomicBool>,
   timeout_backend_start: Arc<AtomicBool>,
   exit_before_hello: Arc<AtomicBool>,
+  retain_codex_stderr: bool,
   orphan_cleanup_observed: Arc<AtomicBool>,
   events: StdMutex<Vec<octacity_protocol::AttemptEventEnvelope>>,
   completions: StdMutex<Vec<CompleteLeaseRequest>>,
@@ -223,6 +224,7 @@ impl Default for LifecycleCoordinator {
       fail_backend_start: Arc::new(AtomicBool::new(false)),
       timeout_backend_start: Arc::new(AtomicBool::new(false)),
       exit_before_hello: Arc::new(AtomicBool::new(false)),
+      retain_codex_stderr: false,
       orphan_cleanup_observed: Arc::new(AtomicBool::new(false)),
       events: StdMutex::new(Vec::new()),
       completions: StdMutex::new(Vec::new()),
@@ -424,6 +426,7 @@ struct LifecycleBackend {
   fail_on_start: Arc<AtomicBool>,
   timeout_on_start: Arc<AtomicBool>,
   exit_before_hello: Arc<AtomicBool>,
+  retain_codex_stderr: bool,
   orphan_cleanup_observed: Arc<AtomicBool>,
 }
 
@@ -463,6 +466,21 @@ impl ExecutionBackend for LifecycleBackend {
     let (runner_output, agent_stdout) = tokio::io::duplex(4096);
     let (agent_stderr, runner_stderr) = tokio::io::duplex(64);
     drop(agent_stderr);
+    let results = if self.retain_codex_stderr {
+      let record_dir = format!(".octa/codex-runs/run-{}/records", "a".repeat(64));
+      fs::create_dir_all(request.workspace.join(&record_dir)).unwrap();
+      fs::write(request.workspace.join(&record_dir).join("trace.jsonl"), "").unwrap();
+      fs::write(
+        request.workspace.join(&record_dir).join("stderr.log"),
+        "Codex could not read the requirements\n",
+      )
+      .unwrap();
+      serde_json::json!([{"run_id": 1, "tasks": [{"task_id": 2, "artifacts": [{
+        "name": "codex-run-trace", "path": format!("{record_dir}/trace.jsonl")
+      }]}]}])
+    } else {
+      serde_json::json!([])
+    };
     if self.exit_before_hello.load(Ordering::SeqCst) {
       drop((runner_input, runner_output));
     } else {
@@ -472,6 +490,7 @@ impl ExecutionBackend for LifecycleBackend {
         runner_output,
         self.wait_for_cancel,
         self.usage_observed.clone(),
+        results,
       ));
     }
     Ok(execution_fixture(
@@ -531,6 +550,7 @@ async fn lifecycle_runner(
   mut output: tokio::io::DuplexStream,
   wait_for_cancel: bool,
   usage_observed: Arc<Notify>,
+  results: serde_json::Value,
 ) {
   output
     .write_all(
@@ -565,7 +585,8 @@ async fn lifecycle_runner(
   };
   output
     .write_all(
-      format!("{{\"type\":\"finished\",\"request_id\":{id},\"status\":\"{status}\",\"results\":[]}}\n").as_bytes(),
+      format!("{{\"type\":\"finished\",\"request_id\":{id},\"status\":\"{status}\",\"results\":{results}}}\n")
+        .as_bytes(),
     )
     .await
     .unwrap();
@@ -787,6 +808,7 @@ fn lifecycle_fixture_with_identity(
           fail_on_start: coordinator.fail_backend_start.clone(),
           timeout_on_start: coordinator.timeout_backend_start.clone(),
           exit_before_hello: coordinator.exit_before_hello.clone(),
+          retain_codex_stderr: coordinator.retain_codex_stderr,
           orphan_cleanup_observed: coordinator.orphan_cleanup_observed.clone(),
         }) as Arc<dyn ExecutionBackend>,
       )]),

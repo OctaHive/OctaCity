@@ -320,7 +320,14 @@ regression still rejects an additional KiB near both ceilings.
 Delivery installs [managed Codex requirements](../../deployment/local-stand/factory-codex-requirements.toml)
 in `/etc/codex/requirements.toml`. The requirements are part of the verified
 guest image identity and apply independently of plugin and MCP settings. The
-managed allowlist is empty and excludes domain allows from ordinary config.
+recipe creates the root-owned directory with mode `0755` before copying the
+requirements with mode `0444`. Creating both via the copy can give the new
+directory mode `0444`, which prevents the unprivileged Agent UID from reaching
+the file. The qualification test reads the exact file as a non-root UID in
+the built image. Changing the recipe gives the repaired image a new identity.
+Existing Runs keep their admitted image digest.
+
+The managed allowlist is empty and excludes domain allows from ordinary config.
 Authorization continues to use `CODEX_HOME`.
 
 ```sh

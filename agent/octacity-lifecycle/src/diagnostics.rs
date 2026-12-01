@@ -4,16 +4,20 @@
 //! events never received from the runner cannot be reconstructed here. A missing
 //! terminal record means interruption, including a process crash during a write.
 
+use octacity_job::JobCompletion;
+use octacity_private_fs::RootedReadDirectory;
 use octacity_protocol::{AttemptEventEnvelope, JobCompletionStatus, LeaseFence};
+use octacity_runner::RunnerRedactions;
 use serde_json::json;
 use std::{
   fs,
   io::{BufRead as _, Read as _, Write as _},
-  path::Path,
+  path::{Path, PathBuf},
 };
 
 const TERMINAL_RECORD_RESERVE_BYTES: u64 = 128;
 const MAX_HEADER_BYTES: u64 = 4096;
+const MAX_CODEX_STDERR_BYTES: u64 = 64 * 1024;
 
 /// Operator bounds for private host-side diagnostic copies, independent of output quotas.
 #[derive(Clone, Debug)]
@@ -88,13 +92,39 @@ impl DiagnosticArchive {
   }
 
   pub(crate) fn append(&mut self, event: &AttemptEventEnvelope) -> std::io::Result<()> {
-    let row = json!({
+    self.append_row(&json!({
       "type": "event", "sequence": event.stream_sequence,
       "occurred_at_unix_ms": event.occurred_at_unix_ms, "kind": event.kind,
-    });
+    }))
+  }
+
+  pub(crate) fn retain_codex_stderr(&mut self, completion: &JobCompletion) -> std::io::Result<()> {
+    if self.truncated {
+      return Ok(());
+    }
+    let Some(path) = codex_stderr_path(completion.publication_prefix(), &completion.runner().results) else {
+      return Ok(());
+    };
+    // The guest can replace anything below Output or Source. The only host
+    // read goes through the retained root and rejects links and special files.
+    let Ok(bytes) = RootedReadDirectory::open(completion.publication_workspace())
+      .and_then(|root| root.read_bounded(&path, MAX_CODEX_STDERR_BYTES))
+    else {
+      return Ok(());
+    };
+    // Native Codex may update its login file. Include both its initial and
+    // latest values when redacting this late, local-only diagnostic.
+    let Ok(sensitive) = completion.output_sensitive_values() else {
+      return Ok(());
+    };
+    let message = RunnerRedactions::new(sensitive.values()).message(String::from_utf8_lossy(&bytes).into_owned());
+    self.append_row(&json!({"type": "codex_stderr", "message": message}))
+  }
+
+  fn append_row(&mut self, row: &serde_json::Value) -> std::io::Result<()> {
     // Reserve a small fixed upper bound for the terminal status/truncation marker.
     // Once full, retain a contiguous prefix instead of silently skipping events.
-    let encoded = serde_json::to_vec(&row)?;
+    let encoded = serde_json::to_vec(row)?;
     if self.truncated
       || self
         .bytes
@@ -123,6 +153,32 @@ impl DiagnosticArchive {
     self.bytes += bytes.len() as u64;
     self.file.sync_data()
   }
+}
+
+fn codex_stderr_path(prefix: Option<&Path>, results: &[serde_json::Value]) -> Option<PathBuf> {
+  let (prefix, roots): (_, &[&str]) = match prefix {
+    Some(prefix) => (prefix, &["codex-runs"]),
+    None => (Path::new(""), &[".octa/codex-runs", ".octa/factory/codex-runs"]),
+  };
+  results
+    .iter()
+    .flat_map(|run| run["tasks"].as_array().into_iter().flatten())
+    .flat_map(|task| task["artifacts"].as_array().into_iter().flatten())
+    .filter(|artifact| artifact["name"] == "codex-run-trace")
+    .find_map(|artifact| {
+      let trace = Path::new(artifact["path"].as_str()?).strip_prefix(prefix).ok()?;
+      if trace.file_name()? != "trace.jsonl" {
+        return None;
+      }
+      let directory = trace.parent()?;
+      let invocation = directory.parent()?;
+      if directory.file_name()? != "records" || !roots.iter().any(|root| invocation.parent() == Some(Path::new(root))) {
+        return None;
+      }
+      let hash = invocation.file_name()?.to_str()?.strip_prefix("run-")?;
+      (hash.len() == 64 && hash.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+        .then(|| directory.join("stderr.log"))
+    })
 }
 
 impl Drop for DiagnosticArchive {
@@ -184,4 +240,28 @@ fn reserve_archive(state_root: &Path, root: &Path, limits: &DiagnosticArchiveLim
     ));
   }
   Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn resolves_private_stderr_only_below_the_anchored_codex_record_root() {
+    let records = format!("codex-runs/run-{}/records", "b".repeat(64));
+    let results = |path: String| json!([{"tasks": [{"artifacts": [{"name": "codex-run-trace", "path": path}]}]}]);
+    let prefix = Some(Path::new("output"));
+    let valid = results(format!("output/{records}/trace.jsonl"));
+    assert_eq!(
+      codex_stderr_path(prefix, valid.as_array().unwrap()),
+      Some(PathBuf::from(&records).join("stderr.log")),
+    );
+    for path in [
+      format!("scratch/{records}/trace.jsonl"),
+      format!("output/../output/{records}/trace.jsonl"),
+      format!("output/{records}/other.jsonl"),
+    ] {
+      assert_eq!(codex_stderr_path(prefix, results(path).as_array().unwrap()), None);
+    }
+  }
 }

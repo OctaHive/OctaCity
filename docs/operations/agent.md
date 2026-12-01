@@ -546,13 +546,23 @@ Each event row preserves its stream sequence, observation time and original
 Known-secret redaction occurs at the existing supervised runner boundary before
 this copy is written. The archive does not copy host credential files, prompt
 homes or ambient Codex sessions. It cannot recover native events the runner did
-not emit, provider context, hidden reasoning or protected material not already
-present in the authorized event stream. This is diagnostic history, not ATIF.
+not emit, provider context or hidden reasoning. This is diagnostic history, not
+ATIF.
+
+On Unix, when an updated Octa Codex plugin commits its private stderr file,
+the Agent can add a `codex_stderr` row to the same Job attempt archive before
+cleaning the workspace. Its `message` contains up to 64 KiB of captured stderr
+before redaction and JSON encoding. Octa marks a truncated capture in the text.
+The Agent checks for known credentials again after execution. Keep this row
+private because stderr can include repository and protected test details. It
+stays in the Agent archive and is excluded from output publication, server
+event delivery and inputs to later steps. A hard termination, an unavailable
+credential snapshot or a full archive can leave the row absent.
 
 The terminal row records the acknowledged Job status. `interrupted`, an absent
 terminal row, or a partial final JSONL line means incomplete capture. Read only
 complete lines after a crash. `truncated: true` means the per-attempt byte limit
-was reached: the file contains a contiguous prefix, not a sampled trajectory.
+was reached: the file contains a contiguous prefix of the observed records.
 A persistence error is logged and never changes execution, lease or delivery
 semantics. The archive can be unavailable if the disk cannot accept writes.
 

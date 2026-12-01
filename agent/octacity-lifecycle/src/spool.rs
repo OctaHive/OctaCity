@@ -135,6 +135,15 @@ impl EventSpool {
     }
   }
 
+  pub(crate) fn retain_codex_stderr(&mut self, completion: &octacity_job::JobCompletion) {
+    if let Some(archive) = &mut self.archive
+      && let Err(error) = archive.retain_codex_stderr(completion)
+    {
+      tracing::warn!(%error, "diagnostic archive write failed; event delivery continues");
+      self.archive = None;
+    }
+  }
+
   /// Persists an event and returns its assigned attempt-stream sequence.
   pub(crate) fn append(&mut self, kind: octacity_protocol::AttemptEventKind) -> Result<u64, SpoolError> {
     let sequence = self

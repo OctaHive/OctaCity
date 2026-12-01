@@ -67,6 +67,7 @@ def prepare_guest_image(root: Path, native: Path, *, delivery: bool = False,
         recipe = (f"FROM {base}\nCOPY local-ca.pem /usr/local/share/ca-certificates/octacity-local-ca.crt\n"
             + "RUN update-ca-certificates\n"
             + "COPY --chmod=0555 bwrap /usr/bin/bwrap\n"
+            + "RUN install -d -m 0755 /etc/codex\n"
             + "COPY --chmod=0444 codex-requirements.toml /etc/codex/requirements.toml\n"
             + "RUN /usr/local/bin/node --version && /usr/bin/bwrap --version && /usr/bin/cmp --version"
             + " && /usr/bin/git --version && /usr/bin/git diff --no-index /dev/null /dev/null\n")
