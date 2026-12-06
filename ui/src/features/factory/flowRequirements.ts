@@ -131,9 +131,54 @@ export function flatGraphLimits(root: S['FactoryFlowRootDraft']) {
   };
 }
 
+export const commandResourceLimits = ['disk_bytes', 'elapsed_millis'] as const;
+
+/** Retains the installed result and evidence contract when binding a logical outcome. */
+export function commandBuild(
+  command: S['FactoryCommandAuthoringContract'],
+  outcome: string,
+): S['FactoryFlowBuildBinding'] {
+  return {
+    ...command.execution,
+    result_outcome: outcome,
+    ...(command.result_tool ? { result_tool: command.result_tool } : {}),
+    ...(command.evidence?.length ? { evidence: command.evidence } : {}),
+  };
+}
+
+/** Replacing an ordinary command preserves the authored disk and time limits. */
+export function stepExecutionRequirements(
+  node: Pick<Node, 'permissions' | 'budget'>,
+  requested: Permissions | null | undefined,
+  replacingCommand: boolean,
+) {
+  const permissions = requested
+    ? mergePermissions(
+        node.permissions,
+        requested,
+        replacingCommand ? commandResourceLimits : undefined,
+      )
+    : node.permissions;
+  const budget = {
+    ...node.budget,
+    max_elapsed_millis: replacingCommand
+      ? node.budget.max_elapsed_millis
+      : Math.max(node.budget.max_elapsed_millis, permissions.resources.elapsed_millis),
+    max_output_bytes: Math.max(
+      node.budget.max_output_bytes,
+      permissions.outputs.max_artifact_bytes + permissions.outputs.max_report_bytes,
+    ),
+  };
+  return { permissions, budget };
+}
+
 /** Merge declared requests without dropping existing grants. This is draft intent,
  * never an effective authorization; Project/agent/backend policy still applies. */
-export function mergePermissions(left: Permissions, right: Permissions): Permissions {
+export function mergePermissions(
+  left: Permissions,
+  right: Permissions,
+  preserveResources: readonly (keyof Permissions['resources'])[] = [],
+): Permissions {
   const union = <T>(a: T[], b: T[]) => [
     ...new Map([...a, ...b].map((item) => [JSON.stringify(item), item])).values(),
   ];
@@ -158,6 +203,12 @@ export function mergePermissions(left: Permissions, right: Permissions): Permiss
     if (commands.some((allowed) => coversCommand(allowed, command))) continue;
     commands = [...commands.filter((existing) => !coversCommand(command, existing)), command];
   }
+  const resources = { ...left.resources };
+  for (const field of Object.keys(resources) as (keyof typeof resources)[]) {
+    if (!preserveResources.includes(field)) {
+      resources[field] = Math.max(resources[field], right.resources[field]);
+    }
+  }
   return {
     ...left,
     plugins: refs(left.plugins, right.plugins),
@@ -172,18 +223,7 @@ export function mergePermissions(left: Permissions, right: Permissions): Permiss
       right.workload_identity_profiles,
     ),
     max_descendants: Math.max(left.max_descendants, right.max_descendants),
-    resources: {
-      ...left.resources,
-      ...Object.fromEntries(
-        Object.keys(left.resources).map((key) => [
-          key,
-          Math.max(
-            left.resources[key as keyof Permissions['resources']],
-            right.resources[key as keyof Permissions['resources']],
-          ),
-        ]),
-      ),
-    },
+    resources,
     outputs: {
       ...left.outputs,
       kinds: union(left.outputs.kinds, right.outputs.kinds),

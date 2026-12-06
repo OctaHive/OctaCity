@@ -16,6 +16,7 @@ import { createConsoleQueryClient } from '../../app/query';
 import { projectDocumentsApi } from '../../api/projectDocuments';
 import { factoryApi } from './api';
 import { FlowGraphEditor } from './FlowGraphEditor';
+import { dependencyGroups, prepareDependencies } from './dependencyUpdates';
 
 type S = components['schemas'];
 afterEach(cleanup);
@@ -77,6 +78,49 @@ function commandFixture() {
   };
   return { draft, command, old, current };
 }
+
+it('preserves authored disk and time limits when applying an updated command dependency', async () => {
+  const { draft, command } = commandFixture();
+  const node = draft.root.nodes[0]!;
+  node.budget.max_elapsed_millis = 240000;
+  node.budget.max_output_bytes = 1024;
+  node.permissions.outputs.max_artifact_bytes = 1024;
+  node.permissions.outputs.max_report_bytes = 2048;
+  node.permissions.resources.elapsed_millis = 210000;
+  node.permissions.resources.disk_bytes = 1024 ** 3;
+  draft.root.execution.budget.max_elapsed_millis = 250000;
+  draft.root.execution.permissions.resources.elapsed_millis = 220000;
+  draft.root.execution.permissions.resources.disk_bytes = 2 * 1024 ** 3;
+  draft.limits.budget.max_elapsed_millis = 260000;
+  draft.limits.permissions.resources.elapsed_millis = 230000;
+  draft.limits.permissions.resources.disk_bytes = 3 * 1024 ** 3;
+  command.permissions!.resources.elapsed_millis = 420000;
+  command.permissions!.resources.disk_bytes = 4 * 1024 ** 3;
+  command.permissions!.outputs.max_artifact_bytes = 2048;
+  command.permissions!.outputs.max_report_bytes = 4096;
+  const [group] = dependencyGroups(draft, [command], []);
+  const { draft: updated, problems } = await prepareDependencies(
+    draft,
+    [{ group: group!, target: group!.targets[0]! }],
+    undefined,
+    new AbortController().signal,
+  );
+  expect(problems).toEqual([]);
+  expect(updated.root.nodes[0]!.build!.execution_contract).toEqual(
+    command.execution.execution_contract,
+  );
+  expect(updated.root.nodes[0]!.build!.execution_permissions).toBeUndefined();
+  expect(updated.root.nodes[0]!.budget.max_elapsed_millis).toBe(240000);
+  expect(updated.root.nodes[0]!.budget.max_output_bytes).toBe(6144);
+  expect(updated.root.nodes[0]!.permissions.resources.elapsed_millis).toBe(210000);
+  expect(updated.root.nodes[0]!.permissions.resources.disk_bytes).toBe(1024 ** 3);
+  expect(updated.root.execution.budget.max_elapsed_millis).toBe(250000);
+  expect(updated.root.execution.permissions.resources.elapsed_millis).toBe(220000);
+  expect(updated.root.execution.permissions.resources.disk_bytes).toBe(2 * 1024 ** 3);
+  expect(updated.limits.budget.max_elapsed_millis).toBe(260000);
+  expect(updated.limits.permissions.resources.elapsed_millis).toBe(230000);
+  expect(updated.limits.permissions.resources.disk_bytes).toBe(3 * 1024 ** 3);
+});
 
 it('previews one incompatible contract and applies it atomically to the ordinary draft without publication', async () => {
   const { draft, command } = commandFixture();

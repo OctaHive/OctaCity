@@ -3,7 +3,7 @@ import type { components } from '../../../.generated/api/schema';
 import { usePresentation } from '../../app/presentation/PresentationProvider';
 import { SelectMenu } from '../../shared/SelectMenu';
 import { sourceReferenceKey } from '../../shared/sourceReferences';
-import { mergePermissions } from './flowRequirements';
+import { commandBuild, stepExecutionRequirements } from './flowRequirements';
 
 type Schema = components['schemas'];
 type Node = Schema['FactoryFlowNodeDefinition'];
@@ -31,16 +31,6 @@ export function commandOptions(commands: readonly Command[]) {
           : `${index + 1}. ${(command.execution.execution_contract?.digest ?? command.execution.task_digest).slice(0, 8)} · ${label}`,
     };
   });
-}
-
-/** Retains the installed result and evidence contract when binding a logical outcome. */
-export function commandBuild(command: Command, outcome: string): Schema['FactoryFlowBuildBinding'] {
-  return {
-    ...command.execution,
-    result_outcome: outcome,
-    ...(command.result_tool ? { result_tool: command.result_tool } : {}),
-    ...(command.evidence?.length ? { evidence: command.evidence } : {}),
-  };
 }
 
 /** Chooses a declared ordinary compiler; command arguments and task identity remain installation-owned. */
@@ -101,25 +91,12 @@ export function CommandStep({
         disabled={!command || !outcome}
         onClick={() => {
           if (command && outcome) {
-            const permissions = command.permissions
-              ? mergePermissions(node.permissions, command.permissions)
-              : node.permissions;
+            const replacingCommand = node.kind === 'build_command' && !!node.build;
             onChange(
               {
                 build: commandBuild(command, outcome.key),
                 profile_selection: null,
-                permissions,
-                budget: {
-                  ...node.budget,
-                  max_elapsed_millis: Math.max(
-                    node.budget.max_elapsed_millis,
-                    permissions.resources.elapsed_millis,
-                  ),
-                  max_output_bytes: Math.max(
-                    node.budget.max_output_bytes,
-                    permissions.outputs.max_artifact_bytes + permissions.outputs.max_report_bytes,
-                  ),
-                },
+                ...stepExecutionRequirements(node, command.permissions, replacingCommand),
                 outcomes: node.outcomes.map((item) =>
                   item === outcome && definition ? { ...item, schema: definition.reference } : item,
                 ),

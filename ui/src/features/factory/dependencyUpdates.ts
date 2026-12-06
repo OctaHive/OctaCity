@@ -1,12 +1,14 @@
 import { sameExecutorReference } from './ExecutorPicker';
 import type { components } from '../../../.generated/api/schema';
 import { sourceReferenceKey } from '../../shared/sourceReferences';
-import { commandBuild } from './CommandStep';
 import {
+  commandBuild,
+  commandResourceLimits,
   flowBudget,
   mergePermissions,
   profileBudget,
   profileTimeRequirement,
+  stepExecutionRequirements,
 } from './flowRequirements';
 import {
   registerFlowSchemas,
@@ -132,10 +134,13 @@ export async function installedProfiles(services: RoleServices | undefined, sign
 function maximumBudget(
   current: S['FactoryBudget'],
   required: S['FactoryBudget'],
+  preserveElapsed = false,
 ): S['FactoryBudget'] {
   return {
     max_attempts: Math.max(current.max_attempts, required.max_attempts),
-    max_elapsed_millis: Math.max(current.max_elapsed_millis, required.max_elapsed_millis),
+    max_elapsed_millis: preserveElapsed
+      ? current.max_elapsed_millis
+      : Math.max(current.max_elapsed_millis, required.max_elapsed_millis),
     max_tokens: Math.max(current.max_tokens, required.max_tokens),
     max_cost_micro_units: Math.max(current.max_cost_micro_units, required.max_cost_micro_units),
     max_output_bytes: Math.max(current.max_output_bytes, required.max_output_bytes),
@@ -215,6 +220,7 @@ export async function prepareDependencies(
     for (const use of group.uses) {
       const node = next.root.nodes.find((node) => node.key === use.node)!;
       const previous = use.build;
+      const replacingCommand = target.kind === 'command' && node.kind === 'build_command';
       const permissionOnly =
         target.kind === 'command' &&
         contractKey(targetContract(target)) === contractKey(group.before);
@@ -323,19 +329,14 @@ export async function prepareDependencies(
       const replaced = replacedPlugins(next, use.node, permissions);
       obsolete.plugins.push(...replaced.step, ...replaced.enclosing);
       retired.set(use.node, obsolete);
-      if (permissions) {
-        node.permissions = permissionOnly
-          ? replacementPluginRequest(node.permissions, permissions, replaced.step)
-          : mergePermissions(node.permissions, permissions);
-        if (permissionOnly) enclosingRepairs.push({ node: use.node, permissions });
+      if (permissionOnly) {
+        if (permissions) {
+          node.permissions = replacementPluginRequest(node.permissions, permissions, replaced.step);
+          enclosingRepairs.push({ node: use.node, permissions });
+        }
+        continue;
       }
-      if (permissionOnly) continue;
-      node.budget = maximumBudget(node.budget, {
-        ...node.budget,
-        max_elapsed_millis: node.permissions.resources.elapsed_millis,
-        max_output_bytes:
-          node.permissions.outputs.max_artifact_bytes + node.permissions.outputs.max_report_bytes,
-      });
+      Object.assign(node, stepExecutionRequirements(node, permissions, replacingCommand));
     }
   for (const node of next.root.nodes) {
     // Validate the completed proposal, so swaps are independent of update order.
@@ -437,12 +438,23 @@ export async function prepareDependencies(
   );
   // Schema/time-only repair preserves requests; executor adoption still reconciles its grants.
   if (executorAdoption) {
+    const preserveResources = commandResourceLimits.filter((field) =>
+      next.root.nodes.every(
+        (node, index) =>
+          node.permissions.resources[field] ===
+          draft.root.nodes[index]?.permissions.resources[field],
+      ),
+    );
     const permissions = next.root.nodes.reduce(
-      (all, node) => mergePermissions(all, node.permissions),
+      (all, node) => mergePermissions(all, node.permissions, preserveResources),
       next.root.execution.permissions,
     );
     next.root.execution.permissions = permissions;
-    next.limits.permissions = mergePermissions(next.limits.permissions, permissions);
+    next.limits.permissions = mergePermissions(
+      next.limits.permissions,
+      permissions,
+      preserveResources,
+    );
   }
   if (
     next.root.nodes.some(
@@ -450,11 +462,20 @@ export async function prepareDependencies(
         JSON.stringify(node.budget) !== JSON.stringify(draft.root.nodes[index]?.budget),
     )
   ) {
+    const preserveElapsed = next.root.nodes.every(
+      (node, index) =>
+        node.budget.max_elapsed_millis === draft.root.nodes[index]?.budget.max_elapsed_millis,
+    );
     next.root.execution.budget = maximumBudget(
       next.root.execution.budget,
       flowBudget(next.root) ?? next.root.execution.budget,
+      preserveElapsed,
     );
-    next.limits.budget = maximumBudget(next.limits.budget, next.root.execution.budget);
+    next.limits.budget = maximumBudget(
+      next.limits.budget,
+      next.root.execution.budget,
+      preserveElapsed,
+    );
   }
   return { draft: registerFlowSchemas(next, additions, []), problems };
 }

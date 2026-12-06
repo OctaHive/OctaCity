@@ -66,6 +66,11 @@ publishing the Flow, explicitly publish a Configuration selecting that Flow vers
 before launching new Issue work; Flow publication does not move an existing
 Configuration's pinned root.
 
+Replacing a bound ordinary command keeps the step's disk and elapsed-time
+requests and elapsed budget. Updating its dependency also keeps the corresponding
+Flow execution and admission limits. Change those limits explicitly if the
+replacement needs more resources.
+
 Dependency adoption also follows whole-result connections: when every original
 producer agreed with a consumer's saved input schema, its new schema follows the
 replacement. Transparent gates and fan-out steps propagate that schema through
