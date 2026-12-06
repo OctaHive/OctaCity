@@ -1,0 +1,64 @@
+{
+  "schema_revisions": {
+    "eligibility_observations": {
+      "version": "v3"
+    },
+    "eligibility_accepted": {
+      "version": "v4"
+    },
+    "eligibility_gate_input": {
+      "version": "v3"
+    },
+    "mcp_verification": {
+      "version": "v2",
+      "fields": {
+        "coverage": {
+          "required": true,
+          "value": {
+            "type": "enum",
+            "values": [
+              "complete",
+              "unknown",
+              "not_checked"
+            ]
+          }
+        },
+        "failure": {
+          "required": false,
+          "value": {
+            "type": "enum",
+            "values": [
+              "search_failed",
+              "issue_read_failed",
+              "lookup_failed"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "gate_precondition_checks": {
+    "eligibility_gate": {
+      "predicates": [
+        {
+          "operation": "compare",
+          "left": {
+            "source": "path",
+            "path": "/conclusion/verification/coverage"
+          },
+          "comparison": "equal",
+          "right": {
+            "source": "literal",
+            "value": "complete"
+          }
+        }
+      ],
+      "failure_fields": {
+        "duplicate_coverage": {
+          "mapping": "pointer",
+          "path": "/conclusion/verification/coverage"
+        }
+      }
+    }
+  }
+}

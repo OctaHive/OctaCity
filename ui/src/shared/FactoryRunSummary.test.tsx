@@ -759,6 +759,41 @@ it('keeps an old failed Run readable without inventing missing execution limits'
   expect(screen.queryByRole('table', { name: 'Execution resource limits' })).toBeNull();
 });
 
+it.each([
+  ['search_failed', 'Search error. Coverage unconfirmed.'],
+  ['issue_read_failed', 'Could not read the task.'],
+  ['evidence_expired', 'Evidence expired'],
+] as const)(
+  'explains Triage review for %s without labelling the gate as failed',
+  (reason, detail) => {
+    const original = runFixture();
+    const run = {
+      ...original,
+      state: 'completed' as const,
+      diagnostics: {
+        ...original.diagnostics,
+        completion: {
+          terminal: 'project_review',
+          node_attempt_id: 'triage-attempt',
+          node: 'eligibility_gate',
+          outcome: 'review',
+          kind: 'success' as const,
+          command_status: null,
+          triage_review_reason: reason,
+        },
+      },
+    };
+    render(
+      <RouterProvider
+        router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+      />,
+    );
+    expect(screen.getByText('Step · eligibility_gate')).toBeTruthy();
+    expect(screen.getByText(detail)).toBeTruthy();
+    expect(screen.queryByText('Failed step: eligibility_gate')).toBeNull();
+  },
+);
+
 it('shows the retained rate-limit check failure without claiming that sign-in was revoked', () => {
   const original = runFixture();
   const run = {

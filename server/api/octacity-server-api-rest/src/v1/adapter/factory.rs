@@ -429,6 +429,7 @@ pub(super) async fn list_project_factory_configurations(
         project_id: item.project_id.to_string(),
         version: item.version.get(),
         enabled: item.enabled,
+        flow_name: item.flow_name,
         created_at_unix_ms: item.created_at.unix_millis(),
         published_at_unix_ms: item.published_at.unix_millis(),
       })

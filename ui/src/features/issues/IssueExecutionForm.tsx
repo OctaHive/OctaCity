@@ -75,6 +75,9 @@ export function IssueExecutionForm({
       ? configuration.data.configuration.flow
       : undefined;
   const snapshotInput = flow?.issue_snapshot;
+  const manualClassification = !snapshotInput?.admission;
+  const priorityLabel = t('factory.workPriority');
+  const riskLabel = t('factory.workRisk');
   const usePredecessor = !!flow?.accepted_predecessor;
   const [selectedRun, setSelectedRun] = useState('');
   const history = useCursorPage(
@@ -143,14 +146,13 @@ export function IssueExecutionForm({
     !configuration.error &&
     (!usePredecessor || (!!predecessor && !history.isFetching && !history.error)) &&
     !!issue.content.acceptance?.trim() &&
-    (!!snapshotInput?.admission ||
+    (!manualClassification ||
       (Number.isSafeInteger(priority) &&
         priority >= classification.priority.minimum &&
         priority <= classification.priority.maximum));
   return (
     <section className={styles.panel} aria-label={t('issues.start')}>
       <h2>{t('issues.start')}</h2>
-      <p>{t('issues.executionInputHelp')}</p>
       <p>
         <Link to={`/factory?project_id=${encodeURIComponent(issue.project_id)}`}>
           {t('issues.configurePipeline')}
@@ -195,11 +197,11 @@ export function IssueExecutionForm({
             )}
           </PagedExplorerBranch>
         ) : null}
-        {!snapshotInput?.admission ? (
+        {manualClassification ? (
           <>
-            {' '}
+            <p>{t('issues.executionClassificationHelp')}</p>
             <label>
-              {t('factory.workPriority')}
+              {priorityLabel}
               <input
                 type="number"
                 min={classification.priority.minimum}
@@ -208,12 +210,15 @@ export function IssueExecutionForm({
                 onChange={(event) => setPriority(event.currentTarget.valueAsNumber)}
               />
             </label>
-            <SelectMenu
-              ariaLabel={t('factory.workRisk')}
-              value={risk}
-              onValueChange={setRisk}
-              options={classification.risk.enum.map((value) => ({ value, label: value }))}
-            />{' '}
+            <div>
+              {riskLabel}
+              <SelectMenu
+                ariaLabel={riskLabel}
+                value={risk}
+                onValueChange={setRisk}
+                options={classification.risk.enum.map((value) => ({ value, label: value }))}
+              />
+            </div>
           </>
         ) : null}
       </fieldset>
@@ -230,13 +235,13 @@ export function IssueExecutionForm({
                   mapping: 'title_description_acceptance_v1',
                   ...(predecessor ? { predecessor_run: predecessor } : {}),
                 },
-                ...(!snapshotInput?.admission
+                ...(manualClassification
                   ? { classification: { priority, risk, metadata: {} } }
                   : {}),
               },
               version: issue.version,
               returnFocus: event.currentTarget,
-              consequence: `${t('issues.executionReview', { version: issue.version })} ${selection.summary}; ${!snapshotInput?.admission ? `${t('factory.workPriority')}: ${priority}; ${t('factory.workRisk')}: ${risk}` : ''}${predecessor ? `\n${t('issues.predecessorRun')} · ${predecessor}` : ''}\n${issue.content.title}\n${issue.content.description}\n${issue.content.acceptance}`,
+              consequence: `${t('issues.executionReview', { version: issue.version })} ${selection.summary}; ${manualClassification ? `${priorityLabel}: ${priority}; ${riskLabel}: ${risk}` : ''}${predecessor ? `\n${t('issues.predecessorRun')} · ${predecessor}` : ''}\n${issue.content.title}\n${issue.content.description}\n${issue.content.acceptance}`,
             });
           }}
         >

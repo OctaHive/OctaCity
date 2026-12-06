@@ -1,15 +1,15 @@
 use std::str::FromStr as _;
 
-use octacity_server_domain::{EntityKind, ProjectId};
+use octacity_server_domain::{EntityKind, ProjectId, Timestamp};
 use octacity_server_factory::{
   ExternalWorkIdentity, FactoryConfigurationId, FactoryConfigurationVersion, FactoryKey, FactoryRunId, FactoryRunState,
-  FactoryRunVersion, ImmutableReference, WorkEnvelopeId,
+  FactoryRunVersion, FlowGateBinding, ImmutableReference, WorkEnvelopeId,
 };
 use octacity_server_store::{
   CurrentFactoryConfigurationPage, CurrentFactoryConfigurationSummary, FactoryRunListVisibility, FactoryRunPage,
   FactoryRunSummary, ListFactoryRuns, ListProjectFactoryConfigurations, ReadVisibilityKind, StoreError,
 };
-use sqlx::{FromRow, PgPool, Postgres, Transaction};
+use sqlx::{FromRow, PgPool, Postgres, Transaction, types::Json};
 
 use crate::{
   database::unavailable,
@@ -23,6 +23,7 @@ struct ConfigurationSummaryRow {
   project_id: uuid::Uuid,
   version: i64,
   enabled: bool,
+  flow_name: Option<String>,
   created_at_millis: i64,
   published_at_millis: i64,
 }
@@ -36,6 +37,7 @@ struct CompletionProjection {
   #[serde(default)]
   public_result: bool,
   observation: serde_json::Value,
+  eligibility: Option<octacity_server_store::FactoryEligibilityObservation>,
 }
 
 #[derive(FromRow)]
@@ -53,6 +55,31 @@ struct RunSummaryRow {
   version: i64,
   admitted_at_millis: i64,
   updated_at_millis: i64,
+}
+
+#[derive(FromRow)]
+struct RunDetailsRow {
+  #[sqlx(flatten)]
+  summary: RunSummaryRow,
+  legacy_gate: Option<Json<FlowGateBinding>>,
+  legacy_record: Option<Vec<u8>>,
+}
+
+#[derive(serde::Deserialize)]
+struct ArchivedEligibilityRecord {
+  input: ArchivedEligibilityInput,
+  observed_at: Timestamp,
+}
+
+#[derive(serde::Deserialize)]
+struct ArchivedEligibilityInput {
+  payload: ArchivedEligibilityPayload,
+}
+
+#[derive(serde::Deserialize)]
+struct ArchivedEligibilityPayload {
+  schema: ImmutableReference,
+  value: serde_json::Value,
 }
 
 pub(crate) async fn list_configurations(
@@ -82,12 +109,18 @@ pub(crate) async fn list_configurations(
   let after = request.after();
   let rows = sqlx::query_as::<_, ConfigurationSummaryRow>(
     "SELECT configuration.id, configuration.project_id, version.version, version.enabled, \
+            root_flow.definition ->> 'name' AS flow_name, \
             FLOOR(EXTRACT(EPOCH FROM configuration.created_at) * 1000)::BIGINT AS created_at_millis, \
             FLOOR(EXTRACT(EPOCH FROM version.published_at) * 1000)::BIGINT AS published_at_millis \
      FROM factory_configurations AS configuration \
      JOIN factory_configuration_versions AS version \
        ON version.factory_configuration_id = configuration.id \
       AND version.version = configuration.current_version \
+     LEFT JOIN factory_configuration_flow_definitions AS root_pin \
+       ON root_pin.factory_configuration_id = configuration.id \
+      AND root_pin.factory_configuration_version = version.version AND root_pin.is_root \
+     LEFT JOIN factory_flow_definition_versions AS root_flow \
+       ON root_flow.id = root_pin.flow_definition_id AND root_flow.version = root_pin.flow_definition_version \
      WHERE configuration.project_id = $1 AND NOT configuration.deleted \
        AND ($2 OR configuration.id = ANY($3::uuid[])) \
        AND ($4::bigint IS NULL OR (configuration.created_at, configuration.id) < \
@@ -221,26 +254,47 @@ pub(crate) async fn read_run(
   if !visibility.allows(&run_id) {
     return Err(not_found(EntityKind::FactoryRun));
   }
-  sqlx::query_as::<_, RunSummaryRow>(
+  sqlx::query_as::<_, RunDetailsRow>(
     "SELECT run.id, run.project_id, run.work_envelope_id AS work_id, \
             run.factory_configuration_id AS configuration_id, \
             run.factory_configuration_version AS configuration_version, \
             work.source_kind, work.external_identity, run.state, run.version, discovery.diagnostics, completion.source AS completion, \
             FLOOR(EXTRACT(EPOCH FROM run.admitted_at) * 1000)::BIGINT AS admitted_at_millis, \
-            FLOOR(EXTRACT(EPOCH FROM run.updated_at) * 1000)::BIGINT AS updated_at_millis \
+            FLOOR(EXTRACT(EPOCH FROM run.updated_at) * 1000)::BIGINT AS updated_at_millis, \
+            completion.legacy_eligibility_gate AS legacy_gate, legacy.document AS legacy_record \
      FROM factory_runs AS run \
      JOIN factory_work_envelopes AS work ON work.id = run.work_envelope_id \
      JOIN factory_run_discovery discovery ON discovery.id = run.id \
      LEFT JOIN factory_run_completion_discovery completion ON completion.id = run.id \
+     LEFT JOIN factory_flow_records legacy ON legacy.node_attempt_id = completion.legacy_eligibility_attempt_id \
      WHERE run.id = $1 AND run.visible",
   )
   .bind(run_id.as_uuid())
   .fetch_optional(pool)
   .await
   .map_err(unavailable)?
-  .map(decode_run)
+  .map(decode_run_details)
   .transpose()?
   .ok_or_else(|| not_found(EntityKind::FactoryRun))
+}
+
+fn decode_run_details(mut row: RunDetailsRow) -> Result<FactoryRunSummary, StoreError> {
+  if let (Some(Json(completion)), Some(Json(gate)), Some(document)) =
+    (&mut row.summary.completion, row.legacy_gate, row.legacy_record)
+    && let Some(eligibility) = &mut completion.eligibility
+  {
+    // Decode the original bytes so JSONB normalization cannot change gate operands.
+    let record: ArchivedEligibilityRecord = serde_json::from_slice(&document).map_err(|_| StoreError::Unavailable)?;
+    eligibility.replay_deadline(
+      &gate,
+      &completion.summary.outcome,
+      &record.input.payload.schema,
+      &record.input.payload.value,
+      &completion.schema,
+      record.observed_at,
+    );
+  }
+  decode_run(row.summary)
 }
 
 fn decode_configuration(row: ConfigurationSummaryRow) -> Result<CurrentFactoryConfigurationSummary, StoreError> {
@@ -249,6 +303,7 @@ fn decode_configuration(row: ConfigurationSummaryRow) -> Result<CurrentFactoryCo
     project_id: ProjectId::from_uuid(row.project_id).map_err(|_| StoreError::Unavailable)?,
     version: FactoryConfigurationVersion::new(positive(row.version)?).map_err(|_| StoreError::Unavailable)?,
     enabled: row.enabled,
+    flow_name: row.flow_name,
     created_at: timestamp(row.created_at_millis)?,
     published_at: timestamp(row.published_at_millis)?,
   })
@@ -257,10 +312,13 @@ fn decode_configuration(row: ConfigurationSummaryRow) -> Result<CurrentFactoryCo
 fn decode_run(row: RunSummaryRow) -> Result<FactoryRunSummary, StoreError> {
   let mut diagnostics = row.diagnostics.0;
   diagnostics.completion = row.completion.map(|row| {
-    row
-      .0
-      .summary
-      .with_observation(&row.0.schema, &row.0.observation, row.0.public_result)
+    let source = row.0;
+    source.summary.with_observation(
+      &source.schema,
+      &source.observation,
+      source.public_result,
+      source.eligibility.as_ref(),
+    )
   });
   Ok(FactoryRunSummary {
     issue_association: None,

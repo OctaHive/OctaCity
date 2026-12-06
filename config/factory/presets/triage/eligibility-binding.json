@@ -1,0 +1,160 @@
+{
+  "gate_bindings": {
+    "eligibility_gate": {
+      "program": "triage-eligibility",
+      "precondition": {
+        "operation": "all",
+        "predicates": [
+          {
+            "operation": "compare",
+            "left": {
+              "source": "path",
+              "path": "/producer/tool/identity"
+            },
+            "comparison": "equal",
+            "right": {
+              "source": "literal",
+              "value": "native-mcp-evidence"
+            }
+          },
+          {
+            "operation": "compare",
+            "left": {
+              "source": "path",
+              "path": "/producer/tool/version"
+            },
+            "comparison": "equal",
+            "right": {
+              "source": "literal",
+              "value": "v1"
+            }
+          },
+          {
+            "operation": "compare",
+            "left": {
+              "source": "path",
+              "path": "/producer/tool/digest"
+            },
+            "comparison": "equal",
+            "right": {
+              "source": "literal",
+              "value": "6921e3ae725944f5f3969ea11dc7a264d12e205774e4b92195f2f82933c08886"
+            }
+          },
+          {
+            "operation": "compare",
+            "left": {
+              "source": "path",
+              "path": "/fresh_until"
+            },
+            "comparison": "greater",
+            "right": {
+              "source": "observation_time"
+            }
+          },
+          {
+            "operation": "compare",
+            "left": {
+              "source": "path",
+              "path": "/conclusion/verification/status"
+            },
+            "comparison": "equal",
+            "right": {
+              "source": "literal",
+              "value": "observed"
+            }
+          },
+          {
+            "operation": "compare",
+            "left": {
+              "source": "path",
+              "path": "/conclusion/verification/capture_status"
+            },
+            "comparison": "equal",
+            "right": {
+              "source": "literal",
+              "value": "complete"
+            }
+          }
+        ]
+      },
+      "precondition_after_checks": [
+        {
+          "operation": "compare",
+          "left": {
+            "source": "path",
+            "path": "/producer/build_id"
+          },
+          "comparison": "equal",
+          "right": {
+            "source": "path",
+            "path": "/conclusion/verification/producer/build_id"
+          }
+        },
+        {
+          "operation": "compare",
+          "left": {
+            "source": "path",
+            "path": "/producer/attempt_id"
+          },
+          "comparison": "equal",
+          "right": {
+            "source": "path",
+            "path": "/conclusion/verification/producer/attempt_id"
+          }
+        },
+        {
+          "operation": "compare",
+          "left": {
+            "source": "path",
+            "path": "/producer/job_id"
+          },
+          "comparison": "equal",
+          "right": {
+            "source": "path",
+            "path": "/conclusion/verification/producer/job_id"
+          }
+        }
+      ],
+      "precondition_failure_output": {
+        "value": {
+          "mapping": "object",
+          "fields": {
+            "accepted": {
+              "mapping": "constant",
+              "value": false
+            },
+            "decision": {
+              "mapping": "constant",
+              "value": "review"
+            },
+            "conclusion": {
+              "mapping": "pointer",
+              "path": "/conclusion/assessment/reason"
+            },
+            "duplicate_coverage": {
+              "mapping": "if_present",
+              "path": "/conclusion/verification/observations/0",
+              "then": {
+                "mapping": "constant",
+                "value": "unknown"
+              },
+              "otherwise": {
+                "mapping": "constant",
+                "value": "not_checked"
+              }
+            },
+            "evidence": {
+              "mapping": "pointer",
+              "path": "/conclusion/evidence"
+            },
+            "lookup": {
+              "mapping": "pointer",
+              "path": "/conclusion/verification"
+            }
+          }
+        }
+      }
+    }
+  }
+}

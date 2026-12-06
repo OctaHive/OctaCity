@@ -167,9 +167,12 @@ class LocalStandContextTests(unittest.TestCase):
         self.assertFalse(VERIFY.docker_path_included("config/factory/presets/ticket-delivery/private.json", rules))
 
     def test_context_preflight_rejects_each_missing_released_triage_part(self):
-        manifest = "config/factory/presets/triage/v1.json"
-        document = json.loads((REPOSITORY / manifest).read_text(encoding="utf-8"))
-        assets = (manifest, *(f"config/factory/{part}" for part in document["parts"]))
+        assets = set()
+        for version in ("v1", "v4", "v5"):
+            manifest = f"config/factory/presets/triage/{version}.json"
+            document = json.loads((REPOSITORY / manifest).read_text(encoding="utf-8"))
+            assets.update((manifest, *(f"config/factory/{part}" for part in document["parts"])))
+        assets = sorted(assets)
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             shutil.copyfile(REPOSITORY / ".dockerignore", root / ".dockerignore")

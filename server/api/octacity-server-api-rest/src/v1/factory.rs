@@ -113,6 +113,9 @@ pub struct FactoryConfigurationSummaryResource {
   pub version: u64,
   /// Whether new Work can select this version.
   pub enabled: bool,
+  /// Display name of the root Flow pinned to this configuration version.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub flow_name: Option<String>,
   /// Identity creation time in Unix milliseconds.
   pub created_at_unix_ms: i64,
   /// Current-version publication time in Unix milliseconds.

@@ -9,6 +9,11 @@ pub const MAX_ISSUE_TITLE_QUERY_BYTES: usize = 256;
 /// Maximum bytes in a canonical scope/query-bound search continuation.
 pub const MAX_ISSUE_TITLE_CURSOR_BYTES: usize = 1024;
 
+pub(crate) fn normalize_issue_title_query(query: &str) -> Option<String> {
+  (query.len() <= MAX_ISSUE_TITLE_QUERY_BYTES && !query.chars().any(char::is_control))
+    .then(|| query.trim().to_lowercase())
+}
+
 /// One visibility-filtered page; coverage describes only the observed page.
 pub struct IssueTitleSearchPage {
   /// Same-Project visible summaries matching the case-insensitive title query.
@@ -80,10 +85,8 @@ impl IssueReadPrincipal {
   where
     H: ManagementQueryUseCase<ListProjectIssuesQuery, Error = ApplicationError>,
   {
-    if query.len() > MAX_ISSUE_TITLE_QUERY_BYTES || query.chars().any(char::is_control) {
-      return Err(ManagementHandlerError::Application(ApplicationError::invalid()));
-    }
-    let normalized = query.trim().to_lowercase();
+    let normalized = normalize_issue_title_query(query)
+      .ok_or_else(|| ManagementHandlerError::Application(ApplicationError::invalid()))?;
     let query_digest = octacity_server_factory::FactoryDigest::content_sha256(normalized.as_bytes());
     let scope = self.cursor_scope();
     let after = match cursor {

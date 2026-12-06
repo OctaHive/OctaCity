@@ -122,6 +122,9 @@ config/factory/presets/triage/*
 !config/factory/presets/triage/eligibility-v1.json
 !config/factory/presets/triage/eligibility-gate-v1.json
 !config/factory/presets/triage/eligibility-gate-v3.json
+!config/factory/presets/triage/eligibility-binding.json
+!config/factory/presets/triage/eligibility-strict-capture.json
+!config/factory/presets/triage/eligibility-issue-search.json
 !config/factory/presets/triage/classification-v1.json
 !config/factory/presets/triage/classification-v2.json
 !config/factory/presets/triage/classification-gate-v1.json
@@ -154,6 +157,7 @@ config/factory/presets/ticket-delivery/*
 !config/factory/presets/ticket-delivery/specification-accepted-v4.json
 !config/factory/presets/ticket-delivery/requirements-approval-v2.json
 !config/factory/presets/triage/v4.json
+!config/factory/presets/triage/v5.json
 !config/factory/presets/triage/inputs-v3.json
 !config/factory/presets/triage/selected-fields-v1.json
 !config/factory/presets/triage/assignments-v4.json

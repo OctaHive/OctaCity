@@ -231,8 +231,9 @@ pub fn factory_selected_source_journal_fixture() -> FactoryNodeJournalContractFi
 pub fn factory_public_result_journal_fixture(
   schema: FlowDataSchema,
   public: bool,
+  outcome: FactoryKey,
 ) -> FactoryNodeJournalContractFixture {
-  journal_fixture(public_result_execution_fixture(schema, public))
+  journal_fixture(public_result_execution_fixture(schema, public, outcome))
 }
 /// Ordinary agent writing one Project-derived form, with no manually authored action node.
 #[must_use]
@@ -652,6 +653,7 @@ pub async fn verify_factory_node_journal_contract<S: FactoryRunStore, R: Factory
   .unwrap()
   .profile()
   .clone();
+  let outcome = profile.admitted_binding(admitted).unwrap().result_outcome.clone();
   let payload = fixture
     .observation
     .clone()
@@ -691,7 +693,7 @@ pub async fn verify_factory_node_journal_contract<S: FactoryRunStore, R: Factory
     attempt,
     definition,
     FlowRecordObservation {
-      outcome: key("observed"),
+      outcome,
       payload: FlowPayload::new(schema, payload).unwrap(),
       producer: attempt.execution().clone(),
       observed_at: time(20),

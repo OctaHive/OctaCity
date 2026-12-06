@@ -200,6 +200,10 @@ def preparation_mapping(project: str) -> dict:
     return mapping
 
 
+def seed_source_id(namespace: uuid.UUID) -> str:
+    return str(uuid.uuid5(namespace, "input/triage"))
+
+
 def pipeline_selection(client, resources: dict, profiles: dict, context: dict,
                      connection: dict, namespace: uuid.UUID, permissions: dict, *, policy_defaults: dict | None) -> dict:
     """Pin current public Source choices; unsupported narrowing cannot fall back."""
@@ -232,7 +236,7 @@ def pipeline_selection(client, resources: dict, profiles: dict, context: dict,
             "definition_digest": repository["definition_digest"]},
         "execution": {"budget": budget, "permissions": permissions, "max_active_nodes": 1},
         "configuration": configuration, "effects": {},
-        "input": {"id": str(uuid.uuid5(namespace, "input/triage")), "source": source["binding"],
+        "input": {"id": seed_source_id(namespace), "source": source["binding"],
             "reporter": None, "reporting": None,
             "connection": {"id": choices["connection_id"], "version": choices["connection_version"],
                 "access_version": choices["access_version"], "source_configuration": source["connection_configuration"],

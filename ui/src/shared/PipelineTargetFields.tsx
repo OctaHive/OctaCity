@@ -145,9 +145,15 @@ export function usePipelineTarget(
           source,
         }
       : null;
+  const configurationLabel = ({
+    flow_name,
+    id,
+    version,
+  }: components['schemas']['FactoryConfigurationSummaryResource']) =>
+    `${flow_name ? `${flow_name} · v${version}` : t('factory.configurationVersion', { version })} · ${id}`;
   const summary =
     configuration && repository && source
-      ? `${configuration.id} · v${configuration.version}; ${repository.name} · v${repository.version}; ${source.kind === 'default_reference' ? policy?.default_reference : source.value}`
+      ? `${configurationLabel(configuration)}; ${repository.name} · v${repository.version}; ${source.kind === 'default_reference' ? policy?.default_reference : source.value}`
       : '';
   return {
     configurations,
@@ -158,6 +164,7 @@ export function usePipelineTarget(
     configurationItems,
     repositoryItems,
     configuration,
+    configurationLabel,
     repository,
     setConfigurationId,
     setRepositoryId,
@@ -222,7 +229,7 @@ export function PipelineTargetFields({
                   : []),
                 ...selection.configurationItems.map((item) => ({
                   value: `${item.id}:${item.version}`,
-                  label: `${t('factory.configurationVersion', { version: item.version })} · ${item.id}`,
+                  label: selection.configurationLabel(item),
                 })),
               ]}
             />

@@ -24,10 +24,12 @@ struct Manifest {
 #[serde(default, deny_unknown_fields)]
 struct Part {
   schemas: BTreeMap<FactoryKey, FlowTemplateSchema>,
+  schema_revisions: BTreeMap<FactoryKey, SchemaRevision>,
   deliverable_policies: BTreeMap<FactoryKey, crate::CandidateDeliverablePolicy>,
   nodes: Vec<FlowTemplateNode>,
   gate_programs: BTreeMap<FactoryKey, FlowGateProgram>,
   gate_bindings: BTreeMap<FactoryKey, GateBinding>,
+  gate_precondition_checks: BTreeMap<FactoryKey, GatePreconditionCheck>,
   assignments: BTreeMap<FactoryKey, FactoryInstructions>,
   transitions: Vec<FlowTransition>,
   terminals: BTreeMap<FactoryKey, FactoryKey>,
@@ -40,7 +42,25 @@ struct GateBinding {
   program: FactoryKey,
   precondition: FlowPredicate,
   #[serde(default)]
+  precondition_after_checks: Vec<FlowPredicate>,
+  #[serde(default)]
+  precondition_failure_output: Option<crate::FlowDataMapping>,
+  #[serde(default)]
   outputs: BTreeMap<FactoryKey, crate::FlowDataMapping>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GatePreconditionCheck {
+  predicates: Vec<FlowPredicate>,
+  #[serde(default)]
+  failure_fields: BTreeMap<FactoryKey, crate::FlowValueMapping>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SchemaRevision {
+  version: FactoryKey,
+  #[serde(default)]
+  fields: BTreeMap<FactoryKey, crate::FlowFieldSchema>,
 }
 impl FlowDefinitionTemplate {
   /// Assembles explicitly listed, flat configuration parts into the same editable
@@ -52,6 +72,11 @@ impl FlowDefinitionTemplate {
   /// never mutable file references. Nested imports and silent overrides are rejected.
   /// A manifest may explicitly connect a part's terminal to a node (or remove it
   /// with `null`) and remove a named node's queue. Parts may supply missing step assignments.
+  /// A named binding's `all` precondition is followed by its supplied checks.
+  /// A binding with `precondition_after_checks` requires a nonempty check part.
+  /// A part can replace named failure fields.
+  /// A schema revision supplies
+  /// its new version and any revised fields before schema references are expanded.
   pub fn from_manifest(
     bytes: &[u8],
     mut resolve: impl FnMut(&FactoryRepositoryPath) -> Result<Vec<u8>, FactoryError>,
@@ -77,7 +102,9 @@ impl FlowDefinitionTemplate {
     };
     let mut total = bytes.len();
     let mut programs = BTreeMap::new();
+    let mut schema_revisions = BTreeMap::new();
     let mut gate_bindings = BTreeMap::new();
+    let mut gate_precondition_checks = BTreeMap::new();
     let mut assignments = BTreeMap::new();
     let mut paths = BTreeSet::new();
     for path in manifest.parts {
@@ -95,6 +122,11 @@ impl FlowDefinitionTemplate {
           return Err(invalid());
         }
       }
+      for (key, revision) in part.schema_revisions {
+        if schema_revisions.insert(key, revision).is_some() {
+          return Err(invalid());
+        }
+      }
       for (key, policy) in part.deliverable_policies {
         if template.deliverable_policies.insert(key, policy).is_some() {
           return Err(invalid());
@@ -107,6 +139,11 @@ impl FlowDefinitionTemplate {
       }
       for (node, binding) in part.gate_bindings {
         if gate_bindings.insert(node, binding).is_some() {
+          return Err(invalid());
+        }
+      }
+      for (node, check) in part.gate_precondition_checks {
+        if gate_precondition_checks.insert(node, check).is_some() {
           return Err(invalid());
         }
       }
@@ -130,9 +167,11 @@ impl FlowDefinitionTemplate {
       template.context_projections.extend(part.context_projections);
       template.data_projections.extend(part.data_projections);
       if template.schemas.len() > MAX_FLOW_SCHEMA_ENTRIES
+        || schema_revisions.len() > MAX_FLOW_SCHEMA_ENTRIES
         || template.deliverable_policies.len() > MAX_FLOW_SCHEMA_ENTRIES
         || programs.len() > MAX_FLOW_DEFINITION_NODES
         || gate_bindings.len() > MAX_FLOW_DEFINITION_NODES
+        || gate_precondition_checks.len() > MAX_FLOW_DEFINITION_NODES
         || assignments.len() > MAX_FLOW_DEFINITION_NODES
         || template.nodes.len() > MAX_FLOW_DEFINITION_NODES
         || template.transitions.len() > MAX_FLOW_DEFINITION_EDGES
@@ -140,7 +179,20 @@ impl FlowDefinitionTemplate {
         return Err(invalid());
       }
     }
-    for (key, binding) in gate_bindings {
+    for (key, revision) in schema_revisions {
+      let schema = template.schemas.get_mut(&key).ok_or_else(invalid)?;
+      if schema.version == revision.version {
+        return Err(invalid());
+      }
+      if !revision.fields.is_empty() {
+        let crate::FlowValueSchema::Object { fields } = &mut schema.shape else {
+          return Err(invalid());
+        };
+        fields.extend(revision.fields);
+      }
+      schema.version = revision.version;
+    }
+    for (key, mut binding) in gate_bindings {
       let node = template
         .nodes
         .iter_mut()
@@ -149,12 +201,43 @@ impl FlowDefinitionTemplate {
       if node.gate.is_some() || node.kind != crate::FlowNodeKind::DeterministicGate {
         return Err(invalid());
       }
+      let check = gate_precondition_checks.remove(&key);
+      if check.as_ref().is_some_and(|check| check.predicates.is_empty())
+        || (check.is_none() && !binding.precondition_after_checks.is_empty())
+      {
+        return Err(FactoryError::InvalidConfiguration {
+          field: "Flow gate precondition checks",
+        });
+      }
+      if let Some(check) = check {
+        let FlowPredicate::All { predicates } = &mut binding.precondition else {
+          return Err(invalid());
+        };
+        predicates.extend(check.predicates);
+        predicates.append(&mut binding.precondition_after_checks);
+        if !check.failure_fields.is_empty() {
+          let mut value = binding.precondition_failure_output.ok_or_else(invalid)?.value().clone();
+          let crate::FlowValueMapping::Object { fields } = &mut value else {
+            return Err(invalid());
+          };
+          for (field, mapping) in check.failure_fields {
+            *fields.get_mut(&field).ok_or_else(invalid)? = mapping;
+          }
+          binding.precondition_failure_output = Some(crate::FlowDataMapping::new(value)?);
+        }
+      }
       let program = programs.get(&binding.program).ok_or_else(invalid)?;
       let mut program = program.clone().with_precondition(binding.precondition)?;
+      if let Some(mapping) = binding.precondition_failure_output {
+        program = program.with_precondition_failure_output(mapping)?;
+      }
       for (outcome, mapping) in binding.outputs {
         program = program.with_output_mapping(outcome, mapping)?;
       }
       node.gate = Some(program);
+    }
+    if !gate_precondition_checks.is_empty() {
+      return Err(invalid());
     }
     for node in &mut template.nodes {
       if let Some(task) = assignments.remove(&node.key) {

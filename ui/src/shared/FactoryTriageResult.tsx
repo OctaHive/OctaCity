@@ -125,7 +125,15 @@ function EvidenceReference({ value }: { value: unknown }) {
     </code>
   );
 }
-function Lookup({ value, evidence }: { value: unknown; evidence: unknown }) {
+function Lookup({
+  value,
+  evidence,
+  coverage,
+}: {
+  value: unknown;
+  evidence: unknown;
+  coverage: unknown;
+}) {
   const { t } = usePresentation();
   const lookup = object(value);
   const producer = object(lookup.producer);
@@ -133,19 +141,21 @@ function Lookup({ value, evidence }: { value: unknown; evidence: unknown }) {
   const observations = Array.isArray(lookup.observations) ? lookup.observations : [];
   const referenceKeys = useDraftRowKeys(references);
   const observationKeys = useDraftRowKeys(observations);
+  const coverageLabel =
+    coverage === 'complete'
+      ? 'issueOutcomes.coverageComplete'
+      : coverage === 'not_checked'
+        ? 'triageResult.value.search_skipped'
+        : coverage === 'unknown' || lookup.capture_status === 'complete'
+          ? 'triageResult.coverageUnknown'
+          : lookup.capture_status
+            ? 'triageResult.value.coverage_unverified'
+            : 'triageResult.scopeUnavailable';
   return (
     <section aria-label={t('triageResult.lookup')}>
       <h4>{t('triageResult.lookup')}</h4>
       <Rows value={lookup} names={['status', 'capture_status']} />
-      <p>
-        {t(
-          !lookup.capture_status
-            ? 'triageResult.scopeUnavailable'
-            : lookup.capture_status !== 'complete'
-              ? 'triageResult.coverageIncomplete'
-              : 'triageResult.coverageUnknown',
-        )}
-      </p>
+      <p>{t(coverageLabel)}</p>
       {typeof producer.build_id === 'string' ? (
         <Link to={`/builds/${encodeURIComponent(producer.build_id)}`}>
           {t('triageResult.lookupEvidence')}
@@ -157,45 +167,46 @@ function Lookup({ value, evidence }: { value: unknown; evidence: unknown }) {
           {text(producer.attempt_id)} {text(producer.job_id)}
         </code>
       </p>
-      {Array.isArray(evidence)
-        ? references.map((item, index) => (
-            <p key={referenceKeys[index]}>
-              <EvidenceReference value={item} />
-            </p>
-          ))
-        : null}
-      {Array.isArray(lookup.observations)
-        ? observations.map((value, index) => {
-            const observation = object(value);
-            return (
-              <dl key={observationKeys[index]}>
-                <dt>{t('triageResult.source')}</dt>
-                <dd>{text(observation.connection)}</dd>
-                <dt>{t('triageResult.scope')}</dt>
-                <dd>
-                  <Pin value={observation.configuration} />
-                  <Pin value={observation.resource} />
-                </dd>
-                <dt>{t('triageResult.tool')}</dt>
-                <dd>{text(observation.tool)}</dd>
-                <dt>{t('triageResult.observation')}</dt>
-                <dd>{text(observation.status)}</dd>
-                <dt>{t('triageResult.reference')}</dt>
-                <dd>
-                  <EvidenceReference value={observation.reference} />
-                </dd>
-              </dl>
-            );
-          })
-        : null}
+      {references.map((item, index) => (
+        <p key={referenceKeys[index]}>
+          <EvidenceReference value={item} />
+        </p>
+      ))}
+      {observations.map((value, index) => {
+        const observation = object(value);
+        return (
+          <dl key={observationKeys[index]}>
+            <dt>{t('triageResult.source')}</dt>
+            <dd>{text(observation.connection)}</dd>
+            <dt>{t('triageResult.scope')}</dt>
+            <dd>
+              <Pin value={observation.configuration} />
+              <Pin value={observation.resource} />
+            </dd>
+            <dt>{t('triageResult.tool')}</dt>
+            <dd>{text(observation.tool)}</dd>
+            <dt>{t('triageResult.observation')}</dt>
+            <dd>{text(observation.status)}</dd>
+            <dt>{t('triageResult.reference')}</dt>
+            <dd>
+              <EvidenceReference value={observation.reference} />
+            </dd>
+          </dl>
+        );
+      })}
     </section>
   );
 }
 function triageStage(record: Completion) {
   const { identity, version } = record.output_schema;
-  if (record.public_result === undefined || (version !== 'v1' && version !== 'v2')) return;
-  if (identity === 'factory.triage.eligibility_accepted') return 'project';
-  if (identity === 'factory.triage.classification_summary') return 'analyst';
+  if (record.public_result === undefined) return;
+  const legacy = version === 'v1' || version === 'v2';
+  if (
+    identity === 'factory.triage.eligibility_accepted' &&
+    (legacy || version === 'v3' || version === 'v4')
+  )
+    return 'project';
+  if (identity === 'factory.triage.classification_summary' && legacy) return 'analyst';
 }
 export function isTriageCompletion(record: Completion) {
   return triageStage(record) !== undefined;
@@ -217,7 +228,11 @@ export function FactoryTriageResult({ record }: { record: Completion }) {
           value={{ ...value, reason: value.conclusion ?? value.reason }}
           names={['accepted', 'decision', 'reason']}
         />
-        <Lookup value={value.lookup} evidence={value.evidence} />
+        <Lookup
+          value={value.lookup}
+          evidence={value.evidence}
+          coverage={value.duplicate_coverage}
+        />
       </section>
     );
   const observed = object(object(value.evidence).observed);
@@ -245,7 +260,7 @@ export function FactoryTriageResult({ record }: { record: Completion }) {
           'reproducibility',
         ]}
       />
-      {Array.isArray(assessment.dependencies) && assessment.dependencies.length ? (
+      {dependencies.length ? (
         <section aria-label={t('triageResult.dependencies')}>
           <h4>{t('triageResult.dependencies')}</h4>
           {dependencies.map((value, index) => {

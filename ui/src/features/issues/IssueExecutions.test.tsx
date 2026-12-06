@@ -235,6 +235,69 @@ it('explains disabled pipeline setup instead of offering an empty selector', asy
   );
 });
 
+it('labels the manual risk and explains the scope of priority and risk', async () => {
+  setupExecution();
+  await userEvent.click(await screen.findByRole('button', { name: 'Start pipeline' }));
+  const form = await screen.findByRole('region', { name: 'Start pipeline' });
+  expect(within(form).getByRole('spinbutton', { name: 'Work priority' })).toHaveProperty(
+    'value',
+    '0',
+  );
+  expect(within(form).getByRole('combobox', { name: 'Work risk' }).textContent).toBe('low');
+  expect(within(form).getByText('Work risk')).toBeTruthy();
+  expect(within(form).getByText(/priority and risk apply to this run only/i)).toBeTruthy();
+});
+
+it('distinguishes named pipelines and preserves the exact configuration selected for review', async () => {
+  const { configuration, listConfigurations, getConfiguration, executions } = setupExecution();
+  const summary = {
+    ...configuration,
+    enabled: true,
+    created_at_unix_ms: 1,
+    published_at_unix_ms: 1,
+  };
+  listConfigurations.mockResolvedValue({
+    items: [
+      { ...summary, id: 'configuration-a', flow_name: 'Delivery' },
+      { ...summary, id: 'configuration-b', version: 3, flow_name: 'Triage' },
+      { ...summary, id: 'configuration-c' },
+    ],
+    next_cursor: null,
+    total: 3,
+  });
+  const details = configurationFixture();
+  getConfiguration.mockImplementation(async (id, version) => ({
+    ...details,
+    configuration: { ...details.configuration, reference: { ...configuration, id, version } },
+  }));
+
+  await userEvent.click(await screen.findByRole('button', { name: 'Start pipeline' }));
+  const picker = await screen.findByRole('combobox', { name: 'Factory Configurations' });
+  await userEvent.click(picker);
+  expect(screen.getByRole('option', { name: /Delivery · v1/ })).toBeTruthy();
+  expect(
+    screen.getByRole('option', { name: /Factory Configuration.*configuration-c/ }),
+  ).toBeTruthy();
+  await userEvent.click(screen.getByRole('option', { name: /Triage · v3/ }));
+  await userEvent.click(await screen.findByRole('button', { name: 'Review pipeline launch' }));
+
+  const dialog = await screen.findByRole('dialog');
+  expect(dialog.textContent).toContain('Triage · v3');
+  expect(executions.review).toHaveBeenCalledWith(
+    'delivery',
+    issue.id,
+    expect.objectContaining({
+      target: expect.objectContaining({
+        configuration_id: 'configuration-b',
+        configuration_version: 3,
+      }),
+    }),
+    issue.version,
+    expect.any(AbortSignal),
+  );
+  expect(executions.start).not.toHaveBeenCalled();
+});
+
 it('retains visible target choices but disables confirmation after an unavailable refresh', async () => {
   const { projects, queryClient } = setupExecution();
   await userEvent.click(await screen.findByRole('button', { name: 'Start pipeline' }));

@@ -35,6 +35,9 @@ bundled_parts!(
   "flows/base-flow/schemas/work.json",
   "presets/triage/eligibility-v1.json",
   "presets/triage/eligibility-gate-v3.json",
+  "presets/triage/eligibility-binding.json",
+  "presets/triage/eligibility-strict-capture.json",
+  "presets/triage/eligibility-issue-search.json",
   "presets/triage/classification-v2.json",
   "presets/triage/classification-gate-v2.json",
   "presets/triage/routing-v1.json",
@@ -119,6 +122,11 @@ pub(super) const TRIAGE: Release = Release {
   issue_snapshot: false,
   parameters: Some(asset!("presets/triage/parameters-v1.json")),
 };
+const TRIAGE_RETRY_SEARCH: Release = Release {
+  version: "v5",
+  manifest: manifest!("presets/triage/v5.json"),
+  ..TRIAGE
+};
 pub(super) const TICKET_DELIVERY: Release = Release {
   identity: "ticket-delivery",
   version: "v1",
@@ -194,13 +202,14 @@ pub(super) struct Incoming {
 }
 
 // Two explicit consumer input modes and one selected-field producer example.
-pub(super) const RELEASES: [Release; 6] = [
+pub(super) const RELEASES: [Release; 7] = [
   TICKET_DELIVERY,
   ISSUE_DELIVERY,
   PREDECESSOR_DELIVERY_DIAGNOSTICS,
   ISSUE_DELIVERY_DIAGNOSTICS,
   ISSUE_DELIVERY_VALIDATION_DIAGNOSTICS,
   TRIAGE,
+  TRIAGE_RETRY_SEARCH,
 ];
 
 impl Release {

@@ -474,6 +474,7 @@ pub(super) fn insert_factory_schemas(schemas: &mut Map<String, Value>) {
                 nullable(json!({"type":"string","enum":["environment_unavailable","needs_input"]})),
               ),
               ("public_check_failures", json!({"type":"array","maxItems":octacity_server_application::FactoryPublicCheckDiagnostic::max_items(),"items":schema_ref("FactoryPublicCheckDiagnostic")})),
+              ("triage_review_reason", json!({"type":"string","enum":["search_failed","issue_read_failed","lookup_failed","coverage_unverified","search_skipped","assessment_uncertain","evidence_expired","needs_input"]})),
               (
                 "preparation_failure",
                 nullable(json!({"type":"string",
@@ -1032,6 +1033,7 @@ pub(super) fn insert_factory_schemas(schemas: &mut Map<String, Value>) {
         ("project_id", non_empty_string()),
         ("version", positive_integer()),
         ("enabled", boolean()),
+        ("flow_name", non_empty_string()),
         ("created_at_unix_ms", integer()),
         ("published_at_unix_ms", integer()),
       ],

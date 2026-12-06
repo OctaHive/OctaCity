@@ -29,6 +29,7 @@ mod issue_read;
 mod policy;
 mod visibility;
 
+pub(crate) use issue_read::normalize_issue_title_query;
 pub use issue_read::{
   IssueReadPrincipal, IssueTitleSearchPage, MAX_ISSUE_TITLE_CURSOR_BYTES, MAX_ISSUE_TITLE_QUERY_BYTES,
 };

@@ -16,28 +16,36 @@
           "kind": "success",
           "schema": "eligibility_accepted",
           "public_result": true,
-          "issue_presentation": { "kind": "triage_v1" }
+          "issue_presentation": {
+            "kind": "triage_v1"
+          }
         },
         {
           "key": "review",
           "kind": "success",
           "schema": "eligibility_accepted",
           "public_result": true,
-          "issue_presentation": { "kind": "triage_v1" }
+          "issue_presentation": {
+            "kind": "triage_v1"
+          }
         },
         {
           "key": "out_of_scope",
           "kind": "success",
           "schema": "eligibility_accepted",
           "public_result": true,
-          "issue_presentation": { "kind": "triage_v1" }
+          "issue_presentation": {
+            "kind": "triage_v1"
+          }
         },
         {
           "key": "needs_input",
           "kind": "success",
           "schema": "eligibility_accepted",
           "public_result": true,
-          "issue_presentation": { "kind": "triage_v1" }
+          "issue_presentation": {
+            "kind": "triage_v1"
+          }
         }
       ],
       "budget": {
@@ -85,425 +93,224 @@
             }
           }
         }
-      },
-      "gate": {
-        "precondition": {
-          "operation": "all",
-          "predicates": [
-            {
-              "operation": "compare",
-              "left": {
-                "source": "path",
-                "path": "/producer/tool/identity"
-              },
-              "comparison": "equal",
-              "right": {
-                "source": "literal",
-                "value": "native-mcp-evidence"
-              }
+      }
+    }
+  ],
+  "gate_programs": {
+    "triage-eligibility": {
+      "rules": [
+        {
+          "when": {
+            "operation": "compare",
+            "left": {
+              "source": "path",
+              "path": "/conclusion/assessment/uncertainty"
             },
-            {
-              "operation": "compare",
-              "left": {
-                "source": "path",
-                "path": "/producer/tool/version"
-              },
-              "comparison": "equal",
-              "right": {
-                "source": "literal",
-                "value": "v1"
-              }
-            },
-            {
-              "operation": "compare",
-              "left": {
-                "source": "path",
-                "path": "/producer/tool/digest"
-              },
-              "comparison": "equal",
-              "right": {
-                "source": "literal",
-                "value": "6921e3ae725944f5f3969ea11dc7a264d12e205774e4b92195f2f82933c08886"
-              }
-            },
-            {
-              "operation": "compare",
-              "left": {
-                "source": "path",
-                "path": "/fresh_until"
-              },
-              "comparison": "greater",
-              "right": {
-                "source": "observation_time"
-              }
-            },
-            {
-              "operation": "compare",
-              "left": {
-                "source": "path",
-                "path": "/conclusion/verification/status"
-              },
-              "comparison": "equal",
-              "right": {
-                "source": "literal",
-                "value": "observed"
-              }
-            },
-            {
-              "operation": "compare",
-              "left": {
-                "source": "path",
-                "path": "/conclusion/verification/capture_status"
-              },
-              "comparison": "equal",
-              "right": {
-                "source": "literal",
-                "value": "complete"
-              }
-            },
-            {
-              "operation": "for_each",
-              "collection": {
-                "source": "path",
-                "path": "/conclusion/verification/observations"
-              },
-              "quantifier": "every",
-              "predicate": {
+            "comparison": "equal",
+            "right": {
+              "source": "literal",
+              "value": "needs_input"
+            }
+          },
+          "outcome": "needs_input"
+        },
+        {
+          "when": {
+            "operation": "all",
+            "predicates": [
+              {
                 "operation": "compare",
                 "left": {
-                  "source": "item",
-                  "path": "/status"
+                  "source": "path",
+                  "path": "/conclusion/assessment/uncertainty"
                 },
                 "comparison": "equal",
                 "right": {
                   "source": "literal",
-                  "value": "completed"
+                  "value": "clear"
                 }
-              }
-            },
-            {
-              "operation": "for_each",
-              "collection": {
-                "source": "path",
-                "path": "/conclusion/claims"
               },
-              "quantifier": "any",
-              "predicate": {
-                "operation": "all",
-                "predicates": [
-                  {
-                    "operation": "compare",
-                    "left": {
-                      "source": "item",
-                      "path": "/connection"
-                    },
-                    "comparison": "equal",
-                    "right": {
-                      "source": "literal",
-                      "value": "issues"
-                    }
-                  },
-                  {
-                    "operation": "compare",
-                    "left": {
-                      "source": "item",
-                      "path": "/tool"
-                    },
-                    "comparison": "equal",
-                    "right": {
-                      "source": "literal",
-                      "value": "search_issues"
-                    }
-                  },
-                  {
-                    "operation": "compare",
-                    "left": {
-                      "source": "item",
-                      "path": "/pointer"
-                    },
-                    "comparison": "equal",
-                    "right": {
-                      "source": "literal",
-                      "value": "/coverage/has_more"
-                    }
-                  },
-                  {
-                    "operation": "compare",
-                    "left": {
-                      "source": "item",
-                      "path": "/json_text"
-                    },
-                    "comparison": "equal",
-                    "right": {
-                      "source": "literal",
-                      "value": 0
-                    }
-                  },
-                  {
-                    "operation": "compare",
-                    "left": {
-                      "source": "item",
-                      "path": "/value_json"
-                    },
-                    "comparison": "equal",
-                    "right": {
-                      "source": "literal",
-                      "value": "false"
-                    }
-                  }
-                ]
-              }
-            },
-            {
-              "operation": "compare",
-              "left": {
-                "source": "path",
-                "path": "/producer/build_id"
-              },
-              "comparison": "equal",
-              "right": {
-                "source": "path",
-                "path": "/conclusion/verification/producer/build_id"
-              }
-            },
-            {
-              "operation": "compare",
-              "left": {
-                "source": "path",
-                "path": "/producer/attempt_id"
-              },
-              "comparison": "equal",
-              "right": {
-                "source": "path",
-                "path": "/conclusion/verification/producer/attempt_id"
-              }
-            },
-            {
-              "operation": "compare",
-              "left": {
-                "source": "path",
-                "path": "/producer/job_id"
-              },
-              "comparison": "equal",
-              "right": {
-                "source": "path",
-                "path": "/conclusion/verification/producer/job_id"
-              }
-            }
-          ]
-        },
-        "rules": [
-          {
-            "when": {
-              "operation": "compare",
-              "left": {
-                "source": "path",
-                "path": "/conclusion/assessment/uncertainty"
-              },
-              "comparison": "equal",
-              "right": {
-                "source": "literal",
-                "value": "needs_input"
-              }
-            },
-            "outcome": "needs_input"
-          },
-          {
-            "when": {
-              "operation": "all",
-              "predicates": [
-                {
-                  "operation": "compare",
-                  "left": {
-                    "source": "path",
-                    "path": "/conclusion/assessment/uncertainty"
-                  },
-                  "comparison": "equal",
-                  "right": {
-                    "source": "literal",
-                    "value": "clear"
-                  }
+              {
+                "operation": "compare",
+                "left": {
+                  "source": "path",
+                  "path": "/conclusion/assessment/fit"
                 },
-                {
-                  "operation": "compare",
-                  "left": {
-                    "source": "path",
-                    "path": "/conclusion/assessment/fit"
-                  },
-                  "comparison": "equal",
-                  "right": {
-                    "source": "literal",
-                    "value": "fits"
-                  }
+                "comparison": "equal",
+                "right": {
+                  "source": "literal",
+                  "value": "fits"
+                }
+              },
+              {
+                "operation": "for_each",
+                "collection": {
+                  "source": "path",
+                  "path": "/conclusion/claims"
                 },
-                {
-                  "operation": "for_each",
-                  "collection": {
-                    "source": "path",
-                    "path": "/conclusion/claims"
-                  },
-                  "quantifier": "any",
-                  "predicate": {
-                    "operation": "all",
-                    "predicates": [
-                      {
-                        "operation": "compare",
-                        "left": {
-                          "source": "item",
-                          "path": "/connection"
-                        },
-                        "comparison": "equal",
-                        "right": {
-                          "source": "literal",
-                          "value": "issues"
-                        }
+                "quantifier": "any",
+                "predicate": {
+                  "operation": "all",
+                  "predicates": [
+                    {
+                      "operation": "compare",
+                      "left": {
+                        "source": "item",
+                        "path": "/connection"
                       },
-                      {
-                        "operation": "compare",
-                        "left": {
-                          "source": "item",
-                          "path": "/tool"
-                        },
-                        "comparison": "equal",
-                        "right": {
-                          "source": "literal",
-                          "value": "read_issue"
-                        }
-                      },
-                      {
-                        "operation": "compare",
-                        "left": {
-                          "source": "item",
-                          "path": "/pointer"
-                        },
-                        "comparison": "equal",
-                        "right": {
-                          "source": "literal",
-                          "value": "/issue"
-                        }
-                      },
-                      {
-                        "operation": "compare",
-                        "left": {
-                          "source": "item",
-                          "path": "/json_text"
-                        },
-                        "comparison": "equal",
-                        "right": {
-                          "source": "literal",
-                          "value": 0
-                        }
+                      "comparison": "equal",
+                      "right": {
+                        "source": "literal",
+                        "value": "issues"
                       }
-                    ]
-                  }
-                },
-                {
-                  "operation": "compare",
-                  "left": {
-                    "source": "path",
-                    "path": "/conclusion/assessment/duplicate"
-                  },
-                  "comparison": "equal",
-                  "right": {
-                    "source": "literal",
-                    "value": true
-                  }
+                    },
+                    {
+                      "operation": "compare",
+                      "left": {
+                        "source": "item",
+                        "path": "/tool"
+                      },
+                      "comparison": "equal",
+                      "right": {
+                        "source": "literal",
+                        "value": "read_issue"
+                      }
+                    },
+                    {
+                      "operation": "compare",
+                      "left": {
+                        "source": "item",
+                        "path": "/pointer"
+                      },
+                      "comparison": "equal",
+                      "right": {
+                        "source": "literal",
+                        "value": "/issue"
+                      }
+                    },
+                    {
+                      "operation": "compare",
+                      "left": {
+                        "source": "item",
+                        "path": "/json_text"
+                      },
+                      "comparison": "equal",
+                      "right": {
+                        "source": "literal",
+                        "value": 0
+                      }
+                    }
+                  ]
                 }
-              ]
-            },
-            "outcome": "duplicate"
+              },
+              {
+                "operation": "compare",
+                "left": {
+                  "source": "path",
+                  "path": "/conclusion/assessment/duplicate"
+                },
+                "comparison": "equal",
+                "right": {
+                  "source": "literal",
+                  "value": true
+                }
+              }
+            ]
           },
-          {
-            "when": {
-              "operation": "all",
-              "predicates": [
-                {
-                  "operation": "compare",
-                  "left": {
-                    "source": "path",
-                    "path": "/conclusion/assessment/uncertainty"
-                  },
-                  "comparison": "equal",
-                  "right": {
-                    "source": "literal",
-                    "value": "clear"
-                  }
+          "outcome": "duplicate"
+        },
+        {
+          "when": {
+            "operation": "all",
+            "predicates": [
+              {
+                "operation": "compare",
+                "left": {
+                  "source": "path",
+                  "path": "/conclusion/assessment/uncertainty"
                 },
-                {
-                  "operation": "compare",
-                  "left": {
-                    "source": "path",
-                    "path": "/conclusion/assessment/fit"
-                  },
-                  "comparison": "equal",
-                  "right": {
-                    "source": "literal",
-                    "value": "fits"
-                  }
-                },
-                {
-                  "operation": "compare",
-                  "left": {
-                    "source": "path",
-                    "path": "/conclusion/assessment/duplicate"
-                  },
-                  "comparison": "equal",
-                  "right": {
-                    "source": "literal",
-                    "value": false
-                  }
+                "comparison": "equal",
+                "right": {
+                  "source": "literal",
+                  "value": "clear"
                 }
-              ]
-            },
-            "outcome": "classify"
+              },
+              {
+                "operation": "compare",
+                "left": {
+                  "source": "path",
+                  "path": "/conclusion/assessment/fit"
+                },
+                "comparison": "equal",
+                "right": {
+                  "source": "literal",
+                  "value": "fits"
+                }
+              },
+              {
+                "operation": "compare",
+                "left": {
+                  "source": "path",
+                  "path": "/conclusion/assessment/duplicate"
+                },
+                "comparison": "equal",
+                "right": {
+                  "source": "literal",
+                  "value": false
+                }
+              }
+            ]
           },
-          {
-            "when": {
-              "operation": "all",
-              "predicates": [
-                {
-                  "operation": "compare",
-                  "left": {
-                    "source": "path",
-                    "path": "/conclusion/assessment/uncertainty"
-                  },
-                  "comparison": "equal",
-                  "right": {
-                    "source": "literal",
-                    "value": "clear"
-                  }
+          "outcome": "classify"
+        },
+        {
+          "when": {
+            "operation": "all",
+            "predicates": [
+              {
+                "operation": "compare",
+                "left": {
+                  "source": "path",
+                  "path": "/conclusion/assessment/uncertainty"
                 },
-                {
-                  "operation": "compare",
-                  "left": {
-                    "source": "path",
-                    "path": "/conclusion/assessment/fit"
-                  },
-                  "comparison": "equal",
-                  "right": {
-                    "source": "literal",
-                    "value": "out_of_scope"
-                  }
-                },
-                {
-                  "operation": "compare",
-                  "left": {
-                    "source": "path",
-                    "path": "/conclusion/assessment/duplicate"
-                  },
-                  "comparison": "equal",
-                  "right": {
-                    "source": "literal",
-                    "value": false
-                  }
+                "comparison": "equal",
+                "right": {
+                  "source": "literal",
+                  "value": "clear"
                 }
-              ]
-            },
-            "outcome": "out_of_scope"
-          }
-        ],
-        "fallback": "review",
-        "precondition_failure_output": {
+              },
+              {
+                "operation": "compare",
+                "left": {
+                  "source": "path",
+                  "path": "/conclusion/assessment/fit"
+                },
+                "comparison": "equal",
+                "right": {
+                  "source": "literal",
+                  "value": "out_of_scope"
+                }
+              },
+              {
+                "operation": "compare",
+                "left": {
+                  "source": "path",
+                  "path": "/conclusion/assessment/duplicate"
+                },
+                "comparison": "equal",
+                "right": {
+                  "source": "literal",
+                  "value": false
+                }
+              }
+            ]
+          },
+          "outcome": "out_of_scope"
+        }
+      ],
+      "fallback": "review",
+      "outputs": {
+        "duplicate": {
           "value": {
             "mapping": "object",
             "fields": {
@@ -513,14 +320,15 @@
               },
               "decision": {
                 "mapping": "constant",
-                "value": "review"
+                "value": "duplicate"
               },
-              "conclusion": { "mapping": "pointer", "path": "/conclusion/assessment/reason" },
+              "conclusion": {
+                "mapping": "pointer",
+                "path": "/conclusion/assessment/reason"
+              },
               "duplicate_coverage": {
-                "mapping": "if_present",
-                "path": "/conclusion/verification/observations/0",
-                "then": { "mapping": "constant", "value": "unknown" },
-                "otherwise": { "mapping": "constant", "value": "not_checked" }
+                "mapping": "constant",
+                "value": "complete"
               },
               "evidence": {
                 "mapping": "pointer",
@@ -533,136 +341,127 @@
             }
           }
         },
-        "outputs": {
-          "duplicate": {
-            "value": {
-              "mapping": "object",
-              "fields": {
-                "accepted": {
-                  "mapping": "constant",
-                  "value": false
-                },
-                "decision": {
-                  "mapping": "constant",
-                  "value": "duplicate"
-                },
-                "conclusion": { "mapping": "pointer", "path": "/conclusion/assessment/reason" },
-                "duplicate_coverage": { "mapping": "constant", "value": "complete" },
-                "evidence": {
-                  "mapping": "pointer",
-                  "path": "/conclusion/evidence"
-                },
-                "lookup": {
-                  "mapping": "pointer",
-                  "path": "/conclusion/verification"
-                }
+        "review": {
+          "value": {
+            "mapping": "object",
+            "fields": {
+              "accepted": {
+                "mapping": "constant",
+                "value": false
+              },
+              "decision": {
+                "mapping": "constant",
+                "value": "review"
+              },
+              "conclusion": {
+                "mapping": "pointer",
+                "path": "/conclusion/assessment/reason"
+              },
+              "duplicate_coverage": {
+                "mapping": "constant",
+                "value": "complete"
+              },
+              "evidence": {
+                "mapping": "pointer",
+                "path": "/conclusion/evidence"
+              },
+              "lookup": {
+                "mapping": "pointer",
+                "path": "/conclusion/verification"
               }
             }
-          },
-          "review": {
-            "value": {
-              "mapping": "object",
-              "fields": {
-                "accepted": {
-                  "mapping": "constant",
-                  "value": false
-                },
-                "decision": {
-                  "mapping": "constant",
-                  "value": "review"
-                },
-                "conclusion": { "mapping": "pointer", "path": "/conclusion/assessment/reason" },
-                "duplicate_coverage": { "mapping": "constant", "value": "complete" },
-                "evidence": {
-                  "mapping": "pointer",
-                  "path": "/conclusion/evidence"
-                },
-                "lookup": {
-                  "mapping": "pointer",
-                  "path": "/conclusion/verification"
-                }
+          }
+        },
+        "classify": {
+          "value": {
+            "mapping": "object",
+            "fields": {
+              "accepted": {
+                "mapping": "constant",
+                "value": true
+              },
+              "decision": {
+                "mapping": "constant",
+                "value": "eligible"
+              },
+              "conclusion": {
+                "mapping": "pointer",
+                "path": "/conclusion/assessment/reason"
+              },
+              "evidence": {
+                "mapping": "pointer",
+                "path": "/conclusion/evidence"
+              },
+              "lookup": {
+                "mapping": "pointer",
+                "path": "/conclusion/verification"
               }
             }
-          },
-          "classify": {
-            "value": {
-              "mapping": "object",
-              "fields": {
-                "accepted": {
-                  "mapping": "constant",
-                  "value": true
-                },
-                "decision": {
-                  "mapping": "constant",
-                  "value": "eligible"
-                },
-                "conclusion": {
-                  "mapping": "pointer",
-                  "path": "/conclusion/assessment/reason"
-                },
-                "evidence": {
-                  "mapping": "pointer",
-                  "path": "/conclusion/evidence"
-                },
-                "lookup": {
-                  "mapping": "pointer",
-                  "path": "/conclusion/verification"
-                }
+          }
+        },
+        "out_of_scope": {
+          "value": {
+            "mapping": "object",
+            "fields": {
+              "accepted": {
+                "mapping": "constant",
+                "value": false
+              },
+              "decision": {
+                "mapping": "constant",
+                "value": "out_of_scope"
+              },
+              "conclusion": {
+                "mapping": "pointer",
+                "path": "/conclusion/assessment/reason"
+              },
+              "duplicate_coverage": {
+                "mapping": "constant",
+                "value": "complete"
+              },
+              "evidence": {
+                "mapping": "pointer",
+                "path": "/conclusion/evidence"
+              },
+              "lookup": {
+                "mapping": "pointer",
+                "path": "/conclusion/verification"
               }
             }
-          },
-          "out_of_scope": {
-            "value": {
-              "mapping": "object",
-              "fields": {
-                "accepted": {
-                  "mapping": "constant",
-                  "value": false
-                },
-                "decision": {
-                  "mapping": "constant",
-                  "value": "out_of_scope"
-                },
-                "conclusion": { "mapping": "pointer", "path": "/conclusion/assessment/reason" },
-                "duplicate_coverage": { "mapping": "constant", "value": "complete" },
-                "evidence": {
-                  "mapping": "pointer",
-                  "path": "/conclusion/evidence"
-                },
-                "lookup": {
-                  "mapping": "pointer",
-                  "path": "/conclusion/verification"
-                }
-              }
-            }
-          },
-          "needs_input": {
-            "value": {
-              "mapping": "object",
-              "fields": {
-                "accepted": {
-                  "mapping": "constant",
-                  "value": false
-                },
-                "decision": {
-                  "mapping": "constant",
-                  "value": "needs_input"
-                },
-                "conclusion": { "mapping": "pointer", "path": "/conclusion/assessment/reason" },
-                "duplicate_coverage": { "mapping": "constant", "value": "complete" },
-                "evidence": {
-                  "mapping": "pointer",
-                  "path": "/conclusion/evidence"
-                },
-                "lookup": {
-                  "mapping": "pointer",
-                  "path": "/conclusion/verification"
-                }
+          }
+        },
+        "needs_input": {
+          "value": {
+            "mapping": "object",
+            "fields": {
+              "accepted": {
+                "mapping": "constant",
+                "value": false
+              },
+              "decision": {
+                "mapping": "constant",
+                "value": "needs_input"
+              },
+              "conclusion": {
+                "mapping": "pointer",
+                "path": "/conclusion/assessment/reason"
+              },
+              "duplicate_coverage": {
+                "mapping": "constant",
+                "value": "complete"
+              },
+              "evidence": {
+                "mapping": "pointer",
+                "path": "/conclusion/evidence"
+              },
+              "lookup": {
+                "mapping": "pointer",
+                "path": "/conclusion/verification"
               }
             }
           }
         }
       }
     }
-  ]
+  }
 }

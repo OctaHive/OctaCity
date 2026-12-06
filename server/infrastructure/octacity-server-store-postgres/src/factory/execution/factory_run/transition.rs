@@ -1,3 +1,4 @@
+use octacity_server_factory::AdmittedFlow;
 use octacity_server_store::{
   CommitFactoryRunTransition, CommitFactoryRunTransitionOutcome, FactoryBudgetRecord, FactoryLifecycleCheckpoint,
   FactoryTransitionBaseline, StoreError, validate_factory_transition,
@@ -41,11 +42,11 @@ pub(crate) async fn commit_transition(
     None
   };
   let locked = lock_run(&mut transaction, request.run_id).await?;
-  validate_transition(&mut transaction, &locked, &request).await?;
+  let admitted_flow = validate_transition(&mut transaction, &locked, &request).await?;
 
   insert_budget(&mut transaction, request.run_id, &request.budget).await?;
   insert_lifecycle(&mut transaction, &request.lifecycle_checkpoint).await?;
-  append_history(&mut transaction, request.run_id, request.committed_at, &request.append).await?;
+  append_history(&mut transaction, &admitted_flow, request.committed_at, &request.append).await?;
   insert_audit(&mut transaction, &request.audit).await?;
   for record in &request.outbox {
     insert_outbox(&mut transaction, record).await?;
@@ -71,7 +72,7 @@ async fn validate_transition(
   transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
   locked: &super::LockedRun,
   request: &CommitFactoryRunTransition,
-) -> Result<(), StoreError> {
+) -> Result<AdmittedFlow, StoreError> {
   let claim_id = locked
     .claim_id
     .filter(|id| *id == request.claim_id)
@@ -156,7 +157,8 @@ async fn validate_transition(
     locked.work.subject().project_id(),
     &roles,
   )
-  .await
+  .await?;
+  Ok(admitted_flow)
 }
 
 pub(super) async fn insert_budget(

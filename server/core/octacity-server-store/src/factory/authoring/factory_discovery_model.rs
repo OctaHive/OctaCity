@@ -3,7 +3,7 @@ use std::num::NonZeroU16;
 use octacity_server_domain::{ProjectId, Timestamp};
 use octacity_server_factory::{
   ExternalWorkIdentity, FactoryConfigurationId, FactoryConfigurationVersion, FactoryKey, FactoryRunId, FactoryRunState,
-  FactoryRunVersion, ImmutableReference, WorkEnvelopeId,
+  FactoryRunVersion, FlowGateBinding, FlowNodeDefinition, FlowNodeRecord, ImmutableReference, WorkEnvelopeId,
 };
 
 use crate::factory::execution::factory_public_check_diagnostic::{class_preparation_failure, terminal_check_report};
@@ -92,6 +92,8 @@ pub struct CurrentFactoryConfigurationSummary {
   pub version: FactoryConfigurationVersion,
   /// Whether new Work may select the current version.
   pub enabled: bool,
+  /// Display name of the exact root Flow pinned to this configuration version, if named.
+  pub flow_name: Option<String>,
   /// Authoritative identity creation time.
   pub created_at: Timestamp,
   /// Authoritative current-version publication time.
@@ -287,20 +289,116 @@ pub struct FactoryRunCompletionSummary {
   /// Closed actionable cause, available only for a verified unavailable command environment.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub preparation_failure: Option<octacity_server_factory::CommandPreparationFailure>,
+  /// Reason a public Triage eligibility decision reached project review.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub triage_review_reason: Option<EligibilityReviewReason>,
   /// Public, producer-redacted check failures preserved by the observation contract.
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub public_check_failures: Vec<crate::FactoryPublicCheckDiagnostic>,
 }
+/// Bounded facts projected from an exact, public eligibility result.
+#[derive(serde::Deserialize)]
+pub struct FactoryEligibilityObservation {
+  decision: Option<String>,
+  duplicate_coverage: Option<String>,
+  lookup_failure: Option<String>,
+  legacy_search_failed: bool,
+  deadline_expired: Option<bool>,
+}
+
+impl FactoryEligibilityObservation {
+  fn supports(schema: &ImmutableReference) -> bool {
+    schema.identity().as_str() == "factory.triage.eligibility_accepted"
+      && matches!(schema.version().as_str(), "v3" | "v4")
+  }
+
+  fn from_payload(payload: &serde_json::Value, deadline_expired: Option<bool>) -> Self {
+    Self {
+      decision: payload["decision"].as_str().map(str::to_owned),
+      duplicate_coverage: payload["duplicate_coverage"].as_str().map(str::to_owned),
+      lookup_failure: payload["lookup"]["failure"].as_str().map(str::to_owned),
+      legacy_search_failed: payload["lookup"]["observations"].as_array().is_some_and(|calls| {
+        calls
+          .iter()
+          .any(|call| call["connection"] == "issues" && call["tool"] == "search_issues" && call["status"] == "failed")
+      }),
+      deadline_expired,
+    }
+  }
+
+  /// Computes the compact expiry fact from the pinned public eligibility gate and its exact input.
+  /// Absence means the record does not use this review contract.
+  pub fn recorded_deadline_expiry(record: &FlowNodeRecord, node: &FlowNodeDefinition) -> Option<bool> {
+    let outcome = node.outcome(record.outcome())?;
+    let gate = node.gate()?;
+    let output_schema = record.payload().schema();
+    let input = record.input().payload();
+    (outcome.public_result()
+      && outcome.schema() == output_schema
+      && Self::supports(output_schema)
+      && record.outcome().as_str() == "review")
+      .then(|| {
+        Self::deadline_blocks(
+          gate,
+          record.outcome(),
+          input.schema(),
+          input.value(),
+          output_schema,
+          record.observed_at(),
+        )
+      })
+  }
+
+  /// Adds the previously unrecorded deadline fact from a legacy record's original JSON.
+  pub fn replay_deadline(
+    &mut self,
+    gate: &FlowGateBinding,
+    outcome: &FactoryKey,
+    input_schema: &ImmutableReference,
+    input: &serde_json::Value,
+    output_schema: &ImmutableReference,
+    observed_at: Timestamp,
+  ) {
+    self
+      .deadline_expired
+      .get_or_insert_with(|| Self::deadline_blocks(gate, outcome, input_schema, input, output_schema, observed_at));
+  }
+
+  fn deadline_blocks(
+    gate: &FlowGateBinding,
+    outcome: &FactoryKey,
+    input_schema: &ImmutableReference,
+    input: &serde_json::Value,
+    output_schema: &ImmutableReference,
+    observed_at: Timestamp,
+  ) -> bool {
+    input_schema.identity().as_str() == "factory.triage.eligibility_gate_input"
+      && matches!(
+        (input_schema.version().as_str(), output_schema.version().as_str()),
+        ("v2", "v3") | ("v3", "v4")
+      )
+      && octacity_server_factory::FlowGateProgram::expired_deadline_blocks(
+        gate,
+        outcome,
+        input,
+        "/fresh_until",
+        observed_at,
+      )
+  }
+}
+
 impl FactoryRunCompletionSummary {
   /// Adds typed reasons and explicitly public check diagnostics from an owner-verified observation.
   /// Shared by snapshot and bounded PostgreSQL discovery; private result data
   /// and unrecognized status/reason text never enter the public summary.
+  /// A freshness diagnosis requires the exact recorded gate's deadline check.
   #[must_use]
   pub fn with_observation(
     mut self,
     schema: &ImmutableReference,
     payload: &serde_json::Value,
     public_result: bool,
+    eligibility: Option<&FactoryEligibilityObservation>,
   ) -> Self {
     let command_status = matches!(
       schema.identity().as_str(),
@@ -331,7 +429,66 @@ impl FactoryRunCompletionSummary {
     };
     self.command_status = command_status;
     self.preparation_failure = preparation_failure;
+    self.triage_review_reason = eligibility
+      .filter(|_| public_result && FactoryEligibilityObservation::supports(schema))
+      .and_then(|facts| EligibilityReviewReason::from_observation(facts, schema, &self.outcome));
     self
+  }
+}
+/// Safe reason from accepted Triage evidence, independent of the model's free-text assessment.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EligibilityReviewReason {
+  /// A search call failed and coverage was not accepted.
+  SearchFailed,
+  /// Reading the Issue failed independently of duplicate search coverage.
+  IssueReadFailed,
+  /// Another required lookup did not complete.
+  LookupFailed,
+  /// The exact eligibility evidence was already expired when the gate evaluated it.
+  EvidenceExpired,
+  /// The search did not establish the required bounded coverage.
+  CoverageUnverified,
+  /// The accepted result retains no search observations.
+  SearchSkipped,
+  /// The bounded search passed and the assessment still requires review.
+  AssessmentUncertain,
+  /// The assessment requires further task information.
+  NeedsInput,
+}
+impl EligibilityReviewReason {
+  fn from_observation(
+    facts: &FactoryEligibilityObservation,
+    schema: &ImmutableReference,
+    outcome: &FactoryKey,
+  ) -> Option<Self> {
+    let decision = facts.decision.as_deref()?;
+    if decision != outcome.as_str() {
+      return None;
+    }
+    let coverage = facts.duplicate_coverage.as_deref();
+    if decision == "review" {
+      if schema.version().as_str() == "v4" {
+        match facts.lookup_failure.as_deref() {
+          Some("search_failed") => return Some(Self::SearchFailed),
+          Some("issue_read_failed") => return Some(Self::IssueReadFailed),
+          Some("lookup_failed") => return Some(Self::LookupFailed),
+          _ => {}
+        }
+      } else if coverage == Some("unknown") && facts.legacy_search_failed {
+        return Some(Self::SearchFailed);
+      }
+      if facts.deadline_expired == Some(true) {
+        return Some(Self::EvidenceExpired);
+      }
+    }
+    match (decision, coverage?) {
+      ("needs_input", "complete" | "unknown" | "not_checked") => Some(Self::NeedsInput),
+      ("review", "complete") => Some(Self::AssessmentUncertain),
+      ("review", "not_checked") => Some(Self::SearchSkipped),
+      ("review", "unknown") => Some(Self::CoverageUnverified),
+      _ => None,
+    }
   }
 }
 /// Closed command observation statuses that explain an inconclusive terminal.
@@ -591,13 +748,20 @@ impl FactoryRunSummaryDiagnostics {
     let completion = snapshot
       .resolved_terminal_result()?
       .map(|(terminal, record)| {
-        let outcome = snapshot
+        let node = snapshot
           .admitted_flow
           .closure()
           .definition(record.input().definition())
           .and_then(|flow| flow.node(record.input().node()))
-          .and_then(|node| node.outcome(record.outcome()))
           .ok_or(StoreError::Unavailable)?;
+        let outcome = node.outcome(record.outcome()).ok_or(StoreError::Unavailable)?;
+        let eligibility =
+          (outcome.public_result() && FactoryEligibilityObservation::supports(record.payload().schema())).then(|| {
+            FactoryEligibilityObservation::from_payload(
+              record.payload().value(),
+              FactoryEligibilityObservation::recorded_deadline_expiry(record, node),
+            )
+          });
         Ok(
           FactoryRunCompletionSummary {
             terminal,
@@ -607,12 +771,14 @@ impl FactoryRunSummaryDiagnostics {
             kind: outcome.kind(),
             command_status: None,
             preparation_failure: None,
+            triage_review_reason: None,
             public_check_failures: vec![],
           }
           .with_observation(
             record.payload().schema(),
             record.payload().value(),
             outcome.public_result(),
+            eligibility.as_ref(),
           ),
         )
       })
@@ -744,6 +910,90 @@ pub struct FactoryRunPage {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn triage_review_summary_explains_the_public_evidence_without_copying_the_report() {
+    let summary: FactoryRunCompletionSummary = serde_json::from_value(serde_json::json!({
+      "terminal":"project_review", "node_attempt_id":"11111111-1111-4111-8111-111111111111",
+      "node":"eligibility_gate", "outcome":"review", "kind":"success", "command_status":null
+    }))
+    .unwrap();
+    let schema = ImmutableReference::new(
+      FactoryKey::new("factory.triage.eligibility_accepted").unwrap(),
+      FactoryKey::new("v3").unwrap(),
+      octacity_server_factory::FactoryDigest::from_bytes([1; 32]),
+    );
+    let payload = serde_json::json!({
+      "accepted":false, "decision":"review", "duplicate_coverage":"unknown", "conclusion":"report-canary",
+      "lookup":{"observations":[{"connection":"issues","tool":"search_issues","status":"failed"}]}
+    });
+    let facts = FactoryEligibilityObservation::from_payload(&payload, None);
+    let projected =
+      serde_json::to_value(summary.clone().with_observation(&schema, &payload, true, Some(&facts))).unwrap();
+    assert_eq!(projected["triage_review_reason"], "search_failed");
+    assert!(!projected.to_string().contains("report-canary"));
+    let private =
+      serde_json::to_value(summary.clone().with_observation(&schema, &payload, false, Some(&facts))).unwrap();
+    assert!(private.get("triage_review_reason").is_none());
+    let verified = ImmutableReference::new(
+      schema.identity().clone(),
+      FactoryKey::new("v4").unwrap(),
+      schema.digest(),
+    );
+    let gate = octacity_server_factory::FlowGateProgram::new(vec![], FactoryKey::new("review").unwrap())
+      .unwrap()
+      .with_precondition(
+        serde_json::from_value(serde_json::json!({
+          "operation":"compare","left":{"source":"path","path":"/fresh_until"},
+          "comparison":"greater","right":{"source":"observation_time"}
+        }))
+        .unwrap(),
+      )
+      .unwrap()
+      .binding()
+      .unwrap();
+    let input_schema = ImmutableReference::new(
+      FactoryKey::new("factory.triage.eligibility_gate_input").unwrap(),
+      FactoryKey::new("v3").unwrap(),
+      schema.digest(),
+    );
+    for (deadline, failure, expected) in [
+      (16, None, "evidence_expired"),
+      (17, None, "coverage_unverified"),
+      (16, Some("issue_read_failed"), "issue_read_failed"),
+    ] {
+      let mut result = payload.clone();
+      result["lookup"]["failure"] = serde_json::json!(failure);
+      let mut facts = FactoryEligibilityObservation::from_payload(&result, None);
+      facts.replay_deadline(
+        &gate,
+        &summary.outcome,
+        &input_schema,
+        &serde_json::json!({"fresh_until":deadline}),
+        &verified,
+        Timestamp::from_unix_millis(16).unwrap(),
+      );
+      let projected = summary.clone().with_observation(&verified, &result, true, Some(&facts));
+      assert_eq!(
+        serde_json::to_value(projected).unwrap()["triage_review_reason"],
+        expected
+      );
+    }
+    let legacy = ImmutableReference::new(
+      schema.identity().clone(),
+      FactoryKey::new("v1").unwrap(),
+      schema.digest(),
+    );
+    for (schema, payload) in [
+      (&legacy, payload.clone()),
+      (&schema, serde_json::json!({"decision":"review"})),
+    ] {
+      let facts = FactoryEligibilityObservation::from_payload(&payload, None);
+      let projected =
+        serde_json::to_value(summary.clone().with_observation(schema, &payload, true, Some(&facts))).unwrap();
+      assert!(projected.get("triage_review_reason").is_none());
+    }
+  }
 
   #[test]
   fn factory_discovery_requests_enforce_bounds_and_time_order() {

@@ -9,9 +9,51 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import factory_stand_flow
+import factory_local_stand as stand
 
 
 class FactoryStandFlowTests(unittest.TestCase):
+    def test_interrupted_v4_installation_finishes_configuration_with_the_published_flow(self):
+        project, namespace = str(uuid.uuid4()), uuid.uuid4()
+        flow_id = str(uuid.uuid5(namespace, "flow/triage/manual-v1"))
+        flow = {"closure": {"root": {"id": flow_id, "version": 1, "digest": "a" * 64}},
+                "limits": {}, "data_schemas": []}
+        configuration_id = stand._seed_configuration_id(namespace)
+        reference = {"project_id": project, "id": configuration_id, "version": 1}
+        calls = []
+
+        class Client:
+            def get(self, path):
+                if path == f"/api/v1/flow-definitions/{flow_id}/versions/1":
+                    return {"project_id": project, "flow": flow}
+                if path.endswith("/issue-property-definitions"):
+                    return {"version": 1, "definition": {}}
+                if path.endswith("/factory-presets"):
+                    return {"items": [{"reference": {"identity": "triage", "version": "v5", "digest": "b" * 64}}]}
+                raise AssertionError(path)
+
+            def post(self, path, key, body):
+                calls.append(path)
+                if path.endswith("/input-documents"):
+                    return {"artifact": {}}
+                if path.endswith("/factory-presets/resolve"):
+                    return {"diagnostics": [], "flow": {"root": {"nodes": []}}}
+                if path.endswith("/flow-definitions/validate"):
+                    return {"closure": {"root": {"id": flow_id, "version": 1, "digest": "b" * 64}}}
+                if path.endswith("/flow-definitions"):
+                    raise stand.bootstrap.HttpStatusError(409)
+                if path.startswith("/api/v1/factory-configurations"):
+                    self_test.assertEqual(body["definition"]["flow"], flow)
+                    return {"resource": {"configuration": {"reference": reference, "flow": flow}}}
+                raise AssertionError(path)
+
+        self_test = self
+        receipt = stand.publish_triage(Client(), project, {"profiles": {}, "context": {},
+            "execution": {"budget": {}, "permissions": {}}, "configuration": {}}, namespace, enabled=True)
+        self.assertEqual(receipt["configuration"], reference)
+        self.assertEqual(receipt["flow"]["digest"], "a" * 64)
+        self.assertEqual(calls, ["/api/v1/factory-configurations/validate", "/api/v1/factory-configurations"])
+
     def test_stand_preserves_reviewed_limits_instead_of_resolver_product_defaults(self):
         project, namespace = str(uuid.uuid4()), uuid.uuid4()
         configured = {"example_preset": {"identity": "triage", "version": "v4"},
@@ -64,7 +106,7 @@ class FactoryStandFlowTests(unittest.TestCase):
 
     def test_stand_uses_the_common_template_resolver_instead_of_copying_field_schemas(self):
         project, namespace = str(uuid.uuid4()), uuid.uuid4()
-        preset = {"identity": "triage", "version": "v4", "digest": "a" * 64}
+        preset = {"identity": "triage", "version": "v5", "digest": "a" * 64}
         role, profile = {"id": "role"}, {"id": "profile", "version": 1}
         calls = []
         class Client:
@@ -99,7 +141,7 @@ class FactoryStandFlowTests(unittest.TestCase):
         original = copy.deepcopy(selection)
         class Client:
             def get(self, path):
-                return {"items": [{"reference": {"identity": "triage", "version": "v4", "digest": "c" * 64}}]}
+                return {"items": [{"reference": {"identity": "triage", "version": "v5", "digest": "c" * 64}}]}
             def post(self, path, key, body):
                 assert body["profiles"] == {"custom_stage": {"profile": profile, "role": role}}
                 assert body["context"] == {"custom_stage": context}

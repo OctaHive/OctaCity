@@ -43,6 +43,8 @@
     "flows/base-flow/schemas/work.json",
     "presets/triage/eligibility-v1.json",
     "presets/triage/eligibility-gate-v3.json",
+    "presets/triage/eligibility-binding.json",
+    "presets/triage/eligibility-strict-capture.json",
     "presets/triage/direct-classification-v1.json",
     "presets/triage/selected-fields-v1.json",
     "presets/triage/assignments-v4.json"

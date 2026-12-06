@@ -19,6 +19,7 @@ mod evidence;
 mod mcp;
 mod mcp_binding;
 mod mcp_conclusion;
+mod mcp_issue_retry;
 mod mcp_schema;
 mod native_capture;
 mod node;

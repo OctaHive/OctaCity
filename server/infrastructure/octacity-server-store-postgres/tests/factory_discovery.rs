@@ -1021,6 +1021,8 @@ async fn cleanup_generic_node_journal(
 #[tokio::test]
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn factory_configuration_admission_and_discovery_match_the_in_memory_contract() {
+  use octacity_server_factory::{FactoryText, PinnedFlowDefinitionClosure};
+
   let database = TestDatabase::migrated().await;
   let memory = InMemoryFactoryConfigurationStore::new();
   let postgres = PostgresStore::new(database.pool.clone());
@@ -1030,6 +1032,7 @@ async fn factory_configuration_admission_and_discovery_match_the_in_memory_contr
   memory.seed_project(project_id).unwrap();
   memory.seed_project(foreign_project_id).unwrap();
 
+  let mut replacement_fixture = fixture(project_id);
   let fixture = fixture(project_id);
   memory.enable_project(project_id, fixture.choices.clone()).unwrap();
   let published_at = time(10);
@@ -1077,13 +1080,22 @@ async fn factory_configuration_admission_and_discovery_match_the_in_memory_contr
     .factory_configuration_version(configuration_id(101), FactoryConfigurationVersion::INITIAL)
     .await
     .unwrap();
+  let flow = replacement_fixture.draft.flow.as_mut().unwrap();
+  let root = flow
+    .closure
+    .definition(flow.closure.root())
+    .unwrap()
+    .clone()
+    .with_name(Some(FactoryText::new("Triage").unwrap()))
+    .unwrap();
+  flow.closure = PinnedFlowDefinitionClosure::new(root.reference(), vec![root]).unwrap();
   let replacement = initial
     .configuration
     .replace(
       FactoryConfigurationVersion::new(2).unwrap(),
       digest(40),
-      fixture.draft.clone(),
-      &fixture.choices,
+      replacement_fixture.draft.clone(),
+      &replacement_fixture.choices,
     )
     .unwrap();
   let replacement_request = ReplaceFactoryConfiguration {
@@ -1095,7 +1107,7 @@ async fn factory_configuration_admission_and_discovery_match_the_in_memory_contr
       id: configuration_id(101),
       expected_current_version: FactoryConfigurationVersion::INITIAL,
       definition_digest: digest(40),
-      draft: fixture.draft.clone(),
+      draft: replacement_fixture.draft,
     },
   };
   let expected = memory
@@ -1148,6 +1160,7 @@ async fn factory_configuration_admission_and_discovery_match_the_in_memory_contr
     configuration_ids_from(&actual.items),
     [configuration_id(103), configuration_id(102)]
   );
+  assert!(actual.items.iter().all(|item| item.flow_name.is_none()));
 
   let second_request =
     || ListProjectFactoryConfigurations::new(project_id, actual.next_cursor, 2, configuration_visibility()).unwrap();
@@ -1162,6 +1175,8 @@ async fn factory_configuration_admission_and_discovery_match_the_in_memory_contr
   assert_eq!(actual, expected);
   assert_eq!(actual.total, 3, "count is computed before cursor pagination");
   assert_eq!(configuration_ids_from(&actual.items), [configuration_id(101)]);
+  assert_eq!(actual.items[0].version.get(), 2);
+  assert_eq!(actual.items[0].flow_name.as_deref(), Some("Triage"));
 
   let repository = repository(project_id, repository_id(301));
   seed_repository(&database.pool, &repository).await;

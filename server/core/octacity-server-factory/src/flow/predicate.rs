@@ -228,6 +228,12 @@ impl FlowGateProgram {
     self.validate_bytes()?;
     Ok(self)
   }
+  /// Selects the record to retain when the bound precondition cannot be verified.
+  pub(super) fn with_precondition_failure_output(mut self, mapping: FlowDataMapping) -> Result<Self, FactoryError> {
+    self.precondition_failure_output = Some(mapping);
+    self.validate_bytes()?;
+    Ok(self)
+  }
   /// Shares one bounded mapping across declared outcomes without an explicit override.
   /// Output shape is still checked against the selected outcome's exact schema.
   pub fn with_default_output_mapping(mut self, mapping: FlowDataMapping) -> Result<Self, FactoryError> {
@@ -306,14 +312,67 @@ impl FlowGateProgram {
   }
   /// Validates the pinned evaluator and every declared rule/fallback outcome.
   pub fn from_node(node: &FlowNodeDefinition) -> Result<Self, FactoryError> {
-    let binding = node.gate().ok_or_else(invalid)?;
-    if node.kind() != FlowNodeKind::DeterministicGate || binding.policy() != &policy_reference()? {
+    if node.kind() != FlowNodeKind::DeterministicGate {
       return Err(invalid());
     }
-    let program: Self = serde_json::from_value(binding.parameters().clone()).map_err(|_| invalid())?;
+    let program = Self::from_binding(node.gate().ok_or_else(invalid)?)?;
     program.validate_outcomes(node)?;
     Ok(program)
   }
+
+  /// Explains a recorded fallback when the deadline was the blocking precondition.
+  /// Replay uses the same input, time and budget. Only ordering comparisons of
+  /// the named deadline against observation time receive a hypothetical fresh value.
+  #[must_use]
+  pub fn expired_deadline_blocks(
+    binding: &FlowGateBinding,
+    outcome: &FactoryKey,
+    input: &Value,
+    path: &str,
+    observed_at: Timestamp,
+  ) -> bool {
+    let now = observed_at.unix_millis();
+    let Some(expires_at) = input.pointer(path).and_then(Value::as_i64) else {
+      return false;
+    };
+    if expires_at > now {
+      return false;
+    }
+    let Ok(program) = Self::from_binding(binding) else {
+      return false;
+    };
+    let Some(precondition) = program.precondition.filter(|_| &program.fallback == outcome) else {
+      return false;
+    };
+    let Some(fresh_until) = now.checked_add(1).map(Value::from) else {
+      return false;
+    };
+    let time = Value::from(now);
+    let inputs = PredicateInput {
+      root: input,
+      at: Some(&time),
+      fresh_deadline: None,
+    };
+    let mut original_budget = MAX_EVALUATION_STEPS;
+    let mut diagnostic_budget = MAX_EVALUATION_STEPS;
+    precondition.evaluate_with_inputs(inputs, None, &mut original_budget) == Ok(false)
+      && precondition.evaluate_with_inputs(
+        PredicateInput {
+          fresh_deadline: Some((path, &fresh_until)),
+          ..inputs
+        },
+        None,
+        &mut diagnostic_budget,
+      ) == Ok(true)
+  }
+
+  fn from_binding(binding: &FlowGateBinding) -> Result<Self, FactoryError> {
+    if binding.policy() != &policy_reference()? {
+      return Err(invalid());
+    }
+    serde_json::from_value(binding.parameters().clone()).map_err(|_| invalid())
+  }
+
   /// Checks every mapping that can produce a field of the declared outcome.
   pub fn outcome_selects_only(&self, outcome: &FactoryKey, path: &str, check: &mut impl FnMut(&str) -> bool) -> bool {
     let output = self.outputs.get(outcome).or(self.default_output.as_ref());
@@ -468,6 +527,13 @@ pub(super) fn validate_predicates<'a>(
   }
   Ok(())
 }
+#[derive(Clone, Copy)]
+struct PredicateInput<'a> {
+  root: &'a Value,
+  at: Option<&'a Value>,
+  fresh_deadline: Option<(&'a str, &'a Value)>,
+}
+
 impl FlowPredicate {
   fn validate(&self, depth: usize, count: &mut usize, in_item: bool) -> Result<(), FactoryError> {
     *count += 1;
@@ -518,6 +584,24 @@ impl FlowPredicate {
     at: Option<&Value>,
     remaining: &mut usize,
   ) -> Result<bool, FlowPredicateFailure> {
+    self.evaluate_with_inputs(
+      PredicateInput {
+        root,
+        at,
+        fresh_deadline: None,
+      },
+      item,
+      remaining,
+    )
+  }
+
+  fn evaluate_with_inputs(
+    &self,
+    inputs: PredicateInput<'_>,
+    item: Option<&Value>,
+    remaining: &mut usize,
+  ) -> Result<bool, FlowPredicateFailure> {
+    let PredicateInput { root, at, .. } = inputs;
     *remaining = remaining
       .checked_sub(1)
       .ok_or(FlowPredicateFailure::EvaluationBoundExceeded)?;
@@ -525,12 +609,12 @@ impl FlowPredicate {
       Self::All { predicates } => FlowQuantifier::Every.aggregate(
         predicates
           .iter()
-          .map(|predicate| predicate.evaluate(root, item, at, remaining)),
+          .map(|predicate| predicate.evaluate_with_inputs(inputs, item, remaining)),
       ),
       Self::Any { predicates } => FlowQuantifier::Any.aggregate(
         predicates
           .iter()
-          .map(|predicate| predicate.evaluate(root, item, at, remaining)),
+          .map(|predicate| predicate.evaluate_with_inputs(inputs, item, remaining)),
       ),
       Self::ForEach {
         collection,
@@ -544,10 +628,12 @@ impl FlowPredicate {
         quantifier.aggregate(
           values
             .iter()
-            .map(|value| predicate.evaluate(root, Some(value), at, remaining)),
+            .map(|value| predicate.evaluate_with_inputs(inputs, Some(value), remaining)),
         )
       }
-      Self::Not { predicate } => predicate.evaluate(root, item, at, remaining).map(|known| !known),
+      Self::Not { predicate } => predicate
+        .evaluate_with_inputs(inputs, item, remaining)
+        .map(|known| !known),
       Self::Exists { operand } => operand.resolve(root, item, at).map(|_| true),
       Self::Absent { path } => Ok(root.pointer(path).is_none()),
       Self::Compare {
@@ -555,7 +641,22 @@ impl FlowPredicate {
         comparison,
         right,
       } => {
-        let (left, right) = (left.resolve(root, item, at)?, right.resolve(root, item, at)?);
+        let (left_value, right_value) = (left.resolve(root, item, at)?, right.resolve(root, item, at)?);
+        let (left, right) = match (inputs.fresh_deadline, left, right, comparison) {
+          (
+            Some((deadline, fresh)),
+            FlowOperand::Path { path },
+            FlowOperand::ObservationTime,
+            FlowComparison::Greater | FlowComparison::LessOrEqual,
+          ) if path == deadline => (fresh, right_value),
+          (
+            Some((deadline, fresh)),
+            FlowOperand::ObservationTime,
+            FlowOperand::Path { path },
+            FlowComparison::Greater | FlowComparison::LessOrEqual,
+          ) if path == deadline => (left_value, fresh),
+          _ => (left_value, right_value),
+        };
         match comparison {
           FlowComparison::ExactValue => Ok(left == right),
           FlowComparison::HasKey => Ok(

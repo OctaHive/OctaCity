@@ -210,8 +210,12 @@ fn a_build_using_the_specification_schema_name_cannot_mark_an_artifact_approved(
       .unwrap(),
     )
     .unwrap();
-    let (store, factory, issue, mut fixture) =
-      associated_journal_for(testing::factory_public_result_journal_fixture(schema, false)).await;
+    let (store, factory, issue, mut fixture) = associated_journal_for(testing::factory_public_result_journal_fixture(
+      schema,
+      false,
+      "observed".parse().unwrap(),
+    ))
+    .await;
     let selected = fixture.admission.work.artifacts().task().clone();
     let other = fixture.admission.work.artifacts().acceptance();
     let wrong_bytes = FactoryArtifactReference::new(

@@ -936,7 +936,7 @@ class FactoryStandTriageTests(unittest.TestCase):
                     return self.reply({"items": [{"project_id": project, "name": name, "artifact": artifact,
                         "published_at": 1} for name, artifact in published["documents"].items()], "next_cursor": None})
                 if self.path == base + "/factory-presets":
-                    return self.reply({"items": [{"reference": {"identity": "triage", "version": "v4", "digest": "a" * 64}}]})
+                    return self.reply({"items": [{"reference": {"identity": "triage", "version": "v5", "digest": "a" * 64}}]})
                 self.reply({"error": "no unreviewed dependency"}, 404)
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -979,7 +979,8 @@ class FactoryStandTriageTests(unittest.TestCase):
                     if body["definition"]["enabled"] or body["definition"]["flow"]["closure"]["root"]["id"] not in published["flows"]:
                         return self.reply({"error": "publish the reviewed disabled definition"}, 422)
                     published["configurations"][body["id"]] = body["definition"]
-                    result = {"resource": {"configuration": {"reference": reference(body["id"])}}}
+                    result = {"resource": {"configuration": {
+                        "reference": reference(body["id"]), "flow": body["definition"]["flow"]}}}
                 elif self.path == f"{base}/factory-source-inputs/{input_id}/versions":
                     entry, = body["intent"]["inputs"]
                     if self.headers.get("If-None-Match") != "*" or entry["definition"]["enabled"]:

@@ -120,6 +120,22 @@ def _read_seed_configuration(client, project: str, identity: str, version: int =
     return result
 
 
+def _read_seed_source(client, configuration: dict, namespace: uuid.UUID) -> dict | None:
+    target = configuration["reference"]
+    project, identity = target["project_id"], triage.seed_source_id(namespace)
+    try:
+        record = client.get(f"/api/v1/projects/{project}/factory-source-inputs/{identity}/versions/1")
+    except bootstrap.HttpStatusError as error:
+        if error.status == 404:
+            return None
+        raise
+    source = record["definition"]
+    if (record["kind"], source["project_id"], source["id"], source["version"], source["definition"]["target"]) != (
+            "input", project, identity, 1, target):
+        raise ValueError(f"Triage Source {identity} v1 differs from its retained identity or Configuration")
+    return source
+
+
 def run_triage_stand(root: Path, source: str | None, revision: str | None, *,
                      github_repository: str | None = None, github_token_file: Path | None = None,
                      delivery_test_packs: list[Path] | None = None,
@@ -314,10 +330,14 @@ def run_triage_stand(root: Path, source: str | None, revision: str | None, *,
             raise ValueError("stand Configuration requires Project policy defaults")
     published = {"flow": None, "configuration": None, "input": None}
     if seed_example:
-        selection = triage.pipeline_selection(client, resources, profiles, context, connection, namespace,
-            settings["permissions"], policy_defaults=defaults)
-        published = publish_triage(client, resources["project"], selection, namespace,
-            retained_configuration=configuration, **({"enabled": True} if seed_delivery else {}))
+        source_input = _read_seed_source(client, configuration, namespace) if configuration is not None else None
+        if source_input is not None:
+            published = _triage_publication(configuration, source_input)
+        else:
+            selection = triage.pipeline_selection(client, resources, profiles, context, connection, namespace,
+                settings["permissions"], policy_defaults=defaults)
+            published = publish_triage(client, resources["project"], selection, namespace,
+                retained_configuration=configuration, **({"enabled": True} if seed_delivery else {}))
     receipt = {"schema_version": 1, "origin": bootstrap.DEFAULT_ORIGIN, "project": resources["project"],
         "profiles": profiles, "context": context, **published}
     _private_json(receipt_file, receipt)
@@ -536,32 +556,54 @@ def publish_triage_roles(client, project: str, namespace: uuid.UUID, *,
     return selections
 
 
+def _read_seed_flow(client, project: str, identity: str) -> dict | None:
+    try:
+        retained = client.get(f"/api/v1/flow-definitions/{identity}/versions/1")
+    except bootstrap.HttpStatusError as error:
+        if error.status != 404:
+            raise
+        return None
+    flow = retained["flow"]
+    reference = flow["closure"]["root"]
+    if (retained["project_id"], reference["id"], reference["version"]) != (project, identity, 1):
+        raise ValueError("stand Flow differs from its retained identity")
+    return flow
+
+
+def _triage_publication(configuration: dict, source: dict | None) -> dict:
+    return {"flow": configuration["flow"]["closure"]["root"], "configuration": configuration["reference"],
+            "input": {key: source[key] for key in ("project_id", "id", "version")} if source is not None else None}
+
+
 def publish_triage(client, project: str, selection: dict, namespace: uuid.UUID, *,
                    retained_configuration: dict | None = None, enabled: bool = False) -> dict:
     """Publish the ordinary example, retaining exact server references and disabled intake."""
     if retained_configuration is not None:
         configuration = retained_configuration
-        flow = configuration["flow"]
     else:
-        factory_stand_flow.prepare_project_fields(client, project, namespace)
         flow_id = str(uuid.uuid5(namespace, "flow/triage/manual-v1"))
         configuration_id = _seed_configuration_id(namespace)
-        criteria_document = launcher.REPOSITORY / "deployment/local-stand/factory-triage-example.ru.md"
-        criteria = client.post(f"/api/v1/projects/{project}/input-documents", f"{namespace}-manual-v1-criteria-ru",
-            {"name": "Критерии завершения Triage", "content": criteria_document.read_text(encoding="utf-8")})["artifact"]
-        draft = factory_stand_flow.flow_draft(client, project, selection, namespace, criteria)
-        body = {"id": flow_id, "project_id": project, "definition": draft}
-        preview = client.post("/api/v1/flow-definitions/validate", f"{namespace}-manual-v1-flow-review", body)
-        if preview.get("diagnostics", {}).get("errors"):
-            raise ValueError("stand Flow requires explicit review before publication")
-        reviewed = {key: preview[key] for key in ("closure", "limits", "data_schemas", "pools") if key in preview}
-        definition = {**copy.deepcopy(selection["configuration"]), "flow": reviewed, "enabled": enabled}
+        flow = _read_seed_flow(client, project, flow_id)
+        body = None
+        if flow is None:
+            factory_stand_flow.prepare_project_fields(client, project, namespace)
+            criteria_document = launcher.REPOSITORY / "deployment/local-stand/factory-triage-example.ru.md"
+            criteria = client.post(f"/api/v1/projects/{project}/input-documents", f"{namespace}-manual-v1-criteria-ru",
+                {"name": "Критерии завершения Triage", "content": criteria_document.read_text(encoding="utf-8")})["artifact"]
+            draft = factory_stand_flow.flow_draft(client, project, selection, namespace, criteria)
+            body = {"id": flow_id, "project_id": project, "definition": draft}
+            preview = client.post("/api/v1/flow-definitions/validate", f"{namespace}-manual-v1-flow-review", body)
+            if preview.get("diagnostics", {}).get("errors"):
+                raise ValueError("stand Flow requires explicit review before publication")
+            flow = {key: preview[key] for key in ("closure", "limits", "data_schemas", "pools") if key in preview}
+        definition = {**copy.deepcopy(selection["configuration"]), "flow": flow, "enabled": enabled}
         validation = client.post("/api/v1/factory-configurations/validate", f"{namespace}-manual-v1-configuration-review",
             {"id": configuration_id, "project_id": project, "definition": definition})
         if validation.get("diagnostics", {}).get("errors"):
             raise ValueError("stand Configuration requires explicit review before publication")
-        flow = client.post("/api/v1/flow-definitions", f"{namespace}-manual-v1-flow", body)["resource"]["flow"]
-        definition["flow"] = flow
+        if body is not None:
+            flow = client.post("/api/v1/flow-definitions", f"{namespace}-manual-v1-flow", body)["resource"]["flow"]
+            definition["flow"] = flow
         configuration = client.post("/api/v1/factory-configurations", f"{namespace}-manual-v1-configuration",
             {"id": configuration_id, "project_id": project, "definition": definition})["resource"]["configuration"]
     installed_input = None
@@ -573,9 +615,8 @@ def publish_triage(client, project: str, selection: dict, namespace: uuid.UUID, 
         published = client.post(f"/api/v1/projects/{project}/factory-source-inputs/{source['id']}/versions",
             f"{namespace}-manual-v1-input", {"intent": {"project_id": project, "group": None, "inputs": [source]}},
             expected_version=0)
-        retained = published["publication"]["inputs"][0]["input"]
-        installed_input = {key: retained[key] for key in ("project_id", "id", "version")}
-    return {"flow": flow["closure"]["root"], "configuration": configuration["reference"], "input": installed_input}
+        installed_input = published["publication"]["inputs"][0]["input"]
+    return _triage_publication(configuration, installed_input)
 
 
 def main(arguments=None) -> int:

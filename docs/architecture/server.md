@@ -1280,16 +1280,23 @@ an entry was validated under the publication lock, and its exact Run version,
 unselected target and generation are checked before paging. Discovery therefore
 does not reconstruct full histories or acquire worker Run locks.
 
-`factory_run_completion_discovery` reads the exact last completed root cycle
-for a technically completed Run. Its highest-numbered completion is the
-resolved terminal source: every non-terminal completion in a resolved cycle
-has a later successor. This avoids a second implementation of transition and
-repeat-exhaustion semantics in SQL. The adapter selects only status, preparation
-reason and class observations from that verified result; the same Rust
-`FactoryRunCompletionSummary` projection used for snapshots applies the closed
-diagnostic allowlist. Detail and list reads share this bounded projection,
-including historical completed Runs. No private payload or protected test
-source becomes part of the public summary, and discovery creates no execution.
+`factory_run_completion_discovery` reads the last root cycle of a technically
+completed Run. It ranks only completions whose node and outcome lead to the
+terminal recorded in the lifecycle checkpoint. For bounded repeats, the
+retained traversal count determines whether the exhaustion route applies.
+An unrelated completion with a higher attempt number cannot replace the
+terminal result. The adapter projects closed diagnostic facts from the exact
+result, including the verified lookup failure for a public Triage result.
+For a public v4 or v5 eligibility review, PostgreSQL extracts bounded facts
+and the frozen gate input needed to diagnose an elapsed deadline. The shared
+Rust projector owns reason precedence and the permitted reason codes. It
+evaluates the pinned precondition at the recorded time, then checks whether
+refreshing only the deadline comparisons would let the precondition pass.
+The diagnostic replay leaves the accepted result and Run history intact.
+The public summary exposes only the resulting reason code.
+Detail and list reads share this bounded projection for current and historical
+completed Runs. Private payloads and protected test source stay outside the
+public summary.
 
 ### Browser console boundary
 

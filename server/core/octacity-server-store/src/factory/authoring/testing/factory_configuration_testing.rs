@@ -697,6 +697,13 @@ impl FactoryDiscoveryStore for InMemoryFactoryConfigurationStore {
             project_id: request.project_id(),
             version: *version,
             enabled: current.configuration.is_enabled(),
+            flow_name: {
+              let closure = &current.configuration.flow().closure;
+              closure
+                .definition(closure.root())
+                .and_then(|root| root.name())
+                .map(|name| name.as_str().to_owned())
+            },
             created_at,
             published_at: current.published_at,
           }

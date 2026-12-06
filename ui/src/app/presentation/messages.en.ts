@@ -778,10 +778,8 @@ export const enMessages = {
   'factory.codeAddPath': 'Add path',
   'triageResult.dependencyWork': 'Work',
   'triageResult.dependencyDigest': 'Work digest',
-  'triageResult.provenanceUnavailable':
-    'No retained producer Profile or Context reference is available',
+  'triageResult.provenanceUnavailable': 'Producer Profile or Context link unavailable',
   'triageResult.scopeUnavailable': 'Lookup scope unavailable',
-  'triageResult.coverageIncomplete': 'Lookup incomplete; coverage unknown',
   'triageResult.lookupEvidence': 'Open retained lookup evidence',
   'triageResult.dependencies': 'Dependencies',
   'triageResult.dependencyTerminal': 'Required terminal',
@@ -790,10 +788,10 @@ export const enMessages = {
   'triageResult.subject': 'Exact evidence subject',
   'triageResult.input': 'Input digest',
   'triageResult.output': 'Retained output',
-  'triageResult.freshUntil': 'Original evidence validity limit',
+  'triageResult.freshUntil': 'Evidence valid until',
 
   'triageResult.originalReceipts': 'Open original Run delivery receipts',
-  'triageResult.noDelivery': 'No retained delivery receipt in these records',
+  'triageResult.noDelivery': 'No retained delivery receipt',
   'triageResult.reporter': 'Reporter delivery',
   'triageResult.effect': 'Configured effect delivery',
   'triageResult.delivery.pending': 'Queued; delivery not confirmed',
@@ -840,7 +838,6 @@ export const enMessages = {
   'triageResult.value.eligible': 'Eligible',
   'triageResult.value.duplicate': 'Duplicate',
   'triageResult.value.out_of_scope': 'Out of scope',
-  'triageResult.value.needs_input': 'Needs input',
   'triageResult.value.review': 'Human review required',
   'triageResult.value.defect': 'Defect',
   'triageResult.value.feature_request': 'Feature request',
@@ -1646,8 +1643,6 @@ export const enMessages = {
   'issues.unknownStatus': 'Unavailable',
   'issues.statusHelp': 'Task status does not approve a result or permit delivery.',
   'issues.addAcceptance': 'Add acceptance criteria',
-  'issues.executionInputHelp':
-    'The server publishes this task and its acceptance criteria using the selected pipeline. Business status is unchanged.',
   'issues.configurePipeline': 'Configure a pipeline',
   'issues.executionReview': 'Task version {version}',
   'issues.reviewExecution': 'Review pipeline launch',
@@ -1686,6 +1681,7 @@ export const enMessages = {
   'issues.predecessorHelp':
     'Factory checks that the selected run retained an eligible result for the current task.',
   'issues.start': 'Start pipeline',
+  'issues.executionClassificationHelp': 'Priority and risk apply to this run only.',
   'issues.executionUnavailable':
     'Execution and its results are not available on this base card yet. Existing Factory runs remain available in Factory.',
   'issues.workflow': 'Workflow',
@@ -2223,6 +2219,14 @@ export const enMessages = {
   'factory.pendingJoin': 'Pending join',
   'factory.failureHeading': 'Why execution stopped',
   'factory.failureStep': 'Failed step: {node}',
+  'triageResult.value.search_failed': 'Search error. Coverage unconfirmed.',
+  'triageResult.value.issue_read_failed': 'Could not read the task.',
+  'triageResult.value.lookup_failed': 'Lookup failed.',
+  'triageResult.value.coverage_unverified': 'Search coverage unconfirmed.',
+  'triageResult.value.search_skipped': 'No duplicate search.',
+  'triageResult.value.evidence_expired': 'Evidence expired',
+  'triageResult.value.assessment_uncertain': 'Inconclusive assessment.',
+  'triageResult.value.needs_input': 'Needs input',
   'factory.failureStringBytes':
     'Field {field}: {actual} UTF-8 bytes; allowed range: {minimum}–{maximum}.',
   'factory.failureSchema':

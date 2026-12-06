@@ -11,10 +11,11 @@ use crate::database::unavailable;
 
 pub(crate) async fn append_history(
   transaction: &mut Transaction<'_, Postgres>,
-  run_id: FactoryRunId,
+  admitted_flow: &AdmittedFlow,
   recorded_at: Timestamp,
   append: &FactoryRunHistoryAppend,
 ) -> Result<(), StoreError> {
+  let run_id = admitted_flow.root_run().factory_run_id();
   if append.flow.runs.iter().any(|record| record.factory_run_id() != run_id)
     || append
       .flow
@@ -29,7 +30,7 @@ pub(crate) async fn append_history(
   }
 
   insert_flow_history(transaction, run_id, recorded_at, &append.flow).await?;
-  super::data::append(transaction, run_id, &append.flow.data, recorded_at).await?;
+  super::data::append(transaction, admitted_flow, &append.flow.data, recorded_at).await?;
   for record in &append.flow.completions {
     insert_node_completion(transaction, run_id, record).await?;
   }

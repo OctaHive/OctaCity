@@ -124,7 +124,7 @@ pub(super) fn catalog() -> Value {
       }}
     },
     {
-      "name":"search_issues", "description":"Search bounded pages of visible Issue titles in the connection's Project. Page coverage is not a global proof of absence.",
+      "name":"search_issues", "description":format!("Search visible Issue titles in this Project. Omit limit to use the default, or use a limit of at most {MAX_PAGE_SIZE}. If a page fails, retry the same query and cursor with a valid limit. Follow each returned cursor until has_more is false. Page coverage is not a global proof of absence."),
       "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
       "inputSchema":{"type":"object","additionalProperties":false,"required":["query"],"properties":{
         "query":{"type":"string","maxLength":MAX_ISSUE_TITLE_QUERY_BYTES},

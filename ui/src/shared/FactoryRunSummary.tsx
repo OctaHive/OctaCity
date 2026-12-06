@@ -33,7 +33,8 @@ const metrics = [
 /** Summarises recorded facts without reconstructing decisions or execution policy in the browser. */
 export function FactoryRunSummary({ run }: { run: FactoryRun }) {
   const { t } = usePresentation();
-  const { diagnostics } = run;
+  const { diagnostics, id, state } = run;
+  const { usage, limit: budgetLimit, usage_incomplete: incompleteUsage } = diagnostics.budget;
   const association = run.issue_association;
   const failure = diagnostics.execution_failure;
   const preparationFailure = failure?.preparation_failure;
@@ -55,11 +56,14 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
     node_execution: 'factory.flowExecutionInvalid',
   } as const;
   const blocked =
-    run.state === 'stopped' &&
+    state === 'stopped' &&
     (flowFailure || inputRejection || failure?.access_conflict || preparationFailure);
-  const completion = run.state === 'completed' ? diagnostics.completion : null;
-  const stepHref = (id: string) =>
-    `/factory/${encodeURIComponent(run.id)}?diagnostic=node-attempts&diagnostic_id=${encodeURIComponent(id)}&node_attempt_id=${encodeURIComponent(id)}`;
+  const completion = state === 'completed' ? diagnostics.completion : null;
+  const completionFailed = completion?.kind === 'failure';
+  const stepHref = (attempt: string) => {
+    const encoded = encodeURIComponent(attempt);
+    return `/factory/${encodeURIComponent(id)}?diagnostic=node-attempts&diagnostic_id=${encoded}&node_attempt_id=${encoded}`;
+  };
   const selection = association
     ? new URLSearchParams({
         section: 'runs',
@@ -87,7 +91,7 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
           </Link>
         </div>
       ))}
-      {(run.state === 'waiting' || run.state === 'running' || run.state === 'stopped') &&
+      {(state === 'waiting' || state === 'running' || state === 'stopped') &&
       unavailableExecution ? (
         <div role="alert" className={`${notice.notice} ${notice.failure}`}>
           <div className={notice.content}>
@@ -99,18 +103,24 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
         </div>
       ) : null}
       {completion ? (
-        <div role={completion.kind === 'failure' ? 'alert' : 'status'} className={notice.notice}>
+        <div role={completionFailed ? 'alert' : 'status'} className={notice.notice}>
           <div className={notice.content}>
             <strong>{t('factory.runOutcome', { outcome: completion.outcome })}</strong>
-            <p>{t('factory.failureStep', { node: execution?.node ?? completion.node })}</p>
             <p>
-              {completion.preparation_failure
-                ? t(preparationFailureMessages[completion.preparation_failure])
-                : completion.command_status === 'environment_unavailable'
-                  ? t('factory.environmentUnavailable')
-                  : completion.command_status === 'needs_input'
-                    ? t('factory.verificationNeedsInput')
-                    : t('factory.terminalReached', { terminal: completion.terminal })}
+              {completionFailed
+                ? t('factory.failureStep', { node: execution?.node ?? completion.node })
+                : t('factory.nodeTarget', { name: completion.node })}
+            </p>
+            <p>
+              {completion.triage_review_reason
+                ? t(`triageResult.value.${completion.triage_review_reason}`)
+                : completion.preparation_failure
+                  ? t(preparationFailureMessages[completion.preparation_failure])
+                  : completion.command_status === 'environment_unavailable'
+                    ? t('factory.environmentUnavailable')
+                    : completion.command_status === 'needs_input'
+                      ? t('factory.verificationNeedsInput')
+                      : t('factory.terminalReached', { terminal: completion.terminal })}
             </p>
             <FactoryPublicCheckDiagnostics failures={completion.public_check_failures} />
             <Link to={stepHref(execution?.node_attempt_id ?? completion.node_attempt_id)}>
@@ -118,22 +128,22 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
             </Link>
             {execution ? (
               <FactoryExecutionFailureDetails run={run} context={execution} />
-            ) : completion.kind === 'failure' ? (
+            ) : completionFailed ? (
               <p>{t('factory.historicalLimitsUnavailable')}</p>
             ) : null}
           </div>
         </div>
       ) : null}
-      {diagnostics.budget.usage_incomplete ? (
+      {incompleteUsage ? (
         <p role="alert" className={notice.notice}>
           {t(
-            run.state === 'cancelled'
+            state === 'cancelled'
               ? 'factory.cancelledUsageUnavailable'
               : 'factory.stoppedUsageUnavailable',
           )}
         </p>
       ) : null}
-      {run.state === 'stopped' && flowFailure ? (
+      {state === 'stopped' && flowFailure ? (
         <div role="alert" className={`${notice.notice} ${notice.failure}`}>
           <div className={notice.content}>
             <strong>{t('factory.executionBlocked')}</strong>
@@ -159,7 +169,7 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
             </Link>
           </div>
         </div>
-      ) : run.state === 'stopped' && inputRejection ? (
+      ) : state === 'stopped' && inputRejection ? (
         <div role="alert" className={`${notice.notice} ${notice.failure}`}>
           <div className={notice.content}>
             <strong>{t('factory.executionBlocked')}</strong>
@@ -171,7 +181,7 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
             </p>
           </div>
         </div>
-      ) : run.state === 'stopped' ? (
+      ) : state === 'stopped' ? (
         <div
           role="alert"
           aria-label={t('factory.failureHeading')}
@@ -242,7 +252,7 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
           </div>
         </div>
       ) : null}
-      {run.state === 'stopped' ? <p>{t('factory.stoppedHoldsSlot')}</p> : null}
+      {state === 'stopped' ? <p>{t('factory.stoppedHoldsSlot')}</p> : null}
       {association ? (
         <Link
           to={`/projects/${encodeURIComponent(association.project_id)}/issues/${encodeURIComponent(association.issue_id)}?${selection}`}
@@ -260,9 +270,9 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
               ? 'blocked'
               : completion
                 ? completion.outcome
-                : run.state === 'stopped'
+                : state === 'stopped'
                   ? t('factory.executionFailed')
-                  : run.state}{' '}
+                  : state}{' '}
             · v{run.version}
           </dd>
         </div>
@@ -294,39 +304,34 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
         <p className={styles.supportingText}>{t('factory.budgetUsageLimit')}</p>
         <dl className={styles.budgetMetrics}>
           {metrics.map(([used, limit, label]) => {
-            const amount = diagnostics.budget.usage[used];
+            const amount = usage[used];
+            const known = typeof amount === 'number' ? amount : amount.known_micro_units;
             return (
               <div key={used}>
                 <dt>{t(label)}</dt>
                 <dd>
-                  {diagnostics.budget.usage_incomplete && used !== 'attempts' ? (
+                  {incompleteUsage && used !== 'attempts' ? (
                     <>
                       <span>{t('factory.costUnknown')}</span>
-                      <span> / {diagnostics.budget.limit[limit]}</span>
-                      {(typeof amount === 'number' ? amount : amount.known_micro_units) > 0 ? (
-                        <span>
-                          {' '}
-                          ·{' '}
-                          {t('factory.knownUsageSubtotal', {
-                            used: typeof amount === 'number' ? amount : amount.known_micro_units,
-                          })}
-                        </span>
+                      <span> / {budgetLimit[limit]}</span>
+                      {known > 0 ? (
+                        <span> · {t('factory.knownUsageSubtotal', { used: known })}</span>
                       ) : null}
                     </>
                   ) : typeof amount === 'number' ? (
                     <>
-                      {amount} <span>/ {diagnostics.budget.limit[limit]}</span>
+                      {amount} <span>/ {budgetLimit[limit]}</span>
                     </>
                   ) : (
                     <>
                       <span>{t('factory.costUnknown')}</span>
-                      {amount.known_micro_units > 0 ? (
+                      {known > 0 ? (
                         <span>
                           {' '}
                           ·{' '}
                           {t('factory.knownCostSubtotal', {
-                            used: amount.known_micro_units,
-                            limit: diagnostics.budget.limit[limit],
+                            used: known,
+                            limit: budgetLimit[limit],
                           })}
                         </span>
                       ) : null}

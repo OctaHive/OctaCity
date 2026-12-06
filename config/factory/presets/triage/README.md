@@ -2,11 +2,11 @@
 
 ## Ordinary editable Flow
 
-The advertised `triage · v4` release loads `v4.json` through the common bounded
-`FlowDefinitionTemplate::from_manifest` compiler. It contains two ordinary
+The stand installs `triage · v5` from `v5.json`. The catalog also retains
+`triage · v4` from `v4.json`. Both use the bounded
+`FlowDefinitionTemplate::from_manifest` compiler and contain two ordinary
 reasoning steps, `eligibility` and `classification`, and the eligibility gate.
-Names identify configuration objects; the runtime assigns no triage semantics
-to a pipeline, agent name or classification role.
+The Flow carries the configured routing and classification policy.
 
 `assignments-v4.json` supplies the eligibility instructions, including native MCP
 observation examples. `inputs-v3.json` supplies the existing task/context input
@@ -72,14 +72,37 @@ not invent missing properties. Built-in choice defaults come from the Project
 owner, not another installer schema.
 
 The launcher calls the same read-only preset resolver, reviews its draft and
-publishes through ordinary Flow/Configuration APIs. Source intake and the
-Configuration start disabled. `factory-agents.json` supplies reusable executor
+publishes through ordinary Flow/Configuration APIs. If only the Flow was
+published, the next installation reads and reuses its exact version. Combined
+Triage and Delivery setup enables manual runs. Source intake starts disabled.
+`factory-agents.json` supplies reusable executor
 seeds and their explicit connection scopes; changing an agent alias does not
 change its access. Installation never invokes a model or performs provider writes.
 
 `completion-v3.json` describes current selected-field completion and receipt checks.
-Older versioned files are explicit historical/compiler fixtures, not advertised
-fallbacks or a compatibility path in the installer. The Console opens the example directly in the ordinary graph editor, without
+After a search failure, Triage v5 follows the later call on the same connection,
+normalized query and cursor through any captured continuations to a page with
+`has_more: false`. Changing or omitting the page limit is allowed. For each page,
+the latest captured reply supersedes earlier replies, even if its call started
+before an earlier failure was received. A complete search also replaces a
+malformed reply from a completed call to the same page. Identical incomplete
+replies support a review result. Coverage requires a chain from the first page, with each
+continuation started after its cursor was returned. The terminal-page claim must
+refer to the current chain. The exact observation schema pin selects this policy.
+The `search_issues` tool contract gives agents the page limit and retry rules in
+both ordinary catalog authoring and stand installations.
+Run summaries explain expiry for v4 and v5 by replaying the pinned gate's
+precondition at the recorded time. The reason is reported when an elapsed
+deadline blocked the precondition and refreshing only its time comparisons
+would satisfy it. Other unmet or unavailable conditions retain their own
+diagnostics.
+The shared binding requires a nonempty release-specific check fragment before
+the producer checks in `precondition_after_checks`. A missing or empty fragment
+rejects the manifest. The compiled predicate order preserves v4's release
+identity and the stored closures of existing Runs.
+Existing configurations adopt v5 through ordinary versioned publication.
+The catalog lists v4 and v5. Earlier files are historical compiler fixtures.
+The Console opens the example directly in the ordinary graph editor, without
 executor or field preconfiguration. Configure executors and the selected-field
 result there before publishing. The read-only draft endpoint is distinct from
 the fully bound resolver used by headless installers; neither enables intake.

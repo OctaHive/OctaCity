@@ -1,0 +1,101 @@
+{
+  "gate_precondition_checks": {
+    "eligibility_gate": {
+      "predicates": [
+        {
+          "operation": "for_each",
+          "collection": {
+            "source": "path",
+            "path": "/conclusion/verification/observations"
+          },
+          "quantifier": "every",
+          "predicate": {
+            "operation": "compare",
+            "left": {
+              "source": "item",
+              "path": "/status"
+            },
+            "comparison": "equal",
+            "right": {
+              "source": "literal",
+              "value": "completed"
+            }
+          }
+        },
+        {
+          "operation": "for_each",
+          "collection": {
+            "source": "path",
+            "path": "/conclusion/claims"
+          },
+          "quantifier": "any",
+          "predicate": {
+            "operation": "all",
+            "predicates": [
+              {
+                "operation": "compare",
+                "left": {
+                  "source": "item",
+                  "path": "/connection"
+                },
+                "comparison": "equal",
+                "right": {
+                  "source": "literal",
+                  "value": "issues"
+                }
+              },
+              {
+                "operation": "compare",
+                "left": {
+                  "source": "item",
+                  "path": "/tool"
+                },
+                "comparison": "equal",
+                "right": {
+                  "source": "literal",
+                  "value": "search_issues"
+                }
+              },
+              {
+                "operation": "compare",
+                "left": {
+                  "source": "item",
+                  "path": "/pointer"
+                },
+                "comparison": "equal",
+                "right": {
+                  "source": "literal",
+                  "value": "/coverage/has_more"
+                }
+              },
+              {
+                "operation": "compare",
+                "left": {
+                  "source": "item",
+                  "path": "/json_text"
+                },
+                "comparison": "equal",
+                "right": {
+                  "source": "literal",
+                  "value": 0
+                }
+              },
+              {
+                "operation": "compare",
+                "left": {
+                  "source": "item",
+                  "path": "/value_json"
+                },
+                "comparison": "equal",
+                "right": {
+                  "source": "literal",
+                  "value": "false"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

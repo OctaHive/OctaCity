@@ -350,7 +350,7 @@ async fn presets_discovery_exposes_bounded_release_identity_without_factory_exec
   assert_eq!(response.status(), StatusCode::OK);
   assert_eq!(response.headers()["cache-control"], "no-store");
   let page = json(response).await;
-  assert_eq!(page["total"], 5);
+  assert_eq!(page["total"], 7);
   assert_eq!(page["items"].as_array().unwrap().len(), 1);
   assert_eq!(page["items"][0]["reference"]["identity"], "ticket-delivery");
   assert_eq!(page["items"][0]["reference"]["version"], "v1");
@@ -373,6 +373,7 @@ async fn presets_discovery_exposes_bounded_release_identity_without_factory_exec
   assert_json_matches_component(&openapi_document(), "FactoryPresetPage", &page);
   let (router, project, _) = preset_router().await;
   let response = router
+    .clone()
     .oneshot(empty_request(
       "GET",
       &format!("/api/v1/projects/{project}/factory-presets?after=ticket-delivery&limit=1"),
@@ -387,8 +388,21 @@ async fn presets_discovery_exposes_bounded_release_identity_without_factory_exec
   let aliases = preset["profile_aliases"].as_array().unwrap();
   assert!(aliases.contains(&serde_json::json!("eligibility")));
   assert!(aliases.contains(&serde_json::json!("classification")));
-  assert!(page["next_cursor"].is_null());
   assert_json_matches_component(&openapi_document(), "FactoryPresetPage", &page);
+  let cursor = page["next_cursor"].as_str().unwrap();
+  let final_page = json(
+    router
+      .oneshot(empty_request(
+        "GET",
+        &format!("/api/v1/projects/{project}/factory-presets?after={cursor}&limit=1"),
+        None,
+      ))
+      .await
+      .unwrap(),
+  )
+  .await;
+  assert_eq!(triage_preset(&final_page)["reference"]["version"], "v5");
+  assert!(final_page["next_cursor"].is_null());
 }
 
 #[tokio::test]
@@ -582,6 +596,47 @@ async fn selected_preset_profiles_resolve_to_an_ordinary_immutable_flow_draft() 
     &result["configuration"],
   );
   assert_json_matches_component(&openapi_document(), "FactoryPresetResolution", &result);
+}
+
+#[tokio::test]
+async fn v5_resolves_the_verified_lookup_contract_through_ordinary_authoring() {
+  let (router, project, store) = preset_router().await;
+  let mut parameters = selected_parameters(&router, project, &store).await;
+  let route = format!("/api/v1/projects/{project}/factory-presets");
+  let page = json(
+    router
+      .clone()
+      .oneshot(empty_request("GET", &format!("{route}?limit=32"), None))
+      .await
+      .unwrap(),
+  )
+  .await;
+  parameters["preset"] = page["items"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .find_map(|item| {
+      let reference = &item["reference"];
+      (reference["identity"] == "triage" && reference["version"] == "v5").then(|| reference.clone())
+    })
+    .unwrap();
+  let response = router
+    .oneshot(json_request(
+      "POST",
+      &format!("{route}/resolve"),
+      "triage-v5-reviewed-contract",
+      None,
+      &parameters.to_string(),
+    ))
+    .await
+    .unwrap();
+  assert_eq!(response.status(), StatusCode::OK);
+  let result = json(response).await;
+  assert_eq!(result["diagnostics"], serde_json::json!([]), "{result}");
+  let schemas = result["configuration"]["flow"]["data_schemas"].as_array().unwrap();
+  assert!(schemas.iter().any(|schema| {
+    schema["reference"]["identity"] == "factory.triage.eligibility_accepted" && schema["reference"]["version"] == "v4"
+  }));
 }
 
 #[tokio::test]
@@ -1199,12 +1254,12 @@ async fn preset_http_contract_bounds_discovery_and_rejects_authority_or_unsuppor
   let page = json(
     router
       .clone()
-      .oneshot(empty_request("GET", &format!("{path}?after=triage&limit=1"), None))
+      .oneshot(empty_request("GET", &format!("{path}?after=triage.v5&limit=1"), None))
       .await
       .unwrap(),
   )
   .await;
-  assert_eq!(page["total"], 5);
+  assert_eq!(page["total"], 7);
   assert_eq!(page["items"], serde_json::json!([]));
   let response = router
     .oneshot(empty_request(

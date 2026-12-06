@@ -226,11 +226,11 @@ pub use factory::authoring::factory_definition_deletion::{
 };
 pub use factory::authoring::factory_discovery_model::{
   CurrentFactoryConfigurationPage, CurrentFactoryConfigurationSummary, FactoryConfigurationPagePosition,
-  FactoryRunBudgetSummary, FactoryRunCommandStatus, FactoryRunCompletionSummary, FactoryRunDecisionSummary,
-  FactoryRunDeliverySummary, FactoryRunFailureSummary, FactoryRunFilter, FactoryRunNodeSummary, FactoryRunPage,
-  FactoryRunPagePosition, FactoryRunSummary, FactoryRunSummaryDiagnostics, FactoryRunnerFailure, ListFactoryRuns,
-  ListProjectFactoryConfigurations, MAX_FACTORY_CONFIGURATION_PAGE_SIZE, MAX_FACTORY_RUN_PAGE_SIZE,
-  MAX_FACTORY_RUN_SUMMARY_NODES,
+  FactoryEligibilityObservation, FactoryRunBudgetSummary, FactoryRunCommandStatus, FactoryRunCompletionSummary,
+  FactoryRunDecisionSummary, FactoryRunDeliverySummary, FactoryRunFailureSummary, FactoryRunFilter,
+  FactoryRunNodeSummary, FactoryRunPage, FactoryRunPagePosition, FactoryRunSummary, FactoryRunSummaryDiagnostics,
+  FactoryRunnerFailure, ListFactoryRuns, ListProjectFactoryConfigurations, MAX_FACTORY_CONFIGURATION_PAGE_SIZE,
+  MAX_FACTORY_RUN_PAGE_SIZE, MAX_FACTORY_RUN_SUMMARY_NODES,
 };
 pub use factory::authoring::factory_discovery_port::{FactoryDiscoveryStore, FactoryRunnerFailureReadStore};
 pub use factory::authoring::factory_execution_diagnostics::{

@@ -51,6 +51,11 @@ class FactoryStandRecoveryTests(unittest.TestCase):
         self.policy_requests = []
         self.policy_service = None
         self.fail_policy_request = False
+        self.published_flow = None
+        self.fail_configuration_response = False
+        self.fail_source_response = False
+        self.source_requests, self.source_replays, self.retained_sources = [], {}, {}
+        self.configuration_publications = []
         self.retained_configuration = {
             "reference": {"project_id": self.project, "id": str(uuid.uuid4()), "version": 1, "digest": "03" * 32},
             "admission_policy": {"identity": "retained-admission", "version": "v2", "digest": "01" * 32},
@@ -96,6 +101,14 @@ class FactoryStandRecoveryTests(unittest.TestCase):
                     if fixture.retained_configuration is None:
                         return self.reply({"error": "missing"}, 404)
                     return self.reply({"configuration": fixture.retained_configuration})
+                if fixture.published_flow is not None and self.path.startswith("/api/v1/flow-definitions/"):
+                    root = fixture.published_flow["flow"]["closure"]["root"]
+                    if self.path == f"/api/v1/flow-definitions/{root['id']}/versions/{root['version']}":
+                        return self.reply(fixture.published_flow)
+                    return self.reply({"error": "missing"}, 404)
+                if fixture.published_flow is not None and "/factory-source-inputs/" in self.path:
+                    source = fixture.retained_sources.get(self.path)
+                    return self.reply(source or {"error": "missing"}, 200 if source else 404)
                 if "/diagnostics" in self.path:
                     self.reply(fixture.source_diagnostics[self.path.split("/factory-source-inputs/")[1].split("/")[0]])
                 else:
@@ -141,6 +154,43 @@ class FactoryStandRecoveryTests(unittest.TestCase):
                         "defaults": fixture.provisioned_defaults or fixture.policy_defaults, "unresolved": unresolved})
                 if self.path.endswith("/factory-runtimes/triage-runtime"):
                     return self.reply({})
+                if fixture.published_flow is not None:
+                    if self.path == "/api/v1/factory-configurations/validate":
+                        if body["definition"]["flow"] != fixture.published_flow["flow"]:
+                            return self.reply({"diagnostics": {"errors": ["changed Flow"]}})
+                        return self.reply({"diagnostics": {"errors": []}})
+                    if self.path == "/api/v1/factory-configurations":
+                        fixture.configuration_publications.append(body)
+                        reference = {"project_id": body["project_id"], "id": body["id"], "version": 1}
+                        fixture.retained_configuration = {**body["definition"], "reference": reference}
+                        if fixture.fail_configuration_response:
+                            fixture.fail_configuration_response = False
+                            return self.reply({"error": "response unavailable after Configuration publication"}, 503)
+                        return self.reply({"resource": {"configuration": fixture.retained_configuration}}, 201)
+                    if "/factory-source-inputs/" in self.path:
+                        key = self.headers.get("Idempotency-Key")
+                        request = (self.path, self.headers.get("If-Match"), body)
+                        fixture.source_requests.append((key, request))
+                        if key in fixture.source_replays:
+                            previous, response = fixture.source_replays[key]
+                            if previous != request:
+                                return self.reply({"error": "publication intent changed"}, 409)
+                            return self.reply(response)
+                        fixture.source_publications.append(request)
+                        source = body["intent"]["inputs"][0]
+                        response = {"publication": {"inputs": [{"input": {
+                            "project_id": body["intent"]["project_id"], "id": source["id"], "version": 1,
+                        }}]}}
+                        fixture.source_replays[key] = (request, response)
+                        reference = response["publication"]["inputs"][0]["input"]
+                        fixture.retained_sources[f"{self.path}/1"] = {
+                            "kind": "input", "definition": {**reference, "definition": source["definition"]},
+                        }
+                        if fixture.fail_source_response:
+                            fixture.fail_source_response = False
+                            return self.reply({"error": "response unavailable after Source publication"}, 503)
+                        return self.reply(response, 201)
+                    return self.reply({"error": "unexpected publication"}, 409)
                 fixture.source_publications.append((self.path, self.headers.get("If-Match"), body))
                 self.reply({"publication": {"inputs": []}})
 
@@ -502,7 +552,18 @@ class FactoryStandRecoveryTests(unittest.TestCase):
     def test_first_publication_starts_with_the_same_pinned_vcs_bundle_as_its_bootstrap(self):
         self._first_publication(seed_example=True)
 
-    def _first_publication(self, *, seed_example):
+    def test_interrupted_v4_flow_finishes_configuration_and_source_through_default_cli(self):
+        self._first_publication(seed_example=True, recover_v4=True)
+        self.assertEqual(len(self.configuration_publications), 1)
+        self.assertEqual(self.configuration_publications[0]["definition"]["flow"], self.published_flow["flow"])
+        self.assertEqual(len(self.source_publications), 1)
+        self.assertEqual(len(self.source_requests), 1)
+        self.assertTrue(self.source_requests[0][0])
+        source = self.source_publications[0][2]["intent"]["inputs"][0]["definition"]
+        self.assertEqual(source["target"], self.receipt["configuration"])
+        self.assertFalse(source["enabled"])
+
+    def _first_publication(self, *, seed_example, recover_v4=False):
         import tomllib
         (self.root / "evidence/factory-triage.json").unlink()
         # Resource preparation is resumable before the first pipeline publication.
@@ -524,6 +585,19 @@ class FactoryStandRecoveryTests(unittest.TestCase):
         value["runtime_settings"] = str(settings)
         assets.write_text(json.dumps(value))
         published = {"configuration": self.receipt["configuration"]} if seed_example else {"flow": None, "configuration": None, "input": None}
+        selection = {}
+        if recover_v4:
+            namespace = uuid.UUID(self.installation["namespace"])
+            flow = {"id": str(uuid.uuid5(namespace, "flow/triage/manual-v1")), "version": 1, "digest": "a4" * 32}
+            config = {"project_id": self.project, "id": stand._seed_configuration_id(namespace), "version": 1}
+            source_id = str(uuid.uuid5(namespace, "input/triage"))
+            self.published_flow = {"project_id": self.project,
+                "flow": {"closure": {"root": flow}, "limits": {}, "data_schemas": []}}
+            published = {"flow": flow, "configuration": config,
+                "input": {"project_id": self.project, "id": source_id, "version": 1}}
+            selection = {"configuration": {"admission_policy": {"project_policy": self.policy_defaults["launch_policy"]},
+                "permission_ceiling": {"project_policy": self.policy_defaults["access_profile"]}},
+                "repository": {"id": self.repository}, "input": {"id": source_id, "connection": {"access_version": 1}}}
         self.receipt = {"schema_version": 1, "origin": stand.bootstrap.DEFAULT_ORIGIN,
             "project": self.project, "profiles": {}, "context": {}, **published}
         with mock.patch.object(stand, "install_repository", side_effect=lambda root, repository, **_:
@@ -532,16 +606,40 @@ class FactoryStandRecoveryTests(unittest.TestCase):
                 mock.patch.object(stand, "ensure_github_connection", return_value={}), \
                 mock.patch.object(stand, "publish_triage_roles", return_value={}), \
                 mock.patch.object(stand, "publish_triage_context", return_value={}), \
-                mock.patch.object(stand.triage, "pipeline_selection", return_value={}) as select, \
-                mock.patch.object(stand, "publish_triage", return_value=published) as publish:
+                mock.patch.object(stand.triage, "pipeline_selection", return_value=selection) as select, \
+                mock.patch.object(stand, "publish_triage", **({"wraps": stand.publish_triage} if recover_v4 else
+                    {"return_value": published})) as publish:
+            if recover_v4:
+                receipt = self.root / "evidence/factory-triage.json"
+                self.fail_configuration_response = True
+                self._resume("--github-repository", "Example/Tickets", expected_error="HTTP 503")
+                self.assertIsNotNone(self.retained_configuration)
+                self.assertFalse(receipt.exists())
+                self.assertEqual(self.source_requests, [])
+                self.fail_source_response = True
+                self._resume("--github-repository", "Example/Tickets", expected_error="HTTP 503")
+                self.assertFalse(receipt.exists())
+                self.assertEqual(len(self.source_publications), 1)
+                selection["input"]["connection"]["access_version"] = 2
+                retained_source, = self.retained_sources.values()
+                target = retained_source["definition"]["definition"]["target"]
+                retained_source["definition"]["definition"]["target"] = {**target, "version": 2}
+                self._resume("--github-repository", "Example/Tickets",
+                    expected_error="differs from its retained identity or Configuration")
+                self.assertFalse(receipt.exists())
+                retained_source["definition"]["definition"]["target"] = target
             self._resume("--github-repository", "Example/Tickets", *([] if seed_example else ["--no-example-pipeline"]))
-            if not seed_example:
+            if recover_v4:
+                self.assertEqual(json.loads(receipt.read_text())["input"], self.receipt["input"])
+            if not seed_example or recover_v4:
                 self._resume()
-        self.assertEqual(publish.call_count, 1 if seed_example else 0)
+        self.assertEqual(publish.call_count, (2 if recover_v4 else 1) if seed_example else 0)
         self.assertGreaterEqual(len(self.policy_requests), 1)
         self.assertEqual(self.policy_requests[0][2]["legacy_references"], [])
         if seed_example:
-            self.assertEqual(select.call_args.kwargs["policy_defaults"], self.policy_defaults)
+            self.assertEqual(select.call_args_list[0].kwargs["policy_defaults"], self.policy_defaults)
+            if recover_v4:
+                self.assertEqual([call.kwargs["policy_defaults"] for call in select.call_args_list[1:]], [None])
         else:
             select.assert_not_called()
         configured = tomllib.loads((self.root / "config/server/server.toml").read_text())

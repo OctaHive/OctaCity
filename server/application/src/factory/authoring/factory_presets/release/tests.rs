@@ -11,6 +11,45 @@ fn factory_context_catalog_covers_every_bundled_release() {
 }
 
 #[test]
+fn triage_recovery_preserves_the_published_v4_identity() {
+  let (_, reference) = TRIAGE.load().unwrap();
+  assert_eq!(
+    reference.digest().to_string(),
+    "60847aa162584601f7c03c2b55e84698777da0f62bf54368fbc78f5e06e932cc"
+  );
+  assert_eq!(TRIAGE_RETRY_SEARCH.load().unwrap().1.version().as_str(), "v5");
+}
+
+#[test]
+fn triage_manifest_requires_its_coverage_predicates() {
+  for (release, checks) in [
+    (TRIAGE, "presets/triage/eligibility-strict-capture.json"),
+    (TRIAGE_RETRY_SEARCH, "presets/triage/eligibility-issue-search.json"),
+  ] {
+    for empty in [false, true] {
+      let result = FlowDefinitionTemplate::from_manifest(release.manifest.1, |path| {
+        let bytes = bundled_part(path.as_str()).unwrap();
+        if path.as_str() != checks {
+          return Ok(bytes.to_vec());
+        }
+        let mut part: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+        if empty {
+          part["gate_precondition_checks"]["eligibility_gate"]["predicates"] = serde_json::json!([]);
+        } else {
+          part.as_object_mut().unwrap().remove("gate_precondition_checks");
+        }
+        Ok(serde_json::to_vec(&part).unwrap())
+      });
+      assert!(
+        result.is_err(),
+        "{} accepted missing or empty scope checks",
+        release.version
+      );
+    }
+  }
+}
+
+#[test]
 fn rejected_preset_contract_identifies_the_schema_choice() {
   let (mut template, _) = ISSUE_DELIVERY_DIAGNOSTICS.load().unwrap();
   template

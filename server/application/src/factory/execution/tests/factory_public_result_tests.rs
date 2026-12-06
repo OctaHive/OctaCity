@@ -105,7 +105,7 @@ fn retained_public_results_read_classification_without_mutation_or_private_conte
     let assessment = json!({"priority_assessment":75,"work_kind":"feature_request","severity":"advisory",
       "size":"small","component":"server","risk":"low","dependencies":[],"recommended_route":"requirements","reproducibility":"not_applicable"});
     for public in [true, false] {
-      let mut fixture = factory_public_result_journal_fixture(schema.clone(), public);
+      let mut fixture = factory_public_result_journal_fixture(schema.clone(), public, "observed".parse().unwrap());
       let value = json!({"assessment":assessment,"admission_priority":fixture.admission.work.priority(),
         "admission_risk":fixture.admission.work.risk(),"accepted":true,"evidence":"absent",
         "conclusion":"A small server change needs requirements.","decision":"eligible","duplicate_coverage":"complete",

@@ -105,6 +105,13 @@ impl FactoryMcpCallObservation {
   pub const fn result(&self) -> Option<&Value> {
     self.result.as_ref()
   }
+  pub(super) fn json_text(&self, index: usize) -> Option<Value> {
+    let content = self.result()?.get("content")?.get(index)?;
+    if content["type"] != "text" {
+      return None;
+    }
+    serde_json::from_str(content["text"].as_str()?).ok()
+  }
   /// Sanitized native error when no successful result was available.
   pub const fn error(&self) -> Option<&Value> {
     self.error.as_ref()

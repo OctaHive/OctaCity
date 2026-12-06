@@ -595,6 +595,14 @@ async fn scoped_connection_discovers_only_bounded_issue_read_tools() {
       .collect::<Vec<_>>(),
     ["read_issue", "search_issues"]
   );
+  let search = &tools[1];
+  let maximum = search["inputSchema"]["properties"]["limit"]["maximum"]
+    .as_u64()
+    .unwrap();
+  let description = search["description"].as_str().unwrap();
+  assert!(description.contains(&format!("limit of at most {maximum}")));
+  assert!(description.contains("cursor"));
+  assert!(description.contains("retry the same query and cursor"));
   for tool in tools {
     assert_eq!(tool["annotations"]["readOnlyHint"], true);
     assert_eq!(tool["annotations"]["destructiveHint"], false);

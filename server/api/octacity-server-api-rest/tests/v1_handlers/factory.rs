@@ -299,6 +299,15 @@ async fn lists_an_empty_factory_configuration_page_through_the_typed_management_
     ["list_project_factory_configurations"]
   );
   assert_json_matches_component(&openapi_document(), "FactoryConfigurationSummaryPage", &body);
+  let document = openapi_document();
+  let summary = &document["components"]["schemas"]["FactoryConfigurationSummaryResource"];
+  assert_eq!(summary["properties"]["flow_name"]["type"], "string");
+  assert!(
+    !summary["required"]
+      .as_array()
+      .unwrap()
+      .contains(&serde_json::json!("flow_name"))
+  );
 }
 
 #[tokio::test]

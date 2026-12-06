@@ -96,8 +96,11 @@ pub fn verify_codex_mcp_node_run(
   crate::factory::codex::factory_codex_schema::restore_optional_fields(execution.schema.shape(), &mut records.value);
   let data = if records.outcome == CodexHarnessOutcome::Completed {
     Some(
-      FlowVerifiedBuildData::new(execution.schema.clone(), bound.verify_conclusion(records.value)?)
-        .map_err(|_| ApplicationError::invalid())?,
+      FlowVerifiedBuildData::new(
+        execution.schema.clone(),
+        bound.verify_conclusion_for_schema(records.value, execution.schema.reference())?,
+      )
+      .map_err(|_| ApplicationError::invalid())?,
     )
   } else {
     None

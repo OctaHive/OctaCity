@@ -437,9 +437,11 @@ pub(crate) fn execution_fixture_without_code(
 pub(crate) fn public_result_execution_fixture(
   schema: FlowDataSchema,
   public_result: bool,
+  result_outcome: FactoryKey,
 ) -> (WorkEnvelope, AdmittedFlow, FlowDataSchema, FlowNodeInput, NodeAttempt) {
   let work = work();
-  let selection = binding(work.subject().project_id());
+  let mut selection = binding(work.subject().project_id());
+  selection.result_outcome = result_outcome;
   execution_fixture_with_authority(
     FlowNodeKind::Reasoning,
     work,

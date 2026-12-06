@@ -72,12 +72,12 @@ it('renders safe profile selection metadata without unknown instruction or provi
   expect(screen.queryByText('private-provider-content')).toBeNull();
 });
 
-it('renders both public triage assessments without private context or invented reproduction evidence', () => {
+it.each(['v2', 'v3'])('renders public Triage eligibility %s without private context', (version) => {
+  const eligibility = triageCompletion('eligibility');
+  eligibility.output_schema.version = version;
   render(
     <>
-      <DiagnosticRecordDetails
-        item={{ kind: 'node_completion', record: triageCompletion('eligibility') }}
-      />
+      <DiagnosticRecordDetails item={{ kind: 'node_completion', record: eligibility }} />
       <DiagnosticRecordDetails
         item={{ kind: 'node_completion', record: triageCompletion('classification') }}
       />
@@ -101,6 +101,25 @@ it('renders both public triage assessments without private context or invented r
   ])
     expect(screen.queryByText(value)).toBeNull();
 });
+
+it.each([
+  ['v3', 'complete', 'Complete search'],
+  ['v3', 'unknown', 'Coverage unknown'],
+  ['v4', 'not_checked', 'No duplicate search.'],
+])(
+  'shows %s duplicate coverage %s separately from capture',
+  (version, duplicateCoverage, label) => {
+    const eligibility = triageCompletion('eligibility');
+    eligibility.output_schema.version = version;
+    eligibility.public_result = {
+      ...(eligibility.public_result as object),
+      duplicate_coverage: duplicateCoverage,
+    };
+    render(<DiagnosticRecordDetails item={{ kind: 'node_completion', record: eligibility }} />);
+    expect(screen.getByText(label)).toBeTruthy();
+    expect(screen.getByText('Complete')).toBeTruthy();
+  },
+);
 
 it.each(['pending', 'claimed', 'delivered', 'failed'] as const)(
   'keeps a %s Reporter receipt separate from the accepted decision',
@@ -244,7 +263,7 @@ it('links consumed MCP observations to the original Build and retains exact depe
 
 it.each([
   ['missing', 'Lookup scope unavailable'],
-  ['cancelled', 'Lookup incomplete; coverage unknown'],
+  ['cancelled', 'Search coverage unconfirmed.'],
 ] as const)(
   'distinguishes %s lookup coverage from observed complete capture',
   (capture, expected) => {

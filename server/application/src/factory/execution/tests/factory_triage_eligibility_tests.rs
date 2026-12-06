@@ -388,6 +388,25 @@ fn triage_eligibility_release_uses_the_shared_native_conclusion_contract() {
 }
 
 fn native_issue_fixture() -> (EvidenceFixture, Value) {
+  native_issue_search_fixture(None, false)
+}
+
+enum SearchFailure {
+  BeforeRetry(Value),
+  BetweenIdenticalSearches,
+  LaterPartialSearch,
+  OverlappingSuccess,
+  BeforeMalformedRetry,
+  DetachedPage,
+  PaginatedRetry { linked: bool },
+  ReadOnly,
+  RepairedSearchAndFailedRead,
+  MultipleRepairedSearches,
+  AfterSearch,
+  IssueRead,
+}
+
+fn native_issue_search_fixture(failure: Option<SearchFailure>, has_more: bool) -> (EvidenceFixture, Value) {
   let mut f = fixture_with_tools("{}", vec!["read_issue".into(), "search_issues".into()]);
   let mut rows = std::str::from_utf8(&f.native.documents[1].bytes)
     .unwrap()
@@ -407,12 +426,121 @@ fn native_issue_fixture() -> (EvidenceFixture, Value) {
   for (sequence, event, status) in [(2, "item.started", "in_progress"), (3, "item.completed", "completed")] {
     rows.push(json!({"format_version":2,"sequence":sequence,"observed_at_unix_millis":1004+sequence,
       "event":{"type":event,"item":{"id":"call-2","type":"mcp_tool_call","server":"issues","tool":"search_issues","arguments":{"query":"candidate"},
-        "status":status,"result":if sequence==3 {json!({"content":[{"type":"text","text":"{\"coverage\":{\"has_more\":false}}"}]})} else {Value::Null},"error":null}}}));
+        "status":status,"result":if sequence==3 {json!({"content":[{"type":"text","text":json!({"coverage":{"has_more":has_more},"next_cursor":has_more.then_some("additional-page")}).to_string()}]})} else {Value::Null},"error":null}}}));
   }
   let mut terminal = terminal;
   terminal["sequence"] = json!(4);
   terminal["observed_at_unix_millis"] = json!(1008);
   rows.push(terminal);
+  if matches!(failure, Some(SearchFailure::ReadOnly)) {
+    rows.drain(2..4);
+    rows[2]["sequence"] = json!(2);
+  }
+  if let Some(failure) = failure {
+    let late_partial = matches!(failure, SearchFailure::LaterPartialSearch);
+    let overlapping_success = matches!(failure, SearchFailure::OverlappingSuccess);
+    let malformed = matches!(failure, SearchFailure::BeforeMalformedRetry);
+    if matches!(failure, SearchFailure::DetachedPage) {
+      for row in &mut rows[2..4] {
+        row["event"]["item"]["arguments"]["cursor"] = json!("detached");
+      }
+    }
+    if late_partial {
+      let mut latest = rows[2..4].to_vec();
+      for row in &mut latest {
+        row["event"]["item"]["id"] = json!("latest-search");
+      }
+      latest[1]["event"]["item"]["result"]["content"][0]["text"] =
+        json!(json!({"next_cursor":"additional-page","coverage":{"has_more":true}}).to_string());
+      rows.splice(4..4, latest);
+    }
+    if let SearchFailure::PaginatedRetry { linked } = failure {
+      let mut continuation = rows[2..4].to_vec();
+      for row in &mut continuation {
+        row["event"]["item"]["id"] = json!("next-page");
+        row["event"]["item"]["arguments"]["cursor"] = if linked { json!("next-page") } else { json!("unrelated") };
+      }
+      rows[3]["event"]["item"]["result"]["content"][0]["text"] =
+        json!(json!({"next_cursor":"next-page","coverage":{"has_more":true}}).to_string());
+      rows.splice(4..4, continuation);
+    }
+    if matches!(failure, SearchFailure::MultipleRepairedSearches) {
+      let mut alternate = rows[2..4].to_vec();
+      for row in &mut alternate {
+        row["event"]["item"]["id"] = json!("alternate");
+        row["event"]["item"]["arguments"]["query"] = json!("alternate");
+      }
+      let mut failed = alternate.clone();
+      for row in &mut failed {
+        row["event"]["item"]["id"] = json!("failed-alternate");
+        row["event"]["item"]["arguments"]["limit"] = json!(100);
+      }
+      failed[1]["event"]["item"]["status"] = json!("failed");
+      failed[1]["event"]["item"]["result"] = Value::Null;
+      failed[1]["event"]["item"]["error"] = json!({"message":"Invalid tool arguments"});
+      rows.splice(4..4, failed.into_iter().chain(alternate));
+    }
+    if matches!(failure, SearchFailure::BetweenIdenticalSearches) {
+      let mut earlier = rows[2..4].to_vec();
+      for row in &mut earlier {
+        row["event"]["item"]["id"] = json!("earlier-search");
+      }
+      rows.splice(2..2, earlier);
+    }
+    if matches!(failure, SearchFailure::RepairedSearchAndFailedRead) {
+      let mut failed_read = rows[0..2].to_vec();
+      for row in &mut failed_read {
+        row["event"]["item"]["id"] = json!("failed-read");
+      }
+      failed_read[1]["event"]["item"]["status"] = json!("failed");
+      failed_read[1]["event"]["item"]["result"] = Value::Null;
+      failed_read[1]["event"]["item"]["error"] = json!({"message":"Read unavailable"});
+      rows.splice(4..4, failed_read);
+    }
+    let (source, position, arguments) = match failure {
+      SearchFailure::ReadOnly | SearchFailure::DetachedPage => (0..0, 0, None),
+      SearchFailure::BeforeRetry(arguments) => (2..4, 2, Some(arguments)),
+      SearchFailure::BetweenIdenticalSearches => (2..4, 4, Some(json!({"query":"candidate"}))),
+      SearchFailure::PaginatedRetry { .. }
+      | SearchFailure::LaterPartialSearch
+      | SearchFailure::OverlappingSuccess
+      | SearchFailure::BeforeMalformedRetry
+      | SearchFailure::RepairedSearchAndFailedRead
+      | SearchFailure::MultipleRepairedSearches => (2..4, 2, Some(json!({"query":"candidate","limit":100}))),
+      SearchFailure::AfterSearch => (2..4, 4, Some(json!({"query":"candidate","limit":100}))),
+      SearchFailure::IssueRead => (0..2, 4, None),
+    };
+    let mut invalid = rows[source].to_vec();
+    for row in &mut invalid {
+      row["event"]["item"]["id"] = json!("failed-call");
+      if let Some(arguments) = &arguments {
+        row["event"]["item"]["arguments"] = arguments.clone();
+      }
+    }
+    if let Some(completion) = invalid.get_mut(1) {
+      completion["event"]["item"]["status"] = json!(if malformed { "completed" } else { "failed" });
+      completion["event"]["item"]["result"] = Value::Null;
+      completion["event"]["item"]["error"] = if malformed {
+        Value::Null
+      } else {
+        json!({"message":"Invalid tool arguments"})
+      };
+    }
+    rows.splice(position..position, invalid);
+    if late_partial {
+      // The partial response starts before the successful retry and arrives after it.
+      let late_start = rows.remove(6);
+      rows.insert(4, late_start);
+    }
+    if overlapping_success {
+      let retry_start = rows.remove(4);
+      rows.insert(3, retry_start);
+    }
+    for (sequence, row) in rows.iter_mut().enumerate() {
+      row["sequence"] = json!(sequence);
+      row["observed_at_unix_millis"] = json!(1000 + sequence);
+    }
+  }
   let trace = rows
     .iter()
     .flat_map(|row| {
@@ -427,6 +555,247 @@ fn native_issue_fixture() -> (EvidenceFixture, Value) {
   f.native.replace_document_bytes("codex-run-trace", trace);
   f.native.replace_document("codex-run-provenance", provenance);
   (f, entity)
+}
+
+#[test]
+fn v5_eligibility_distinguishes_unchecked_and_detached_searches_from_a_failed_read() {
+  let template = fixtures::supplied_triage_template_variant("v5.json").unwrap();
+  let schemas = template.data_schemas().unwrap();
+  let gate = template
+    .nodes
+    .iter()
+    .find(|node| node.key == key("eligibility_gate"))
+    .unwrap()
+    .gate
+    .as_ref()
+    .unwrap();
+  for (scenario, claims, coverage, failure) in [
+    (SearchFailure::ReadOnly, json!([]), "not_checked", Value::Null),
+    (
+      SearchFailure::DetachedPage,
+      json!([{
+        "connection":"issues","tool":"search_issues","arguments_json":"{\"query\":\"candidate\",\"cursor\":\"detached\"}",
+        "pointer":"/coverage/has_more","json_text":0,"value_json":"false"
+      }]),
+      "unknown",
+      Value::Null,
+    ),
+    (
+      SearchFailure::RepairedSearchAndFailedRead,
+      json!([{
+        "connection":"issues","tool":"search_issues","arguments_json":"{\"query\":\"candidate\"}",
+        "pointer":"/coverage/has_more","json_text":0,"value_json":"false"
+      }]),
+      "complete",
+      json!("issue_read_failed"),
+    ),
+  ] {
+    let (f, _) = native_issue_search_fixture(Some(scenario), false);
+    let capture = f.capture();
+    let bound = capture
+      .bind_mcp_connections(&f.role, &f.compiled, &f.configurations)
+      .unwrap();
+    let value = bound
+      .verify_conclusion_for_schema(
+        json!({"assessment":{"fit":"fits","uncertainty":"clear","reason":"Fits.","duplicate":false},"claims":claims}),
+        schemas[&key("eligibility_observations")].reference(),
+      )
+      .unwrap();
+    let input = FlowPayload::new(&schemas[&key("eligibility_gate_input")], owner_input(&f, value)).unwrap();
+    let at = Timestamp::from_unix_millis(1012).unwrap();
+    assert_eq!(gate.select_at(&input, at).unwrap(), key("review"));
+    let wire = serde_json::to_value(gate).unwrap();
+    let mapping: FlowDataMapping = serde_json::from_value(wire["precondition_failure_output"].clone()).unwrap();
+    let accepted = mapping.project(&input, &schemas[&key("eligibility_accepted")]).unwrap();
+    assert_eq!(accepted.value()["duplicate_coverage"], coverage);
+    assert_eq!(accepted.value()["lookup"]["failure"], failure);
+  }
+}
+
+#[test]
+fn triage_named_schema_with_a_different_digest_keeps_generic_mcp_verification() {
+  let (f, _) = native_issue_search_fixture(Some(SearchFailure::IssueRead), false);
+  let capture = f.capture();
+  let bound = capture
+    .bind_mcp_connections(&f.role, &f.compiled, &f.configurations)
+    .unwrap();
+  let pin = ImmutableReference::new(
+    key("factory.triage.eligibility_observations"),
+    key("v3"),
+    FactoryDigest::from_bytes([91; 32]),
+  );
+  let value = bound
+    .verify_conclusion_for_schema(
+      json!({
+        "assessment":{"fit":"fits","uncertainty":"clear","reason":"Fits.","duplicate":false},
+        "claims":[{"connection":"issues","tool":"search_issues","arguments_json":"{\"query\":\"candidate\"}",
+          "pointer":"/coverage/has_more","json_text":0,"value_json":"false"}]
+      }),
+      &pin,
+    )
+    .unwrap();
+  assert_eq!(value["verification"]["status"], "observed");
+  assert_eq!(value["verification"]["coverage"], "unknown");
+}
+
+#[test]
+fn triage_eligibility_accepts_only_verified_coverage_after_a_failed_search() {
+  let template = fixtures::supplied_triage_template_variant("v5.json").unwrap();
+  let schemas = template.data_schemas().unwrap();
+  let gate = template
+    .nodes
+    .iter()
+    .find(|node| node.key == key("eligibility_gate"))
+    .unwrap()
+    .gate
+    .as_ref()
+    .unwrap();
+  for (case, failure, has_more, expected) in [
+    (
+      "same search",
+      SearchFailure::BeforeRetry(json!({"query":" Candidate ","limit":100})),
+      false,
+      "classify",
+    ),
+    (
+      "incomplete retry",
+      SearchFailure::BeforeRetry(json!({"query":"candidate","limit":100})),
+      true,
+      "review",
+    ),
+    (
+      "different query",
+      SearchFailure::BeforeRetry(json!({"query":"different","limit":100})),
+      false,
+      "review",
+    ),
+    (
+      "different page",
+      SearchFailure::BeforeRetry(json!({"query":"candidate","cursor":"other-page","limit":100})),
+      false,
+      "review",
+    ),
+    (
+      "a verified retry replaces a malformed reply",
+      SearchFailure::BeforeMalformedRetry,
+      false,
+      "classify",
+    ),
+    ("failure after success", SearchFailure::AfterSearch, false, "review"),
+    (
+      "a newer full reply repairs an overlapping failed request",
+      SearchFailure::OverlappingSuccess,
+      false,
+      "classify",
+    ),
+    (
+      "a newer partial reply supersedes the earlier complete retry",
+      SearchFailure::LaterPartialSearch,
+      false,
+      "review",
+    ),
+    (
+      "the repeated result identifies the latest successful call",
+      SearchFailure::BetweenIdenticalSearches,
+      false,
+      "classify",
+    ),
+    (
+      "identical partial replies allow a review result",
+      SearchFailure::BetweenIdenticalSearches,
+      true,
+      "review",
+    ),
+    ("failed read", SearchFailure::IssueRead, false, "review"),
+    (
+      "retry continues to a verified last page",
+      SearchFailure::PaginatedRetry { linked: true },
+      false,
+      "classify",
+    ),
+    (
+      "unrelated cursor is not a continuation",
+      SearchFailure::PaginatedRetry { linked: false },
+      false,
+      "review",
+    ),
+  ] {
+    let arguments = if let SearchFailure::PaginatedRetry { linked } = failure {
+      json!({"query":"candidate","cursor":if linked {"next-page"} else {"unrelated"}})
+    } else {
+      json!({"query":"candidate"})
+    };
+    let failure_status = if matches!(failure, SearchFailure::BeforeMalformedRetry) {
+      "malformed"
+    } else {
+      "failed"
+    };
+    let (f, _) = native_issue_search_fixture(Some(failure), has_more);
+    let capture = f.capture();
+    let bound = capture
+      .bind_mcp_connections(&f.role, &f.compiled, &f.configurations)
+      .unwrap();
+    let value = bound
+      .verify_conclusion_for_schema(
+        json!({
+          "assessment":{"fit":"fits","uncertainty":"clear","reason":"Fits the project.","duplicate":false},
+          "claims":[{"connection":"issues","tool":"search_issues","arguments_json":arguments.to_string(),
+            "pointer":"/coverage/has_more","json_text":0,"value_json":has_more.to_string()}]
+        }),
+        schemas[&key("eligibility_observations")].reference(),
+      )
+      .unwrap_or_else(|error| panic!("{case}: {error:?}"));
+    assert!(
+      value["verification"]["observations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|call| call["status"] == failure_status)
+    );
+    let input = FlowPayload::new(&schemas[&key("eligibility_gate_input")], owner_input(&f, value)).unwrap();
+    let selected = gate
+      .select_at(&input, Timestamp::from_unix_millis(1012).unwrap())
+      .unwrap();
+    assert_eq!(selected.as_str(), expected, "{case}");
+  }
+}
+
+#[test]
+fn v5_recovers_multiple_searches_without_displacing_the_candidate_claim() {
+  let template = fixtures::supplied_triage_template_variant("v5.json").unwrap();
+  let schemas = template.data_schemas().unwrap();
+  let (f, entity) = native_issue_search_fixture(Some(SearchFailure::MultipleRepairedSearches), false);
+  let capture = f.capture();
+  let bound = capture
+    .bind_mcp_connections(&f.role, &f.compiled, &f.configurations)
+    .unwrap();
+  let value = bound
+    .verify_conclusion_for_schema(
+      json!({"assessment":assessment(),"claims":[
+        {"connection":"issues","tool":"read_issue","arguments_json":json!({"issue_id":entity["id"]}).to_string(),
+          "pointer":"/issue","json_text":0,"value_json":entity.to_string()},
+        {"connection":"issues","tool":"search_issues","arguments_json":"{\"query\":\"candidate\"}",
+          "pointer":"/coverage/has_more","json_text":0,"value_json":"false"}
+      ]}),
+      schemas[&key("eligibility_observations")].reference(),
+    )
+    .unwrap();
+  assert_eq!(value["claims"].as_array().unwrap().len(), 2);
+  let input = FlowPayload::new(&schemas[&key("eligibility_gate_input")], owner_input(&f, value)).unwrap();
+  let gate = template
+    .nodes
+    .iter()
+    .find(|node| node.key == key("eligibility_gate"))
+    .unwrap()
+    .gate
+    .as_ref()
+    .unwrap();
+  assert_eq!(
+    gate
+      .select_at(&input, Timestamp::from_unix_millis(1012).unwrap())
+      .unwrap(),
+    key("duplicate")
+  );
 }
 
 #[test]

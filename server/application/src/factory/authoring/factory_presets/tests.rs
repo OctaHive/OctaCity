@@ -1283,41 +1283,43 @@ fn preset_discovery_retains_versions_with_lossless_pagination() {
       ["v1", "v2", "v3", "v4", "v5"],
       "the usable Console release must remain discoverable alongside the Issue example"
     );
+    let expected = [
+      ("ticket-delivery", "v1"),
+      ("ticket-delivery", "v2"),
+      ("ticket-delivery", "v3"),
+      ("ticket-delivery", "v4"),
+      ("ticket-delivery", "v5"),
+      ("triage", "v4"),
+      ("triage", "v5"),
+    ];
     let mut after = None;
-    let mut references = vec![];
-    loop {
+    for (position, (identity, version)) in expected.iter().enumerate() {
       let next = queries.handle_query(&context, page(after, 1)).await.unwrap();
       assert_eq!(next.items.len(), 1);
-      references.push((
-        next.items[0].reference.identity().to_string(),
-        next.items[0].reference.version().to_string(),
-      ));
+      let reference = &next.items[0].reference;
+      assert_eq!(
+        (reference.identity().as_str(), reference.version().as_str()),
+        (*identity, *version)
+      );
       after = next.next_cursor;
-      if after.is_none() {
-        break;
-      }
-      assert!(references.len() < 6, "version cursors must progress");
+      assert_eq!(
+        after.is_some(),
+        position + 1 < expected.len(),
+        "version cursors must progress"
+      );
     }
-    assert_eq!(
-      references,
-      [
-        ("ticket-delivery".into(), "v1".into()),
-        ("ticket-delivery".into(), "v2".into()),
-        ("ticket-delivery".into(), "v3".into()),
-        ("ticket-delivery".into(), "v4".into()),
-        ("ticket-delivery".into(), "v5".into()),
-        ("triage".into(), "v4".into())
-      ]
-    );
     let legacy = queries
       .handle_query(&context, page(Some(key("ticket-delivery")), 100))
       .await
       .unwrap();
-    assert_eq!(legacy.items.len(), 1);
     assert_eq!(
-      legacy.items[0].reference.identity(),
-      &key("triage"),
-      "legacy identity cursors still advance beyond that identity"
+      legacy
+        .items
+        .iter()
+        .map(|item| (item.reference.identity().as_str(), item.reference.version().as_str()))
+        .collect::<Vec<_>>(),
+      [("triage", "v4"), ("triage", "v5")],
+      "legacy identity cursors still advance beyond that identity and retain both versions"
     );
   });
 }
