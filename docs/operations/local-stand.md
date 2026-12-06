@@ -2428,8 +2428,8 @@ reclaimed; the next local Rust test/build can take longer after cleanup.
 
 ## Destructive reset
 
-Ordinary `down` preserves data. To preview the exact host directory and named
-volumes a reset would remove, omit confirmation:
+Ordinary `down` preserves data. With Docker available, omit confirmation to
+preview the host paths and Compose-managed named volumes for this project:
 
 ```shell
 tools/local-stand reset
@@ -2443,9 +2443,10 @@ above, and only then run the exact confirmed command:
 tools/local-stand reset --confirm DELETE-OCTACITY-LOCAL-STAND
 ```
 
-Reset stops the verified Agent and Compose project, removes only the known
-`octacity-local_postgres-data` and `octacity-local_minio-data` volumes, and
-removes the resolved stand state root. The next `up` performs a clean bootstrap.
+Reset stops the verified Agent and Compose project, removes the project's
+volumes, including `octacity-local_postgres-data` and
+`octacity-local_minio-data`, and then removes the resolved stand state root.
+The next `up` performs a clean bootstrap.
 Container images and repository build caches are not durable application state
 and are not deleted by reset.
 
