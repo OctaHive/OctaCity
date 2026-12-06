@@ -205,6 +205,9 @@ impl FlowBuildIntent {
       deliverables.freeze(&input)?;
     }
     let budget = node.budget();
+    if let Some(installed) = admitted.command_elapsed_limit(definition.reference(), declared.key()) {
+      permissions = permissions.with_elapsed_limit(installed.min(budget.max_elapsed_millis()));
+    }
     usage_before
       .checked_add(
         reservation(budget)

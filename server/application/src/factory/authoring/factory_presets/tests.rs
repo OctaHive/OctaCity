@@ -207,6 +207,7 @@ async fn delivery_fixture() -> DeliveryFixture {
             .collect(),
             observation_schema: Some(result.clone()),
             permissions: Default::default(),
+            local_elapsed_limit_millis: None,
           }),
           build_configuration: command.build_configuration.clone(),
           tool: command.tool.clone(),

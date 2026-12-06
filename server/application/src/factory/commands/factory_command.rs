@@ -130,6 +130,7 @@ impl FactoryCommandBuildProfile {
             .as_ref()
             .and_then(|contract| contract.report_schema().ok()),
           permissions: self.project_permissions.clone(),
+          local_elapsed_limit_millis: Some(self.local_permissions.grants().resources().elapsed_millis()),
         }),
     }
   }

@@ -9,14 +9,22 @@ pub(crate) async fn resolve_installed(
   project: octacity_server_domain::ProjectId,
 ) -> Result<AdmittedFlow, ApplicationError> {
   crate::factory::validation::factory_access_profile_compatibility::validate_admitted(&flow)?;
-  if flow.execution_requirements().is_empty() {
+  let requires_catalog = !flow.execution_requirements().is_empty();
+  if !requires_catalog && flow.exact_command_requirements().is_empty() {
     return Ok(flow);
   }
-  let catalog = catalog.ok_or_else(unavailable)?;
-  let octacity_server_store::FactoryConfigurationAvailability::Available(choices) =
+  let Some(catalog) = catalog else {
+    return if requires_catalog { Err(unavailable()) } else { Ok(flow) };
+  };
+  let availability = if requires_catalog {
     catalog.factory_configuration_availability(project).await?
-  else {
-    return Err(unavailable());
+  } else {
+    // Exact commands already name their installed implementation. Reading its
+    // elapsed ceiling does not depend on projecting Project Runtime settings.
+    catalog.factory_configuration_installation(project).await?
+  };
+  let octacity_server_store::FactoryConfigurationAvailability::Available(choices) = availability else {
+    return if requires_catalog { Err(unavailable()) } else { Ok(flow) };
   };
   resolve(flow, &choices)
 }
@@ -32,8 +40,13 @@ pub(super) fn resolve(
       .definition(pin.definition)
       .and_then(|definition| definition.node(&pin.node))
       .ok_or_else(|| unavailable_slot(pin))?;
-    pin.binding = resolve_binding(pin, node, choices)?;
+    *pin = resolve_binding(pin, node, choices)?;
   }
+  pins.extend(flow.exact_command_requirements().into_iter().filter_map(|mut pin| {
+    let command = choices.build_pipeline_contract(&pin.binding)?.command.as_ref()?;
+    pin.command_elapsed_limit_millis = Some(command.elapsed_limit_millis());
+    Some(pin)
+  }));
   flow.with_execution_bindings(pins).map_err(|_| unavailable())
 }
 /// Qualify one logical slot for validation or admission without changing its published definition.
@@ -41,7 +54,7 @@ pub(crate) fn resolve_binding(
   pin: &octacity_server_factory::FlowExecutionBinding,
   node: &octacity_server_factory::FlowNodeDefinition,
   choices: &FactoryConfigurationChoices,
-) -> Result<octacity_server_factory::FlowBuildBinding, ApplicationError> {
+) -> Result<octacity_server_factory::FlowExecutionBinding, ApplicationError> {
   let unavailable = || unavailable_slot(pin);
   let requirement = pin
     .binding
@@ -145,7 +158,19 @@ pub(crate) fn resolve_binding(
   } else if !choices.supports_build_binding(&selected) {
     return Err(unavailable());
   }
-  Ok(selected)
+  let command_elapsed_limit_millis = if node.kind() == octacity_server_factory::FlowNodeKind::BuildCommand {
+    implementation
+      .command
+      .as_ref()
+      .map(octacity_server_factory::FactoryBuildCommandContract::elapsed_limit_millis)
+  } else {
+    None
+  };
+  Ok(octacity_server_factory::FlowExecutionBinding {
+    binding: selected,
+    command_elapsed_limit_millis,
+    ..pin.clone()
+  })
 }
 pub(super) fn unavailable() -> ApplicationError {
   FactoryValidationDiagnostics::unavailable_with_code("/execution_contracts", "execution_contract_unavailable")

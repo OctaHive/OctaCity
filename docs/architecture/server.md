@@ -284,6 +284,18 @@ separately. The immutable Build
 reference/content digest pins its environment image through the existing Build
 owner rather than another image catalog.
 
+New logical `BuildCommand` pins include the command's installed elapsed ceiling
+from the qualified native compiler. An exact ordinary command can retain the
+same ceiling in a pin with its unchanged binding. Admission of a Flow with only
+exact command bindings reads the installed catalog directly, so failure loading
+Project Runtime settings cannot prevent that lookup. A Flow requiring logical
+resolution uses the configured Project catalog. Admission uses both the installed
+Project and local enforcement ceilings. The local ceiling stays
+outside the logical contract digest. Build intent narrows the
+signed execution time against that ceiling and the authored node budget.
+Existing admissions without an elapsed ceiling restore with their original
+execution intent.
+
 Fresh admission also checks current Role availability and installed profile
 capabilities, reusing `FlowProfileCandidate.validate_execution_capabilities` and
 the ordinary profile-settings validator with the resolved physical binding. This

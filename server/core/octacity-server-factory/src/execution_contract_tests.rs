@@ -46,6 +46,7 @@ fn implementation(project: ProjectId, contract: FactoryExecutionContract, task: 
       outputs: contract.definition().outputs.clone(),
       observation_schema: None,
       permissions: contract.definition().permissions.clone(),
+      local_elapsed_limit_millis: None,
     }),
   }
 }

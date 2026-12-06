@@ -482,6 +482,7 @@ fn verification_retention(replace_verifier: bool) {
         )],
         observation_schema: None,
         permissions: FactoryPermissionSet::deny_all(),
+        local_elapsed_limit_millis: None,
       }),
     };
     let author_profile = author.model_or_tool.clone();

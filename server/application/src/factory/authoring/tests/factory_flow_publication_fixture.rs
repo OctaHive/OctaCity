@@ -11,6 +11,7 @@ pub(crate) struct PublicationChoices {
   publishes: bool,
   predecessor: Option<PublishedFactoryFlowDefinition>,
   current_available: bool,
+  pub(crate) runtime_settings_available: bool,
 }
 impl PublicationChoices {
   pub(crate) fn for_validation(choices: FactoryConfigurationChoices) -> Self {
@@ -19,6 +20,7 @@ impl PublicationChoices {
       publishes: false,
       predecessor: None,
       current_available: true,
+      runtime_settings_available: true,
     }
   }
 
@@ -47,6 +49,15 @@ impl PublicationChoices {
 #[async_trait]
 impl FactoryConfigurationStore for PublicationChoices {
   async fn factory_configuration_availability(
+    &self,
+    project: ProjectId,
+  ) -> Result<FactoryConfigurationAvailability, StoreError> {
+    if !self.runtime_settings_available {
+      return Err(StoreError::Unavailable);
+    }
+    self.factory_configuration_installation(project).await
+  }
+  async fn factory_configuration_installation(
     &self,
     _: ProjectId,
   ) -> Result<FactoryConfigurationAvailability, StoreError> {

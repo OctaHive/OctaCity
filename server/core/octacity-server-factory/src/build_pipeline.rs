@@ -81,8 +81,18 @@ pub struct FactoryBuildCommandContract {
   pub observation_schema: Option<crate::FlowDataSchema>,
   /// Reviewed installation ceiling. Selecting a command does not grant it.
   pub permissions: crate::FactoryPermissionSet,
+  /// Local backend time ceiling, independent of the logical Project contract.
+  pub local_elapsed_limit_millis: Option<u64>,
 }
 impl FactoryBuildCommandContract {
+  /// Shortest installed time allowance that a fresh admission can freeze.
+  pub fn elapsed_limit_millis(&self) -> u64 {
+    let project = self.permissions.resources().elapsed_millis();
+    self
+      .local_elapsed_limit_millis
+      .map_or(project, |local| local.min(project))
+  }
+
   /// A command with an observation contract must use its verified report as the primary output.
   pub fn accepts_primary_output(
     observation_schema: Option<&ImmutableReference>,

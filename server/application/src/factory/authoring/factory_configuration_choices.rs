@@ -560,10 +560,12 @@ pub(crate) fn validate_flow_choices(
             node: node.key().clone(),
             candidate,
             binding: binding.clone(),
+            command_elapsed_limit_millis: None,
           },
           node,
           choices,
         )
+        .map(|pin| pin.binding)
       };
       let bindings = node
         .build()

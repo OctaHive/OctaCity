@@ -15,6 +15,9 @@ pub struct FlowExecutionBinding {
   pub candidate: Option<FactoryKey>,
   /// Complete admitted implementation plus the unchanged stage/result selection.
   pub binding: FlowBuildBinding,
+  /// Installed elapsed ceiling frozen for a newly admitted ordinary command.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub command_elapsed_limit_millis: Option<u64>,
 }
 impl AdmittedFlow {
   /// Enumerates logical requirements over the whole pinned closure, without executing any branch.
@@ -41,7 +44,30 @@ impl AdmittedFlow {
               node: node.key().clone(),
               candidate,
               binding: binding.clone(),
+              command_elapsed_limit_millis: None,
             })
+        })
+      })
+      .collect()
+  }
+  /// Exact ordinary commands that can freeze an installed elapsed ceiling without changing their binding.
+  pub fn exact_command_requirements(&self) -> Vec<FlowExecutionBinding> {
+    self
+      .closure()
+      .definitions()
+      .iter()
+      .flat_map(|definition| {
+        definition.nodes().iter().filter_map(move |node| {
+          let binding = node.build()?;
+          (node.kind() == crate::FlowNodeKind::BuildCommand && binding.execution_contract.is_none()).then(|| {
+            FlowExecutionBinding {
+              definition: definition.reference(),
+              node: node.key().clone(),
+              candidate: None,
+              binding: binding.clone(),
+              command_elapsed_limit_millis: None,
+            }
+          })
         })
       })
       .collect()
@@ -55,6 +81,14 @@ impl AdmittedFlow {
   /// Original concrete implementations, including deferred nodes and candidates.
   pub fn execution_bindings(&self) -> &[FlowExecutionBinding] {
     &self.execution_bindings
+  }
+
+  pub(super) fn command_elapsed_limit(&self, definition: FlowDefinitionRef, node: &FactoryKey) -> Option<u64> {
+    self
+      .execution_bindings
+      .iter()
+      .find(|pin| pin.definition == definition && &pin.node == node && pin.candidate.is_none())?
+      .command_elapsed_limit_millis
   }
 
   /// A candidate remains the exact published profile; only its implementation was resolved.
@@ -112,20 +146,40 @@ impl AdmittedFlow {
   }
 
   pub(super) fn validate_execution_bindings(&self) -> Result<(), FactoryError> {
-    let required = self.execution_requirements();
-    if required.len() != self.execution_bindings.len() {
-      return Err(invalid());
-    }
-    for original in required {
+    let mut matched = 0;
+    for original in self
+      .execution_requirements()
+      .into_iter()
+      .chain(self.exact_command_requirements())
+    {
+      let exact = original.binding.execution_contract.is_none();
       let mut matches = self.execution_bindings.iter().filter(|pin| {
         pin.definition == original.definition && pin.node == original.node && pin.candidate == original.candidate
       });
-      let pin = matches.next().ok_or_else(invalid)?;
-      if matches.next().is_some() || !original.binding.accepts_execution(&pin.binding) {
+      let Some(pin) = matches.next() else {
+        if exact {
+          continue;
+        }
+        return Err(invalid());
+      };
+      if matches.next().is_some()
+        || !original.binding.accepts_execution(&pin.binding)
+        || (exact && pin.command_elapsed_limit_millis.is_none())
+        || (pin.command_elapsed_limit_millis.is_some()
+          && (pin.candidate.is_some()
+            || !self
+              .closure()
+              .definition(pin.definition)
+              .and_then(|d| d.node(&pin.node))
+              .is_some_and(|node| node.kind() == crate::FlowNodeKind::BuildCommand)))
+      {
         return Err(invalid());
       }
+      matched += 1;
     }
-    Ok(())
+    (matched == self.execution_bindings.len())
+      .then_some(())
+      .ok_or_else(invalid)
   }
 }
 fn invalid() -> FactoryError {

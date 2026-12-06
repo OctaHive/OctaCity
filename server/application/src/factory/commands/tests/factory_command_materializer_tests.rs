@@ -503,6 +503,116 @@ fn selected_repository_mismatch_is_rejected_before_publishing_private_command_in
   });
 }
 #[test]
+fn restores_a_legacy_static_command_intent_with_authored_execution_permissions() {
+  let (_, _, mut profile) = crate::factory::commands::tests::factory_command_tests::command_fixture();
+  let work = crate::factory_node_test_support::fixtures::work();
+  crate::factory::commands::tests::factory_command_output_source_tests::configure_profile(&mut profile, &work);
+  let mut grants = serde_json::to_value(&profile.project_permissions).unwrap();
+  grants["resources"]["elapsed_millis"] = serde_json::json!(900);
+  let legacy_permissions: FactoryPermissionSet = serde_json::from_value(grants.clone()).unwrap();
+  grants["resources"]["elapsed_millis"] = serde_json::json!(700);
+  let mut binding = crate::factory_node_test_support::fixtures::binding(work.subject().project_id());
+  binding.build_configuration = profile.build_configuration.clone();
+  binding.execution_permissions = Some(Box::new(serde_json::from_value(grants).unwrap()));
+  binding.task_digest = profile.task_digest();
+  let (_, admitted, _, input, node) = crate::factory_node_test_support::fixtures::execution_fixture_with_code_scope(
+    FlowNodeKind::BuildCommand,
+    work,
+    binding,
+    legacy_permissions.clone(),
+    FlowCodeScope::Repository,
+  );
+  let intent = FlowBuildIntent::new(input, &admitted, node, Default::default(), 0).unwrap();
+  // The old wire format retained the authored permission and ignored the optional binding metadata.
+  let mut bytes = serde_json::to_string(&intent).unwrap();
+  let serialized = format!(
+    "\"permissions\":{}",
+    serde_json::to_string(intent.permissions()).unwrap()
+  );
+  let offset = bytes.rfind(&serialized).unwrap();
+  bytes.replace_range(
+    offset..offset + serialized.len(),
+    &format!(
+      "\"permissions\":{}",
+      serde_json::to_string(&legacy_permissions).unwrap()
+    ),
+  );
+  let digest = FactoryDigest::sha256("octacity.factory.flow-build-intent.v1", &[bytes.as_bytes()]);
+  let restored = FlowBuildIntent::restore(bytes.as_bytes(), intent.input(), &admitted, intent.node(), digest).unwrap();
+  assert_eq!(restored.permissions().resources().elapsed_millis(), 900);
+}
+
+#[test]
+fn ordinary_command_signs_the_shortest_authored_or_installed_elapsed_limit() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    for (project, local, requested, expected) in [
+      (700, 1600, 900, 700),
+      (1600, 1600, 1300, 1000),
+      (1600, 1600, 400, 400),
+      (900, 400, 800, 400),
+    ] {
+      let (_, _, mut profile) = crate::factory::commands::tests::factory_command_tests::command_fixture();
+      let work = crate::factory_node_test_support::fixtures::work();
+      crate::factory::commands::tests::factory_command_output_source_tests::configure_profile(&mut profile, &work);
+      let mut grants = serde_json::to_value(&profile.project_permissions).unwrap();
+      grants["resources"]["elapsed_millis"] = serde_json::json!(project);
+      profile.project_permissions = serde_json::from_value(grants.clone()).unwrap();
+      grants["resources"]["elapsed_millis"] = serde_json::json!(local);
+      profile.local_permissions =
+        LocalPermissionCeiling::fully_enforced(serde_json::from_value(grants.clone()).unwrap());
+      let native = profile.pipeline_contract().command.unwrap();
+      grants["resources"]["elapsed_millis"] = serde_json::json!(requested);
+      let mut binding = crate::factory_node_test_support::fixtures::binding(work.subject().project_id());
+      binding.build_configuration = profile.build_configuration.clone();
+      binding.execution_contract = Some(FactoryExecutionContractRef {
+        identity: "installed.command".parse().unwrap(),
+        major: std::num::NonZeroU16::new(1).unwrap(),
+        digest: FactoryDigest::from_bytes([91; 32]),
+      });
+      binding.task_digest = profile.task_digest();
+      let (_, admitted, _, input, node) = crate::factory_node_test_support::fixtures::execution_fixture_with_code_scope(
+        FlowNodeKind::BuildCommand,
+        work,
+        binding,
+        serde_json::from_value(grants).unwrap(),
+        FlowCodeScope::Repository,
+      );
+      let mut pins = admitted.execution_requirements();
+      pins[0].command_elapsed_limit_millis = Some(native.elapsed_limit_millis());
+      let admitted = admitted.with_execution_bindings(pins).unwrap();
+      let intent = FlowBuildIntent::new(input, &admitted, node, Default::default(), 0).unwrap();
+      assert_eq!(intent.budget().max_elapsed_millis(), 1000);
+      assert_eq!(intent.permissions().resources().elapsed_millis(), expected);
+      let compiler = FactoryCommandBuildMaterializer::new(
+        Arc::new(Context(context(&profile, &intent))),
+        Arc::new(FactoryExecutionInputPublisher::new(
+          Arc::new(Inputs::default()),
+          Arc::new(Bytes),
+          Arc::new(Clock),
+        )),
+        vec![profile],
+        Arc::new(Clock),
+      )
+      .unwrap();
+      let owner = FactoryClaimOwnership::new(intent.node().owner().clone(), intent.node().claim());
+      let accepted = compiler.materialize(&intent, &admitted, owner, at(41)).await.unwrap();
+      accepted.validate_fresh().unwrap();
+      let managed = accepted.jobs[0].job_spec_template.managed_intent().unwrap();
+      assert_eq!(managed.permissions().resources.elapsed_millis, expected);
+      let restored = FlowBuildIntent::restore(
+        &serde_json::to_vec(&intent).unwrap(),
+        intent.input(),
+        &admitted,
+        intent.node(),
+        intent.operation_id().unwrap(),
+      )
+      .unwrap();
+      assert_eq!(restored, intent);
+    }
+  });
+}
+
+#[test]
 fn selected_code_scope_is_frozen_in_ordinary_signed_job_intent() {
   crate::factory::admission::tests::factory_admission_tests::run_ready(async {
     let (_, _, mut profile) = crate::factory::commands::tests::factory_command_tests::command_fixture();

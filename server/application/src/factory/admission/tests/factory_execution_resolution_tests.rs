@@ -9,10 +9,20 @@ pub(crate) fn fixture_with_evidence(
   inventory: bool,
   project: Option<ProjectId>,
 ) -> (FactoryConfiguration, FactoryBuildPipelineContract) {
+  fixture_with_kind(inventory, project, FlowNodeKind::Reasoning, true)
+}
+fn fixture_with_kind(
+  inventory: bool,
+  project: Option<ProjectId>,
+  kind: FlowNodeKind,
+  logical: bool,
+) -> (FactoryConfiguration, FactoryBuildPipelineContract) {
   let original = octacity_server_store::testing::factory_node_journal_contract_fixture();
   let flow = &original.admission.flow;
   let root = flow.closure().definition(flow.closure().root()).unwrap();
-  let node = &root.nodes()[0];
+  let mut node = serde_json::to_value(&root.nodes()[0]).unwrap();
+  node["kind"] = serde_json::to_value(kind).unwrap();
+  let node: FlowNodeDefinition = serde_json::from_value(node).unwrap();
   let project = project.unwrap_or(original.admission.work.subject().project_id());
   let mut binding = node.build().unwrap().clone();
   binding.build_configuration = BuildConfigurationRef::new(
@@ -57,7 +67,7 @@ pub(crate) fn fixture_with_evidence(
   } else {
     serde_json::to_value(binding.result_tool()).unwrap()
   };
-  encoded["execution_contract"] = serde_json::to_value(contract.reference()).unwrap();
+  encoded["execution_contract"] = serde_json::to_value(logical.then(|| contract.reference())).unwrap();
   let selected: FlowBuildBinding = serde_json::from_value(encoded).unwrap();
   let definition = FlowDefinition::new(FlowDefinitionInput {
     id: root.reference().id(),
@@ -86,7 +96,7 @@ pub(crate) fn fixture_with_evidence(
     ),
   );
   let installed = FactoryBuildPipelineContract {
-    execution_contract: Some(contract),
+    execution_contract: logical.then_some(contract),
     build_configuration: binding.build_configuration.clone(),
     tool: binding.tool.clone(),
     plugin: binding.plugin.clone(),
@@ -108,6 +118,7 @@ pub(crate) fn fixture_with_evidence(
       .collect(),
       observation_schema: None,
       permissions: node.permissions().clone(),
+      local_elapsed_limit_millis: None,
     }),
   };
   (configuration, installed)
@@ -263,6 +274,163 @@ fn unchanged_publication_admits_new_implementation_and_replay_keeps_the_original
         b_snapshot.admitted_flow.execution_bindings()[0].binding.task_digest,
         second.command.unwrap().task_digest
       );
+    }
+  });
+}
+
+#[test]
+fn published_configuration_admits_the_retained_command_and_freezes_its_installed_elapsed_limit() {
+  run_ready(async {
+    let (configuration, mut previous) = fixture_with_kind(false, None, FlowNodeKind::BuildCommand, true);
+    let project = configuration.reference().project_id();
+    let exact = previous.execution_contract.take().unwrap();
+    let limit = previous
+      .command
+      .as_ref()
+      .unwrap()
+      .permissions
+      .resources()
+      .elapsed_millis();
+    let mut latest = previous.clone();
+    latest.build_configuration = BuildConfigurationRef::new(
+      BuildConfigurationId::generate(),
+      BuildConfigurationVersion::INITIAL,
+      project,
+      digest(88),
+    );
+    let mut definition = exact.definition().clone();
+    definition.capabilities.push(latest.plugin.clone());
+    latest.execution_contract = Some(
+      FactoryExecutionContract::new(exact.reference().identity.clone(), exact.reference().major, definition).unwrap(),
+    );
+    let installed = catalog(&[previous.clone(), latest])
+      .with_retained_execution_contract(&previous.selection(), exact)
+      .unwrap();
+    let repository = repository(
+      project,
+      RepositoryId::generate(),
+      Some(SourceReference::new("refs/heads/main").unwrap()),
+    );
+    let store = Arc::new(InMemoryFactoryConfigurationStore::new());
+    store.seed_project(project).unwrap();
+    store.seed_repository_version(repository.clone()).unwrap();
+    seed_permitted_configuration(
+      &store,
+      PublishedFactoryConfiguration {
+        configuration: configuration.clone(),
+        published_at: time(1),
+      },
+    )
+    .unwrap();
+    store.enable_project(project, installed).unwrap();
+    let handlers = FactoryAdmissionHandlers::new(store.clone(), Arc::new(RecordingResolver::default()))
+      .with_execution_catalog(store.clone());
+    let mut request = command(project, configuration.reference().id(), repository.id);
+    request.configuration_version = configuration.reference().version();
+    let accepted = admit(&handlers, request).await.unwrap();
+    let run = store.factory_run_snapshot(accepted.factory_run_id).await.unwrap();
+    assert_eq!(run.run.configuration(), configuration.reference());
+    let pin = &run.admitted_flow.execution_bindings()[0];
+    assert_eq!(pin.binding.build_configuration, previous.build_configuration);
+    assert!(pin.binding.execution_permissions.is_none());
+    assert_eq!(
+      serde_json::to_value(pin).unwrap()["command_elapsed_limit_millis"],
+      limit
+    );
+  });
+}
+
+#[test]
+fn admission_freezes_the_installed_elapsed_ceiling_for_an_exact_command() {
+  run_ready(async {
+    let (configuration, mut installed) = fixture_with_kind(false, None, FlowNodeKind::BuildCommand, false);
+    let project = configuration.reference().project_id();
+    let command_contract = installed.command.as_mut().unwrap();
+    let mut grants = serde_json::to_value(&command_contract.permissions).unwrap();
+    grants["resources"]["elapsed_millis"] = serde_json::json!(700);
+    command_contract.permissions = serde_json::from_value(grants).unwrap();
+    command_contract.local_elapsed_limit_millis = Some(400);
+    let repository = repository(
+      project,
+      RepositoryId::generate(),
+      Some(SourceReference::new("refs/heads/main").unwrap()),
+    );
+    let store = Arc::new(InMemoryFactoryConfigurationStore::new());
+    store.seed_project(project).unwrap();
+    store.seed_repository_version(repository.clone()).unwrap();
+    seed_permitted_configuration(
+      &store,
+      PublishedFactoryConfiguration {
+        configuration: configuration.clone(),
+        published_at: time(1),
+      },
+    )
+    .unwrap();
+    install(&store, project, installed.clone());
+    let handlers = FactoryAdmissionHandlers::new(store.clone(), Arc::new(RecordingResolver::default()))
+      .with_execution_catalog(store.clone());
+    let mut request = command(project, configuration.reference().id(), repository.id);
+    request.configuration_version = configuration.reference().version();
+    let accepted = admit(&handlers, request).await.unwrap();
+    let run = store.factory_run_snapshot(accepted.factory_run_id).await.unwrap();
+    let pins = run.admitted_flow.execution_bindings();
+    assert_eq!(pins.len(), 1);
+    assert_eq!(pins[0].binding.build_configuration, installed.build_configuration);
+    assert!(pins[0].binding.execution_contract.is_none());
+    assert_eq!(pins[0].command_elapsed_limit_millis, Some(400));
+  });
+}
+
+#[test]
+fn exact_admission_uses_installed_command_when_runtime_settings_are_unavailable() {
+  use crate::ApplicationError;
+  use crate::factory_node_test_support::publication::PublicationChoices;
+  use octacity_server_store::StoreError;
+  run_ready(async {
+    for logical in [false, true] {
+      let (configuration, mut installed) = fixture_with_kind(false, None, FlowNodeKind::BuildCommand, logical);
+      let project = configuration.reference().project_id();
+      if !logical {
+        let command = installed.command.as_mut().unwrap();
+        let mut grants = serde_json::to_value(&command.permissions).unwrap();
+        grants["resources"]["elapsed_millis"] = serde_json::json!(700);
+        command.permissions = serde_json::from_value(grants).unwrap();
+        command.local_elapsed_limit_millis = Some(400);
+      }
+      let repository = repository(
+        project,
+        RepositoryId::generate(),
+        Some(SourceReference::new("refs/heads/main").unwrap()),
+      );
+      let store = Arc::new(InMemoryFactoryConfigurationStore::new());
+      store.seed_project(project).unwrap();
+      store.seed_repository_version(repository.clone()).unwrap();
+      seed_permitted_configuration(
+        &store,
+        PublishedFactoryConfiguration {
+          configuration: configuration.clone(),
+          published_at: time(1),
+        },
+      )
+      .unwrap();
+      let mut choices = PublicationChoices::for_validation(catalog(&[installed.clone()]));
+      choices.runtime_settings_available = false;
+      let handlers = FactoryAdmissionHandlers::new(store.clone(), Arc::new(RecordingResolver::default()))
+        .with_execution_catalog(Arc::new(choices));
+      let mut request = command(project, configuration.reference().id(), repository.id);
+      request.configuration_version = configuration.reference().version();
+      let result = admit(&handlers, request).await;
+      if logical {
+        assert!(matches!(result, Err(ApplicationError::Store(StoreError::Unavailable))));
+      } else {
+        let accepted = result.unwrap();
+        let run = store.factory_run_snapshot(accepted.factory_run_id).await.unwrap();
+        let [pin] = run.admitted_flow.execution_bindings() else {
+          panic!("one exact command binding is frozen at admission");
+        };
+        assert_eq!(pin.binding.build_configuration, installed.build_configuration);
+        assert_eq!(pin.command_elapsed_limit_millis, Some(400));
+      }
     }
   });
 }

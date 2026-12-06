@@ -454,6 +454,38 @@ impl FactoryConfigurationChoices {
     Ok(self)
   }
 
+  /// Keeps an older exact contract resolvable while hiding its native binding from authoring.
+  /// Current implementations and newer retained implementations win for an identical digest.
+  pub fn with_retained_execution_contract(
+    self,
+    selection: &crate::FactoryBuildPipelineSelection,
+    contract: crate::FactoryExecutionContract,
+  ) -> Result<Self, FactoryError> {
+    let mut choices = self.with_retained_execution_implementation(selection.clone())?;
+    if choices.execution_implementations(contract.reference()).next().is_some() {
+      return Ok(choices);
+    }
+    let invalid = || FactoryError::InvalidConfiguration {
+      field: "retained execution contract",
+    };
+    if !choices
+      .unambiguous_build_pipeline_contracts()
+      .any(|native| selection.matches(native))
+    {
+      return Err(invalid());
+    }
+    let native = choices
+      .build_pipelines
+      .iter_mut()
+      .find(|native| selection.matches(native))
+      .ok_or_else(invalid)?;
+    native.execution_contract = Some(contract);
+    if !native.matches_execution_contract() {
+      return Err(invalid());
+    }
+    Ok(choices)
+  }
+
   /// Trusted installed compiler declarations; they contain no credentials or executable paths.
   pub fn build_pipeline_contracts(&self) -> &[crate::FactoryBuildPipelineContract] {
     &self.build_pipelines
