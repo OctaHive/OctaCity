@@ -461,6 +461,13 @@ running Build. Recovery after an Agent process restart remains the interrupted
 attempt cleanup described below; it does not resume execution or republish an
 old completion under a new registration.
 
+An installed command can opt in to the original Build deadline with an empty
+`OCTACITY_BUILD_DEADLINE_UNIX_MS` variable in its sealed Octafile. The Agent
+fills it in the runner's Start message so the command can reserve time for its
+final report. The deadline includes time already spent on preparation and
+runner startup. If the Agent cannot read the declaration, it starts the runner
+without adding deadline metadata.
+
 Restart an unchanged installation with the native service manager:
 
 ```shell

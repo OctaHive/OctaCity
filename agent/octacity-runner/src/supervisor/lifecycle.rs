@@ -1,6 +1,9 @@
 //! Drives the bounded runner protocol after a backend process has started.
 
-use std::{future::pending, time::Duration};
+use std::{
+  future::pending,
+  time::{Duration, UNIX_EPOCH},
+};
 
 use octa_runner_protocol::RunnerCommand;
 use octacity_execution::{ExecutionError, ExecutionReader, ExecutionWriter, ResourceUsage, RunningExecution};
@@ -15,7 +18,7 @@ use tracing::{debug, info, warn};
 use super::{
   RunnerCompletion, RunnerJobRequest, RunnerStreamItem, RunnerSupervisionError, RunnerSupervisionPolicy,
   TerminationReason, protocol,
-  validation::{build_run_request, validate_event, validate_exit, validate_hello},
+  validation::{build_deadline_variable, build_run_request, validate_event, validate_exit, validate_hello},
 };
 use crate::protocol::{RunnerMessage, write_command};
 
@@ -35,7 +38,7 @@ pub(super) async fn drive(
   let (mut stdin, stdout, private_variables) = protocol_io;
   let deadline = operation_deadline;
   let mut stdout = BufReader::new(stdout);
-  let run = build_run_request(&job.spec, &job.octa, job.cache.as_ref(), execution.paths())
+  let mut run = build_run_request(&job.spec, &job.octa, job.cache.as_ref(), execution.paths())
     .map_err(RunnerSupervisionError::before_task)?;
   let start_command = async {
     let hello_deadline = operation_deadline.min(Instant::now() + policy.hello_timeout);
@@ -49,6 +52,21 @@ pub(super) async fn drive(
     };
     validate_hello(&hello, &job.octa)?;
     debug!(request_id = %job.request_id, "validated octa-runner hello");
+
+    if private_variables.is_none()
+      && let Some(variable) = build_deadline_variable(job)
+    {
+      // The signed Job window was narrowed before checkout and backend startup.
+      // Pass its deadline as execution metadata, without changing frozen inputs.
+      let now = UNIX_EPOCH
+        .elapsed()
+        .map_err(|_| protocol("system clock is before the Unix epoch"))?;
+      let remaining = operation_deadline.saturating_duration_since(Instant::now());
+      run.variables.insert(
+        variable.to_owned(),
+        now.saturating_add(remaining).as_millis().to_string(),
+      );
+    }
 
     crate::private_variables::PrivateRunnerCommand::new(
       RunnerCommand::Start {

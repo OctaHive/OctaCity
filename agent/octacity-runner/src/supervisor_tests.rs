@@ -27,6 +27,7 @@ use octacity_execution::{
 #[derive(Clone, Copy)]
 enum Scenario {
   Success,
+  ManagedDeadline { latest_ms: Option<u128> },
   FinalOwnerAccounting,
   FinalAccountingFailsAfterTimeout,
   MissingPluginProjection,
@@ -67,6 +68,9 @@ impl ExecutionBackend for FakeBackend {
     request: StartExecution,
     _cancellation: CancellationToken,
   ) -> Result<Box<dyn RunningExecution>, ExecutionError> {
+    if matches!(self.scenario, Scenario::ManagedDeadline { .. }) {
+      tokio::time::sleep(Duration::from_millis(300)).await;
+    }
     let (agent_stdin, runner_input) = tokio::io::duplex(4096);
     let (runner_output, agent_stdout) = tokio::io::duplex(4096);
     let (mut runner_stderr, agent_stderr) = tokio::io::duplex(256);
@@ -106,6 +110,7 @@ impl ExecutionBackend for FakeBackend {
       exit_code: match self.scenario {
         Scenario::Cancelled | Scenario::FinalAccountingFailsAfterTimeout => 130,
         Scenario::Success
+        | Scenario::ManagedDeadline { .. }
         | Scenario::FinalOwnerAccounting
         | Scenario::MissingPluginProjection
         | Scenario::BadHello
@@ -230,6 +235,27 @@ async fn fake_runner(input: tokio::io::DuplexStream, mut output: tokio::io::Dupl
   let mut input = BufReader::new(input);
   let mut command = String::new();
   input.read_line(&mut command).await.unwrap();
+  if let Scenario::ManagedDeadline { latest_ms } = scenario {
+    let command: serde_json::Value = serde_json::from_str(&command).unwrap();
+    let variable = command["request"]["variables"].get("OCTACITY_BUILD_DEADLINE_UNIX_MS");
+    if let Some(latest_ms) = latest_ms {
+      let deadline: u128 = variable
+        .and_then(serde_json::Value::as_str)
+        .expect("managed Start must carry the Build deadline")
+        .parse()
+        .unwrap();
+      let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis();
+      assert!(
+        deadline > now && deadline <= latest_ms,
+        "backend startup must spend part of the original deadline"
+      );
+    } else {
+      assert!(
+        variable.is_none(),
+        "Start must omit the hint without a trusted declaration"
+      );
+    }
+  }
   if matches!(scenario, Scenario::RunnerError) {
     output
       .write_all(b"{\"type\":\"error\",\"request_id\":\"job-1-attempt-1\",\"message\":\"fixture failure\"}\n")
@@ -380,6 +406,82 @@ async fn supervises_the_published_runner_protocol_and_always_destroys() {
   assert!(completion.termination_reason.is_none());
   assert!(matches!(receiver.recv().await, Some(RunnerStreamItem::Event(_))));
   assert!(destroyed.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn managed_start_uses_the_original_build_deadline_when_protected_reads_are_supported() {
+  run_managed_start_with_deadline_declaration(true).await;
+}
+
+#[tokio::test]
+async fn managed_start_keeps_running_without_a_readable_deadline_declaration() {
+  run_managed_start_with_deadline_declaration(false).await;
+}
+
+async fn run_managed_start_with_deadline_declaration(readable: bool) {
+  let temporary = tempfile::tempdir().unwrap();
+  let workspace = temporary.path().canonicalize().unwrap();
+  let mut request = job(&workspace);
+  let job_root = workspace.join("job");
+  std::fs::create_dir(&job_root).unwrap();
+  let make_directory = |name| {
+    let path = job_root.join(name);
+    std::fs::create_dir(&path).unwrap();
+    path
+  };
+  let source = make_directory("source");
+  let scratch = make_directory("scratch");
+  let protected = make_directory("protected");
+  if readable {
+    std::fs::write(
+      protected.join("Octafile.yml"),
+      br#"{"version":1,"vars":{"OCTACITY_BUILD_DEADLINE_UNIX_MS":""},"tasks":{"build":{"shell":"true"}}}"#,
+    )
+    .unwrap();
+  }
+  request.spec.octafile = Some("/octacity/protected/Octafile.yml".to_owned());
+  let original_permissions = std::fs::metadata(&protected).unwrap().permissions();
+  let mut readonly = original_permissions.clone();
+  readonly.set_readonly(true);
+  std::fs::set_permissions(&protected, readonly).unwrap();
+  request.execution.workspace = source.clone();
+  request.execution.data_dir = scratch.join(".octa");
+  std::fs::create_dir(&request.execution.data_dir).unwrap();
+  request.execution.factory = Some(octacity_execution::FactoryExecutionLayout {
+    workspace_anchor: false,
+    disk_accounting: octacity_execution::ExecutionDiskAccounting::WholeJob,
+    protected_inputs: protected.clone(),
+    source,
+    source_view: None,
+    source_visible: true,
+    source_read_only: true,
+    source_writable_paths: vec![],
+    tool_channel: None,
+    scratch,
+    output: make_directory("output"),
+    process_limit: 2,
+  });
+  // Rooted protected reads deliberately return Unsupported on Windows.
+  let latest_ms = (cfg!(unix) && readable)
+    .then(|| std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() + request.execution.max_duration.as_millis() + 150);
+  let backend = FakeBackend {
+    destroyed: Arc::new(AtomicBool::new(false)),
+    killed: Arc::new(AtomicBool::new(false)),
+    scenario: Scenario::ManagedDeadline { latest_ms },
+    cleanup_fails: false,
+  };
+  let (sender, _receiver) = mpsc::channel(8);
+  let completion = supervise(
+    &installation(),
+    &backend,
+    request,
+    CancellationToken::new(),
+    &sender,
+    &RunnerSupervisionPolicy::default(),
+  )
+  .await;
+  std::fs::set_permissions(&protected, original_permissions).unwrap();
+  assert_eq!(completion.unwrap().status, RunStatus::Succeeded);
 }
 
 #[tokio::test]

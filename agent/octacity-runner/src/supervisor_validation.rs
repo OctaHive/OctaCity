@@ -1,11 +1,32 @@
 //! Builds runner requests and validates protocol lifecycle values.
 
+use std::path::Path;
+
 use octa_runner_protocol::{CacheSessionSpec, RemoteCacheSession, RunRequest, RunStatus};
 use octacity_execution::{ExecutionExit, ExecutionPaths};
-use octacity_protocol::{ExecutionSpec, OctaSpec};
+use octacity_protocol::{ExecutionSpec, OctaSpec, PROTECTED_INPUT_ROOT};
 
-use super::{RunnerCacheSession, RunnerSupervisionError, invalid, protocol};
-use crate::protocol::{RunnerEvent, RunnerMessage};
+use super::{RunnerCacheSession, RunnerJobRequest, RunnerSupervisionError, invalid, protocol};
+use crate::{
+  MAX_MANAGED_OCTAFILE_BYTES,
+  protocol::{RunnerEvent, RunnerMessage},
+};
+
+const BUILD_DEADLINE_VARIABLE: &str = "OCTACITY_BUILD_DEADLINE_UNIX_MS";
+
+/// Only an installed, sealed command can opt in to this supervisor variable.
+/// A historic command or a source-owned Octafile keeps its original variables.
+pub(super) fn build_deadline_variable(job: &RunnerJobRequest) -> Option<&'static str> {
+  let factory = job.execution.factory.as_ref()?;
+  let relative = Path::new(job.spec.octafile.as_ref()?)
+    .strip_prefix(PROTECTED_INPUT_ROOT)
+    .ok()?;
+  let reader = octacity_private_fs::RootedReadDirectory::open(&factory.protected_inputs).ok()?;
+  let bytes = reader.read_bounded(relative, MAX_MANAGED_OCTAFILE_BYTES).ok()?;
+  let declaration = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
+  let value = declaration.get("vars")?.get(BUILD_DEADLINE_VARIABLE)?.as_str()?;
+  value.is_empty().then_some(BUILD_DEADLINE_VARIABLE)
+}
 
 /// Maps the signed, agent-level execution contract onto Octa's wire request.
 /// Host paths come exclusively from the selected backend rather than from the
