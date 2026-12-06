@@ -549,6 +549,17 @@ reused on subsequent starts. A mismatched installation is rejected rather than
 overwritten. `tools/local-stand status`, `logs`, `down` and `reset` detect the same
 overlay. The `integration-state` volume retains private material across server
 restarts; a deliberate reset removes it with the rest of the disposable stand.
+If the volume is recreated, startup reads the GitHub provider SHA-256 from the
+retained integration manifest. It uses the packaged executable if its digest
+matches, or the exact executable from the installed Delivery archive when
+available. Startup verifies the copied bytes before publishing the executable
+to the volume. If neither source matches, it reports the required digest without
+installing any binary. If an earlier failed startup left the binary from the
+current image in the volume, startup replaces it atomically with the verified
+archived binary.
+Other mismatched files and symbolic links still stop startup.
+Restoring the executable does not recover credentials from the lost volume or
+the Project and Pipeline records held in PostgreSQL.
 
 The integration overlay also attaches only the server to a separate non-internal
 `integration-egress` network for outbound provider requests. PostgreSQL and MinIO

@@ -73,8 +73,10 @@ class LocalStandEntrypointTests(unittest.TestCase):
             provider_image = root / "provider-image"
             provider_image.write_text('#!/bin/sh\necho retained-provider\n')
             provider_image.chmod(0o755)
+            provider_bytes = provider_image.read_bytes()
+            provider_digest = hashlib.sha256(provider_bytes).hexdigest()
             bundle = configure_integrations(root, "Example/Tickets", native_repository_id="1234",
-                                            adapter_digest=hashlib.sha256(provider_image.read_bytes()).hexdigest())
+                                            adapter_digest=provider_digest)
             catalog = json.loads((bundle / "catalog.json").read_text())
             provider = catalog["credential_publishers"][0]["root"]
             selector, = (bundle / "selections").iterdir()
@@ -116,10 +118,14 @@ fi
             channel = root / "channel"
             storage.mkdir()
             channel.mkdir()
+            connectors = root / "connectors"
+            connectors.mkdir()
             command = ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only", "--user", "0:0",
                 "--tmpfs", "/run/octacity-secrets:mode=0700,size=8m",
+                "--tmpfs", "/run/octacity-delivery:exec,mode=0700,size=8m",
                 "--mount", f"type=bind,src={secrets},dst=/run/secrets,readonly",
                 "--mount", f"type=bind,src={bundle},dst=/run/octacity-integration-installation,readonly",
+                "--mount", f"type=bind,src={connectors},dst=/run/octacity-factory-connectors,readonly",
                 "--mount", f"type=bind,src={storage},dst=/var/lib/octacity-integrations",
                 "--mount", f"type=bind,src={channel},dst=/run/octacity-management",
                 "--mount", f"type=bind,src={observer},dst=/usr/local/bin/octacity-server,readonly",
@@ -134,7 +140,46 @@ fi
             result = subprocess.run(command, capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.strip(), "retained")
+
+            # The retained integration still expects the original provider after its volume is recreated.
+            archive = connectors / "factory-delivery" / provider_digest / "github/octacity-github"
+            archive.parent.mkdir(parents=True)
+            archive.write_bytes(provider_bytes)
+            archive.chmod(0o700)
+            storage_mount = command.index(f"type=bind,src={storage},dst=/var/lib/octacity-integrations")
+            storage = root / "recreated-storage"
+            storage.mkdir()
+            command[storage_mount] = f"type=bind,src={storage},dst=/var/lib/octacity-integrations"
+            result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "installed")
             installed = storage / Path(provider).relative_to("/var/lib/octacity-integrations") / "plugin"
+            self.assertEqual(installed.read_bytes(), provider_bytes)
+
+            # The old entrypoint copied the packaged binary before validating its digest.
+            installed.write_bytes(provider_image.read_bytes())
+            result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "retained")
+            self.assertEqual(installed.read_bytes(), provider_bytes)
+
+            invalid_connectors = root / "invalid-connectors"
+            invalid_archive = invalid_connectors / archive.relative_to(connectors)
+            invalid_archive.parent.mkdir(parents=True)
+            invalid_archive.write_text('#!/bin/sh\necho archive-with-wrong-content\n')
+            invalid_archive.chmod(0o700)
+            empty_storage = root / "empty-storage"
+            empty_storage.mkdir()
+            invalid_command = command.copy()
+            invalid_command[storage_mount] = f"type=bind,src={empty_storage},dst=/var/lib/octacity-integrations"
+            connectors_mount = command.index(f"type=bind,src={connectors},dst=/run/octacity-factory-connectors,readonly")
+            invalid_command[connectors_mount] = f"type=bind,src={invalid_connectors},dst=/run/octacity-factory-connectors,readonly"
+            result = subprocess.run(invalid_command, capture_output=True, text=True, timeout=30)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(provider_digest, result.stderr)
+            self.assertFalse((empty_storage / installed.relative_to(storage)).exists())
+            self.assertEqual(result.stdout, "")
+
             installed.write_text('#!/bin/sh\necho changed-installed-provider\n')
             result = subprocess.run(command, capture_output=True, text=True, timeout=30)
             self.assertNotEqual(result.returncode, 0)

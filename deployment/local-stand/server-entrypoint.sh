@@ -184,13 +184,49 @@ if [ -e "$integration_bundle" ] || [ -L "$integration_bundle" ]; then
   case "$executable_digest" in ''|*[!a-f0-9]*) echo "integration executable identity is invalid" >&2; exit 1 ;; esac
   [ "${#executable_digest}" -eq 64 ] || { echo "integration executable identity is invalid" >&2; exit 1; }
   executable=$provider/plugin
-  if [ ! -e "$executable" ] && [ ! -L "$executable" ]; then
-    install_integration_file /usr/local/bin/octacity-github "$executable" 268435456 0700
+  packaged=/usr/local/bin/octacity-github
+  integration_executable_matches() {
+    [ -f "$1" ] && [ ! -L "$1" ] &&
+      [ "$(sha256sum "$1" | cut -d ' ' -f 1)" = "$executable_digest" ]
+  }
+  restore_integration_executable() (
+    replace_packaged=false
+    if [ -e "$executable" ] || [ -L "$executable" ]; then
+      # Older entrypoints could leave the current image's binary on a failed install.
+      if [ ! -f "$executable" ] || [ -L "$executable" ] || ! cmp -s "$executable" "$packaged"; then
+        echo "installed integration executable differs from required SHA-256 $executable_digest" >&2
+        exit 1
+      fi
+      replace_packaged=true
+    fi
+    # Delivery's validated read-only bundle has already been copied into this tmpfs.
+    for candidate in "$packaged" \
+      "/run/octacity-delivery/$executable_digest/github/octacity-github" \
+      /run/octacity-delivery/github/octacity-github; do
+      integration_executable_matches "$candidate" || continue
+      staging=$(mktemp -d "$provider/.plugin-restore.XXXXXXXX")
+      trap 'rm -f -- "$staging/plugin"; rmdir -- "$staging"' EXIT
+      install_integration_file "$candidate" "$staging/plugin" 268435456 0700
+      if ! integration_executable_matches "$staging/plugin"; then
+        echo "GitHub integration executable changed during restoration: $executable_digest" >&2
+        exit 1
+      fi
+      if [ "$replace_packaged" = true ]; then
+        [ -f "$executable" ] && [ ! -L "$executable" ] && cmp -s "$executable" "$packaged" || {
+          echo "installed integration executable changed during restoration" >&2; exit 1;
+        }
+        mv -T -- "$staging/plugin" "$executable"
+      else
+        ln -T -- "$staging/plugin" "$executable"
+      fi
+      return
+    done
+    echo "GitHub integration executable SHA-256 $executable_digest is unavailable in the server image and retained Delivery archive" >&2
+    exit 1
+  )
+  if ! integration_executable_matches "$executable"; then
+    restore_integration_executable
   fi
-  [ -f "$executable" ] && [ ! -L "$executable" ] &&
-    [ "$(sha256sum "$executable" | cut -d ' ' -f 1)" = "$executable_digest" ] || {
-      echo "installed integration executable differs" >&2; exit 1;
-    }
   install_integration_file "$integration_bundle/server.toml" "$target/integration-server.toml" 65536 0600
   [ ! -L /run/octacity-management ] || { echo "management channel is invalid" >&2; exit 1; }
   mkdir -p /run/octacity-management
