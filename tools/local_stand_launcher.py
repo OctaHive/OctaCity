@@ -36,8 +36,6 @@ import stage_microsandbox_agentd as guest_runtime
 from local_stand_build_inputs import (
     BuildSnapshot,
     LocalStandBuildError,
-    git_revision,
-    load_build_inputs,
     stage_octacity_source,
     stage_octa_source,
     ui_toolchain,
@@ -674,6 +672,7 @@ def _prepare_native_installation(root: Path, *, github_token: str | None = None)
         ALLOWLIST,
         REPOSITORY,
         revision,
+        read_text=snapshot.read_text,
     )
     cache_root = root / "native-inputs"
     install_root = root / "native-installations"
@@ -683,19 +682,17 @@ def _prepare_native_installation(root: Path, *, github_token: str | None = None)
     inputs = cache_root / native_stager.input_set_name(document, revision)
     native_stager.prepare_inputs(inputs, document, entries, revision, REPOSITORY,
         github_token=github_token)
-    guest = guest_runtime.stage_repaired_agentd(
-        "aarch64", cache_root / "microsandbox-agentd-v1/agentd-aarch64"
-    )
     installation = install_root / native_stager.installation_name(document, revision)
-    installation = native_stager.install_native_bundle(
-        inputs,
-        installation,
-        document,
-        entries,
-        revision,
-        AGENT_FIXTURE,
-        guest_agent=guest,
-    )
+    repair = REPOSITORY / guest_runtime.REPAIR_POLICY
+    with snapshot.materialize(AGENT_FIXTURE, repair) as staged:
+        guest = guest_runtime.stage_repaired_agentd(
+            "aarch64", cache_root / "microsandbox-agentd-v1/agentd-aarch64",
+            policy_root=staged / guest_runtime.REPAIR_POLICY,
+        )
+        installation = native_stager.install_native_bundle(
+            inputs, installation, document, entries, revision,
+            staged / AGENT_FIXTURE.relative_to(REPOSITORY), guest_agent=guest,
+        )
     return NativeInstallation(installation, document, snapshot)
 
 
@@ -710,44 +707,30 @@ def _image_contract_holds(check: Callable[[], None]) -> bool:
 def _build_images(native: NativeInstallation) -> None:
     """Reuse verified images or stage each shared source context exactly once."""
 
-    document = load_build_inputs(MANIFEST, REPOSITORY)
-    revision = native.snapshot.revision if native.snapshot else git_revision(REPOSITORY)
-    version = workspace_version(REPOSITORY)
-    node_version, pnpm_version = ui_toolchain(REPOSITORY)
-    server_current = _image_contract_holds(
-        lambda: server_builder.verify_image(
-            SERVER_IMAGE, SERVER_FIXTURE, version, revision
+    snapshot = native.snapshot or BuildSnapshot.capture(REPOSITORY)
+    repository, revision = snapshot.repository, snapshot.revision
+    document = native.manifest
+    version = workspace_version(repository, read_text=snapshot.read_text)
+    node_version, pnpm_version = ui_toolchain(repository, read_text=snapshot.read_text)
+    with snapshot.materialize(SERVER_FIXTURE) as staged:
+        fixture = staged / SERVER_FIXTURE.relative_to(repository)
+        server_current = _image_contract_holds(
+            lambda: server_builder.verify_image(SERVER_IMAGE, fixture, version, revision)
         )
-    )
-    gateway_current = _image_contract_holds(
-        lambda: gateway_builder.verify_image(
-            GATEWAY_IMAGE, version, revision, node_version, pnpm_version
+        gateway_current = _image_contract_holds(
+            lambda: gateway_builder.verify_image(GATEWAY_IMAGE, version, revision, node_version, pnpm_version)
         )
-    )
-    if not server_current or not gateway_current:
-        with tempfile.TemporaryDirectory(prefix="octacity-build-sources-") as temporary:
-            sources = Path(temporary)
-            octa_source = sources / "octa"
-            octacity_source = sources / "octacity"
-            stage_octa_source(document, octa_source)
-            stage_octacity_source(REPOSITORY, octacity_source, revision)
-            if not server_current:
-                server_builder.build_staged(
-                    SERVER_IMAGE,
-                    document,
-                    SERVER_FIXTURE,
-                    octa_source,
-                    octacity_source,
-                    revision,
-                )
-            if not gateway_current:
-                gateway_builder.build_staged(
-                    GATEWAY_IMAGE,
-                    document,
-                    octa_source,
-                    octacity_source,
-                    revision,
-                )
+        if not server_current or not gateway_current:
+            with tempfile.TemporaryDirectory(prefix="octacity-build-sources-") as temporary:
+                sources = Path(temporary)
+                octa_source = sources / "octa"
+                octacity_source = sources / "octacity"
+                stage_octa_source(document, octa_source)
+                stage_octacity_source(repository, octacity_source, revision)
+                if not server_current:
+                    server_builder.build_staged(SERVER_IMAGE, document, fixture, octa_source, octacity_source, revision)
+                if not gateway_current:
+                    gateway_builder.build_staged(GATEWAY_IMAGE, document, octa_source, octacity_source, revision)
 
     minio_images = {
         target: minio_builder.local_image_name(native.manifest, target)
@@ -759,7 +742,13 @@ def _build_images(native: NativeInstallation) -> None:
         if not minio_builder.image_is_current(document, target, image, "arm64")
     }
     if missing:
-        minio_builder.build_targets(MANIFEST, missing, "arm64")
+        policy = MANIFEST.parent
+        dockerfile = policy / minio_builder.DOCKERFILE.name
+        initializer_file = policy / minio_builder.OBJECT_STORE_INITIALIZER.name
+        with snapshot.materialize(MANIFEST, dockerfile, initializer_file) as staged:
+            minio_builder.build_targets(staged / MANIFEST.relative_to(repository), missing, "arm64",
+                dockerfile=staged / dockerfile.relative_to(repository),
+                initializer=staged / initializer_file.relative_to(repository))
 
 
 def _shutdown_agent(owner: lifecycle.LifecycleState) -> lifecycle.ShutdownDisposition:
@@ -981,7 +970,8 @@ def up(arguments: argparse.Namespace, *, before_agent: Callable[[], None] | None
         if native_changed and not arguments.update_factory_installation:
             # Rebinding verified native paths does not authorize a new catalog
             # or policy. Ordinary rebuilds must retain the installed authority.
-            agent_configurator.preflight_factory_agent_profile(root, native.path, arguments.factory_agent_profile)
+            agent_configurator.preflight_factory_agent_profile(root, native.path, arguments.factory_agent_profile,
+                                                               snapshot=native.snapshot)
             server_configurator.generate_server_configuration(
                 root, previous_native, repository=REPOSITORY, openssl=arguments.openssl, **factory_inputs,
             )
@@ -996,6 +986,7 @@ def up(arguments: argparse.Namespace, *, before_agent: Callable[[], None] | None
                 factory_agent_profile=arguments.factory_agent_profile,
                 **factory_inputs,
                 openssl=arguments.openssl, preflight=preflight, expected_configuration=expected_configuration,
+                snapshot=native.snapshot,
                 stop=lambda: _stop_halves(owner, lambda: _compose_down(
                     root, arguments.https_port, remove_volumes=False, repair_compose_root=compose_root,
                 )),
@@ -1004,7 +995,8 @@ def up(arguments: argparse.Namespace, *, before_agent: Callable[[], None] | None
             if not update_installation:
                 if arguments.factory_agent_profile is not None:
                     try:
-                        agent_configurator.preflight_factory_agent_profile(root, native.path, arguments.factory_agent_profile)
+                        agent_configurator.preflight_factory_agent_profile(root, native.path, arguments.factory_agent_profile,
+                                                                           snapshot=native.snapshot)
                     except agent_configurator.AgentConfigurationError as error:
                         raise LocalStandError(str(error)) from error
                 server_configurator.generate_server_configuration(
@@ -1057,6 +1049,7 @@ def up(arguments: argparse.Namespace, *, before_agent: Callable[[], None] | None
                     openssl=arguments.openssl,
                     startup_timeout_seconds=arguments.agent_wait_seconds,
                     factory_agent_profile=arguments.factory_agent_profile,
+                    snapshot=native.snapshot,
                 )
                 _record_compose_files(root, compose_files)
             except BaseException as cause:

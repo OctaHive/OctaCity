@@ -96,13 +96,15 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 # static-only runtime and does not retain these compiler/source cache layers.
 FROM openapi-builder AS ui-api-tools
 COPY --from=openapi-builder /out/api-registry/ /out/ui-api-tools/cargo/registry/
-RUN set -eu; \
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    set -eu; \
+    python3 deployment/local-stand/pack-cargo-registry.py add-approved /usr/local/cargo/registry \
+        deployment/local-stand/delivery-cargo-compat.lock /out/ui-api-tools/cargo/registry; \
     mkdir -p /out/ui-api-tools/rust/bin /out/ui-api-tools/cargo; \
     cp "$(rustup which cargo)" "$(rustup which rustc)" /out/ui-api-tools/rust/bin/; \
     cp -a "$(rustc --print sysroot)/lib" /out/ui-api-tools/rust/; \
     strip --strip-unneeded /out/ui-api-tools/rust/bin/* \
-        /out/ui-api-tools/rust/lib/librustc_driver-*.so /out/ui-api-tools/rust/lib/libLLVM.so.*; \
-    cp -a /workspace/octa /out/ui-api-tools/octa
+        /out/ui-api-tools/rust/lib/librustc_driver-*.so /out/ui-api-tools/rust/lib/libLLVM.so.*
 
 FROM ${NODE_IMAGE} AS ui-builder
 WORKDIR /workspace/ui
@@ -161,6 +163,7 @@ FROM ui-builder AS ui-verification-content
 COPY deployment/local-stand/delivery-ui-environment.mjs /opt/octacity/ui-verification/prepare.mjs
 COPY --from=openapi-builder /out/openapi.d /tmp/octacity-openapi.d
 COPY --from=ui-api-tools /out/ui-api-tools/ /opt/octacity/ui-verification/
+COPY --from=ui-octa-sources . /opt/octacity/ui-verification/octa-sources/
 RUN --mount=type=bind,target=/workspace/octacity \
     set -eu; \
     mv node_modules /opt/octacity/ui-verification/node_modules; \

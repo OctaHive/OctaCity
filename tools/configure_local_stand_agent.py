@@ -21,6 +21,7 @@ from typing import Any
 
 import init_local_stand as initializer
 import local_stand_state as state
+from local_stand_build_inputs import BuildSnapshot
 from local_stand_output_limits import with_internal_output_counts
 import verify_local_stand_context as build_context
 
@@ -316,11 +317,14 @@ def _verified_file_digest(
     return digest.hexdigest(), read_bytes
 
 
-def _installation_limits(repository: Path) -> InstallationLimits:
+def _installation_limits(repository: Path, snapshot: BuildSnapshot | None = None) -> InstallationLimits:
+    if snapshot is not None:
+        repository = snapshot.repository
     try:
         entries = build_context.load_staging_allowlist(
             repository / "deployment/local-stand/staging-allowlist.json",
             repository / "deployment/local-stand/inputs.json",
+            read_text=snapshot.read_text if snapshot is not None else None,
         )
     except (OSError, build_context.ContextError) as error:
         raise AgentConfigurationError(f"cannot load native staging limits: {error}") from error
@@ -336,6 +340,7 @@ def _installation_limits(repository: Path) -> InstallationLimits:
 def _verified_installation(
     installation: Path,
     limits: InstallationLimits,
+    snapshot: BuildSnapshot | None = None,
 ) -> tuple[dict[str, Any], dict[str, Path]]:
     if not installation.is_absolute():
         raise AgentConfigurationError("native installation must be an absolute path")
@@ -392,7 +397,7 @@ def _verified_installation(
             actual[relative] = digest
     if files != actual:
         raise AgentConfigurationError("native installation file inventory differs from its manifest")
-    _qualified_guest_agent(installation,manifest)
+    _qualified_guest_agent(installation, manifest, snapshot)
 
     required = {
         "agent": installation / "agent/bin/octacity-agent",
@@ -445,15 +450,17 @@ def _environment_identity(microsandbox_version: str, guest_digest: str | None = 
     return identity if guest_digest is None else identity + "-agentd-" + guest_digest
 
 
-def _qualified_guest_agent(installation: Path, manifest: dict) -> Path | None:
+def _qualified_guest_agent(installation: Path, manifest: dict, snapshot: BuildSnapshot | None = None) -> Path | None:
     """Resolve only the explicitly retained, qualified runtime payload."""
     digest = manifest.get("microsandbox_agentd_sha256")
     if digest is None:
         return None
     import stage_microsandbox_agentd as guest_runtime
-    if digest != guest_runtime.qualified_digest(
-        "aarch64", guest_runtime.REPAIR_ROOT / "SHA256SUMS"
-    ):
+    checksums = guest_runtime.REPAIR_ROOT / "SHA256SUMS"
+    if snapshot is not None:
+        checksums = snapshot.repository / guest_runtime.REPAIR_POLICY / checksums.name
+    if digest != guest_runtime.qualified_digest("aarch64", checksums,
+            read_text=snapshot.read_text if snapshot is not None else Path.read_text):
         raise AgentConfigurationError("Microsandbox guest agent is not the qualified repair")
     guest = installation / "microsandbox/lib/agentd"
     data = _regular_file(
@@ -595,7 +602,7 @@ local-stand = {values["signing_key"]}
 
 
 def validated_launch_plan(
-    root: Path, installation: Path, receipt: dict[str, str]
+    root: Path, installation: Path, receipt: dict[str, str], *, snapshot: BuildSnapshot | None = None,
 ) -> AgentLaunchPlan:
     """Validate the generated profile once at its owning module boundary."""
 
@@ -672,7 +679,7 @@ def validated_launch_plan(
     version = manifest.get("microsandbox_version")
     if not isinstance(version, str):
         raise AgentConfigurationError("native installation manifest has no Microsandbox version")
-    guest = _qualified_guest_agent(installation,manifest)
+    guest = _qualified_guest_agent(installation, manifest, snapshot)
     expected_provider = _virtualization_provider(installation, version,manifest.get("microsandbox_agentd_sha256"))
     if providers[0] != expected_provider:
         raise AgentConfigurationError("Agent configuration differs from the pinned Microsandbox provider")
@@ -747,7 +754,8 @@ def _validate_with_agent(agent: Path, configuration: Path, *, private_factory: b
         raise AgentConfigurationError(f"octacity-agent rejected generated configuration: {diagnostic}")
 
 
-def preflight_factory_agent_profile(root: Path, installation: Path, profile_path: Path) -> None:
+def preflight_factory_agent_profile(root: Path, installation: Path, profile_path: Path, *,
+                                    snapshot: BuildSnapshot | None = None) -> None:
     """Validate installed authority with the real Agent before enrollment or launch.
 
     The CLI receives only disposable owned work, state, cache and credential
@@ -762,7 +770,7 @@ def preflight_factory_agent_profile(root: Path, installation: Path, profile_path
             raise AgentConfigurationError("installed Agent configuration is invalid") from error
         if not _factory_policy_matches(document, profile):
             raise AgentConfigurationError("Factory Agent installation cannot change an existing profile; reset the disposable stand first")
-    manifest, installed = _verified_installation(installation, _installation_limits(REPOSITORY))
+    manifest, installed = _verified_installation(installation, _installation_limits(REPOSITORY, snapshot), snapshot)
     with tempfile.TemporaryDirectory(prefix="ocf-", dir=MICROSANDBOX_STATE_PARENT) as temporary:
         validation_root = Path(temporary).resolve()
         for relative in ("agent", "agent/work", "agent/cache", "agent/state", "agent/trust"):
@@ -803,6 +811,7 @@ def generate_agent_configuration(
     factory_agent_profile: Path | None = None,
     staging_directory: Path | None = None,
     verify_previous_generation: bool = False,
+    snapshot: BuildSnapshot | None = None,
 ) -> dict[str, str]:
     """Validate and publish a configuration, optionally staging it for an update.
 
@@ -826,7 +835,8 @@ def generate_agent_configuration(
     installation = native_installation.expanduser()
     manifest, installed = _verified_installation(
         installation,
-        _installation_limits(repository),
+        _installation_limits(repository, snapshot),
+        snapshot,
     )
     installation = installation.resolve()
     _run_version(

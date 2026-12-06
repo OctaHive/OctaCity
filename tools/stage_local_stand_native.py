@@ -82,14 +82,15 @@ def sha256(path: Path) -> str:
 
 
 def load_policy(
-    manifest: Path, allowlist: Path, repository: Path, revision: str
+    manifest: Path, allowlist: Path, repository: Path, revision: str,
+    *, read_text: Callable[[Path], str] = inputs.read_utf8,
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     """Load and cross-check immutable inputs and the native staging allowlist."""
 
-    document = inputs.load_manifest(manifest)
+    document = inputs.load_manifest(manifest, read_text=read_text)
     tags = inputs.validate_manifest(document, revision)
-    inputs.validate_repository_pins(document, tags, repository)
-    entries = context.load_staging_allowlist(allowlist, manifest)
+    inputs.validate_repository_pins(document, tags, repository, read_text=read_text)
+    entries = context.load_staging_allowlist(allowlist, manifest, read_text=read_text)
     return document, entries
 
 

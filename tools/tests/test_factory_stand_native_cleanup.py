@@ -32,7 +32,7 @@ class FactoryStandNativeCleanupTests(unittest.TestCase):
                     patch.object(native.stand.installation_update, "installed_factory_inputs", return_value=installed), \
                     patch.object(native.stand.installation_update, "installed_configuration_identity", return_value=expected), \
                     patch.object(native.stand.installation_update, "installed_native_installation", return_value=root / "native"), \
-                    patch.object(native.stand.launcher, "load_build_inputs", return_value={}), \
+                    patch.object(native, "load_build_inputs", return_value={}), \
                     patch.object(native, "rebuild_verification_tools", return_value={"repaired": True}) as rebuild, \
                     patch.object(native.stand.launcher, "up", side_effect=update) as up:
                 native.update_verification_tools(root, "project", "compatible")
@@ -65,7 +65,8 @@ class FactoryStandNativeCleanupTests(unittest.TestCase):
                     if arguments == ["docker", "tag", "retained-image", native.stand.launcher.SERVER_IMAGE] and failure == "tag":
                         raise subprocess.CalledProcessError(1, arguments)
                     return subprocess.CompletedProcess(arguments, 0,
-                        stdout="retained-image" if kwargs.get("text") else b"", stderr=b"")
+                        stdout="retained-image" if kwargs.get("text") else b"",
+                        stderr="" if kwargs.get("text") else b"")
                 stand = native.stand
                 # The real native journey needs short macOS socket paths. This
                 # unit fixture owns no sockets and must also run without /tmp.
@@ -74,7 +75,7 @@ class FactoryStandNativeCleanupTests(unittest.TestCase):
                 mocks.enter_context(patch.object(native.state, "DEFAULT_ROOT", root / "absent"))
                 mocks.enter_context(patch.object(native.subprocess, "check_output", return_value=b""))
                 commands = mocks.enter_context(patch.object(native.subprocess, "run", side_effect=docker))
-                mocks.enter_context(patch.object(stand.launcher, "load_build_inputs", return_value={}))
+                mocks.enter_context(patch.object(native, "load_build_inputs", return_value={}))
                 mocks.enter_context(patch.object(stand.launcher.native_stager, "verify_agent_bundle"))
                 mocks.enter_context(patch.object(stand.launcher, "NativeInstallation"))
                 mocks.enter_context(patch.object(stand.launcher, "_compose_command", return_value=["docker", "compose", "logs"]))

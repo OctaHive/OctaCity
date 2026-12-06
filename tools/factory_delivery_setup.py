@@ -13,6 +13,7 @@ import uuid
 from urllib.parse import urlencode, urlsplit
 
 import local_stand_state as state
+from local_stand_build_inputs import BuildSnapshot
 from local_stand_output_limits import has_internal_output_counts, with_internal_output_counts
 
 import factory_triage_setup as triage
@@ -1151,7 +1152,8 @@ def install_access_ceiling(catalog: dict, project: dict) -> None:
 
 def stage(root: Path, directory: Path, installed: dict, project_id: str, repository_id: str, namespace, native: Path, client,
           packs: list[TestPack], write_directories: list[str], *,
-          publication: tuple[str, str, str] | None = None, source_free_image: str | None = None) -> dict[str, Path]:
+          publication: tuple[str, str, str] | None = None, source_free_image: str | None = None,
+          snapshot: BuildSnapshot | None = None) -> dict[str, Path]:
     """Prepare additive immutable inputs for the ordinary installation updater."""
     import configure_local_stand_agent as agent
     import configure_local_stand_server as server
@@ -1166,7 +1168,7 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
     policy = json.loads(POLICY.read_text())
     budget_roles = ("delivery-coder" if "delivery-coder" in runtimes else "delivery-coder-readonly",
                     "delivery-reviewer", "delivery-devops", TESTER_PREPARE_MODE, TESTER_ANALYZE_MODE)
-    image = triage.prepare_guest_image(root, native, delivery=True)
+    image = triage.prepare_guest_image(root, native, delivery=True, snapshot=snapshot)
     octa = json.loads((native / "job-spec-policy.json").read_text())["octa"]
     installed_plugin = triage._reference("codex", octa["version"], octa["plugin_digests"]["codex"])
     current_authors = [row for row in catalog["codex"] if row.get("protected_tests")

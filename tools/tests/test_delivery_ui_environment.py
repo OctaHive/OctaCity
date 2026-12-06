@@ -41,6 +41,40 @@ def stage_fixture(source, tools):
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("node"), "requires Node and POSIX symlinks")
 class DeliveryUIEnvironmentTests(unittest.TestCase):
+    def test_historical_registry_packages_are_verified_and_added_to_the_current_snapshot(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            registry = root / "registry"
+            archive = registry / "cache/registry-id/probe-1.0.0.crate"
+            archive.parent.mkdir(parents=True)
+            archive.write_bytes(b"approved historical package")
+            index = registry / "index/registry-id/.cache/pr/ob/probe"
+            index.parent.mkdir(parents=True)
+            index.write_bytes(b"sparse index metadata")
+            lock = root / "approved.lock"
+            checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+            lock.write_text(f'[[package]]\nname = "probe"\nversion = "1.0.0"\n'
+                f'source = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "{checksum}"\n')
+            cargo = root / "cargo"
+            cargo.write_text('#!/bin/sh\ntest "$*" = "info --registry crates-io probe@1.0.0"\n')
+            cargo.chmod(0o755)
+            packed = root / "packed"
+            packed.mkdir()
+            (packed / "current").write_bytes(b"current lock snapshot")
+            command = [sys.executable, str(REGISTRY_PACKER), "add-approved", str(registry), str(lock), str(packed)]
+            env = {**os.environ, "PATH": f"{root}{os.pathsep}{os.environ['PATH']}"}
+            result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((packed / "current").read_bytes(), b"current lock snapshot")
+            self.assertEqual((packed / archive.relative_to(registry)).read_bytes(), archive.read_bytes())
+            self.assertEqual((packed / index.relative_to(registry)).read_bytes(), index.read_bytes())
+            archive.write_bytes(b"incorrect package")
+            result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("checksum", result.stderr)
+            self.assertEqual((packed / archive.relative_to(registry)).read_bytes(), b"approved historical package")
+
     @unittest.skipUnless(os.environ.get("OCTACITY_TEST_DELIVERY_UI_IMAGE"), "requires the built Linux UI verification image")
     def test_real_target_api_generation_fits_the_public_check_workspace(self):
         repository = PREPARER.parents[2]
@@ -153,23 +187,28 @@ VERIFY
 
     @unittest.skipUnless(shutil.which("cargo") and shutil.which("rustup"), "requires installed Rust")
     def test_target_revision_api_generation_is_offline_and_keeps_failures_private(self):
-        for change in ("implementation", "contract", "generator", "broken_generator", "broken_exporter", "disk_exhausted"):
+        for change in ("implementation", "contract", "generator", "locked_octa", "missing_octa",
+                       "broken_generator", "broken_exporter", "disk_exhausted"):
             with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 source, tools = root / "source", root / "tools"
                 stage_fixture(source, tools)
                 (source / "Cargo.toml").write_text('[workspace]\nmembers = ["api"]\nresolver = "2"\n')
-                (source / "Cargo.lock").write_text('version = 4\n\n[[package]]\nname = "companion"\nversion = "0.1.0"\n'
-                    '\n[[package]]\nname = "octacity-server-api-rest"\nversion = "0.1.0"\ndependencies = ["companion"]\n')
+                lock = source / "Cargo.lock"
+                lock.write_text('version = 4\n\n[[package]]\nname = "octa-runner-protocol"\nversion = "0.11.3"\n'
+                    '\n[[package]]\nname = "octacity-server-api-rest"\nversion = "0.1.0"\ndependencies = ["octa-runner-protocol"]\n')
                 api = source / "api"
                 (api / "examples").mkdir(parents=True)
                 (api / "Cargo.toml").write_text('[package]\nname = "octacity-server-api-rest"\nversion = "0.1.0"\nedition = "2021"\n'
-                    '[dependencies]\ncompanion = { path = "../../octa" }\n')
-                (tools / "octa/src").mkdir(parents=True)
-                (tools / "octa/Cargo.toml").write_text('[package]\nname = "companion"\nversion = "0.1.0"\nedition = "2021"\n')
-                (tools / "octa/src/lib.rs").write_text('pub fn version() -> u32 { 1 }\n')
+                    '[dependencies]\nocta-runner-protocol = { path = "../../octa" }\n')
+                for location, patch in (("octa", 3), ("octa-sources/0.11.3", 3), ("octa-sources/0.11.1", 1)):
+                    companion = tools / location
+                    (companion / "src").mkdir(parents=True)
+                    (companion / "Cargo.toml").write_text(
+                        f'[package]\nname = "octa-runner-protocol"\nversion = "0.11.{patch}"\nedition = "2021"\n')
+                    (companion / "src/lib.rs").write_text(f'pub fn version() -> u32 {{ {patch} }}\n')
                 exporter = api / "examples/export_openapi.rs"
-                exporter.write_text('fn main() { let _ = companion::version(); println!("{}", include_str!("../contract.json")); }\n')
+                exporter.write_text('fn main() { let _ = octa_runner_protocol::version(); println!("{}", include_str!("../contract.json")); }\n')
                 contract = api / "contract.json"
                 contract.write_text('{"version":1}')
                 (tools / "openapi.d").write_text(f"export_openapi: {exporter} {contract}\n")
@@ -194,29 +233,48 @@ writeFileSync('.generated/api/constraints.ts', `export const version = ${schema.
                     generator = source / "ui/scripts/generate-api.mjs"
                     generator.write_text(generator.read_text().replace("${schema.version}", "${schema.version * 10}"))
                     expected = "export const version = 10;\n"
+                elif change in ("locked_octa", "missing_octa"):
+                    patch = 1 if change == "locked_octa" else 9
+                    lock.write_text(lock.read_text().replace("0.11.3", f"0.11.{patch}"))
+                    if change == "locked_octa":
+                        # The workspace can own an independent crate whose name starts with octa-.
+                        (source / "local").mkdir()
+                        (source / "local/lib.rs").touch()
+                        (source / "local/Cargo.toml").write_text(
+                            '[package]\nname = "octa-local-helper"\nversion = "1.0.0"\n'
+                            'edition = "2021"\n[lib]\npath = "lib.rs"\n')
+                        manifest = source / "Cargo.toml"
+                        manifest.write_text(manifest.read_text().replace('members = ["api"]', 'members = ["api", "local"]'))
+                        lock.write_text(lock.read_text() + '\n[[package]]\nname = "octa-local-helper"\nversion = "1.0.0"\n')
+                    exporter.write_text('fn main() { println!("{{\\"version\\":{}}}", octa_runner_protocol::version()); }\n')
+                    expected = "export const version = 1;\n"
                 elif change == "broken_generator":
                     (source / "ui/scripts/generate-api.mjs").write_text("throw new Error('private-generator-canary');\n")
                 elif change == "disk_exhausted":
                     exporter.write_text('fn main() { eprintln!("failed to write private-compiler-canary: No space left on device (os error 28)"); std::process::exit(101); }\n')
                 else:
                     exporter.write_text('compile_error!("private-compiler-canary");\n')
+                locked = lock.read_bytes()
                 prepared = root / "work"
                 result = subprocess.run(["node", str(PREPARER), "prepare", str(tools), str(source), str(prepared)],
                     capture_output=True, text=True, timeout=60)
-                if change in ("implementation", "contract", "generator"):
+                if change in ("implementation", "contract", "generator", "locked_octa"):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual((prepared / "ui/.generated/api/constraints.ts").read_text(), expected)
                     self.assertFalse((prepared / "ui/.generated").is_symlink())
+                    self.assertEqual((prepared / "Cargo.lock").read_bytes(), locked)
                 else:
                     self.assertEqual(result.returncode, 2)
-                    reason = ("ui_schema_mismatch" if change == "broken_generator" else
-                              "ui_workspace_exhausted" if change == "disk_exhausted" else "ui_toolchain_unavailable")
+                    reason = {"broken_generator": "ui_schema_mismatch", "disk_exhausted": "ui_workspace_exhausted",
+                              "missing_octa": "ui_octa_source_unavailable",
+                              "broken_exporter": "ui_api_export_failed"}[change]
                     self.assertEqual(result.stderr.strip(), reason)
                     self.assertNotIn("private-", result.stdout + result.stderr)
                     self.assertFalse(prepared.exists())
                 self.assertEqual((tools / "generated/api/constraints.ts").read_text(), "export const version = 1;\n")
                 self.assertFalse((source / "ui/.generated").exists())
                 self.assertFalse((source / "target").exists())
+                self.assertEqual(lock.read_bytes(), locked)
                 self.assertFalse((root / "octa").exists())
                 self.assertFalse(list(root.glob(".api-export-*")))
 
@@ -955,7 +1013,7 @@ JS
                 with self.subTest(input=name):
                     path = source / name
                     original = path.read_text()
-                    path.write_text(original + "changed producer input\n")
+                    path.write_text(original + "\n# changed producer input\n")
                     destination = root / str(index)
                     rejected = subprocess.run(["node", str(PREPARER), "prepare", str(tools), str(source), str(destination)],
                                               capture_output=True, text=True)

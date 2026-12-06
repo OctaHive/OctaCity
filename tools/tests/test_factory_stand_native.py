@@ -25,6 +25,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import factory_local_stand as stand
 import local_stand_state as state
+from local_stand_build_inputs import BuildSnapshot, load_build_inputs
 
 
 def rebuild_verification_tools(catalog: dict, project_id: str, change: str) -> dict:
@@ -70,7 +71,7 @@ def update_verification_tools(root: Path, project_id: str, change: str) -> None:
     native = stand.installation_update.installed_native_installation(root)
     if native is None:
         raise ValueError("qualification requires an installed native bundle")
-    document = stand.launcher.load_build_inputs(stand.launcher.MANIFEST, stand.launcher.REPOSITORY)
+    document = load_build_inputs(stand.launcher.MANIFEST, stand.launcher.REPOSITORY)
     with tempfile.TemporaryDirectory(prefix=".qualification-tooling-", dir=root) as temporary:
         directory = Path(temporary)
         selected = stand.installation_update.installed_factory_inputs(root, directory)
@@ -112,7 +113,7 @@ class FactoryStandNativeTests(unittest.TestCase):
             if subprocess.check_output(arguments).strip():
                 self.skipTest("the shared local-stand Compose project already owns services or volumes")
         native = Path(inputs["native_installation"])
-        document = stand.launcher.load_build_inputs(stand.launcher.MANIFEST, stand.launcher.REPOSITORY)
+        document = load_build_inputs(stand.launcher.MANIFEST, stand.launcher.REPOSITORY)
         stand.launcher.native_stager.verify_agent_bundle(native / "agent", document, inputs["source_tree"])
         previous = {}
         for key, target in (("server_image", stand.launcher.SERVER_IMAGE), ("gateway_image", stand.launcher.GATEWAY_IMAGE)):
@@ -124,10 +125,10 @@ class FactoryStandNativeTests(unittest.TestCase):
             root = Path(temporary).resolve() / "stand"
             if state.DEFAULT_ROOT.exists():
                 stand.initializer.stage_server_identity(state.DEFAULT_ROOT, root)
-            installed = stand.launcher.NativeInstallation(native, document)
+            snapshot = BuildSnapshot(stand.launcher.REPOSITORY, inputs["source_tree"])
+            installed = stand.launcher.NativeInstallation(native, document, snapshot)
             try:
-                with patch.object(stand.launcher, "_prepare_native_installation", return_value=installed), \
-                        patch.object(stand.launcher, "git_revision", return_value=inputs["source_tree"]):
+                with patch.object(stand.launcher, "_prepare_native_installation", return_value=installed):
                     output = io.StringIO()
                     with redirect_stdout(output):
                         arguments = ["--root", str(root), "--github-token-file", inputs["github_token_file"]]
@@ -227,10 +228,11 @@ class FactoryStandNativeTests(unittest.TestCase):
                                 shutil.copyfile(source, target)
                                 target.chmod(0o600)
                         for service in ("server", "gateway"):
-                            result = subprocess.run(stand.launcher._compose_command(root, "logs", "--no-color", "--tail", "1000", service),
-                                env=stand.launcher._compose_environment(root, 8443), capture_output=True, timeout=30)
+                            result = stand.launcher._run_compose(root, stand.launcher.DEFAULT_HTTPS_PORT,
+                                ("logs", "--no-color", "--tail", "1000", service), capture_output=True,
+                                check=False, timeout_seconds=30)
                             target = evidence / (service + ".log")
-                            target.write_bytes(result.stdout[-1024*1024:] + result.stderr[-65536:])
+                            target.write_bytes(result.stdout.encode()[-1024*1024:] + result.stderr.encode()[-65536:])
                             target.chmod(0o600)
                 except Exception as error:
                     cleanup_errors.append(error)

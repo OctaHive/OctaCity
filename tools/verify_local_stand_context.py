@@ -246,25 +246,25 @@ def _require_object(value: object, label: str) -> dict[str, Any]:
     return value
 
 
-def _load_json(path: Path, label: str) -> dict[str, Any]:
+def _load_json(path: Path, label: str, *, read_text=None) -> dict[str, Any]:
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
+        value = json.loads(read_text(path) if read_text else path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
         raise ContextError(f"cannot load {label} {path}: {error}") from error
     return _require_object(value, label)
 
 
-def load_staging_allowlist(path: Path, inputs_path: Path) -> dict[str, dict[str, Any]]:
+def load_staging_allowlist(path: Path, inputs_path: Path, *, read_text=None) -> dict[str, dict[str, Any]]:
     """Validate the staging allowlist against immutable input metadata."""
 
-    document = _load_json(path, "staging allowlist")
+    document = _load_json(path, "staging allowlist", read_text=read_text)
     if set(document) != {"schema_version", "inputs"} or document["schema_version"] != 1:
         raise ContextError("staging allowlist root is invalid")
     entries = document["inputs"]
     if not isinstance(entries, list) or len(entries) != len(STAGING_POLICY):
         raise ContextError("staging allowlist must contain every expected input exactly once")
 
-    immutable = _load_json(inputs_path, "immutable inputs")
+    immutable = _load_json(inputs_path, "immutable inputs", read_text=read_text)
     native = _require_object(immutable.get("native"), "immutable inputs.native")
     expected_filenames = {
         "octacity_agent": f"octacity-agent-{native['octacity_agent']['platform']}.tar.gz",

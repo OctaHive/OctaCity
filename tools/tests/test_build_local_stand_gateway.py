@@ -46,11 +46,15 @@ class LocalStandGatewayBuildTests(unittest.TestCase):
         document = json.loads(MANIFEST.read_text())
         with mock.patch.object(BUILDER, "workspace_version", return_value="0.1.0"), \
                 mock.patch.object(BUILDER, "ui_toolchain", return_value=("24.21.0", "12.8.1")):
+            with self.assertRaisesRegex(ValueError, "ui-octa-sources"):
+                BUILDER.docker_arguments(document, "verification:test", Path("/octa"),
+                    Path("/octacity"), "a" * 40, target="ui-verification")
             arguments = BUILDER.docker_arguments(document, "verification:test", Path("/octa"),
-                Path("/octacity"), "a" * 40, target="ui-verification")
+                Path("/octacity"), "a" * 40, target="ui-verification", ui_octa_sources=Path("/octa-sources"))
         self.assertEqual(arguments[arguments.index("--target") + 1], "ui-verification")
         self.assertIn("OCTACITY_REVISION=" + "a" * 40, arguments)
         self.assertIn("NODE_IMAGE=" + document["images"]["node"]["reference"], arguments)
+        self.assertIn("ui-octa-sources=" + str(Path("/octa-sources").resolve()), arguments)
 
     def setUp(self):
         self.document = json.loads(MANIFEST.read_text(encoding="utf-8"))

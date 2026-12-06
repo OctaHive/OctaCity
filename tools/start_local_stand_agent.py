@@ -15,6 +15,7 @@ import bootstrap_local_stand as bootstrap
 import configure_local_stand_agent as configurator
 import local_stand_lifecycle as lifecycle
 import local_stand_state as state
+from local_stand_build_inputs import BuildSnapshot
 
 
 AGENT_PROCESS_NAME = "agent"
@@ -202,6 +203,7 @@ def _start_locked(
     openssl: str,
     startup_timeout_seconds: float,
     factory_agent_profile: Path | None = None,
+    snapshot: BuildSnapshot | None = None,
 ) -> AgentStartResult:
     owner.require_exclusive_lock()
     if owner.root != root:
@@ -214,8 +216,9 @@ def _start_locked(
             home=home,
             openssl=openssl,
             factory_agent_profile=factory_agent_profile,
+            snapshot=snapshot,
         )
-        plan = configurator.validated_launch_plan(root, native_installation, receipt)
+        plan = configurator.validated_launch_plan(root, native_installation, receipt, snapshot=snapshot)
         client = bootstrap.management_client(
             root,
             origin=origin,
@@ -269,7 +272,7 @@ def _start_locked(
             poll_interval_seconds=0.25,
         )
         import factory_delivery_worker
-        factory_delivery_worker.start(root, owner, plan, client, startup_timeout_seconds)
+        factory_delivery_worker.start(root, owner, plan, client, startup_timeout_seconds, snapshot=snapshot)
     except (AgentStartupError, lifecycle.LifecycleError) as cause:
         if launched:
             _cleanup_failed_start(owner, cause)
@@ -289,6 +292,7 @@ def start_agent(
     openssl: str = "openssl",
     startup_timeout_seconds: float = DEFAULT_STARTUP_TIMEOUT_SECONDS,
     factory_agent_profile: Path | None = None,
+    snapshot: BuildSnapshot | None = None,
 ) -> AgentStartResult:
     """Start or reuse one verified Microsandbox-only Agent under the shared lock."""
 
@@ -313,6 +317,7 @@ def start_agent(
                     openssl=openssl,
                     startup_timeout_seconds=startup_timeout_seconds,
                     factory_agent_profile=factory_agent_profile,
+                    snapshot=snapshot,
                 )
         except lifecycle.LifecycleError as cause:
             raise AgentStartupError(str(cause)) from cause
@@ -327,6 +332,7 @@ def start_agent(
         openssl=openssl,
         startup_timeout_seconds=startup_timeout_seconds,
         factory_agent_profile=factory_agent_profile,
+        snapshot=snapshot,
     )
 
 

@@ -62,7 +62,32 @@ export function freeze(toolchain, source, dependencyFile = join(toolchain, 'open
     { flag: 'wx', mode: 0o444 });
 }
 
+function targetOcta(toolchain, source) {
+  // Use the same protocol package that identifies a verified Octa archive.
+  // A registry copy or an unrelated workspace package is not the sibling source.
+  const locked = spawnSync('python3', ['-I', '-c', `
+import sys
+import tomllib
+
+versions = [p["version"] for p in tomllib.loads(sys.stdin.read()).get("package", [])
+            if p["name"] == "octa-runner-protocol" and "source" not in p]
+if len(versions) > 1:
+    sys.exit(1)
+sys.stdout.write(versions[0] if versions else "")
+`], { input: file(join(source, 'Cargo.lock')), encoding: 'utf8', maxBuffer: 4096 });
+  if (locked.error) throw processFailure(locked, 'ui_toolchain_unavailable');
+  if (locked.status !== 0) throw new Error('ui_api_export_failed');
+  if (!locked.stdout) return null;
+  const sources = join(toolchain, 'octa-sources');
+  if (!existsSync(sources) || !readdirSync(sources).includes(locked.stdout))
+    throw new Error('ui_octa_source_unavailable');
+  const installed = join(sources, locked.stdout);
+  if (!existsSync(join(installed, 'Cargo.toml'))) throw new Error('ui_octa_source_unavailable');
+  return installed;
+}
+
 function generateTargetApi(toolchain, destination) {
+  const octa = targetOcta(toolchain, destination);
   const scratch = mkdtempSync(join(dirname(destination), '.api-export-'));
   const companion = join(dirname(destination), 'octa');
   let attached = false;
@@ -77,8 +102,8 @@ function generateTargetApi(toolchain, destination) {
       const installed = join(toolchain, 'cargo/registry', name);
       if (existsSync(installed)) symlinkSync(installed, join(registry, name));
     }
-    if (existsSync(join(toolchain, 'octa'))) {
-      symlinkSync(join(toolchain, 'octa'), companion);
+    if (octa) {
+      symlinkSync(octa, companion);
       attached = true;
     }
     const environment = { PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C', HOME: scratch, TMPDIR: scratch,
@@ -88,9 +113,13 @@ function generateTargetApi(toolchain, destination) {
     const exported = spawnSync(join(toolchain, 'rust/bin/cargo'), [
       'run', '--quiet', '--offline', '--locked', '--package', 'octacity-server-api-rest', '--example', 'export_openapi',
     ], { cwd: destination, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, env: environment });
-    if (exported.status !== 0) throw processFailure(exported, 'ui_toolchain_unavailable');
+    if (exported.status !== 0) {
+      throw processFailure(exported, exported.error?.code === 'ENOENT'
+        ? 'ui_toolchain_unavailable' : 'ui_api_export_failed');
+    }
     const schema = join(scratch, 'openapi.json');
-    JSON.parse(exported.stdout);
+    try { JSON.parse(exported.stdout); }
+    catch { throw new Error('ui_api_export_failed'); }
     writeFileSync(schema, exported.stdout, { flag: 'wx', mode: 0o600 });
     const generated = spawnSync(process.execPath, ['scripts/generate-api.mjs'], {
       cwd: join(destination, 'ui'), encoding: 'utf8', maxBuffer: 4096,
@@ -151,7 +180,8 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
     else if (mode === 'prepare') prepare(toolchain, source, destination);
     else throw new Error('ui_toolchain_unavailable');
   } catch (error) {
-    const allowed = ['ui_dependency_mismatch', 'ui_schema_mismatch', 'ui_workspace_exhausted'];
+    const allowed = ['ui_dependency_mismatch', 'ui_schema_mismatch', 'ui_workspace_exhausted',
+      'ui_octa_source_unavailable', 'ui_api_export_failed'];
     const reason = error.code === 'ENOSPC' ? 'ui_workspace_exhausted'
       : allowed.includes(error.message) ? error.message : 'ui_toolchain_unavailable';
     process.stderr.write(`${reason}\n`);

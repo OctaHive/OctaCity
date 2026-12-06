@@ -1546,6 +1546,12 @@ Docker harness alone uses `--privileged` to permit the nested PID/proc mount
 namespaces; this grants no new authority to the installed Microsandbox check.
 It does not execute a model-authored script on the host or publish a candidate.
 
+For a manual image build, pass `octa-source` and `ui-octa-sources` as named
+Docker build contexts. The first is the current verified Octa checkout. The
+second contains the current and retained verified Octa checkouts in directories
+named after their `octa-runner-protocol` versions. The stand's image preparer
+stages both contexts from the pinned archives.
+
 ```sh
 OCTACITY_TEST_DELIVERY_UI_IMAGE=octacity/ui-verification:review \
   python3 -m unittest discover -s tools/tests -p test_delivery_ui_environment.py

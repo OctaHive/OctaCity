@@ -27,12 +27,14 @@ RELEASE_URL = (
     f"v{VERSION}"
 )
 ASSET_API_URL = "https://api.github.com/repos/superradcompany/microsandbox/releases/assets"
-REPAIR_ROOT = Path(__file__).resolve().parents[1] / "config/runtime/microsandbox-agentd-v1"
+REPAIR_POLICY = Path("config/runtime/microsandbox-agentd-v1")
+REPAIR_ROOT = Path(__file__).resolve().parents[1] / REPAIR_POLICY
 
 
-def qualified_digest(architecture: str, checksums: Path = REPAIR_ROOT / "SHA256SUMS") -> str:
+def qualified_digest(architecture: str, checksums: Path = REPAIR_ROOT / "SHA256SUMS",
+                     *, read_text: Callable[[Path], str] = Path.read_text) -> str:
     """Resolve the exact qualified guest bytes, shared with backend registration."""
-    for line in checksums.read_text().splitlines():
+    for line in read_text(checksums).splitlines():
         fields = line.split()
         if len(fields) == 2 and fields[1] == f"agentd-{architecture}":
             digest = fields[0]

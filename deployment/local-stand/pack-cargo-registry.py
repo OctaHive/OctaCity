@@ -1,8 +1,12 @@
 """Snapshot locked crate archives and sparse metadata without build-cache history."""
 from pathlib import Path
+import hashlib
+import os
 import re
 import shutil
+import subprocess
 import sys
+import tempfile
 import tomllib
 
 
@@ -22,11 +26,15 @@ def index_entry(name: str) -> Path:
     return Path(name[:2], name[2:4], name)
 
 
-def pack(registry: Path, lock: Path, destination: Path) -> None:
-    registry = registry.resolve()
+def locked_packages(lock: Path) -> list:
     with lock.open("rb") as stream:
         locked = tomllib.load(stream)
-    packages = [row for row in locked.get("package", []) if row.get("source", "").startswith("registry+")]
+    return [row for row in locked.get("package", []) if row.get("source", "").startswith("registry+")]
+
+
+def pack(registry: Path, lock: Path, destination: Path) -> None:
+    registry = registry.resolve()
+    packages = locked_packages(lock)
     entries = {index_entry(row["name"]) for row in packages}
     archives = {f'{row["name"]}-{row["version"]}.crate' for row in packages}
     if any(Path(name).name != name for name in archives):
@@ -55,5 +63,41 @@ def pack(registry: Path, lock: Path, destination: Path) -> None:
         raise ValueError("missing locked registry archives: " + ", ".join(sorted(missing)))
 
 
+def add_approved(registry: Path, lock: Path, destination: Path) -> None:
+    """Fetch exact approved historical crates during image construction."""
+    packages = locked_packages(lock)
+    if not packages:
+        return
+    with tempfile.TemporaryDirectory(prefix="approved-cargo-registry-") as directory:
+        scratch = Path(directory)
+        home, packed = scratch / "cargo", scratch / "packed"
+        (home / "registry").mkdir(parents=True)
+        for name in ("cache", "index"):
+            shared = registry.resolve() / name
+            shared.mkdir(parents=True, exist_ok=True)
+            (home / "registry" / name).symlink_to(shared)
+        for row in packages:
+            name, version = row["name"], row["version"]
+            if (row["source"] != "registry+https://github.com/rust-lang/crates.io-index"
+                    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name)
+                    or not re.fullmatch(r"[0-9][A-Za-z0-9.+-]*", version)
+                    or not re.fullmatch(r"[a-f0-9]{64}", row["checksum"])):
+                raise ValueError("invalid approved registry package")
+            subprocess.run(["cargo", "info", "--registry", "crates-io", f"{name}@{version}"],
+                           cwd=scratch, env={**os.environ, "CARGO_HOME": str(home)},
+                           stdout=subprocess.DEVNULL, check=True, timeout=60)
+        pack(registry, lock, packed)
+        for row in packages:
+            archive = f'{row["name"]}-{row["version"]}.crate'
+            for path in (packed / "cache").glob(f"*/{archive}"):
+                with path.open("rb") as stream:
+                    if hashlib.file_digest(stream, "sha256").hexdigest() != row["checksum"]:
+                        raise ValueError(f"checksum differs for approved registry package {archive}")
+        shutil.copytree(packed, destination, dirs_exist_ok=True)
+
+
 if __name__ == "__main__":
-    pack(*(Path(value) for value in sys.argv[1:]))
+    if sys.argv[1] == "add-approved":
+        add_approved(*(Path(value) for value in sys.argv[2:]))
+    else:
+        pack(*(Path(value) for value in sys.argv[1:]))

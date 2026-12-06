@@ -224,6 +224,25 @@ class LocalStandAgentConfigurationTests(unittest.TestCase):
             host_machine="arm64",
         )
 
+    def test_agent_configuration_uses_the_installer_snapshot_for_native_limits(self):
+        from local_stand_build_inputs import BuildSnapshot
+        from tools.tests.test_factory_delivery_ui import git, ui_build_repository
+
+        checkout = Path(self.temporary.name) / "checkout"
+        ui_build_repository(checkout)
+        relative = "deployment/local-stand/staging-allowlist.json"
+        allowlist = checkout / relative
+        allowlist.write_bytes((REPOSITORY / relative).read_bytes())
+        git(checkout, "add", ".")
+        git(checkout, "commit", "-qm", "native staging bounds")
+        snapshot = BuildSnapshot.capture(checkout)
+        allowlist.write_text("{")
+        receipt = CONFIGURATOR.generate_agent_configuration(
+            self.root, self.installation, repository=checkout, openssl=self.openssl,
+            host_system="Darwin", host_machine="arm64", snapshot=snapshot,
+        )
+        self.assertTrue(Path(receipt["config"]).is_file())
+
     def test_qualified_guest_digest_partitions_the_generated_environment(self):
         import stage_microsandbox_agentd as guest_runtime
         guest = self.installation / "microsandbox/lib/agentd"
@@ -853,7 +872,8 @@ else:
             mock.patch.object(launcher, "_build_images"),
             mock.patch.object(launcher.installation_update, "validate_factory_installation"),
             mock.patch.object(launcher, "_run_compose"),
-            mock.patch.object(launcher, "_stop_halves") as stop,
+            mock.patch.object(launcher, "_stop_halves", side_effect=lambda owner, down: down()) as stop,
+            mock.patch.object(launcher, "_compose_down") as down,
             mock.patch.object(launcher.bootstrapper, "bootstrap", return_value=types.SimpleNamespace(state="already_enrolled")),
             mock.patch.object(launcher.agent_starter, "start_agent", side_effect=[
                 types.SimpleNamespace(state="registered", pid=4242),
@@ -872,7 +892,8 @@ else:
             self.assertEqual(restarted["bootstrap"], "already_enrolled")
             self.assertEqual(restarted["agent_pid"], 4242)
             self.assertEqual(stop.call_count, 1)
-            self.assertFalse(stop.call_args.kwargs["remove_volumes"])
+            down.assert_called_once()
+            self.assertFalse(down.call_args.kwargs["remove_volumes"])
         self.assertEqual(self.credential.read_bytes(), credential)
 
     def test_explicit_standalone_mcp_inventory_preserves_independent_workload_grants(self):

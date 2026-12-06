@@ -40,7 +40,8 @@ class _RetainedGuestUnavailable(ValueError):
 
 
 def prepare_guest_image(root: Path, native: Path, *, delivery: bool = False,
-                        microsandbox_home: Path | None = None, execute=subprocess.run) -> str:
+                        microsandbox_home: Path | None = None, execute=subprocess.run,
+                        snapshot: build_inputs.BuildSnapshot | None = None) -> str:
     """Qualify an immutable guest with the public stand CA in its normal trust store.
 
     Delivery extends a separately built, committed-source UI toolchain. Only a
@@ -48,7 +49,10 @@ def prepare_guest_image(root: Path, native: Path, *, delivery: bool = False,
     enter this derivative build context. Model credentials, gateway keys and
     workstation configuration never enter image layers.
     """
-    inputs = build_inputs.load_build_inputs(POLICY.parent / "inputs.json", POLICY.parents[2])
+    snapshot = snapshot or build_inputs.BuildSnapshot.capture(POLICY.parents[2])
+    repository = snapshot.repository
+    policy_dir = repository / "deployment/local-stand"
+    inputs = build_inputs.load_build_inputs(policy_dir / "inputs.json", repository, read_text=snapshot.read_text)
     base = inputs["native"]["microsandbox"]["guest_image"]
     certificate = state.read_regular_file(root / "pki/local-ca.pem", "guest trust anchor",
         max_bytes=65536, modes=frozenset({0o644}))
@@ -58,12 +62,12 @@ def prepare_guest_image(root: Path, native: Path, *, delivery: bool = False,
     sandbox = None
     if delivery:
         name = "delivery"
-        sandbox = json.loads((POLICY.parent / "factory-runtime-sandbox.json").read_text())
-        if sandbox["version"] != json.loads(runtime.POLICY.read_text())["archive"]["version"]:
+        sandbox = json.loads(snapshot.read_text(policy_dir / "factory-runtime-sandbox.json"))
+        if sandbox["version"] != json.loads(snapshot.read_text(policy_dir / runtime.POLICY.name))["archive"]["version"]:
             raise ValueError("guest sandbox differs from the installed Codex runtime")
-        requirements = (POLICY.parent / "factory-codex-requirements.toml").read_bytes()
+        requirements = snapshot.read_bytes(policy_dir / "factory-codex-requirements.toml")
         import factory_delivery_ui
-        base = factory_delivery_ui.prepare(root, execute=execute)
+        base = factory_delivery_ui.prepare(root, execute=execute, snapshot=snapshot)
         recipe = (f"FROM {base}\nCOPY local-ca.pem /usr/local/share/ca-certificates/octacity-local-ca.crt\n"
             + "RUN update-ca-certificates\n"
             + "COPY --chmod=0555 bwrap /usr/bin/bwrap\n"

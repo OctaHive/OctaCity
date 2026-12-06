@@ -520,6 +520,55 @@ class LocalStandLauncherTests(unittest.TestCase):
                 launcher._run_compose(self.root, 8443, ("up",))
         self.assertTrue(all(call.args[0][:2] == ["docker", "ps"] for call in run.call_args_list))
 
+    @unittest.skipUnless(os.name == "posix", "native staging uses private POSIX state")
+    def test_native_installation_and_image_verification_share_the_captured_commit(self):
+        from local_stand_build_inputs import git_revision
+        from tools.tests.test_factory_delivery_ui import git, ui_build_repository
+
+        checkout = self.root.parent / "checkout"
+        ui_build_repository(checkout)
+        policy = checkout / "deployment/local-stand"
+        allowlist = policy / "staging-allowlist.json"
+        allowlist.write_bytes(launcher.ALLOWLIST.read_bytes())
+        for path in (launcher.AGENT_FIXTURE, launcher.SERVER_FIXTURE):
+            staged = checkout / path.relative_to(launcher.REPOSITORY)
+            staged.parent.mkdir(parents=True, exist_ok=True)
+            staged.write_bytes(path.read_bytes())
+        # Native fetching is replaced at the artifact boundary below.
+        repair = checkout / "config/runtime/microsandbox-agentd-v1"
+        repair.mkdir(parents=True)
+        (repair / "SHA256SUMS").write_text("fixture")
+        git(checkout, "add", ".")
+        git(checkout, "commit", "-qm", "native inputs")
+        committed = git_revision(checkout)
+        node_pin = checkout / "ui/.node-version"
+        expected_node = node_pin.read_text().strip()
+        node_pin.write_text("0.0.0\n")
+
+        def finish_native(*args, **kwargs):
+            git(checkout, "commit", "-qam", "checkout changed during installation")
+            return self.root / "native"
+
+        with (
+            mock.patch.object(launcher, "REPOSITORY", checkout),
+            mock.patch.object(launcher, "MANIFEST", policy / "inputs.json"),
+            mock.patch.object(launcher, "ALLOWLIST", allowlist),
+            mock.patch.object(launcher, "AGENT_FIXTURE", policy / "fixtures/agent.toml.in"),
+            mock.patch.object(launcher, "SERVER_FIXTURE", policy / "fixtures/server.toml"),
+            mock.patch.object(launcher.native_stager, "require_native_host"),
+            mock.patch.object(launcher.native_stager, "prepare_inputs"),
+            mock.patch.object(launcher.native_stager, "install_native_bundle", side_effect=finish_native),
+            mock.patch.object(launcher.guest_runtime, "stage_repaired_agentd"),
+            mock.patch.object(launcher.server_builder, "verify_image") as server,
+            mock.patch.object(launcher.gateway_builder, "verify_image") as gateway,
+            mock.patch.object(launcher.minio_builder, "image_is_current", return_value=True),
+        ):
+            native = launcher._prepare_native_installation(self.root)
+            launcher._build_images(native)
+        self.assertNotEqual(git_revision(checkout), committed)
+        self.assertEqual(server.call_args.args[-1], committed)
+        self.assertEqual(gateway.call_args.args[2:4], (committed, expected_node))
+
     def test_compose_lifecycle_uses_the_started_snapshot_after_checkout_changes(self):
         import factory_local_stand as factory
         from tools.tests.test_factory_delivery_ui import git
@@ -1396,8 +1445,6 @@ class LocalStandLauncherTests(unittest.TestCase):
         document = json.loads(launcher.MANIFEST.read_text(encoding="utf-8"))
         native = launcher.NativeInstallation(Path("/verified/native"), document)
         with (
-            mock.patch.object(launcher, "load_build_inputs", return_value=document),
-            mock.patch.object(launcher, "git_revision", return_value="a" * 40),
             mock.patch.object(launcher, "workspace_version", return_value="0.1.0"),
             mock.patch.object(
                 launcher, "ui_toolchain", return_value=("24.21.0", "12.8.1")
@@ -1434,8 +1481,6 @@ class LocalStandLauncherTests(unittest.TestCase):
         document = json.loads(launcher.MANIFEST.read_text(encoding="utf-8"))
         native = launcher.NativeInstallation(Path("/verified/native"), document)
         with (
-            mock.patch.object(launcher, "load_build_inputs", return_value=document),
-            mock.patch.object(launcher, "git_revision", return_value="a" * 40),
             mock.patch.object(launcher, "workspace_version", return_value="0.1.0"),
             mock.patch.object(
                 launcher, "ui_toolchain", return_value=("24.21.0", "12.8.1")

@@ -182,6 +182,23 @@ class FactoryLocalRuntimeTests(unittest.TestCase):
             self.assertNotIn('models',declaration)
             self.assertEqual(declaration['ceiling']['model_parameters'],{})
             self.assertEqual(declaration['ceiling']['build_configuration']['id'],'cfg')
+            from local_stand_build_inputs import BuildSnapshot
+            from tools.tests.test_factory_delivery_ui import git
+            git(base, "init", "-q")
+            git(base, "add", policy_path.name, companion_policy.name)
+            git(base, "commit", "-qm", "runtime inputs")
+            snapshot = BuildSnapshot.capture(base)
+            # A checkout change cannot replace the verified executable or companion.
+            policy_path.write_text('{"archive":{"version":"0.0.0"}}')
+            companion_policy.write_text('{"runtime_version":"0.0.0","executables":[]}')
+            with patch.object(runtime, 'POLICY', policy_path), patch.object(runtime, 'COMPANION_POLICY', companion_policy), \
+                    patch.object(runtime, 'download', side_effect=lambda _, target: shutil.copyfile(source, target)):
+                for _ in range(2):
+                    pinned = runtime.install_runtime_executable(base/'pinned', native.parent, octa_root=native, snapshot=snapshot)
+                    self.assertEqual(pinned['executable'].read_bytes(), content)
+                    self.assertEqual(Path(pinned['companions'][0]['path']).read_bytes(), helper)
+            policy_path.write_text(json.dumps(policy))
+            companion_policy.write_text(json.dumps(companions))
             (bundle/'codex').write_text('changed runtime bytes')
             with patch.object(runtime, 'POLICY', policy_path), patch.object(runtime.subprocess, 'run', return_value=types.SimpleNamespace(stdout='c'*64+'  plugin\n')):
                 with self.assertRaisesRegex(ValueError, 'runtime identity'):

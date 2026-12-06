@@ -78,13 +78,17 @@ Microsandbox runtime state uses a deterministic owner-only directory named
 Unix-socket limit; `reset` reports and removes it together with the configured
 state root and named volumes. Ordinary `down` preserves it for the next `up`.
 
-The launcher captures the committed Git revision when preparing the native installation.
-Compose startup, bootstrap and the Server and gateway source build use that revision.
-The launcher retains the Compose files and the gateway's bind-mounted configuration
-under `compose-inputs/<revision>` so container restarts can still read them.
-Commit the revision that is meant to run before starting the stand. The first
-`up` builds and downloads pinned artifacts. Later starts reuse verified images,
-archives, and native installations when their identities still match.
+The launcher captures the committed Git `HEAD` once for native staging and image
+preparation. Compose startup and bootstrap use the same revision as Server,
+gateway, and MinIO. The launcher retains those Compose files and the gateway's
+bind-mounted configuration under `compose-inputs/<revision>` in the stand root
+so container restarts can still read them. The Delivery guest and the Codex
+installer use that revision's runtime policy. The installer also reads the
+companion release policy from the same commit. If `HEAD` changes during startup,
+the next invocation picks up the new commit. Commit the revision that is meant
+to run before starting the stand. The first `up` builds and downloads pinned
+artifacts. Later starts reuse verified images, archives, and native
+installations when their identities still match.
 
 The launcher records the Compose source and the ordered list of files in
 `compose-inputs/active-revision`. `status` and `logs` use that selection
@@ -789,11 +793,11 @@ fits the existing 2 GiB import bound without duplicated build layers. The pinned
 pnpm cache is activated during image construction and remains readable to the
 non-root verifier; invoking pnpm does not require a registry connection.
 The offline Cargo registry contains compressed crate archives and sparse index
-records for the exact registry packages in `Cargo.lock`. Cargo fetches these
-locked dependencies at image-build time, including packages not compiled by the
-current exporter. Collection happens in that same step under the Cargo-cache
-lock; later image stages copy an immutable snapshot. Unrelated package versions,
-index records and expanded source caches are excluded. At verification time Cargo
+records for the packages in `Cargo.lock` and the approved historical lockfile.
+Cargo fetches these exact dependencies at image-build time, including packages
+the current exporter does not compile. Collection runs under the Cargo-cache
+lock, and later stages copy an immutable snapshot. The snapshot excludes other
+package versions and expanded source caches. At verification time Cargo
 unpacks needed archives into private temporary source storage, leaving the
 installed archive/index cache read-only.
 Browser system packages are installed at image-build time
@@ -1140,13 +1144,25 @@ Both compatible implementation edits and real API changes therefore use the
 target revision's contract, without requiring the project branch to match the
 stand's Rust sources. UI dependencies must still match the installed lockfile.
 
-The compiler, registry packages and Octa dependencies come from the pinned image;
-no dependency installation, registry access or toolchain update occurs during
-verification. Cargo uses one build worker, a private writable Cargo home and
-temporary build output. Preparation shares the existing Job/check watchdog and
-resource limits. Build output and temporary dependency links are removed after
-generation, and a failed generation removes its incomplete disposable checkout.
-The original source and installed dependencies/generated files remain unchanged.
+The compiler and registry packages come from the pinned image. For target
+generation the preparer reads the local `octa-runner-protocol` version from the
+checked revision's `Cargo.lock` and attaches that version's read-only sources.
+Cargo checks the remaining path dependencies against the same lockfile. The image
+contains the stand's current pin and the checksum-verified source snapshots
+listed in `deployment/local-stand/delivery-octa-sources.json` from the same Git
+revision as the Docker context. On a cache miss the builder creates a private
+source directory and extracts each verified Octa version into its own child
+directory. The current registry
+snapshot also includes the approved packages from
+`deployment/local-stand/delivery-cargo-compat.lock`, verified against their recorded
+Cargo checksums during image construction. To support another historical
+revision, retain its Octa snapshot and add any missing registry packages from
+that revision's lockfile before rebuilding the image. Cargo keeps the target
+lockfile intact and verifies offline using one build worker, a private writable
+Cargo home and temporary build output. Build
+output and temporary dependency links are removed after generation, and a failed
+generation removes its incomplete disposable checkout. The original source and
+installed dependencies/generated files remain unchanged.
 
 Protected verification runs preparation inside its existing process/mount
 namespace before staging any test files, hiding the protected input root and
@@ -1495,9 +1511,12 @@ changes; existing profiles and published Flows keep their original bindings.
 Select the new profile and matching verification commands, then publish a new
 Flow version to use the updated guest.
 
-The UI toolchain cache uses the committed files actually admitted by the existing
-Docker context policy and pinned upstream inputs. Documentation-only commits
-reuse it. Guest recipes use a stable local tag derived from the inspected image content
+The UI toolchain reads `inputs.json`, its repository version checks, the list of
+retained Octa versions and the Docker context from one Git revision. The cache
+key covers the pinned build inputs and the committed files admitted by the
+Docker context policy. Local edits to those inputs take effect after a commit.
+Documentation-only commits reuse the image.
+Guest recipes use a stable local tag derived from the inspected image content
 ID rather than the source-cache tag, so identical toolchains reuse the retained guest archive. This reuse does
 not change an earlier published Build or Flow's immutable dependencies.
 

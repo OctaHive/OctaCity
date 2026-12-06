@@ -22,6 +22,7 @@ import tomllib
 from typing import BinaryIO, Callable, Iterator
 
 import configure_local_stand_agent as agent
+from local_stand_build_inputs import BuildSnapshot
 import configure_local_stand_server as server
 import init_local_stand as initializer
 import local_stand_lifecycle as lifecycle
@@ -238,6 +239,7 @@ def factory_installation_update(
     vcs_integrations: Path | None = None,
     expected_configuration: ConfigurationIdentity | None = None,
     openssl: str = "openssl",
+    snapshot: BuildSnapshot | None = None,
 ) -> Iterator[None]:
     """Preflight before stopping; restore the old configuration on startup failure.
 
@@ -258,7 +260,7 @@ def factory_installation_update(
     # An explicit update is not permission to overwrite unrecognized edits.
     agent.generate_agent_configuration(root, old_installation, openssl=openssl,
         factory_agent_profile=old_policy if old_policy.exists() else None,
-        verify_previous_generation=True)
+        verify_previous_generation=True, snapshot=snapshot)
     with tempfile.TemporaryDirectory(prefix=".factory-update-", dir=root) as temporary:
         staging = Path(temporary)
         inherited = installed_factory_inputs(root, staging)
@@ -296,9 +298,9 @@ def factory_installation_update(
             if not contents.startswith(previous_base) or set(tomllib.loads(suffix.decode())) != {"integration_management"}:
                 raise state.StateError("integration server configuration contains unrecognized edits")
             integrated.write_bytes((staging / "config/server/server.toml").read_bytes() + suffix)
-        agent.preflight_factory_agent_profile(staging, installation, factory_agent_profile)
+        agent.preflight_factory_agent_profile(staging, installation, factory_agent_profile, snapshot=snapshot)
         agent.generate_agent_configuration(root, installation, openssl=openssl,
-            factory_agent_profile=factory_agent_profile, staging_directory=staging / "config")
+            factory_agent_profile=factory_agent_profile, staging_directory=staging / "config", snapshot=snapshot)
         preflight(staging)
         if _snapshot(root / "config") != original:
             raise state.StateError("installation changed during preflight; retry with reviewed inputs")

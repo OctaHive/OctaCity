@@ -9,6 +9,7 @@ required at staging time and validated by this tool.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 import json
 from pathlib import Path
 import re
@@ -411,22 +412,27 @@ def validate_agent(value: dict[str, Any], agent_revision: str) -> None:
     require_match(agent_revision, GIT_SHA1, "Agent staging revision")
 
 
+def read_utf8(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
 def validate_repository_pins(
-    document: dict[str, Any], tags: dict[str, str], repository: Path
+    document: dict[str, Any], tags: dict[str, str], repository: Path,
+    *, read_text: Callable[[Path], str] = read_utf8,
 ) -> None:
     """Ensure the central manifest agrees with repository-owned version pins."""
 
-    toolchain = tomllib.loads((repository / "rust-toolchain.toml").read_text(encoding="utf-8"))
+    toolchain = tomllib.loads(read_text(repository / "rust-toolchain.toml"))
     rust_version = toolchain["toolchain"]["channel"]
     if tags["rust"] != f"{rust_version}-bookworm":
         raise InputError("Rust image tag differs from rust-toolchain.toml")
 
-    node_version = (repository / "ui/.node-version").read_text(encoding="ascii").strip()
+    node_version = read_text(repository / "ui/.node-version").strip()
     # The UI builder is also Delivery's guest; the released Octa runner needs its libc.
     if tags["node"] != f"{node_version}-trixie-slim":
         raise InputError("Node image tag differs from ui/.node-version")
 
-    workspace = tomllib.loads((repository / "Cargo.toml").read_text(encoding="utf-8"))
+    workspace = tomllib.loads(read_text(repository / "Cargo.toml"))
     native = document["native"]
     agent_version = workspace["workspace"]["package"]["version"]
     if native["octacity_agent"]["version"] != agent_version:
@@ -438,16 +444,16 @@ def validate_repository_pins(
     if octa_dependency["version"] != native["octa"]["version"]:
         raise InputError("Octa version differs from Cargo.toml")
 
-    octa_revision = (repository / ".github/octa-source-revision").read_text(encoding="ascii").strip()
+    octa_revision = read_text(repository / ".github/octa-source-revision").strip()
     if native["octa"]["source_revision"] != octa_revision:
         raise InputError("Octa revision differs from .github/octa-source-revision")
 
 
-def load_manifest(path: Path) -> dict[str, Any]:
+def load_manifest(path: Path, *, read_text: Callable[[Path], str] = read_utf8) -> dict[str, Any]:
     """Load a UTF-8 JSON manifest and normalize parser errors."""
 
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
+        value = json.loads(read_text(path))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
         raise InputError(f"cannot load {path}: {error}") from error
     return require_object(value, "manifest")

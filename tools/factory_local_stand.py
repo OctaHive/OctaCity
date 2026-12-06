@@ -172,7 +172,7 @@ def run_triage_stand(root: Path, source: str | None, revision: str | None, *,
     native = launcher._prepare_native_installation(root,
         github_token=read_github_token(github_token_file) if github_token_file else None)
     launcher._build_images(native)
-    image = triage.prepare_guest_image(root, native.path)
+    image = triage.prepare_guest_image(root, native.path, snapshot=native.snapshot)
     vcs_digest = launcher.server_builder.vcs_adapter_digest(launcher.SERVER_IMAGE)
     vcs = root / "triage" / f"vcs-{vcs_digest}.json"
     triage._publish(vcs, {"version": 1, "integrations": [{
@@ -189,7 +189,8 @@ def run_triage_stand(root: Path, source: str | None, revision: str | None, *,
             expected = installation_update.installed_configuration_identity(root)
             installed = installation_update.installed_factory_inputs(root, directory)
             selected = delivery.stage(root, directory, installed, project, repository_id, namespace, native.path,
-                client, packs, delivery_write_directories or [], publication=publication, source_free_image=image)
+                client, packs, delivery_write_directories or [], publication=publication, source_free_image=image,
+                snapshot=native.snapshot)
             if selected:
                 arguments = ["up", "--root", str(root), "--update-factory-installation"]
                 for name, path in selected.items():
@@ -270,7 +271,7 @@ def run_triage_stand(root: Path, source: str | None, revision: str | None, *,
             launcher.up(launcher.parse_arguments(arguments), before_agent=prepare_project, native=native)
         delivery_configuration = install_delivery(retained["project"], has_triage_example=reference is not None)
         return {**retained, "delivery": delivery_configuration} if delivery_configuration is not None else retained
-    executable = install_runtime_executable(root, native.path)
+    executable = install_runtime_executable(root, native.path, snapshot=native.snapshot)
     if not resources_file.exists() or not assets_file.exists():
         _prepare_bootstrap_services(root, native)
         with bootstrap_server(root, native.path) as client:

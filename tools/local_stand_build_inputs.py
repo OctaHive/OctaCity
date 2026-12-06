@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -56,10 +58,20 @@ class BuildSnapshot:
             check=True, capture_output=True,
         ).stdout
 
+    def read_text(self, path: Path) -> str:
+        return self.read_bytes(path).decode("utf-8")
 
-def stage_octacity_source(repository: Path, destination: Path, revision: str) -> None:
-    """Stage one bounded Git snapshot shared by container and native builds."""
+    @contextmanager
+    def materialize(self, *paths: Path) -> Iterator[Path]:
+        """Stage committed files for tools that require filesystem paths."""
+        with tempfile.TemporaryDirectory(prefix="octacity-build-inputs-") as temporary:
+            tree = Path(temporary) / "source"
+            _stage_git_tree(self.repository, tree, self.revision,
+                            [path.relative_to(self.repository).as_posix() for path in paths])
+            yield tree
 
+
+def _stage_git_tree(repository: Path, destination: Path, revision: str, paths: list[str]) -> None:
     inputs.require_match(revision, inputs.GIT_SHA1, "OctaCity revision")
     with tempfile.TemporaryDirectory(prefix="octacity-source-archive-") as temporary:
         archive = Path(temporary) / "octacity.tar.gz"
@@ -74,10 +86,17 @@ def stage_octacity_source(repository: Path, destination: Path, revision: str) ->
                 "--output",
                 str(archive),
                 revision,
+                "--", *paths,
             ],
             check=True,
         )
         extract_source(archive, destination, OCTACITY_SOURCE_LIMITS)
+
+
+def stage_octacity_source(repository: Path, destination: Path, revision: str) -> None:
+    """Stage one bounded Git snapshot shared by container and native builds."""
+
+    _stage_git_tree(repository, destination, revision, [])
     for required in (
         ".dockerignore",
         "Cargo.toml",
@@ -90,10 +109,12 @@ def stage_octacity_source(repository: Path, destination: Path, revision: str) ->
             )
 
 
-def load_build_inputs(path: Path, repository: Path) -> dict[str, Any]:
+def load_build_inputs(
+    path: Path, repository: Path, *, read_text: Callable[[Path], str] = inputs.read_utf8,
+) -> dict[str, Any]:
     """Load and validate every immutable input consumed by stand images."""
 
-    document = inputs.load_manifest(path)
+    document = inputs.load_manifest(path, read_text=read_text)
     tags = inputs.validate_images(
         document.get("images"),
         "images",
@@ -102,7 +123,7 @@ def load_build_inputs(path: Path, repository: Path) -> dict[str, Any]:
     )
     native = inputs.require_object(document.get("native"), "native")
     inputs.validate_octa(inputs.require_object(native.get("octa"), "native.octa"))
-    inputs.validate_repository_pins(document, tags, repository)
+    inputs.validate_repository_pins(document, tags, repository, read_text=read_text)
     return document
 
 
@@ -128,7 +149,12 @@ def octa_source_policy(document: dict[str, Any]) -> dict[str, Any]:
 def stage_octa_source(document: dict[str, Any], destination: Path) -> None:
     """Download, checksum, and safely extract the exact Octa source revision."""
 
-    policy = octa_source_policy(document)
+    stage_octa_source_archive(octa_source_policy(document), destination)
+
+
+def stage_octa_source_archive(policy: dict[str, Any], destination: Path) -> None:
+    """Stage an Octa source archive with the validated download and extraction policy."""
+
     with tempfile.TemporaryDirectory(prefix="octacity-octa-download-") as temporary:
         archive = Path(temporary) / "octa-source.tar.gz"
         download(policy, archive)
@@ -145,21 +171,19 @@ def stage_octa_source(document: dict[str, Any], destination: Path) -> None:
             )
 
 
-def workspace_version(repository: Path) -> str:
+def workspace_version(repository: Path, *, read_text: Callable[[Path], str] = inputs.read_utf8) -> str:
     """Return the release version shared by the Rust workspace."""
 
-    workspace = tomllib.loads(
-        (repository / "Cargo.toml").read_text(encoding="utf-8")
-    )
+    workspace = tomllib.loads(read_text(repository / "Cargo.toml"))
     return workspace["workspace"]["package"]["version"]
 
 
-def ui_toolchain(repository: Path) -> tuple[str, str]:
+def ui_toolchain(repository: Path, *, read_text: Callable[[Path], str] = inputs.read_utf8) -> tuple[str, str]:
     """Return the Node and pnpm versions from their canonical pins."""
 
     ui = repository / "ui"
-    package = json.loads((ui / "package.json").read_text(encoding="utf-8"))
-    node_version = (ui / ".node-version").read_text(encoding="utf-8").strip()
+    package = json.loads(read_text(ui / "package.json"))
+    node_version = read_text(ui / ".node-version").strip()
     manager = package.get("packageManager")
     if (
         not node_version
@@ -168,7 +192,7 @@ def ui_toolchain(repository: Path) -> tuple[str, str]:
         or not manager.removeprefix("pnpm@")
     ):
         raise LocalStandBuildError("UI Node and pnpm pins are inconsistent")
-    npmrc = (ui / ".npmrc").read_text(encoding="utf-8").splitlines()
+    npmrc = read_text(ui / ".npmrc").splitlines()
     if "ignore-scripts=true" not in npmrc:
         raise LocalStandBuildError("UI dependency scripts must remain disabled")
     return node_version, manager.removeprefix("pnpm@")

@@ -39,9 +39,12 @@ def docker_arguments(
     revision: str,
     *,
     target: str = "gateway",
+    ui_octa_sources: Path | None = None,
 ) -> list[str]:
     """Build the static gateway or offline verification tools from the same pinned sources."""
 
+    if target == "ui-verification" and ui_octa_sources is None:
+        raise ValueError("The ui-verification target requires the ui-octa-sources build context")
     node_version, pnpm_version = ui_toolchain(octacity_source)
     node_image = document["images"]["node"]["reference"]
     nginx_image = document["images"]["nginx"]["reference"]
@@ -58,6 +61,7 @@ def docker_arguments(
         image,
         "--build-context",
         f"octa-source={octa_source.resolve()}",
+        *(["--build-context", f"ui-octa-sources={ui_octa_sources.resolve()}"] if ui_octa_sources else []),
         "--build-arg",
         f"RUST_IMAGE={document['images']['rust']['reference']}",
         "--build-arg",

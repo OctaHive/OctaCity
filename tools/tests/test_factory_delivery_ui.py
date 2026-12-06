@@ -1,9 +1,11 @@
 """UI verification images reuse the pinned, credential-free stand build context."""
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -13,6 +15,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 def git(repository, *args):
     subprocess.run(["git", "-C", str(repository), *args], check=True, capture_output=True)
+
+
+def ui_build_repository(source, *, pins="{}"):
+    repository = Path(__file__).resolve().parents[2]
+    source.mkdir()
+    for name, content in {".dockerignore": "**\n!ui/\n!ui/**\n!Cargo.toml\n",
+            "Cargo.lock": "", "ui/package.json": '{"packageManager":"pnpm@12.8.1"}',
+            "deployment/local-stand/delivery-octa-sources.json": pins,
+            "ui/.npmrc": "ignore-scripts=true\n", "docs/guide.md": "first guide",
+            **{name: (repository / name).read_text() for name in (
+                "Cargo.toml", "rust-toolchain.toml", "ui/.node-version", ".github/octa-source-revision",
+                "deployment/local-stand/inputs.json")}}.items():
+        target = source / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
+    git(source, "init", "-q")
+    git(source, "config", "user.email", "fixture@example.invalid")
+    git(source, "config", "user.name", "Fixture")
+    git(source, "add", ".")
+    git(source, "commit", "-qm", "fixture")
 
 
 class FactoryDeliveryUIBuildTests(unittest.TestCase):
@@ -106,8 +128,12 @@ class FactoryDeliveryUIBuildTests(unittest.TestCase):
             binary.write_bytes(b"sandbox")
 
         def execute(arguments, **options):
+            if arguments[:3] == ["docker", "image", "inspect"] and "ui-verification" in arguments[-1]:
+                return subprocess.CompletedProcess(arguments, 0, json.dumps({
+                    "Id": "sha256:" + "a" * 64, "Os": "linux", "Architecture": "arm64"}))
             if arguments[:2] == ["docker", "build"]:
                 recipes.append((Path(arguments[-1]) / "Dockerfile").read_text())
+                self.assertEqual((Path(arguments[-1]) / "codex-requirements.toml").read_bytes(), committed_requirements)
             if arguments[:3] == ["docker", "image", "save"]:
                 archive = Path(arguments[arguments.index("--output") + 1])
                 archive.write_bytes(b"verified fixture image archive")
@@ -116,17 +142,29 @@ class FactoryDeliveryUIBuildTests(unittest.TestCase):
                 "os": "linux", "architecture": "arm64", "digest": "sha256:" + "b" * 64}))
 
         with tempfile.TemporaryDirectory() as directory, \
-                patch("factory_delivery_ui.prepare", return_value="verified-ui-image"), \
                 patch.object(triage.runtime, "download"), \
                 patch.object(triage.runtime, "extract_tar_archive", side_effect=extract):
             root = Path(directory)
+            source = root / "checkout"
+            ui_build_repository(source)
+            policy_dir = source / "deployment/local-stand"
+            for name in ("factory-runtime-sandbox.json", "factory-runtime.json", "factory-codex-requirements.toml"):
+                (policy_dir / name).write_bytes((triage.POLICY.parent / name).read_bytes())
+            git(source, "add", ".")
+            git(source, "commit", "-qm", "guest pins")
+            requirements = policy_dir / "factory-codex-requirements.toml"
+            committed_requirements = requirements.read_bytes()
+            requirements.write_bytes(b"uncommitted guest change")
+            (policy_dir / "factory-runtime-sandbox.json").write_text("uncommitted sandbox change")
+            (source / "ui/.node-version").write_text("0.0.0\n")
             (root / "pki").mkdir()
             (root / "pki/local-ca.pem").write_bytes(b"public stand CA")
             (root / "pki/local-ca.pem").chmod(0o644)
-            triage.prepare_guest_image(root, root / "native", delivery=True,
-                                       microsandbox_home=root / "msb", execute=execute)
+            with patch.object(triage, "POLICY", policy_dir / "factory-triage.json"):
+                triage.prepare_guest_image(root, root / "native", delivery=True,
+                                           microsandbox_home=root / "msb", execute=execute)
         self.assertEqual(len(recipes), 1)
-        self.assertTrue(recipes[0].startswith("FROM verified-ui-image\n"))
+        self.assertTrue(recipes[0].startswith("FROM local.octacity/ui-verification:content-" + "a" * 64 + "\n"))
         self.assertIn("update-ca-certificates", recipes[0])
         self.assertNotIn("github.token", recipes[0])
 
@@ -221,9 +259,65 @@ class FactoryDeliveryUIBuildTests(unittest.TestCase):
 
     def test_documentation_commits_reuse_the_image_but_changed_build_inputs_do_not(self):
         import factory_delivery_ui as ui
-        repository = Path(ui.__file__).resolve().parents[1]
-        document = ui.load_build_inputs(repository / "deployment/local-stand/inputs.json", repository)
-        calls, built = [], set()
+        build_images, built = [], set()
+
+        def execute(arguments, **options):
+            if arguments[:3] == ["docker", "image", "inspect"]:
+                if arguments[-1] not in built:
+                    raise subprocess.CalledProcessError(1, arguments)
+                return subprocess.CompletedProcess(arguments, 0, json.dumps({
+                    "Id": "sha256:" + "a" * 64, "Os": "linux", "Architecture": "arm64"}))
+            if arguments[:2] == ["docker", "tag"]:
+                return subprocess.CompletedProcess(arguments, 0, "")
+            build_images.append(next(value for value in arguments if value.startswith("NODE_IMAGE=")))
+            built.add(arguments[arguments.index("--tag") + 1])
+            return subprocess.CompletedProcess(arguments, 0, "")
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(ui, "stage_octa_source"):
+            root, source = Path(directory) / "state", Path(directory) / "repository"
+            root.mkdir()
+            ui_build_repository(source)
+            first = ui.prepare(root, execute=execute, repository=source)
+            (source / "docs/guide.md").write_text("updated documentation only")
+            git(source, "commit", "-qam", "documentation")
+            self.assertEqual(ui.prepare(root, execute=execute, repository=source), first)
+            manifest = source / "deployment/local-stand/inputs.json"
+            document = json.loads(manifest.read_text())
+            original = document["images"]["node"]["reference"]
+            changed = original[:-1] + ("0" if original[-1] != "0" else "1")
+            document["images"]["node"]["reference"] = changed
+            manifest.write_text(json.dumps(document))
+            with self.subTest(working_tree="manifest"):
+                self.assertEqual(ui.prepare(root, execute=execute, repository=source), first)
+                self.assertEqual(build_images, [f"NODE_IMAGE={original}"])
+            version = source / "ui/.node-version"
+            original_version = version.read_text()
+            version.write_text("0.0.0\n")
+            with self.subTest(working_tree="version check"):
+                self.assertEqual(ui.prepare(root, execute=execute, repository=source), first)
+                self.assertEqual(build_images, [f"NODE_IMAGE={original}"])
+            version.write_text(original_version)
+            git(source, "commit", "-qm", "updated Node image", "--", str(manifest))
+            ui.prepare(root, execute=execute, repository=source)
+            self.assertEqual(build_images, [f"NODE_IMAGE={original}", f"NODE_IMAGE={changed}"])
+            self.assertEqual(first, "local.octacity/ui-verification:content-" + "a" * 64,
+                             "guest references depend on inspected content, never a commit-specific cache tag")
+
+    def test_prepare_builds_the_ui_verifier_once_from_the_pinned_snapshot(self):
+        import factory_delivery_ui as ui
+        calls = []
+        built = set()
+        downloaded_versions = []
+
+        def download(policy, archive):
+            version = versions[policy["tag"]]
+            downloaded_versions.append(version)
+            with tarfile.open(archive, "w:gz") as bundle:
+                for name, contents in {"Cargo.toml": b"", "Cargo.lock": b"", "LICENSE": b"fixture",
+                        "crates/octa-runner-protocol/Cargo.toml": f'[package]\nversion = "{version}"\n'.encode()}.items():
+                    member = tarfile.TarInfo(f"octa/{name}")
+                    member.size = len(contents)
+                    bundle.addfile(member, io.BytesIO(contents))
 
         def execute(arguments, **options):
             calls.append(arguments)
@@ -234,70 +328,36 @@ class FactoryDeliveryUIBuildTests(unittest.TestCase):
                     "Id": "sha256:" + "a" * 64, "Os": "linux", "Architecture": "arm64"}))
             if arguments[:2] == ["docker", "tag"]:
                 return subprocess.CompletedProcess(arguments, 0, "")
+            self.assertEqual(arguments[:2], ["docker", "build"])
+            self.assertEqual(arguments[arguments.index("--target") + 1], "ui-verification")
+            contexts = dict(argument.split("=", 1) for index, argument in enumerate(arguments)
+                            if arguments[index - 1] == "--build-context")
+            sources = Path(contexts["ui-octa-sources"])
+            self.assertEqual({path.name for path in sources.iterdir()}, {"0.11.1", "0.11.2", current})
+            self.assertEqual(Path(contexts["octa-source"]), sources / current)
             built.add(arguments[arguments.index("--tag") + 1])
             return subprocess.CompletedProcess(arguments, 0, "")
 
+        repository = Path(ui.__file__).resolve().parents[1]
+        document = ui.load_build_inputs(repository / "deployment/local-stand/inputs.json", repository)
+        octa = document["native"]["octa"]
+        current = octa["version"]
+        pins = (repository / "deployment/local-stand/delivery-octa-sources.json").read_text()
+        versions = {pin["revision"]: version for version, pin in json.loads(pins).items()}
+        versions[octa["source_revision"]] = current
         with tempfile.TemporaryDirectory() as directory, \
-                patch.object(ui, "load_build_inputs", return_value=document), \
-                patch.object(ui, "stage_octa_source"):
-            root, source = Path(directory) / "state", Path(directory) / "repository"
-            root.mkdir()
-            source.mkdir()
-            for name, content in {".dockerignore": "**\n!ui/\n!ui/**\n!Cargo.toml\n",
-                    "Cargo.toml": '[workspace.package]\nversion="0.1.0"\n', "Cargo.lock": "",
-                    "rust-toolchain.toml": "", "ui/package.json": '{"packageManager":"pnpm@12.8.1"}',
-                    "ui/.node-version": "24.21.0", "ui/.npmrc": "ignore-scripts=true\n",
-                    "docs/guide.md": "first guide"}.items():
-                target = source / name
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(content)
-            def git(*args):
-                subprocess.run(["git", "-C", str(source), *args], check=True, capture_output=True)
-            git("init", "-q")
-            git("config", "user.email", "fixture@example.invalid")
-            git("config", "user.name", "Fixture")
-            git("add", ".")
-            git("commit", "-qm", "fixture")
+                patch("local_stand_build_inputs.download", side_effect=download):
+            root = Path(directory)
+            source = root / "repository"
+            ui_build_repository(source, pins=pins)
+            # The Docker context and the download pins come from the same commit.
+            working_pins = source / "deployment/local-stand/delivery-octa-sources.json"
+            working_pins.write_text("{}")
             first = ui.prepare(root, execute=execute, repository=source)
-            (source / "docs/guide.md").write_text("updated documentation only")
-            git("commit", "-qam", "documentation")
-            self.assertEqual(ui.prepare(root, execute=execute, repository=source), first)
-            self.assertEqual(sum(call[:2] == ["docker", "build"] for call in calls), 1)
-            (source / "ui/.node-version").write_text("24.22.0")
-            git("commit", "-qam", "toolchain")
-            ui.prepare(root, execute=execute, repository=source)
-            self.assertEqual(sum(call[:2] == ["docker", "build"] for call in calls), 2)
-            self.assertEqual(first, "local.octacity/ui-verification:content-" + "a" * 64,
-                             "guest references depend on inspected content, never a commit-specific cache tag")
-
-    def test_prepare_builds_the_ui_verifier_once_from_the_pinned_snapshot(self):
-        from factory_delivery_ui import prepare
-        calls = []
-        built = False
-
-        def execute(arguments, **options):
-            nonlocal built
-            calls.append(arguments)
-            if arguments[:3] == ["docker", "image", "inspect"]:
-                if not built:
-                    raise subprocess.CalledProcessError(1, arguments)
-                return subprocess.CompletedProcess(arguments, 0, json.dumps({
-                    "Id": "sha256:" + "a" * 64, "Os": "linux", "Architecture": "arm64"}))
-            if arguments[:2] == ["docker", "tag"]:
-                return subprocess.CompletedProcess(arguments, 0, "")
-            self.assertEqual(arguments[:2], ["docker", "build"])
-            self.assertEqual(arguments[arguments.index("--target") + 1], "ui-verification")
-            built = True
-            return subprocess.CompletedProcess(arguments, 0, "")
-
-        with tempfile.TemporaryDirectory() as directory, \
-                patch("factory_delivery_ui.stage_octa_source"), \
-                patch("factory_delivery_ui.stage_octacity_source"), \
-                patch("build_local_stand_gateway.ui_toolchain", return_value=("24.21.0", "12.8.1")), \
-                patch("build_local_stand_gateway.workspace_version", return_value="0.1.0"):
-            first = prepare(Path(directory), execute=execute)
-            second = prepare(Path(directory), execute=execute)
+            working_pins.write_text("{incomplete edit")
+            second = ui.prepare(root, execute=execute, repository=source)
         self.assertEqual(first, second)
+        self.assertCountEqual(downloaded_versions, [current, "0.11.1", "0.11.2"])
         self.assertEqual(len([call for call in calls if call[:2] == ["docker", "build"]]), 1)
 
 

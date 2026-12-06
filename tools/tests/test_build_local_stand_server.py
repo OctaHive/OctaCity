@@ -48,6 +48,7 @@ class LocalStandServerBuildTests(unittest.TestCase):
             packer = Path("deployment/local-stand/pack-cargo-registry.py")
             (context / packer).parent.mkdir(parents=True)
             shutil.copyfile(REPOSITORY / packer, context / packer)
+            (context / "deployment/local-stand/delivery-cargo-compat.lock").write_text("version = 4\n")
             (context / "Cargo.toml").write_text(
                 '[workspace]\nmembers = ["controls", "api"]\nresolver = "2"\n')
             (context / "Cargo.lock").write_text(

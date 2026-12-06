@@ -200,7 +200,11 @@ class NativeAgentStartupTests(unittest.TestCase):
         }
 
     def start(self, owner: FakeLifecycle, transport: AgentTransport, **options):
+        run_git = subprocess.run
+
         def execute(arguments, **kwargs):
+            if arguments[0] == "git":
+                return run_git(arguments, **kwargs)
             if arguments[:3] == ["docker", "image", "save"]:
                 archive = Path(arguments[arguments.index("--output") + 1])
                 archive.write_bytes(b"retained test image archive")

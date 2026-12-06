@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 
 import local_stand_state as state
+from local_stand_build_inputs import BuildSnapshot
 from local_stand_launcher import SERVER_IMAGE
 from pinned_source_archive import download, extract_tar_archive
 from validate_octa_release_contract import CODEX_RUNTIME_SETTINGS_CAPABILITY
@@ -26,13 +27,13 @@ def install_native_login(root: Path) -> dict:
 def _digest(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
 
-def install_runtime_companions(runtime: dict) -> list[dict]:
+def install_runtime_companions(runtime: dict, *, snapshot: BuildSnapshot | None = None) -> list[dict]:
     """Install pinned peer executables under the existing private Runtime owner.
 
     Each peer remains a separate executable inventory/permission entry. No login,
     model settings or workload authority is installed here.
     """
-    policy_bytes = COMPANION_POLICY.read_bytes()
+    policy_bytes = snapshot.read_bytes(COMPANION_POLICY) if snapshot else COMPANION_POLICY.read_bytes()
     policy = json.loads(policy_bytes)
     if policy['runtime_version'] != runtime['policy']['archive']['version']:
         raise ValueError('runtime companion version differs from the selected executable')
@@ -83,9 +84,10 @@ def _settings_support(compatibility: dict) -> dict:
     qualified = CODEX_RUNTIME_SETTINGS_CAPABILITY in compatibility.get('plugin', {}).get('capabilities', [])
     return {'mcp_transports':['http','stdio'] if qualified else [], 'mcp_executables':{}}
 
-def install_runtime_executable(root: Path, native: Path, *, octa_root: Path | None = None) -> dict:
+def install_runtime_executable(root: Path, native: Path, *, octa_root: Path | None = None,
+                               snapshot: BuildSnapshot | None = None) -> dict:
     """Install verified executable bytes independently of login and model discovery."""
-    policy_bytes = POLICY.read_bytes()
+    policy_bytes = snapshot.read_bytes(POLICY) if snapshot else POLICY.read_bytes()
     policy = json.loads(policy_bytes)
     source = policy['archive']
     octa = octa_root or native / 'octa'
@@ -121,7 +123,7 @@ def install_runtime_executable(root: Path, native: Path, *, octa_root: Path | No
         raise ValueError('installed runtime identity differs from the reviewed installation')
     runtime = {'bundle': bundle, 'executable': program, 'sha256': _digest(cli),
                'policy': policy, 'compatibility': compatibility, 'octa': installed}
-    runtime['companions'] = install_runtime_companions(runtime)
+    runtime['companions'] = install_runtime_companions(runtime, snapshot=snapshot)
     return runtime
 
 

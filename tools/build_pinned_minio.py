@@ -88,7 +88,8 @@ def manifest_images(document: dict[str, Any], architecture: str) -> dict[str, st
 
 
 def docker_arguments(
-    document: dict[str, Any], target: str, image: str, architecture: str, context: Path
+    document: dict[str, Any], target: str, image: str, architecture: str, context: Path,
+    *, dockerfile: Path = DOCKERFILE,
 ) -> list[str]:
     """Create the deterministic Docker build invocation for pinned sources."""
 
@@ -101,7 +102,7 @@ def docker_arguments(
         "--platform",
         f"linux/{architecture}",
         "--file",
-        str(DOCKERFILE),
+        str(dockerfile),
         "--target",
         target,
         "--tag",
@@ -164,7 +165,8 @@ def image_is_current(
 
 
 def build_targets(
-    manifest: Path, targets: dict[str, str], architecture: str
+    manifest: Path, targets: dict[str, str], architecture: str,
+    *, dockerfile: Path = DOCKERFILE, initializer: Path = OBJECT_STORE_INITIALIZER,
 ) -> None:
     """Stage pinned sources once and build every requested target from them."""
 
@@ -174,7 +176,7 @@ def build_targets(
         raise BuildError(f"cannot load {manifest}: {error}") from error
     with tempfile.TemporaryDirectory(prefix="octacity-minio-build-") as temporary:
         context = Path(temporary)
-        shutil.copyfile(OBJECT_STORE_INITIALIZER, context / OBJECT_STORE_INITIALIZER.name)
+        shutil.copyfile(initializer, context / OBJECT_STORE_INITIALIZER.name)
         for role, directory in (("minio", "minio-source"), ("minio_client", "mc-source")):
             source = document["sources"][role]
             verify_release_ref(source)
@@ -184,7 +186,7 @@ def build_targets(
             archive.unlink()
         for target, image in targets.items():
             subprocess.run(
-                docker_arguments(document, target, image, architecture, context),
+                docker_arguments(document, target, image, architecture, context, dockerfile=dockerfile),
                 check=True,
             )
 
