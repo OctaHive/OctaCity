@@ -26,7 +26,7 @@ class FactoryStandNativeCleanupTests(unittest.TestCase):
                 self.assertEqual(json.loads(arguments.factory_profiles.read_text()), {"repaired": True})
                 self.assertEqual(source.read_text(), '{"original":true}')
             # This wiring test supplies artifact bytes; POSIX ownership belongs to the real installer tests.
-            with patch.object(native.stand.triage, "_publish",
+            with patch.object(native.state, "publish_immutable_json",
                               side_effect=lambda path, value: path.write_text(json.dumps(value))), \
                     patch.object(native.state, "current_uid", side_effect=native.state.StateError("POSIX unavailable")), \
                     patch.object(native.stand.installation_update, "installed_factory_inputs", return_value=installed), \

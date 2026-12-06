@@ -230,7 +230,12 @@ for a fresh admission from an existing Configuration. For an identical digest
 the current implementation takes precedence, with the newest available retained
 implementation as a fallback. Retained implementations stay out of authoring
 choices and still require their exact installed capabilities. A retained tool
-reference survives replacement of the current authoring alias.
+reference survives replacement of the current authoring alias. On the local
+stand an older native-only selector can regain its logical declaration using
+one exact match in the retained installation evidence. Recovery uses the native
+registration order to insert declarations and preserves the priority of already
+retained implementations, including reactivated Builds. This applies to the UI
+verifier and the ordinary v5 candidate verifier.
 
 The offline Server commands `factory-archive-records` and
 `factory-command-selections` use the installation's typed catalog reader.

@@ -83,7 +83,7 @@ def prepare_guest_image(root: Path, native: Path, *, delivery: bool = False,
         identity["codex_requirements_sha256"] = hashlib.sha256(requirements).hexdigest()
     # Both source-free and repository guests retain their admitted archives.
     work = root / f"{name}-guest" / hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
-    _publish(work / "inputs.json", identity)
+    state.publish_immutable_json(work / "inputs.json", identity)
     home = microsandbox_home or agent.microsandbox_state_root(root) / "microsandbox"
     state.ensure_private_directory(home.parent)
     state.ensure_private_directory(home)
@@ -185,7 +185,7 @@ def prepare_guest_image(root: Path, native: Path, *, delivery: bool = False,
     load(archive, reference)
     if reference != repository + "@" + inspect(reference):
         raise ValueError(f"{name} guest import changed image identity")
-    _publish(receipt, {"reference": reference})
+    state.publish_immutable_json(receipt, {"reference": reference})
     return reference
 
 
@@ -238,16 +238,6 @@ def pipeline_selection(client, resources: dict, profiles: dict, context: dict,
                 "access_version": choices["access_version"], "source_configuration": source["connection_configuration"],
                 "reporter_configuration": None},
             "predicate": {"state": "open", "label_presence": "none", "all_of": [], "any_of": [], "none_of": []}}}
-
-
-def _publish(path: Path, value: dict) -> None:
-    state.ensure_private_directory(path.parent)
-    contents = (json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n").encode()
-    if not state.publish_exclusive_private_file(path, contents):
-        # An immutable replay may only match the bytes just generated.
-        if state.read_regular_file(path, "triage installation", max_bytes=len(contents),
-                modes=frozenset({0o600})) != contents:
-            raise ValueError("triage installation differs; use the explicit installation updater")
 
 
 def _reference(identity: str, version: str = "v1", digest: str | None = None) -> dict:
@@ -407,11 +397,11 @@ def _issue_reader(root: Path, project: str, lifetime: int) -> tuple[Path, Path]:
         identity = "triage-" + uuid.UUID(project).hex
         if not token_file.exists():
             state.publish_exclusive_private_file(token_file, f"ocmcp.{identity}.{secrets.token_hex(32)}".encode())
-        _publish(metadata, {"version": 1, "readers": [{"id": identity, "project_id": project,
+        state.publish_immutable_json(metadata, {"version": 1, "readers": [{"id": identity, "project_id": project,
             "credential_file": str(token_file), "expires_at_unix_ms": time.time_ns() // 1000000 + lifetime}]})
     token = state.read_regular_file(token_file, "triage MCP token", max_bytes=65536,
         modes=frozenset({0o600})).decode()
-    _publish(variables, {"ISSUE_MCP_TOKEN": token})
+    state.publish_immutable_json(variables, {"ISSUE_MCP_TOKEN": token})
     return metadata, variables
 
 
@@ -526,8 +516,8 @@ def prepare_runtime(root: Path, native: dict, resources: dict, client) -> dict:
         catalog["projects"][0]["role_profiles"]["triage-runtime"], _reference("factory.codex.result.v1"))
     install_issue_classification(catalog, resources["project"])
     profiles, agent_profile = root / "triage/factory-profiles.json", root / "triage/agent.toml"
-    _publish(profiles, catalog)
-    _publish(root / "triage/runtime-settings.json", settings)
+    state.publish_immutable_json(profiles, catalog)
+    state.publish_immutable_json(root / "triage/runtime-settings.json", settings)
     agent_policy = {"version": 1, "factory_permissions": _job_permissions(permissions, policy["job_command_argument_max_bytes"]),
         "allowed_network_hosts": policy["network_hosts"], "tool_executables": {"codex-cli": {
             "path": str(native["executable"]), "version": executable["version"], "platform": "linux-aarch64", "sha256": native["sha256"]}},

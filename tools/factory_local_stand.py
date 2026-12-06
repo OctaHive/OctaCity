@@ -5,7 +5,6 @@ import copy
 import argparse
 from contextlib import contextmanager
 import http.client
-import hashlib
 import json
 import os
 import subprocess
@@ -175,7 +174,7 @@ def run_triage_stand(root: Path, source: str | None, revision: str | None, *,
     image = triage.prepare_guest_image(root, native.path, snapshot=native.snapshot)
     vcs_digest = launcher.server_builder.vcs_adapter_digest(launcher.SERVER_IMAGE)
     vcs = root / "triage" / f"vcs-{vcs_digest}.json"
-    triage._publish(vcs, {"version": 1, "integrations": [{
+    state.publish_immutable_json(vcs, {"version": 1, "integrations": [{
         "integration_id": str(uuid.uuid5(namespace, "source")), "adapter_id": "git",
         "adapter_sha256": vcs_digest, "credential_handle": "anonymous"}]})
 
@@ -253,12 +252,10 @@ def run_triage_stand(root: Path, source: str | None, revision: str | None, *,
             installed_catalog = delivery.current_runtime_catalog(original_catalog, plugins)
             triage.install_issue_classification(installed_catalog, retained["project"])
             updated_catalog = Path(temporary) / "classification-profiles.json"
-            triage._publish(updated_catalog, installed_catalog)
+            state.publish_immutable_json(updated_catalog, installed_catalog)
             upgraded_catalog = original_catalog != installed_catalog
             if upgraded_catalog:
-                original = delivery._json(original_catalog)
-                triage._publish(root / "evidence" / ("factory-runtime-catalog-" + hashlib.sha256(original).hexdigest() + ".json"),
-                                original_catalog)
+                delivery.archive_runtime_catalog(root, original_catalog)
                 catalog = inputs["factory_profiles"] = updated_catalog
             arguments = ["up", "--root", str(root)]
             for name, path in inputs.items():

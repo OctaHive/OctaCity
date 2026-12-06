@@ -8,6 +8,40 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import local_stand_state as state
+from configure_local_stand_server import MAX_FACTORY_PROFILE_BYTES
+
+
+def archive_record_digests(snapshot):
+    import hashlib
+
+    return {field: [hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
+                    for row in snapshot.get(field, [])]
+            for field in ("codex", "execution_contracts", "retained_execution_contracts")}
+
+
+def mock_archive_records(test_case):
+    from unittest.mock import patch
+
+    validation = patch("factory_delivery_setup.validate_archive_records",
+        side_effect=lambda snapshots: [archive_record_digests(json.loads(snapshot)) for snapshot in snapshots])
+    validator = validation.start()
+    test_case.addCleanup(validation.stop)
+    return validator
+
+
+def fixture_command_selections(subcommand, payload):
+    import hashlib
+    from factory_execution_contracts import compiler_selection
+
+    assert subcommand == "factory-command-selections"
+    return [{**compiler_selection(profile),
+             "task_digest": hashlib.sha256(json.dumps(profile, sort_keys=True).encode()).hexdigest()}
+            for profile in json.loads(payload)]
+
+
+def contracts_without_task_pins(rows):
+    return [{key: value for key, value in row.items() if key != "task_digest"} for row in rows]
 
 
 def model_installation_fixture():
@@ -842,6 +876,10 @@ class FactoryDeliverySetupTests(unittest.TestCase):
                 contract.get("requires_protected_tests") else "c") * 64) for contract in contracts])
         resolver.start()
         self.addCleanup(resolver.stop)
+        self.archive_validator = mock_archive_records(self)
+        selections = mock.patch("factory_execution_contracts.packaged_server_json", side_effect=fixture_command_selections)
+        selections.start()
+        self.addCleanup(selections.stop)
 
     def test_installed_compiler_instructions_fit_the_native_factory_text_contract(self):
         import unicodedata
@@ -2423,12 +2461,14 @@ test ! -e /tmp/shared.env
 
     def test_each_pack_installs_one_author_and_pins_both_verifiers_to_its_original_inventory(self):
         from factory_delivery_setup import TestPack, install_test_commands
+        from factory_triage_setup import _reference
         project_id = "ab94c8a7-be1d-4bd4-9ea7-420319c562f6"
         project = {"project_id": project_id, "references": []}
-        old = {"identity": "other-command", "build_configuration": {"project_id": project_id},
+        pin = {"identity": "shell", "version": "v1", "digest": "a" * 64}
+        old = {"identity": _reference("other-command"), "executor": _reference("other-tool"), "plugin": pin,
+               "build_configuration": {"project_id": project_id},
                "program": {"octafile": "unrelated retained command"}}
         catalog = {"projects": [project], "commands": [old]}
-        pin = {"identity": "shell", "version": "v1", "digest": "a" * 64}
         capture = {"identity": "git", "version": "2.50.0", "digest": "c" * 64}
         worker = {"build_configuration": {"project_id": project_id}, "pipeline_node": "worker",
                   "project_permissions": {"mounts": [{"root": "/octacity/protected", "mode": "read_only"}],
@@ -2636,7 +2676,150 @@ test ! -e /tmp/shared.env
             self.assertEqual(selected.acceptance_sha256, hashlib.sha256(b"- check\n").hexdigest())
             client.get.assert_called_once_with(f"/api/v1/projects/{project}/issues/{issue}")
 
+    def test_verifier_recovers_from_a_valid_archive_beside_unreadable_snapshots(self):
+        from contextlib import redirect_stderr
+        import io
+        import tempfile
+        import factory_delivery_setup as setup
+
+        catalog, project_id, capture, build, toolchain = model_installation_fixture()
+        worker = copy.deepcopy(catalog["codex"][0])
+        worker["project_permissions"]["resources"]["elapsed_millis"] = 300000
+        code = {**build, "id": "5d585e36-1671-4ed0-92c7-5526aeb03e51"}
+        catalog = setup.delivery_models(catalog, project_id, capture, ["tools"], code_build=code)
+        project = catalog["projects"][0]
+        author = next(row for row in catalog["codex"] if row.get("protected_tests"))
+        plugins = [toolchain["plugin"], setup.triage._reference("shell")]
+        setup.install_test_commands(catalog, project, worker, plugins, capture, None, author=author)
+        archived = copy.deepcopy(catalog)
+        retired = [row for row in catalog["execution_contracts"]
+                   if row["identity"].startswith(("delivery-baseline-", "delivery-candidate-"))]
+        catalog["execution_contracts"] = [row for row in catalog["execution_contracts"] if row not in retired]
+        catalog["retained_execution_implementations"] = [setup.execution_contracts.selection(row) for row in retired]
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            setup.archive_runtime_catalog(root, archived)
+            evidence = root / "evidence"
+            malformed = evidence / ("factory-runtime-catalog-" + "0" * 64 + ".json")
+            invalid_records = evidence / ("factory-runtime-catalog-" + "1" * 64 + ".json")
+            invalid_input = evidence / ("factory-runtime-catalog-" + "2" * 64 + ".json")
+            invalid_digest = evidence / ("factory-runtime-catalog-" + "3" * 64 + ".json")
+            oversized = evidence / ("factory-runtime-catalog-" + "f" * 64 + ".json")
+            invalid_structures = [
+                {"execution_contracts": [{"identity": "private-value"}]},
+                {"execution_contracts": [{**retired[0], "input": {}}]},
+                {"execution_contracts": [copy.deepcopy(retired[0])]},
+            ]
+            invalid_structures[2]["execution_contracts"][0]["input"]["reference"]["digest"] = "0" * 64
+            setup.state.publish_exclusive_private_file(malformed, b'{"private-value":')
+            for path, snapshot in zip((invalid_records, invalid_input, invalid_digest), invalid_structures, strict=True):
+                state.publish_immutable_json(path, snapshot)
+            self.archive_validator.side_effect = lambda snapshots: [
+                "execution_contracts" if snapshot in invalid_structures else archive_record_digests(snapshot)
+                for snapshot in map(json.loads, snapshots)
+            ]
+            state.publish_immutable_json(oversized, {"padding": "x" * setup.MAX_RUNTIME_CATALOG_EVIDENCE_BYTES})
+            diagnostics = io.StringIO()
+            with redirect_stderr(diagnostics):
+                self.assertTrue(setup.recover_retained_command_contracts(catalog, project, root))
+            self.assertEqual(contracts_without_task_pins(catalog["retained_execution_contracts"]), retired)
+            self.assertEqual(catalog["retained_execution_implementations"], [])
+            for path, reason in ((malformed, "invalid JSON"), (invalid_records, "invalid execution_contracts"),
+                                 (invalid_input, "invalid execution_contracts"), (invalid_digest, "invalid execution_contracts"),
+                                 (oversized, "invalid size")):
+                self.assertIn(path.name, diagnostics.getvalue())
+                self.assertIn(reason, diagnostics.getvalue())
+                self.assertTrue(path.is_file())
+            self.assertNotIn("private-value", diagnostics.getvalue())
+
+
 class RuntimeCatalogUpgradeTests(unittest.TestCase):
+    def setUp(self):
+        self.archive_validator = mock_archive_records(self)
+
+    @unittest.skipUnless(os.name == "posix", "private runtime evidence requires POSIX modes")
+    def test_archiving_reuses_identical_legacy_snapshot_without_renaming_it(self):
+        import hashlib
+        import tempfile
+        import factory_delivery_setup as setup
+
+        old_input = b'{"version":1,"projects":[{"name":"old"}]}'
+        other_input = old_input.replace(b'"old"', b'"new"')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            evidence = root / "evidence"
+
+            def write_legacy(payload):
+                path = evidence / f"factory-runtime-catalog-{hashlib.sha256(payload).hexdigest()}.json"
+                state.publish_immutable_json(path, json.loads(payload))
+                return path, path.read_bytes()
+
+            legacy, before = write_legacy(old_input)
+            distinct, other = write_legacy(other_input)
+            # A different object key order cannot reconstruct the old filename.
+            setup.archive_runtime_catalog(root, {"projects": [{"name": "old"}], "version": 1})
+            self.assertCountEqual(evidence.iterdir(), [legacy, distinct])
+            self.assertEqual(legacy.read_bytes(), before)
+            self.assertEqual(distinct.read_bytes(), other)
+
+    @unittest.skipUnless(os.name == "posix", "private runtime evidence requires POSIX modes")
+    def test_archiving_the_same_catalog_with_reordered_keys_reuses_the_snapshot(self):
+        import hashlib
+        import tempfile
+        import factory_delivery_setup as setup
+
+        catalog = {"version": 1, "projects": [{"name": "Проверка", "choices": ["first", "second"]}]}
+        reordered = {"projects": [{"choices": ["first", "second"], "name": "Проверка"}], "version": 1}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            setup.archive_runtime_catalog(root, catalog)
+            setup.archive_runtime_catalog(root, reordered)
+            archives = sorted((root / "evidence").glob("factory-runtime-catalog-*.json"))
+            self.assertEqual(len(archives), 1)
+            archive, = archives
+            contents = archive.read_bytes()
+            self.assertEqual(contents, ('{"projects":[{"choices":["first","second"],'
+                '"name":"Проверка"}],"version":1}\n').encode())
+            self.assertEqual(archive.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(archive.stem, f"factory-runtime-catalog-{hashlib.sha256(contents).hexdigest()}")
+
+            reordered["projects"][0]["choices"].reverse()
+            setup.archive_runtime_catalog(root, reordered)
+            self.assertCountEqual([snapshot for snapshot, _ in setup._runtime_catalog_evidence(root)], [catalog, reordered])
+
+    @unittest.skipUnless(os.name == "posix", "private runtime evidence requires POSIX modes")
+    def test_archives_can_recover_catalogs_larger_than_the_active_profile_limit(self):
+        import tempfile
+        import factory_delivery_setup as setup
+        catalog, _, _, _, _ = model_installation_fixture()
+        # A qualification pass can retire multiple generations of native programs.
+        program = {"program": {"octafile": "a" * (128 * 1024)}}
+        catalog["protected_validation"] = [{"profiles": [program]} for _ in range(32)]
+        active = {**catalog, "protected_validation": []}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            profiles = setup._stage_runtime_catalog(root, root, catalog, active)
+            archive, = (root / "evidence").glob("factory-runtime-catalog-*.json")
+            self.assertGreater(archive.stat().st_size, MAX_FACTORY_PROFILE_BYTES)
+            self.assertLess(profiles.stat().st_size, MAX_FACTORY_PROFILE_BYTES)
+            self.assertEqual([snapshot for snapshot, _ in setup._runtime_catalog_evidence(root)], [catalog])
+            self.assertEqual(json.loads(profiles.read_bytes()), active)
+
+    @unittest.skipUnless(os.name == "posix", "private runtime evidence requires POSIX modes")
+    def test_staging_refuses_evidence_it_cannot_read_and_does_not_publish_it(self):
+        import tempfile
+        import factory_delivery_setup as setup
+        # Exceeds the budget for previous and next catalogs plus a recovery seed.
+        programs = "a" * (3 * MAX_FACTORY_PROFILE_BYTES)
+        raw = {"commands": [{"program": programs}]}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with self.assertRaisesRegex(ValueError, "factory-runtime-catalog.*exceeds"):
+                setup._stage_runtime_catalog(root, root, raw, {"commands": []})
+            self.assertEqual(list((root / "evidence").glob("*.json")), [])
+            self.assertFalse((root / "delivery-profiles.json").exists())
+
     def test_catalog_resolves_all_observation_references_in_one_offline_packaged_request(self):
         from unittest import mock
         import subprocess
@@ -2645,7 +2828,8 @@ class RuntimeCatalogUpgradeTests(unittest.TestCase):
 
         contract = {"observations": {"shape": {"type": "enum", "values": [1e-7]}}}
         reference = {"identity": "factory.command-observation", "version": "v1", "digest": "b" * 64}
-        current = {"observation_contract": contract, "outputs": [{"output_kind": "report", "schema": reference}]}
+        current = {"observation_contract": contract, "outputs": [{"output_kind": "report", "schema": reference}],
+                   "project_permissions": {"plugins": []}}
         stale = copy.deepcopy(current)
         stale["outputs"][0]["schema"]["digest"] = "a" * 64
         catalog = {"commands": [current, stale], "protected_validation": [{"profiles": [current]}],
@@ -2653,7 +2837,7 @@ class RuntimeCatalogUpgradeTests(unittest.TestCase):
         original = copy.deepcopy(catalog)
         with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess(
                 [], 0, stdout=json.dumps([reference] * 4).encode())) as run:
-            active = setup.current_observation_catalog(catalog)
+            active = setup.current_runtime_catalog(catalog, [])
         self.assertEqual(active["commands"], [current])
         self.assertEqual(active["protected_validation"], catalog["protected_validation"])
         self.assertEqual(active["promotions"], catalog["promotions"])
@@ -2665,18 +2849,17 @@ class RuntimeCatalogUpgradeTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "private runtime evidence requires POSIX modes")
     def test_republishing_a_large_runtime_catalog_reuses_its_original_bytes(self):
         import tempfile
-        from factory_triage_setup import _publish
 
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "evidence" / "factory-runtime-catalog-test.json"
             catalog = {"projects": [], "codex": [{"instructions": "a" * (150 * 1024)}]}
-            _publish(path, catalog)
+            state.publish_immutable_json(path, catalog)
             before = path.stat()
-            _publish(path, catalog)
+            state.publish_immutable_json(path, catalog)
             after = path.stat()
             self.assertEqual((after.st_ino, after.st_mtime_ns), (before.st_ino, before.st_mtime_ns))
-            with self.assertRaisesRegex(ValueError, "triage installation differs"):
-                _publish(path, {"projects": [], "codex": [{"instructions": "b" * (150 * 1024)}]})
+            with self.assertRaisesRegex(ValueError, "immutable local-stand record differs"):
+                state.publish_immutable_json(path, {"projects": [], "codex": [{"instructions": "b" * (150 * 1024)}]})
             self.assertEqual(json.loads(path.read_bytes()), catalog)
 
     def test_current_native_inventory_removes_only_declarations_for_retired_implementations(self):
@@ -2720,7 +2903,9 @@ class RuntimeCatalogUpgradeTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "posix", "private installation seed uses POSIX modes")
     def test_bootstrap_recovery_keeps_the_updated_source_free_build_after_native_upgrade(self):
+        from contextlib import redirect_stderr
         import hashlib
+        import io
         import tempfile
         import factory_delivery_setup as setup
 
@@ -2746,14 +2931,36 @@ class RuntimeCatalogUpgradeTests(unittest.TestCase):
         before = copy.deepcopy(active)
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            setup.triage._publish(root / "triage/factory-profiles.json", seed)
+            state.publish_immutable_json(root / "triage/factory-profiles.json", seed)
             archive = root / "evidence" / ("factory-runtime-catalog-" + hashlib.sha256(setup._json(catalog)).hexdigest() + ".json")
-            setup.triage._publish(archive, catalog)
+            state.publish_immutable_json(archive, catalog)
             # Later archives can retain the same compiler along with other declarations.
             later = {**catalog, "delivery": []}
-            setup.triage._publish(root / "evidence" / ("factory-runtime-catalog-" + hashlib.sha256(setup._json(later)).hexdigest() + ".json"), later)
+            state.publish_immutable_json(root / "evidence" / ("factory-runtime-catalog-" + hashlib.sha256(setup._json(later)).hexdigest() + ".json"), later)
 
-            recovered = setup.with_bootstrap_compiler(active, active["projects"][0], root)
+            invalid_records = root / "evidence" / ("factory-runtime-catalog-" + "0" * 64 + ".json")
+            invalid_credentials = root / "evidence" / ("factory-runtime-catalog-" + "1" * 64 + ".json")
+            reused_credential = root / "evidence" / ("factory-runtime-catalog-" + "2" * 64 + ".json")
+            invalid_structures = [
+                {"codex": [{"instructions": "private-value"}]},
+                {"codex": [{**expected, "credentials": {}}]},
+                {"codex": [{**expected, "credentials": {**expected["credentials"],
+                                                       "evaluator": expected["credentials"]["source"]}}]},
+            ]
+            for path, snapshot in zip((invalid_records, invalid_credentials, reused_credential), invalid_structures, strict=True):
+                state.publish_immutable_json(path, snapshot)
+            self.archive_validator.side_effect = lambda snapshots: [
+                "codex" if snapshot in invalid_structures else archive_record_digests(snapshot)
+                for snapshot in map(json.loads, snapshots)
+            ]
+            diagnostics = io.StringIO()
+            with redirect_stderr(diagnostics):
+                recovered = setup.with_bootstrap_compiler(active, active["projects"][0], root)
+            for path in (invalid_records, invalid_credentials, reused_credential):
+                self.assertIn(f"{path.name!r}: invalid codex records", diagnostics.getvalue())
+                self.assertTrue(path.is_file())
+                path.unlink()
+            self.assertNotIn("private-value", diagnostics.getvalue())
 
             self.assertEqual(recovered["codex"], [expected])
             self.assertEqual(recovered["projects"], before["projects"])
@@ -2763,7 +2970,7 @@ class RuntimeCatalogUpgradeTests(unittest.TestCase):
                 "a recovered template must not reactivate a retired compiler")
             conflicting = copy.deepcopy(catalog)
             conflicting["codex"][1]["instructions"] = "conflicting archived template"
-            setup.triage._publish(root / "evidence" / ("factory-runtime-catalog-" + hashlib.sha256(setup._json(conflicting)).hexdigest() + ".json"), conflicting)
+            state.publish_immutable_json(root / "evidence" / ("factory-runtime-catalog-" + hashlib.sha256(setup._json(conflicting)).hexdigest() + ".json"), conflicting)
             with self.assertRaisesRegex(ValueError, "bootstrap compiler"):
                 setup.with_bootstrap_compiler(active, active["projects"][0], root)
             self.assertEqual(active, before, "ambiguous recovery must leave installed input untouched")

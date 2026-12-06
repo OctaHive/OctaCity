@@ -9,6 +9,8 @@ import json
 from pathlib import Path
 import re
 import shlex
+import stat
+from subprocess import CalledProcessError
 import sys
 import uuid
 from urllib.parse import urlencode, urlsplit
@@ -288,6 +290,186 @@ def _add(entries: list, key, value: dict) -> None:
         raise ValueError("Delivery conflicts with an existing installed capability")
 
 
+# Evidence can contain the previous and staged catalogs plus a recovered seed.
+MAX_RUNTIME_CATALOG_EVIDENCE_BYTES = 3 * MAX_FACTORY_PROFILE_BYTES
+_RUNTIME_CATALOG_ARCHIVE_NAME = re.compile(r"factory-runtime-catalog-[0-9a-f]{64}\.json")
+_ARCHIVE_RECORD_DIGEST = re.compile(r"[0-9a-f]{64}")
+_ARCHIVED_CONTRACT_COLLECTIONS = ("execution_contracts", "retained_execution_contracts")
+_ARCHIVED_RECORD_COLLECTIONS = ("codex", *_ARCHIVED_CONTRACT_COLLECTIONS)
+
+
+def archive_runtime_catalog(root: Path, catalog: dict) -> None:
+    """Keep the original installation input within the recovery reader's bound."""
+    contents = state.json_document(catalog)
+    digest = hashlib.sha256(contents).hexdigest()
+    destination = root / "evidence" / f"factory-runtime-catalog-{digest}.json"
+    if (len(contents) <= MAX_RUNTIME_CATALOG_EVIDENCE_BYTES
+            and not (destination.exists() or destination.is_symlink())):
+        for path in _runtime_catalog_evidence_paths(root):
+            if not _RUNTIME_CATALOG_ARCHIVE_NAME.fullmatch(path.name):
+                continue
+            try:
+                metadata = path.lstat()
+                if (stat.S_ISREG(metadata.st_mode) and metadata.st_size == len(contents)
+                        and _read_runtime_catalog_evidence(path) == contents):
+                    return
+            except (FileNotFoundError, state.StateError):
+                # Only a verified, byte-identical archive can replace this write.
+                continue
+    state.publish_immutable_file(destination, contents, description="retained Factory runtime catalog",
+                                max_bytes=MAX_RUNTIME_CATALOG_EVIDENCE_BYTES)
+
+
+def _runtime_catalog_evidence_paths(root: Path):
+    evidence = root / "evidence"
+    if not (evidence.exists() or evidence.is_symlink()):
+        return
+    state.validate_private_directory(evidence)
+    yield from sorted(evidence.glob("factory-runtime-catalog-*.json"))
+
+
+def _read_runtime_catalog_evidence(path: Path) -> bytes:
+    return state.read_regular_file(path, "retained Factory runtime catalog",
+        max_bytes=MAX_RUNTIME_CATALOG_EVIDENCE_BYTES, modes=frozenset({0o600}))
+
+
+def validate_archive_records(snapshots: list[bytes]) -> list[dict[str, list[str]] | str]:
+    """Read typed record digests or invalid collection names from the packaged Server."""
+    verdicts = execution_contracts.packaged_server_json("factory-archive-records", b"\n".join(snapshots))
+    if not isinstance(verdicts, list) or len(verdicts) != len(snapshots):
+        raise ValueError("packaged server returned an invalid archive validation response")
+    return verdicts
+
+
+def _validated_runtime_catalogs(batch):
+    if not batch:
+        return
+    verdicts = validate_archive_records([records for _, _, records in batch])
+    for (path, snapshot, _), verdict in zip(batch, verdicts, strict=True):
+        if verdict in ("archive", *_ARCHIVED_RECORD_COLLECTIONS):
+            print(f"Skipping retained Factory runtime catalog {path.name!r}: invalid {verdict} records", file=sys.stderr)
+            continue
+        if (not isinstance(verdict, dict) or set(verdict) != set(_ARCHIVED_RECORD_COLLECTIONS)
+                or any(not isinstance(snapshot.get(field, []), list) or not isinstance(digests, list)
+                       or len(digests) != len(snapshot.get(field, []))
+                       or any(not isinstance(digest, str) or not _ARCHIVE_RECORD_DIGEST.fullmatch(digest)
+                              for digest in digests) for field, digests in verdict.items())):
+            raise ValueError("packaged server returned an invalid archive validation response")
+        yield snapshot, verdict
+
+
+def _runtime_catalog_evidence(root: Path):
+    batch = []
+    size = 0
+    for path in _runtime_catalog_evidence_paths(root):
+        try:
+            if not _RUNTIME_CATALOG_ARCHIVE_NAME.fullmatch(path.name):
+                raise ValueError("invalid archive name")
+            if not stat.S_ISREG(path.lstat().st_mode):
+                raise ValueError("archive must be a regular file")
+            contents = _read_runtime_catalog_evidence(path)
+            snapshot = state.load_json_object(contents, "retained Factory runtime catalog")
+            records = _json({name: snapshot[name] for name in _ARCHIVED_RECORD_COLLECTIONS if name in snapshot})
+            archive_size = max(len(contents), len(records))
+            if archive_size > MAX_RUNTIME_CATALOG_EVIDENCE_BYTES:
+                raise ValueError("archive records exceed the byte limit")
+        except (OSError, ValueError, RecursionError, state.StateError) as error:
+            print(f"Skipping retained Factory runtime catalog {path.name!r}: {error}", file=sys.stderr)
+            continue
+        if batch and size + archive_size + 1 > MAX_RUNTIME_CATALOG_EVIDENCE_BYTES:
+            yield from _validated_runtime_catalogs(batch)
+            batch.clear()
+            size = 0
+        size += archive_size + bool(batch)
+        batch.append((path, snapshot, records))
+    yield from _validated_runtime_catalogs(batch)
+
+
+def recover_retained_command_contracts(catalog: dict, project: dict, root: Path) -> bool:
+    """Restore unavailable logical history from exact, unambiguous archived declarations."""
+    markers = catalog.get("retained_execution_implementations", [])
+    if not markers:
+        return False
+    commands = execution_contracts.CommandSelections(
+        profile
+        for profile in execution_contracts.command_compilers(catalog)
+        if profile["build_configuration"]["project_id"] == project["project_id"]
+    )
+    legacy_markers = []
+    selections = []
+    # Keep every representation for cleanup. Only the first occurrence anchors history.
+    for marker in markers:
+        if commands.installed(marker):
+            legacy_markers.append(marker)
+            if not any(commands.matches(marker, selected) for selected in selections):
+                selections.append(marker)
+    if not selections:
+        return False
+    history = catalog.get("retained_execution_contracts", [])
+    entries = [(selected, next((row for row in history if commands.matches(row, selected)), None), {})
+               for selected in selections]
+    missing = {}
+    for selected, installed, candidates in entries:
+        if installed is None:
+            key = execution_contracts.toolchain_key(selected)
+            missing.setdefault(key, []).append((selected, candidates))
+    if missing:
+        for snapshot, digests in _runtime_catalog_evidence(root):
+            try:
+                archived_commands = execution_contracts.CommandSelections(execution_contracts.command_compilers(snapshot))
+            except (KeyError, TypeError):
+                archived_commands = None
+            for field in _ARCHIVED_CONTRACT_COLLECTIONS:
+                for row, digest in zip(snapshot.get(field, []), digests[field], strict=True):
+                    pending = missing.get(execution_contracts.toolchain_key(row))
+                    if not pending:
+                        continue
+                    if row.get("task_digest") is None:
+                        # The omitted digest was relative to this snapshot, not today's commands.
+                        try:
+                            qualified = archived_commands.qualified(row) if archived_commands is not None else None
+                        except CalledProcessError as error:
+                            if error.returncode != 1:
+                                raise
+                            # A compiler rejected by the offline validator cannot establish identity.
+                            qualified = None
+                        if qualified is None:
+                            continue
+                        row = {**row, **qualified}
+                    for selected, matches in pending:
+                        if commands.matches(row, selected):
+                            matches.setdefault(digest, row)
+    resolved = []
+    for _, installed, candidates in entries:
+        if installed is not None:
+            resolved.append(installed)
+        elif len(candidates) == 1:
+            resolved.append(next(iter(candidates.values())))
+    complete = len(resolved) == len(selections)
+    changed = any(row not in history for row in resolved)
+    if changed:
+        # Native-only retirements predate full declarations written by the new
+        # installer. Entries already restored from markers anchor the old order.
+        index = 0
+        for row in resolved:
+            if row in history:
+                index = history.index(row)
+            else:
+                history.insert(index, row)
+            index += 1
+        catalog["retained_execution_contracts"] = history
+    # Keep the original marker order as evidence across partial recoveries.
+    if complete:
+        markers[:] = [marker for marker in markers if marker not in legacy_markers]
+    return changed or complete
+
+
+def _is_bootstrap_compiler(row: dict, ceiling: dict) -> bool:
+    return (row["toolchain"] == ceiling["toolchain"]
+            and row["build_configuration"] == ceiling["build_configuration"]
+            and row["credential_purpose"] == "evaluator")
+
+
 def with_bootstrap_compiler(catalog: dict, project: dict, root: Path) -> dict:
     """Recover the exact installed template from the seed or retained upgrades.
 
@@ -296,28 +478,19 @@ def with_bootstrap_compiler(catalog: dict, project: dict, root: Path) -> dict:
     whether the compiler can execute with the installed native plugins.
     """
     ceiling = project["role_profiles"]["triage-runtime"]["ceiling"]
-    def matches(row):
-        return (row["toolchain"] == ceiling["toolchain"] and
-                row["build_configuration"] == ceiling["build_configuration"] and
-                row["credential_purpose"] == "evaluator")
-    if any(matches(row) for row in catalog["codex"]):
+    if any(_is_bootstrap_compiler(row, ceiling) for row in catalog["codex"]):
         return catalog
     seed = state.load_json_object(state.read_regular_file(root / "triage/factory-profiles.json",
-        "Factory bootstrap compiler", max_bytes=triage.server.MAX_FACTORY_PROFILE_BYTES,
+        "Factory bootstrap compiler", max_bytes=MAX_FACTORY_PROFILE_BYTES,
         modes=frozenset({0o600})), "Factory bootstrap compiler")
-    candidates = [row for row in seed["codex"] if matches(row)]
-    evidence = root / "evidence"
-    if not candidates and (evidence.exists() or evidence.is_symlink()):
-        state.validate_private_directory(evidence)
-        for path in sorted(evidence.glob("factory-runtime-catalog-*.json")):
-            if not re.fullmatch(r"factory-runtime-catalog-[0-9a-f]{64}\.json", path.name):
-                raise ValueError("retained Factory runtime catalog name is invalid")
-            retained = state.load_json_object(state.read_regular_file(path,
-                "retained Factory runtime catalog", max_bytes=triage.server.MAX_FACTORY_PROFILE_BYTES,
-                modes=frozenset({0o600})), "retained Factory runtime catalog")
-            for row in retained["codex"]:
-                if matches(row) and row not in candidates:
-                    candidates.append(row)
+    candidates = [row for row in seed["codex"] if _is_bootstrap_compiler(row, ceiling)]
+    if not candidates:
+        archived = {}
+        for snapshot, digests in _runtime_catalog_evidence(root):
+            for row, digest in zip(snapshot.get("codex", []), digests["codex"], strict=True):
+                if _is_bootstrap_compiler(row, ceiling):
+                    archived.setdefault(digest, row)
+        candidates = list(archived.values())
     if len(candidates) != 1:
         raise ValueError("the retained bootstrap compiler does not match the installed declaration")
     catalog = copy.deepcopy(catalog)
@@ -329,25 +502,19 @@ def resolve_observation_schemas(contracts: list[dict], *, command: list[str] | N
     """Ask the packaged Rust schema owner once; no running server or credentials are needed."""
     if not contracts:
         return []
-    import subprocess
-    from local_stand_launcher import SERVER_IMAGE
-    if command is None:
-        command = ["docker", "run", "--rm", "--interactive", "--network", "none", "--read-only",
-                   SERVER_IMAGE, "factory-observation-schemas"]
-    result = subprocess.run(command, input=_json(contracts), check=True, capture_output=True, timeout=30)
-    references = json.loads(result.stdout)
+    references = execution_contracts.packaged_server_json("factory-observation-schemas", _json(contracts), command)
     if not isinstance(references, list) or len(references) != len(contracts):
         raise ValueError("packaged server returned an invalid observation schema response")
     return references
 
 
-def current_observation_catalog(catalog: dict, *, resolve=None) -> dict:
+def _observation_compatible_catalog(catalog: dict) -> dict:
     """Retire incompatible observation compilers; never rewrite their pinned schemas."""
     profiles = [*catalog.get("commands", []),
                 *(profile for kind in ("protected_validation", "promotions")
                   for row in catalog.get(kind, []) for profile in row["profiles"])]
     observed = [profile for profile in profiles if profile.get("observation_contract") is not None]
-    references = (resolve or resolve_observation_schemas)([profile["observation_contract"] for profile in observed])
+    references = resolve_observation_schemas([profile["observation_contract"] for profile in observed])
     expected = {id(profile): reference for profile, reference in zip(observed, references, strict=True)}
     def compatible(profile):
         contract = profile.get("observation_contract")
@@ -363,9 +530,11 @@ def current_observation_catalog(catalog: dict, *, resolve=None) -> dict:
     for kind in ("protected_validation", "promotions"):
         if kind in active:
             active[kind] = [row for row in catalog[kind] if all(compatible(profile) for profile in row["profiles"])]
-    active = copy.deepcopy(active)
-    execution_contracts.retain_available(active)
-    return active
+    return copy.deepcopy(active)
+
+
+def _profiles_use_installed_plugins(profiles: list[dict], plugins: list[dict]) -> bool:
+    return all(plugin in plugins for profile in profiles for plugin in profile["project_permissions"]["plugins"])
 
 
 def current_runtime_catalog(catalog: dict, plugins: list[dict]) -> dict:
@@ -376,7 +545,7 @@ def current_runtime_catalog(catalog: dict, plugins: list[dict]) -> dict:
     cannot acquire a current native binding by changing its pinned dependency.
     The caller retains the full installation input before this projection.
     """
-    active = current_observation_catalog(catalog)
+    active = _observation_compatible_catalog(catalog)
     for project in active.get("projects", []):
         runtimes = project.get("role_profiles", {})
         models = {_json(model) for runtime in runtimes.values()
@@ -397,18 +566,27 @@ def current_runtime_catalog(catalog: dict, plugins: list[dict]) -> dict:
                 seen.add(identity)
             retained.append(row)
         project["references"] = retained
-    matches = lambda grants: all(plugin in plugins for plugin in grants["plugins"])
     active["codex"] = [row for row in active.get("codex", []) if row["toolchain"]["plugin"] in plugins]
     for kind in ("protected_validation", "promotions"):
         if kind in active:
             active[kind] = [row for row in active[kind]
-                if all(matches(profile["project_permissions"]) for profile in row["profiles"])]
+                if _profiles_use_installed_plugins(row["profiles"], plugins)]
     if "commands" in active:
-        active["commands"] = [row for row in active["commands"] if matches(row["project_permissions"])]
+        active["commands"] = [row for row in active["commands"] if _profiles_use_installed_plugins([row], plugins)]
     if "protected_test_authors" in active:
         active["protected_test_authors"] = [row for row in active["protected_test_authors"]
-            if matches(row["command"]["project_permissions"])]
+            if _profiles_use_installed_plugins([row["command"]], plugins)]
     execution_contracts.retain_available(active)
+    if history := active.get("retained_execution_contracts"):
+        # A rebuilt script can replace the tool behind its authoring alias.
+        # Historical contracts still need the old exact tool for qualification.
+        projects = {row["project_id"]: row for row in active.get("projects", [])}
+        for retained in history:
+            project = projects[retained["build_configuration"]["project_id"]]
+            tool = retained["tool"]
+            if not any(row["kind"] == "node_capability" and row["reference"] == tool for row in project["references"]):
+                digest = hashlib.sha256(json.dumps(tool, sort_keys=True).encode()).hexdigest()
+                _choice(project, "retained-tool-" + digest, tool)
     return active
 
 
@@ -1209,6 +1387,14 @@ def install_access_ceiling(catalog: dict, project: dict) -> None:
                      "compatible_choices": [], "permission_declarations": permissions}})
 
 
+def _stage_runtime_catalog(root: Path, directory: Path, catalog: dict, active: dict) -> Path:
+    # Keep compiler and schema declarations as evidence before qualification.
+    archive_runtime_catalog(root, catalog)
+    profiles = directory / "delivery-profiles.json"
+    state.publish_exclusive_private_file(profiles, _json(active))
+    return profiles
+
+
 def stage(root: Path, directory: Path, installed: dict, project_id: str, repository_id: str, namespace, native: Path, client,
           packs: list[TestPack], write_directories: list[str], *,
           publication: tuple[str, str, str] | None = None, source_free_image: str | None = None,
@@ -1358,11 +1544,7 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
     install_access_ceiling(catalog, project)
     # Keep the complete prior installation input as bounded audit evidence.
     # Historical Server profiles/Flows are never rewritten to a different plugin.
-    retained = _json(catalog)
-    triage._publish(root / "evidence" / ("factory-runtime-catalog-" + hashlib.sha256(retained).hexdigest() + ".json"), catalog)
-    catalog = current_runtime_catalog(catalog, plugins)
-    profiles = directory / "delivery-profiles.json"
-    state.publish_exclusive_private_file(profiles, _json(catalog))
+    profiles = _stage_runtime_catalog(root, directory, catalog, current_runtime_catalog(catalog, plugins))
     return {**result, "factory_profiles": profiles, "factory_agent_profile": _stage_agent_profile(directory, agent_policy)}
 
 

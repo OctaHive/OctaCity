@@ -9,35 +9,174 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+from collections.abc import Iterable, Iterator
+
+
+SELECTION_FIELDS = ("build_configuration", "tool", "plugin", "model_or_tool")
+DECLARATION_COLLECTIONS = ("execution_contracts", "retained_execution_implementations", "retained_execution_contracts")
+
+
+def _toolchain_selection(row: dict) -> dict:
+    return {key: copy.deepcopy(row[key]) for key in SELECTION_FIELDS}
+
+
+def toolchain_key(row: dict) -> str:
+    return json.dumps(_toolchain_selection(row), sort_keys=True)
+
+
+def selection(row: dict) -> dict:
+    """Normalize an installed selector, preserving an explicit static task digest."""
+    selected = _toolchain_selection(row)
+    if (task_digest := row.get("task_digest")) is not None:
+        selected["task_digest"] = task_digest
+    return selected
+
+
+def compiler_selection(compiler: dict) -> dict:
+    toolchain = compiler.get("toolchain")
+    return {
+        "build_configuration": compiler["build_configuration"],
+        "tool": toolchain["executable"] if toolchain else compiler["executor"],
+        "plugin": toolchain["plugin"] if toolchain else compiler["plugin"],
+        "model_or_tool": toolchain["model"] if toolchain else compiler["identity"],
+    }
+
+
+def packaged_server_json(subcommand: str, payload: bytes, command: list[str] | None = None):
+    import subprocess
+    from local_stand_launcher import SERVER_IMAGE
+
+    if command is None:
+        command = ["docker", "run", "--rm", "--interactive", "--network", "none", "--read-only",
+                   SERVER_IMAGE, subcommand]
+    result = subprocess.run(command, input=payload, check=True, capture_output=True, timeout=30)
+    return json.loads(result.stdout)
+
+
+class CommandSelections:
+    """Resolve declarations against installed profiles using Server's task digests."""
+
+    def __init__(self, compilers: Iterable[dict]):
+        self._compilers = [(compiler_selection(compiler), compiler) for compiler in compilers]
+        self._exact = {}
+
+    def _profiles(self, toolchain: dict) -> list[dict]:
+        return [profile for native, profile in self._compilers if native == toolchain]
+
+    def _qualified(self, toolchain: dict) -> list[tuple[dict, dict]]:
+        key = toolchain_key(toolchain)
+        if key not in self._exact:
+            profiles = self._profiles(toolchain)
+            commands = [profile for profile in profiles if "toolchain" not in profile]
+            payload = json.dumps(commands, ensure_ascii=False, separators=(",", ":")).encode()
+            bindings = packaged_server_json("factory-command-selections", payload) if commands else []
+            if (not isinstance(bindings, list) or len(bindings) != len(commands)
+                    or any(not isinstance(binding, dict) or not isinstance(binding.get("task_digest"), str)
+                           or any(binding.get(field) != value for field, value in toolchain.items())
+                           for binding in bindings)):
+                raise ValueError("packaged server returned invalid command selectors")
+            self._exact[key] = [*zip(commands, bindings, strict=True),
+                                *((profile, toolchain) for profile in profiles if "toolchain" in profile)]
+        return self._exact[key]
+
+    def for_compiler(self, compiler: dict, toolchain: dict) -> dict:
+        """Pin the selected command if its toolchain alone can match several profiles."""
+        if len(self._profiles(toolchain)) == 1:
+            return toolchain
+        return next(binding for profile, binding in self._qualified(toolchain) if profile == compiler)
+
+    def _resolve(self, row: dict, *, qualify: bool = False) -> dict | None:
+        selector = selection(row)
+        toolchain = _toolchain_selection(row)
+        digest = selector.get("task_digest")
+        if digest is None and not qualify and len(self._profiles(toolchain)) == 1:
+            return toolchain
+        bindings = [binding for _, binding in self._qualified(toolchain)
+                    if digest is None or binding == selector]
+        if bindings and all(binding == bindings[0] for binding in bindings):
+            return bindings[0]
+        return None
+
+    def installed(self, row: dict) -> bool:
+        return self._resolve(row) is not None
+
+    def qualified(self, row: dict) -> dict | None:
+        """Resolve a selector to the exact identity it has in this catalog."""
+        return self._resolve(row, qualify=True)
+
+    def matches(self, left: dict, right: dict) -> bool:
+        left, right = selection(left), selection(right)
+        if left == right:
+            return True
+        toolchain = _toolchain_selection(left)
+        if toolchain != _toolchain_selection(right) or ("task_digest" in left) == ("task_digest" in right):
+            return False
+        pinned, implicit = (left, right) if "task_digest" in left else (right, left)
+        return self.qualified(implicit) == pinned
+
+
+def command_compilers(catalog: dict) -> Iterator[dict]:
+    yield from catalog.get("commands", [])
+    for row in catalog.get("protected_test_authors", []):
+        yield row["command"]
+    for kind in ("protected_validation", "promotions"):
+        for row in catalog.get(kind, []):
+            yield from row["profiles"]
+
+
+def _pin_legacy_selections(catalog: dict, toolchain: dict, installed: CommandSelections) -> None:
+    """Keep implicit bindings resolved against the inventory that originally owned them."""
+    for collection in DECLARATION_COLLECTIONS:
+        rows = catalog.get(collection, [])
+        for index, row in enumerate(rows):
+            if row.get("task_digest") is None and _toolchain_selection(row) == toolchain:
+                if (pinned := installed.qualified(row)) is not None:
+                    rows[index] = {**row, **pinned}
 
 
 def declare(catalog: dict, identity: str, major: int, compiler: dict, input_schema: dict,
-            *, primary_schema: dict | None = None, semantics=None) -> None:
-    toolchain = compiler.get("toolchain")
-    tool = toolchain["executable"] if toolchain else compiler["executor"]
-    model = toolchain["model"] if toolchain else compiler["identity"]
+            *, primary_schema: dict | None = None, semantics=None, retain_contract: bool = False) -> None:
     encoded = json.dumps(semantics, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
     entry = {"identity": identity, "major": major, "input": copy.deepcopy(input_schema),
              "capabilities": [{"identity": identity + ".policy", "version": "v1",
                                "digest": hashlib.sha256(encoded).hexdigest()}],
-             "build_configuration": copy.deepcopy(compiler["build_configuration"]),
-             "tool": copy.deepcopy(tool), "plugin": copy.deepcopy(toolchain["plugin"] if toolchain else compiler["plugin"]),
-             "model_or_tool": copy.deepcopy(model)}
+             **copy.deepcopy(compiler_selection(compiler))}
     if primary_schema is not None:
         entry["primary_schema"] = copy.deepcopy(primary_schema)
     entries = catalog.setdefault("execution_contracts", [])
-    def selection(row):
-        return {key: copy.deepcopy(row[key]) for key in ("build_configuration", "tool", "plugin", "model_or_tool")}
     current = selection(entry)
-    retained = [native for native in catalog.get("retained_execution_implementations", []) if native != current]
+    compilers = []
+    if "program" in compiler:
+        compilers = [installed for installed in command_compilers(catalog)
+                     if installed["build_configuration"] == current["build_configuration"]
+                     and compiler_selection(installed) == current]
+        if compiler not in compilers:
+            if compilers:
+                _pin_legacy_selections(catalog, current, CommandSelections(compilers))
+            compilers.append(compiler)
+    selectors = CommandSelections(compilers)
+    if compilers:
+        current = selectors.for_compiler(compiler, current)
+        entry.update(current)
+    matches = selectors.matches
+    retained = [marker for marker in catalog.get("retained_execution_implementations", [])
+                if not matches(marker, current)]
+    history = [row for row in catalog.get("retained_execution_contracts", []) if not matches(row, current)]
     for previous in entries:
         if (previous["identity"], previous["major"], previous["build_configuration"]["project_id"]) != (
                 identity, major, compiler["build_configuration"]["project_id"]):
             continue
         native = selection(previous)
-        if native != current and native not in retained:
+        if matches(native, current):
+            continue
+        if retain_contract:
+            if previous not in history:
+                history.append(previous)
+        elif not any(matches(marker, native) for marker in retained):
             retained.append(native)
     catalog["retained_execution_implementations"] = retained
+    if history or "retained_execution_contracts" in catalog:
+        catalog["retained_execution_contracts"] = history
     entries[:] = [row for row in entries if (row["identity"], row["major"], row["build_configuration"]["project_id"])
                   != (identity, major, compiler["build_configuration"]["project_id"])]
     entries.append(entry)
@@ -81,18 +220,10 @@ def declare_model(catalog: dict, identity: str, compiler: dict, runtime: dict, p
 
 def retain_available(catalog: dict) -> None:
     """Keep declarations consistent with the same native qualification projection."""
-    if not ("execution_contracts" in catalog or "retained_execution_implementations" in catalog):
+    if not any(catalog.get(name) for name in DECLARATION_COLLECTIONS):
         return
-    compilers = [*catalog.get("codex", []), *catalog.get("commands", []),
-                 *(row["command"] for row in catalog.get("protected_test_authors", [])),
-                 *(profile for kind in ("protected_validation", "promotions")
-                   for row in catalog.get(kind, []) for profile in row["profiles"])]
-    def matches(declaration, compiler):
-        toolchain = compiler.get("toolchain")
-        tool = toolchain["executable"] if toolchain else compiler["executor"]
-        model = toolchain["model"] if toolchain else compiler["identity"]
-        return (declaration["build_configuration"], declaration["tool"], declaration["plugin"], declaration["model_or_tool"]) == (
-            compiler["build_configuration"], tool, toolchain["plugin"] if toolchain else compiler["plugin"], model)
-    for name in ("execution_contracts", "retained_execution_implementations"):
+    selectors = CommandSelections((*catalog.get("codex", []), *command_compilers(catalog)))
+
+    for name in DECLARATION_COLLECTIONS:
         if name in catalog:
-            catalog[name] = [row for row in catalog[name] if any(matches(row, compiler) for compiler in compilers)]
+            catalog[name] = [row for row in catalog[name] if selectors.installed(row)]

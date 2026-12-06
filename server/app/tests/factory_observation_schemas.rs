@@ -55,7 +55,7 @@ fn catalog_upgrade_preserves_fractional_enum_schema_and_retires_only_stale_repor
   }))
   .unwrap();
   let schema = contract.report_schema().unwrap();
-  let current = json!({"identity":pin,"observation_contract":contract,
+  let current = json!({"identity":pin,"observation_contract":contract,"project_permissions":{"plugins":[]},
     "outputs":[{"output_kind":"report","schema":schema.reference()}]});
   let mut stale = current.clone();
   stale["outputs"][0]["schema"]["digest"] = json!("a".repeat(64));
@@ -63,7 +63,19 @@ fn catalog_upgrade_preserves_fractional_enum_schema_and_retires_only_stale_repor
     "protected_validation":[{"profiles":[current.clone()]},{"profiles":[stale]}]});
   let mut child = Command::new(if cfg!(windows) { "python" } else { "python3" })
     .arg("-c")
-    .arg("import sys,json;sys.path.insert(0,sys.argv[1]);from factory_delivery_setup import current_observation_catalog,resolve_observation_schemas;json.dump(current_observation_catalog(json.load(sys.stdin),resolve=lambda contracts:resolve_observation_schemas(contracts,command=[sys.argv[2],'factory-observation-schemas'])),sys.stdout)")
+    .arg(
+      r#"
+import json, sys
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import factory_delivery_setup as delivery
+
+resolve = delivery.resolve_observation_schemas
+with patch.object(delivery, 'resolve_observation_schemas',
+                  side_effect=lambda contracts: resolve(contracts, command=[sys.argv[2], 'factory-observation-schemas'])):
+    json.dump(delivery.current_runtime_catalog(json.load(sys.stdin), []), sys.stdout)
+"#,
+    )
     .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools"))
     .arg(env!("CARGO_BIN_EXE_octacity-server"))
     .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();

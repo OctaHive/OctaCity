@@ -545,12 +545,32 @@ mod observation_contract_tests {
       "commands":[stale,entry.clone()]});
     assert!(FileProfileInstaller::parse_json(&serde_json::to_vec(&document).unwrap(), &[]).is_err());
     let mut child = std::process::Command::new(if cfg!(windows) { "python" } else { "python3" })
-      .arg("-c").arg("import sys,json;sys.path.insert(0,sys.argv[1]);from factory_delivery_setup import current_observation_catalog;document,schemas=json.load(sys.stdin);json.dump(current_observation_catalog(document,resolve=lambda contracts:schemas),sys.stdout)")
+      .arg("-c")
+      .arg(
+        r#"
+import json, sys
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import factory_delivery_setup as delivery
+
+document, schemas, plugins = json.load(sys.stdin)
+with patch.object(delivery, 'resolve_observation_schemas', return_value=schemas):
+    json.dump(delivery.current_runtime_catalog(document, plugins), sys.stdout)
+"#,
+      )
       .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools"))
-      .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+      .stdin(std::process::Stdio::piped())
+      .stdout(std::process::Stdio::piped())
+      .spawn()
+      .unwrap();
     std::io::Write::write_all(
       child.stdin.take().as_mut().unwrap(),
-      &serde_json::to_vec(&serde_json::json!([document, [schema.reference(), schema.reference()]])).unwrap(),
+      &serde_json::to_vec(&serde_json::json!([
+        document,
+        [schema.reference(), schema.reference()],
+        entry["project_permissions"]["plugins"]
+      ]))
+      .unwrap(),
     )
     .unwrap();
     let migrated = child.wait_with_output().unwrap();

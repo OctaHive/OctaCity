@@ -77,7 +77,7 @@ def update_verification_tools(root: Path, project_id: str, change: str) -> None:
         selected = stand.installation_update.installed_factory_inputs(root, directory)
         catalog = json.loads(selected["factory_profiles"].read_text())
         profiles = directory / "profiles.json"
-        stand.triage._publish(profiles, rebuild_verification_tools(catalog, project_id, change))
+        state.publish_immutable_json(profiles, rebuild_verification_tools(catalog, project_id, change))
         selected["factory_profiles"] = profiles
         arguments = ["up", "--root", str(root), "--update-factory-installation"]
         for name, path in selected.items():

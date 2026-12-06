@@ -2729,6 +2729,27 @@ published Profile and Flow pins retain their original instructions.
 The active compiler catalogue contains only bindings compatible with the current
 native plugin inventory. Before that selection, the updater retains the complete
 installation input under `evidence/factory-runtime-catalog-<sha256>.json`.
+New snapshots use the SHA-256 of the bytes written. Reordering keys in a JSON
+object reuses the same snapshot. The installer also reuses a byte-identical
+snapshot under an older filename, which remains available for recovery.
+The archive uses the same 12 MiB limit for writing and recovery. This accommodates
+the previous catalog, staged catalog and bootstrap evidence. The active catalog
+retains its 4 MiB limit. Recovery reports the filename and reason for each
+rejected archive. This includes invalid JSON, files above the archive limit,
+invalid command input schema digests, contracts above the capability count
+limit and reused credential profile IDs.
+Before comparing candidates, recovery passes the relevant record collections in
+bounded batches to `octacity-server factory-archive-records` in the packaged
+image, without network access or running services. The command decodes the
+records with the same Rust types as installation. It checks the original count
+of `capabilities`, then sorts and deduplicates them using the installation's
+normalization. It returns a digest for each typed record or the name of the
+first invalid collection in the snapshot.
+Recovery skips invalid snapshots and compares digests to collapse equivalent
+records. A unique exact match restores the original archived declaration.
+Historical native bindings can differ from the current installation during
+this check. Installation preflight validates the full catalog, and the original
+archives stay available for inspection.
 This qualification runs during the first resume phase, before starting the
 server with its newly verified JobSpec policy. It uses the version and digests
 from the native installation's `job-spec-policy.json`, so retained Octa 0.9
