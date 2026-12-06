@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import argparse
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import errno
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,7 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
 import bootstrap_local_stand as bootstrapper
 import build_local_stand_gateway as gateway_builder
@@ -32,6 +34,7 @@ import stage_local_stand_native as native_stager
 import start_local_stand_agent as agent_starter
 import stage_microsandbox_agentd as guest_runtime
 from local_stand_build_inputs import (
+    BuildSnapshot,
     LocalStandBuildError,
     git_revision,
     load_build_inputs,
@@ -41,11 +44,23 @@ from local_stand_build_inputs import (
     workspace_version,
 )
 from pinned_source_archive import SourceArchiveError
+from verify_local_stand_inputs import GIT_SHA1
 
 
 REPOSITORY = Path(__file__).resolve().parents[1]
-COMPOSE_FILE = REPOSITORY / "compose.yaml"
-FACTORY_COMPOSE_FILE = REPOSITORY / "deployment/local-stand/factory.compose.yaml"
+COMPOSE_PATH = Path("compose.yaml")
+FACTORY_COMPOSE_PATH = Path("deployment/local-stand/factory.compose.yaml")
+INTEGRATIONS_COMPOSE_PATH = Path("deployment/local-stand/integrations.compose.yaml")
+COMPOSE_YAML_PATHS = (COMPOSE_PATH, FACTORY_COMPOSE_PATH, INTEGRATIONS_COMPOSE_PATH)
+FACTORY_MCP_PATH = Path("deployment/local-stand/factory-mcp.conf")
+COMPOSE_INPUTS_DIRECTORY = "compose-inputs"
+COMPOSE_ACTIVE_REVISION = "active-revision"
+COMPOSE_LEGACY_SELECTION = "legacy-selection"
+COMPOSE_LAST_ATTEMPT = "last-start-attempt"
+COMPOSE_ATTEMPTS_DIRECTORY = "start-attempts"
+COMPOSE_SUPERSEDED_SUFFIX = ".superseded"
+COMPOSE_START_MARKER_SUFFIX = ".start-record-required"
+MAX_COMPOSE_SELECTION_BYTES = 16 * 1024
 MANIFEST = REPOSITORY / "deployment/local-stand/inputs.json"
 ALLOWLIST = REPOSITORY / "deployment/local-stand/staging-allowlist.json"
 AGENT_FIXTURE = REPOSITORY / "deployment/local-stand/fixtures/agent.toml.in"
@@ -55,7 +70,6 @@ SERVER_IMAGE = "octacity/server:local"
 GATEWAY_IMAGE = "octacity/gateway:local"
 EXPECTED_SERVICES = frozenset({"postgres", "minio", "minio-init", "server", "gateway"})
 LONG_RUNNING_SERVICES = EXPECTED_SERVICES - {"minio-init"}
-NAMED_VOLUMES = ("octacity-local_postgres-data", "octacity-local_minio-data")
 RESET_CONFIRMATION = "DELETE-OCTACITY-LOCAL-STAND"
 DEFAULT_HTTPS_PORT = initializer.GATEWAY_HTTPS_PORT
 DEFAULT_COMPOSE_WAIT_SECONDS = 180
@@ -71,12 +85,26 @@ class LocalStandError(RuntimeError):
     """The complete stand could not be converged without weakening safety."""
 
 
+class AmbiguousComposeLabels(LocalStandError):
+    """Service labels cannot identify one active Compose selection."""
+
+
+COMPOSE_RECOVERY_ERRORS = (LocalStandError, state.StateError, subprocess.SubprocessError, OSError, UnicodeError)
+
+
+@dataclass
+class ComposeLabels:
+    files: set[str] = field(default_factory=set)
+    running_files: set[str] = field(default_factory=set)
+
+
 @dataclass(frozen=True)
 class NativeInstallation:
     """The verified native input set selected for this repository revision."""
 
     path: Path
     manifest: dict[str, Any]
+    snapshot: BuildSnapshot | None = None
 
 
 def _validated_port(value: int) -> int:
@@ -109,42 +137,492 @@ def _compose_environment(root: Path, https_port: int) -> dict[str, str]:
     }
 
 
-def _compose_command(root: Path, *arguments: str) -> list[str]:
-    profile = root / "config/server/factory-profiles.json"
-    overlay: list[str] = []
-    if profile.exists() or profile.is_symlink():
+def _compose_inputs(root: Path, snapshot: BuildSnapshot | None, https_port: int) -> Path | None:
+    """Keep the committed config and its bind source available after Compose exits."""
+    if snapshot is None:
+        return None
+    files = (*COMPOSE_YAML_PATHS, FACTORY_MCP_PATH)
+    parent = root / COMPOSE_INPUTS_DIRECTORY
+    state.ensure_private_directory(parent)
+    requires_explicit_files = _compose_history_requires_explicit_files(parent)
+    # Startup can replace the active selection and remove the containers that supplied its labels.
+    labels = {}
+    errors = []
+    try:
+        labels = _compose_label_inventory(parent)
+    except COMPOSE_RECOVERY_ERRORS as error:
+        errors.append(str(error))
+    observed, unavailable, label_errors = _observed_compose_files(root, parent, labels, requires_explicit_files)
+    for selection in dict.fromkeys(unavailable):
+        _remember_compose_attempt(root, selection)
+    requires_explicit_files = requires_explicit_files or bool(unavailable)
+    if requires_explicit_files:
+        labels = _labels_with_compose_files(labels)
+        _retain_unusable_compose_receipts(root)
+    previous, recorded = None, False
+    recovered_from_agent = False
+    try:
+        previous, recorded = _find_compose_files(root, labels=labels)
+    except COMPOSE_RECOVERY_ERRORS as error:
+        errors.append(str(error))
         try:
+            revision = _installed_compose_revision(root)
+            if revision is not None:
+                # The installed Agent identifies files to retain for cleanup, even without an active receipt.
+                directory = parent / revision
+                _check_compose_source(parent, directory)
+                previous = _configured_compose_files(root, directory)
+                recovered_from_agent = True
+        except COMPOSE_RECOVERY_ERRORS as fallback_error:
+            errors.append(str(fallback_error))
+    if requires_explicit_files and not recorded and previous not in observed:
+        previous = None
+    try:
+        if previous is not None and not recorded:
+            _validate_compose(root, https_port, previous)
+    except COMPOSE_RECOVERY_ERRORS as error:
+        previous = None
+        errors.append(str(error))
+    for error in dict.fromkeys((*errors, *label_errors)):
+        print(f"Previous Compose input warning: {error}", file=sys.stderr)
+    if previous is not None:
+        observed.append(previous)
+    for selection in dict.fromkeys(observed):
+        _remember_compose_attempt(root, selection)
+    if previous is not None and not recorded and not recovered_from_agent:
+        _record_compose_files(root, previous, name=COMPOSE_LEGACY_SELECTION)
+    target = parent / snapshot.revision
+    state.publish_exclusive_private_file(_compose_start_marker(target), b"1\n")
+    expected = {path: snapshot.read_bytes(snapshot.repository / path) for path in files}
+    if not target.exists():
+        with tempfile.TemporaryDirectory(prefix=".staging-", dir=parent) as temporary:
+            staging = Path(temporary) / "compose"
+            state.ensure_private_directory(staging)
+            for path, contents in expected.items():
+                destination = staging / path
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(contents)
+                destination.chmod(state.PUBLIC_FILE_MODE)
+            try:
+                staging.rename(target)
+            except OSError as error:
+                if error.errno not in (errno.EEXIST, errno.ENOTEMPTY):
+                    raise
+    state.validate_private_directory(target)
+    for path, contents in expected.items():
+        installed = state.read_regular_file(target / path, "committed Compose input",
+            max_bytes=len(contents), modes=frozenset({state.PUBLIC_FILE_MODE}))
+        if installed != contents:
+            raise LocalStandError(f"committed Compose input differs: {path}")
+    return target
+
+
+def _validate_compose(root: Path, https_port: int, compose_files: tuple[Path, ...]) -> None:
+    _run_compose(root, https_port, ("config", "--quiet"), compose_files=compose_files)
+
+
+def _prepare_compose_attempt(root: Path, https_port: int, files: tuple[Path, ...]) -> None:
+    _validate_compose(root, https_port, files)
+    _remember_compose_attempt(root, files)
+
+
+def _compose_record_contents(parent: Path, files: tuple[Path, ...]) -> bytes:
+    directory = files[0].parent
+    source = directory.name if directory.parent == parent else str(directory)
+    contents = {
+        "schema_version": 1,
+        "source": source,
+        "files": [path.relative_to(directory).as_posix() for path in files],
+    }
+    return (json.dumps(contents) + "\n").encode()
+
+
+def _record_compose_files(root: Path, files: tuple[Path, ...], *, name: str = COMPOSE_ACTIVE_REVISION) -> None:
+    parent = root / COMPOSE_INPUTS_DIRECTORY
+    state.ensure_private_directory(parent)
+    state.replace_private_file(parent / name, _compose_record_contents(parent, files))
+
+
+def _remember_compose_attempt(root: Path, files: tuple[Path, ...]) -> None:
+    _remember_compose_record(root, _compose_record_contents(root / COMPOSE_INPUTS_DIRECTORY, files))
+
+
+def _remember_compose_record(root: Path, contents: bytes) -> None:
+    parent = root / COMPOSE_INPUTS_DIRECTORY
+    directory = parent / COMPOSE_ATTEMPTS_DIRECTORY
+    state.ensure_private_directory(parent)
+    state.ensure_private_directory(directory)
+    # Retries with identical files share a record. Changed files or order keep a separate record.
+    digest = hashlib.sha256(contents).hexdigest()
+    state.replace_private_file(directory / f"{digest}.json", contents)
+
+
+def _compose_attempt_records(parent: Path) -> list[Path]:
+    directory = parent / COMPOSE_ATTEMPTS_DIRECTORY
+    try:
+        directory.lstat()
+    except FileNotFoundError:
+        return []
+    state.validate_private_directory(directory)
+    return sorted(path for path in directory.iterdir() if path.suffix in {".json", COMPOSE_SUPERSEDED_SUFFIX})
+
+
+def _compose_history_requires_explicit_files(parent: Path) -> bool:
+    active = parent / COMPOSE_ACTIVE_REVISION
+    try:
+        records = _compose_attempt_records(parent)
+        for path in (active, parent / COMPOSE_LEGACY_SELECTION, parent / COMPOSE_LAST_ATTEMPT):
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                continue
+            records.append(path)
+        for record in records:
+            if record.suffix == COMPOSE_SUPERSEDED_SUFFIX:
+                # This archive was previously incomplete. Keep inferred selections out of its history.
+                return True
+            contents = _read_compose_record(record)
+            if record == active and GIT_SHA1.fullmatch(contents.rstrip(b"\n").decode("utf-8")):
+                continue
+            _read_compose_selection(parent, contents)
+    except COMPOSE_RECOVERY_ERRORS:
+        # A damaged history cannot establish that it is safe to publish inferred inputs.
+        return True
+    return False
+
+
+def _retain_unusable_compose_receipts(root: Path) -> None:
+    parent = root / COMPOSE_INPUTS_DIRECTORY
+    for name in (COMPOSE_ACTIVE_REVISION, COMPOSE_LEGACY_SELECTION):
+        receipt = parent / name
+        if not (receipt.exists() or receipt.is_symlink()):
+            continue
+        contents = _read_compose_record(receipt, allow_empty=True)
+        if name == COMPOSE_ACTIVE_REVISION and GIT_SHA1.fullmatch(contents.rstrip(b"\n").decode("utf-8", errors="replace")):
+            continue
+        try:
+            _read_compose_selection(parent, contents)
+        except COMPOSE_RECOVERY_ERRORS:
+            # A new active revision can hide either receipt from later lookups.
+            _remember_compose_record(root, contents)
+
+
+def _read_compose_record(path: Path, *, allow_empty: bool = False) -> bytes:
+    return state.read_regular_file(path, "Compose selection", max_bytes=MAX_COMPOSE_SELECTION_BYTES,
+                                  modes=frozenset({state.PRIVATE_FILE_MODE}), allow_empty=allow_empty)
+
+
+def _resolve_compose_files(root: Path, https_port: int) -> tuple[Path, ...] | None:
+    files, recorded = _find_compose_files(root)
+    if files is not None and not recorded:
+        _validate_compose(root, https_port, files)
+        if not _compose_history_requires_explicit_files(root / COMPOSE_INPUTS_DIRECTORY):
+            _record_compose_files(root, files)
+    return files
+
+
+def _find_compose_files(
+    root: Path, *, labels: dict[Path, ComposeLabels] | None = None,
+    recover_saved_snapshot: bool = True,
+) -> tuple[tuple[Path, ...] | None, bool]:
+    """Recover the current Compose files without publishing an active revision."""
+    if not root.is_dir():
+        return None, False
+    parent = root / COMPOSE_INPUTS_DIRECTORY
+    if parent.exists() or parent.is_symlink():
+        state.validate_private_directory(parent)
+    receipt = parent / COMPOSE_ACTIVE_REVISION
+    retained_revision = None
+    if receipt.exists() or receipt.is_symlink():
+        contents = _read_compose_record(receipt)
+        revision = contents.rstrip(b"\n").decode("utf-8")
+        if not GIT_SHA1.fullmatch(revision):
+            return _read_compose_selection(parent, contents), True
+        retained_revision = parent / revision
+
+    if labels is None:
+        labels = _compose_label_inventory(parent)
+    files = _labelled_compose_files(root, parent, retained_revision, labels)
+    if files is None:
+        legacy = parent / COMPOSE_LEGACY_SELECTION
+        if legacy.exists() or legacy.is_symlink():
+            saved = _read_compose_selection(parent, _read_compose_record(legacy))
+            if retained_revision is None or saved[0].parent == retained_revision:
+                return saved, True
+    if files is None and retained_revision is not None:
+        files = _configured_compose_files(root, retained_revision)
+    if files is not None:
+        _check_compose_files_present(parent, files)
+    elif recover_saved_snapshot:
+        files = _legacy_saved_compose_files(root, parent)
+    return files, False
+
+
+def _read_compose_selection(parent: Path, contents: bytes) -> tuple[Path, ...]:
+    files = _decode_compose_selection(parent, contents)
+    _check_compose_files_present(parent, files)
+    return files
+
+
+def _decode_compose_selection(parent: Path, contents: bytes) -> tuple[Path, ...]:
+    document = state.load_json_object(contents, "Compose selection")
+    source, paths = document.get("source"), document.get("files")
+    if (
+        document.get("schema_version") != 1
+        or not isinstance(source, str)
+        or not isinstance(paths, list)
+        or not all(isinstance(path, str) for path in paths)
+    ):
+        raise LocalStandError("Compose selection is invalid")
+    if GIT_SHA1.fullmatch(source):
+        directory = parent / source
+    else:
+        directory = Path(source)
+        if not _is_compose_checkout(parent, directory):
+            raise LocalStandError("Compose checkout is invalid")
+    return _checked_compose_files(directory, tuple(directory / path for path in paths))
+
+
+def _check_compose_files_present(parent: Path, files: tuple[Path, ...]) -> None:
+    _check_compose_source(parent, files[0].parent)
+    for path in files[1:]:
+        if not path.is_file():
+            raise LocalStandError(f"Compose overlay is absent or not a regular file: {path}")
+
+
+def _check_compose_source(parent: Path, directory: Path) -> None:
+    if directory.parent == parent:
+        state.validate_private_directory(directory)
+    if not _has_compose_file(directory):
+        raise LocalStandError(f"Compose configuration is absent or not a regular file: {directory / COMPOSE_PATH}")
+
+
+def _is_snapshot_directory(directory: Path) -> bool:
+    return directory.parent.name == COMPOSE_INPUTS_DIRECTORY and GIT_SHA1.fullmatch(directory.name) is not None
+
+
+def _compose_start_marker(directory: Path) -> Path:
+    return directory.with_suffix(COMPOSE_START_MARKER_SUFFIX)
+
+
+def _requires_compose_start_record(directory: Path) -> bool:
+    marker = _compose_start_marker(directory)
+    return marker.exists() or marker.is_symlink()
+
+
+def _is_compose_checkout(parent: Path, directory: Path) -> bool:
+    return (
+        directory.is_absolute()
+        and ".." not in directory.parts
+        and not directory.is_relative_to(parent)
+        and not _is_snapshot_directory(directory)
+    )
+
+
+def _compose_label_inventory(parent: Path) -> dict[Path, ComposeLabels]:
+    inventory = _capture_docker(
+        ["docker", "ps", "--all", "--filter", f"label=com.docker.compose.project={PROJECT_NAME}",
+         "--filter", "label=com.docker.compose.service", "--filter", "label=com.docker.compose.oneoff=False", "--format",
+         '{{.State}}\t{{json (.Label "com.docker.compose.service")}}\t'
+         '{{json (.Label "com.docker.compose.project.working_dir")}}\t'
+         '{{json (.Label "com.docker.compose.project.config_files")}}'],
+        env=None, timeout_seconds=DEFAULT_COMMAND_TIMEOUT_SECONDS, check=True, description="Docker project inventory",
+    )
+    directories: dict[Path, ComposeLabels] = {}
+    for row in inventory.stdout.splitlines():
+        try:
+            phase, service_label, directory_label, files_label = row.split("\t", 3)
+            service = json.loads(service_label)
+            directory = json.loads(directory_label)
+            files = json.loads(files_label)
+        except ValueError as error:
+            raise LocalStandError("Docker returned a malformed Compose project inventory") from error
+        if not isinstance(service, str) or service not in EXPECTED_SERVICES or not isinstance(directory, str):
+            continue
+        if not isinstance(files, str):
+            raise LocalStandError("Docker returned a malformed Compose project inventory")
+        candidate = Path(directory)
+        own_snapshot = candidate.parent == parent and _is_snapshot_directory(candidate)
+        if not own_snapshot and not _is_compose_checkout(parent, candidate):
+            continue
+        labels = directories.setdefault(candidate, ComposeLabels())
+        labels.files.add(files)
+        if phase in ("running", "restarting", "paused"):
+            labels.running_files.add(files)
+    return directories
+
+
+def _labels_with_compose_files(inventory: dict[Path, ComposeLabels]) -> dict[Path, ComposeLabels]:
+    # A working directory alone does not confirm the ordered list of Compose files.
+    return {
+        path: ComposeLabels(label.files - {""}, label.running_files - {""})
+        for path, label in inventory.items() if any(label.files)
+    }
+
+
+def _labelled_compose_files(
+    root: Path, parent: Path, retained_revision: Path | None, inventory: dict[Path, ComposeLabels],
+) -> tuple[Path, ...] | None:
+    existing, running = {}, {}
+    for candidate, labels in inventory.items():
+        if retained_revision is not None and candidate != retained_revision:
+            continue
+        if retained_revision is None and candidate.parent == parent and _requires_compose_start_record(candidate):
+            continue
+        existing[candidate] = labels.files
+        if labels.running_files:
+            running[candidate] = labels.running_files
+    preferred = running or existing
+    if len(preferred) > 1:
+        raise AmbiguousComposeLabels("Docker services refer to multiple Compose directories")
+    if preferred:
+        directory, labels = next(iter(preferred.items()))
+        observed = [_parse_compose_file_label(root, directory, label) for label in labels - {""} or {""}]
+        # Compose keeps the old labels of services it reuses after adding an overlay.
+        selected = max(observed, key=len)
+        if any(tuple(path for path in selected if path in older) != older for older in observed):
+            raise AmbiguousComposeLabels("Docker services refer to incompatible Compose file lists")
+        return selected
+    return None
+
+
+def _parse_compose_file_label(root: Path, directory: Path, label: str) -> tuple[Path, ...]:
+    if not label:
+        return _configured_compose_files(root, directory)
+    # Compose joins absolute paths with commas. A checkout path can itself contain commas.
+    base, *overlays = label.split(f",{directory}{os.sep}")
+    paths = (Path(base), *(directory / path for path in overlays))
+    return _checked_compose_files(directory, paths)
+
+
+def _observed_compose_files(
+    root: Path, parent: Path, labels: dict[Path, ComposeLabels], requires_explicit_files: bool,
+) -> tuple[list[tuple[Path, ...]], list[tuple[Path, ...]], list[str]]:
+    selections = []
+    unavailable = []
+    errors = []
+    exact = [
+        (directory, label) for directory, observed in labels.items() for label in sorted(observed.files - {""})
+    ]
+    inferred = [(directory, "") for directory, observed in labels.items() if not any(observed.files)]
+    for from_labels, sources in ((True, exact), (False, inferred)):
+        if not from_labels and (requires_explicit_files or unavailable):
+            break
+        for directory, label in sources:
+            try:
+                files = _parse_compose_file_label(root, directory, label)
+            except COMPOSE_RECOVERY_ERRORS as error:
+                errors.append(str(error))
+                continue
+            try:
+                _check_compose_files_present(parent, files)
+            except COMPOSE_RECOVERY_ERRORS as error:
+                errors.append(str(error))
+                if from_labels:
+                    unavailable.append(files)
+            else:
+                selections.append(files)
+    return selections, unavailable, errors
+
+
+def _legacy_saved_compose_files(root: Path, parent: Path) -> tuple[Path, ...] | None:
+    if not parent.is_dir():
+        return None
+    candidates = [path for path in parent.iterdir() if GIT_SHA1.fullmatch(path.name)
+                  and not path.is_symlink() and not _requires_compose_start_record(path)
+                  and _has_compose_file(path)]
+    try:
+        revision = _installed_compose_revision(root)
+    except state.StateError:
+        # A pre-receipt installation may have no usable Agent configuration.
+        revision = None
+    if revision is not None and parent / revision in candidates:
+        selected = parent / revision
+    elif len(candidates) == 1:
+        selected = candidates[0]
+    else:
+        return None
+    state.validate_private_directory(selected)
+    return _configured_compose_files(root, selected)
+
+
+def _checked_compose_files(directory: Path, files: tuple[Path, ...]) -> tuple[Path, ...]:
+    allowed = {directory / path for path in COMPOSE_YAML_PATHS}
+    if (
+        not files
+        or files[0] != directory / COMPOSE_PATH
+        or len(set(files)) != len(files)
+        or not allowed.issuperset(files)
+    ):
+        raise LocalStandError(f"unrecognized Compose file list for {directory}")
+    return files
+
+
+def _has_compose_file(directory: Path) -> bool:
+    source = directory / COMPOSE_PATH
+    return source.is_file() and not source.is_symlink()
+
+
+def _installed_compose_revision(root: Path) -> str | None:
+    """Recover the snapshot of stands installed before the Compose receipt existed."""
+    installation = installation_update.installed_native_installation(root)
+    if installation is None or installation.parent != root / "native-installations":
+        return None
+    manifest = installation / "installation-manifest.json"
+    if not (manifest.exists() or manifest.is_symlink()):
+        return None
+    state.validate_private_directory(installation.parent)
+    state.validate_private_directory(installation)
+    description = "native installation manifest"
+    contents = state.read_regular_file(manifest, description, max_bytes=agent_configurator.MAX_MANIFEST_BYTES,
+        modes=frozenset({state.PRIVATE_FILE_MODE, state.PUBLIC_FILE_MODE}))
+    revision = state.load_json_object(contents, description).get("agent_revision")
+    return revision if isinstance(revision, str) and GIT_SHA1.fullmatch(revision) else None
+
+
+def _configured_compose_files(root: Path, directory: Path) -> tuple[Path, ...]:
+    files = [directory / COMPOSE_PATH]
+    profile = root / "config/server/factory-profiles.json"
+    integration = root / "config/integrations/server.toml"
+    try:
+        if profile.exists() or profile.is_symlink():
             state.read_regular_file(
                 profile, "installed Factory profile catalog",
                 max_bytes=server_configurator.MAX_FACTORY_PROFILE_BYTES,
                 modes=frozenset({state.PRIVATE_FILE_MODE}),
             )
-        except state.StateError as error:
-            raise LocalStandError(str(error)) from error
-        overlay = ["--file", str(FACTORY_COMPOSE_FILE)]
-    return [
-        "docker",
-        "compose",
-        "--project-name",
-        PROJECT_NAME,
-        "--file",
-        str(COMPOSE_FILE),
-        *overlay,
-        *_integration_overlay(root),
-        *arguments,
-    ]
-
-
-def _integration_overlay(root: Path) -> list[str]:
-    config = root / "config/integrations/server.toml"
-    if not config.exists() and not config.is_symlink():
-        return []
-    try:
-        state.read_regular_file(config, "installed integration server configuration", max_bytes=65536,
-                                modes=frozenset({state.PRIVATE_FILE_MODE}))
+            files.append(directory / FACTORY_COMPOSE_PATH)
+        if integration.exists() or integration.is_symlink():
+            state.read_regular_file(integration, "installed integration server configuration", max_bytes=65536,
+                                    modes=frozenset({state.PRIVATE_FILE_MODE}))
+            files.append(directory / INTEGRATIONS_COMPOSE_PATH)
     except state.StateError as error:
         raise LocalStandError(str(error)) from error
-    return ["--file", str(REPOSITORY / "deployment/local-stand/integrations.compose.yaml")]
+    return tuple(files)
+
+
+def _compose_command(root: Path, *arguments: str, compose_files: tuple[Path, ...] | None = None) -> list[str]:
+    command = ["docker", "compose", "--project-name", PROJECT_NAME]
+    for path in compose_files or _configured_compose_files(root, REPOSITORY):
+        command.extend(("--file", str(path)))
+    command.extend(arguments)
+    return command
+
+
+def _capture_docker(command: list[str], *, env: dict[str, str] | None, timeout_seconds: float,
+                    check: bool, description: str) -> subprocess.CompletedProcess[str]:
+    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        result = subprocess.run(command, check=False, stdout=stdout, stderr=stderr,
+                                env=env, timeout=timeout_seconds)
+        for stream in (stdout, stderr):
+            if stream.tell() > MAX_COMPOSE_OUTPUT_BYTES:
+                raise LocalStandError(f"{description} output exceeded {MAX_COMPOSE_OUTPUT_BYTES} bytes")
+            stream.seek(0)
+        completed = subprocess.CompletedProcess(result.args, result.returncode,
+            stdout.read().decode("utf-8", errors="replace"), stderr.read().decode("utf-8", errors="replace"))
+    if check and completed.returncode != 0:
+        raise subprocess.CalledProcessError(completed.returncode, completed.args, completed.stdout, completed.stderr)
+    return completed
 
 
 def _run_compose(
@@ -152,60 +630,45 @@ def _run_compose(
     https_port: int,
     arguments: Sequence[str],
     *,
+    compose_files: tuple[Path, ...] | None = None,
     capture_output: bool = False,
     check: bool = True,
     timeout_seconds: float = DEFAULT_COMMAND_TIMEOUT_SECONDS,
+    model: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     try:
-        command = _compose_command(root, *arguments)
+        files = compose_files or _resolve_compose_files(root, https_port)
+        if model is None:
+            command = _compose_command(root, *arguments, compose_files=files)
+            stdin = {}
+        else:
+            command = _compose_command(root, "--env-file", os.devnull, "--project-directory",
+                                       str(files[0].parent), *arguments, compose_files=(Path("-"),))
+            stdin = {"input": model}
+        environment = _compose_environment(root, https_port)
         if not capture_output:
             return subprocess.run(
                 command,
                 check=check,
                 text=True,
-                env=_compose_environment(root, https_port),
+                env=environment,
                 timeout=timeout_seconds,
+                **stdin,
             )
-        with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
-            result = subprocess.run(
-                command,
-                check=False,
-                stdout=stdout,
-                stderr=stderr,
-                env=_compose_environment(root, https_port),
-                timeout=timeout_seconds,
-            )
-            for stream in (stdout, stderr):
-                if stream.tell() > MAX_COMPOSE_OUTPUT_BYTES:
-                    raise LocalStandError(
-                        f"Compose output exceeded {MAX_COMPOSE_OUTPUT_BYTES} bytes"
-                    )
-                stream.seek(0)
-            completed = subprocess.CompletedProcess(
-                result.args,
-                result.returncode,
-                stdout.read().decode("utf-8", errors="replace"),
-                stderr.read().decode("utf-8", errors="replace"),
-            )
-            if check and completed.returncode != 0:
-                raise subprocess.CalledProcessError(
-                    completed.returncode,
-                    completed.args,
-                    completed.stdout,
-                    completed.stderr,
-                )
-            return completed
+        return _capture_docker(command, env=environment, timeout_seconds=timeout_seconds,
+                               check=check, description="Compose")
     except FileNotFoundError as cause:
         raise LocalStandError(
             "Docker-compatible CLI is unavailable; start OrbStack and install its docker CLI"
         ) from cause
     except subprocess.TimeoutExpired as cause:
-        raise LocalStandError(f"Compose command exceeded {timeout_seconds:g} seconds") from cause
+        raise LocalStandError(f"Compose command exceeded {cause.timeout:g} seconds") from cause
 
 
 def _prepare_native_installation(root: Path, *, github_token: str | None = None) -> NativeInstallation:
     native_stager.require_native_host()
-    revision = git_revision(REPOSITORY)
+    snapshot = BuildSnapshot.capture(REPOSITORY)
+    revision = snapshot.revision
     document, entries = native_stager.load_policy(
         MANIFEST,
         ALLOWLIST,
@@ -233,7 +696,7 @@ def _prepare_native_installation(root: Path, *, github_token: str | None = None)
         AGENT_FIXTURE,
         guest_agent=guest,
     )
-    return NativeInstallation(installation, document)
+    return NativeInstallation(installation, document, snapshot)
 
 
 def _image_contract_holds(check: Callable[[], None]) -> bool:
@@ -248,7 +711,7 @@ def _build_images(native: NativeInstallation) -> None:
     """Reuse verified images or stage each shared source context exactly once."""
 
     document = load_build_inputs(MANIFEST, REPOSITORY)
-    revision = git_revision(REPOSITORY)
+    revision = native.snapshot.revision if native.snapshot else git_revision(REPOSITORY)
     version = workspace_version(REPOSITORY)
     node_version, pnpm_version = ui_toolchain(REPOSITORY)
     server_current = _image_contract_holds(
@@ -316,20 +779,131 @@ def _shutdown_agent(owner: lifecycle.LifecycleState) -> lifecycle.ShutdownDispos
     return result
 
 
-def _compose_down(root: Path, https_port: int, *, remove_volumes: bool) -> None:
-    arguments = ["down"]
-    if remove_volumes:
-        arguments.append("--volumes")
-    arguments.extend(("--remove-orphans", "--timeout", str(SHUTDOWN_GRACE_SECONDS)))
-    _run_compose(root, https_port, arguments, timeout_seconds=SHUTDOWN_GRACE_SECONDS + 30)
+def _compose_down(root: Path, https_port: int, *, remove_volumes: bool,
+                  compose_files: tuple[Path, ...] | None = None,
+                  repair_compose_root: Path | None = None) -> None:
+    errors = []
+    if compose_files is not None:
+        selections = (compose_files,)
+    else:
+        selections, errors = _compose_cleanup_selections(root)
+        if repair_compose_root is not None:
+            selections = _repair_compose_cleanup(root, https_port, repair_compose_root, selections, errors)
+            errors = []
+        if not selections and not errors:
+            selections = (_configured_compose_files(root, REPOSITORY),)
+    _run_compose_down(root, https_port, ((files, remove_volumes) for files in selections), errors)
+
+
+def _run_compose_down(root: Path, https_port: int,
+                      selections: Iterable[tuple[tuple[Path, ...], bool]], errors: list[str],
+                      *, models: dict[tuple[Path, ...], str] | None = None) -> None:
+    for files, remove_volumes in selections:
+        arguments = ["down"]
+        if remove_volumes:
+            arguments.append("--volumes")
+        arguments.extend(("--remove-orphans", "--timeout", str(SHUTDOWN_GRACE_SECONDS)))
+        try:
+            _run_compose(root, https_port, arguments, compose_files=files,
+                         timeout_seconds=SHUTDOWN_GRACE_SECONDS + 30, model=models[files] if models else None)
+        except COMPOSE_RECOVERY_ERRORS as error:
+            errors.append(f"{files[0]}: {error}")
+    if errors:
+        raise LocalStandError("; ".join(errors))
+
+
+def _repair_compose_cleanup(
+    root: Path, https_port: int, repair_root: Path, selections: tuple[tuple[Path, ...], ...], errors: list[str],
+) -> tuple[tuple[Path, ...], ...]:
+    # Check YAML before stopping Compose so an actual Docker shutdown error still aborts the update.
+    valid = []
+    for files in selections:
+        try:
+            _validate_compose(root, https_port, files)
+        except COMPOSE_RECOVERY_ERRORS as error:
+            errors.append(f"{files[0]}: {error}")
+        else:
+            valid.append(files)
+    if errors:
+        print("Stopping Compose with the new snapshot because previous inputs are unusable: " + "; ".join(errors),
+              file=sys.stderr)
+    if errors or not valid:
+        repair_files = _configured_compose_files(root, repair_root)
+        if repair_files not in valid:
+            _validate_compose(root, https_port, repair_files)
+            valid.append(repair_files)
+    return tuple(valid)
+
+
+def _compose_cleanup_selections(root: Path, *, remember: bool = True) -> tuple[tuple[tuple[Path, ...], ...], list[str]]:
+    parent = root / COMPOSE_INPUTS_DIRECTORY
+    if not root.is_dir():
+        return (), []
+    if parent.exists() or parent.is_symlink():
+        state.validate_private_directory(parent)
+    receipt = parent / COMPOSE_LAST_ATTEMPT
+    records = [receipt] if receipt.exists() or receipt.is_symlink() else []
+    errors = []
+    try:
+        records.extend(_compose_attempt_records(parent))
+    except COMPOSE_RECOVERY_ERRORS as error:
+        errors.append(str(error))
+    selections = {}
+    for record in records:
+        try:
+            files = _read_compose_selection(parent, _read_compose_record(record))
+            selections[files] = None
+        except COMPOSE_RECOVERY_ERRORS as error:
+            errors.append(f"{record}: {error}")
+    labels = {}
+    try:
+        labels = _compose_label_inventory(parent)
+    except COMPOSE_RECOVERY_ERRORS as error:
+        errors.append(f"Reading Compose service labels: {error}")
+    requires_explicit_files = _compose_history_requires_explicit_files(parent)
+    observed, unavailable, label_errors = _observed_compose_files(root, parent, labels, requires_explicit_files)
+    errors.extend(f"Recovering Compose files from labels: {error}" for error in label_errors)
+    requires_explicit_files = requires_explicit_files or bool(unavailable)
+    if requires_explicit_files:
+        labels = _labels_with_compose_files(labels)
+    active, recorded = None, False
+    try:
+        active, recorded = _find_compose_files(root, labels=labels, recover_saved_snapshot=False)
+    except AmbiguousComposeLabels:
+        # Cleanup uses each file list independently and does not have to identify the active one.
+        pass
+    except COMPOSE_RECOVERY_ERRORS as error:
+        errors.append(f"Active Compose revision: {error}")
+    for files in dict.fromkeys((*observed, *unavailable)):
+        if files not in selections:
+            try:
+                if remember:
+                    _remember_compose_attempt(root, files)
+                if files not in unavailable:
+                    selections[files] = None
+            except COMPOSE_RECOVERY_ERRORS as error:
+                errors.append(f"Saving Compose files for {files[0]}: {error}")
+    try:
+        if requires_explicit_files and not recorded and active not in selections:
+            active = None
+        if active is not None and not recorded and remember:
+            _record_compose_files(root, active, name=COMPOSE_LEGACY_SELECTION)
+        if active is None and not selections and not errors and not requires_explicit_files:
+            active = _legacy_saved_compose_files(root, parent)
+        if active is not None and active not in selections:
+            if not recorded and remember:
+                _remember_compose_attempt(root, active)
+            selections[active] = None
+    except COMPOSE_RECOVERY_ERRORS as error:
+        errors.append(f"Recovering Compose files for cleanup: {error}")
+    return tuple(selections), errors
 
 
 def _stop_halves(
     owner: lifecycle.LifecycleState | None,
-    root: Path,
-    https_port: int,
+    stop_compose: Callable[[], None],
     *,
-    remove_volumes: bool,
+    stop_compose_on_agent_failure: Callable[[], None] | None = None,
 ) -> lifecycle.ShutdownDisposition:
     """Attempt both lifecycle shutdowns and report every failure together."""
 
@@ -340,8 +914,10 @@ def _stop_halves(
             disposition = _shutdown_agent(owner)
         except Exception as cause:
             errors.append(f"Agent shutdown failed: {cause}")
+            if stop_compose_on_agent_failure is not None:
+                stop_compose = stop_compose_on_agent_failure
     try:
-        _compose_down(root, https_port, remove_volumes=remove_volumes)
+        stop_compose()
     except Exception as cause:
         errors.append(f"Compose shutdown failed: {cause}")
     if errors:
@@ -349,29 +925,21 @@ def _stop_halves(
     return disposition
 
 
-def _save_startup_logs(root: Path, https_port: int) -> Path:
+def _save_startup_logs(root: Path, https_port: int, *, compose_files: tuple[Path, ...] | None = None) -> Path:
     """Retain bounded private container diagnostics before startup cleanup."""
     result = _run_compose(root, https_port, ("logs", "--no-color", "--tail", "200"),
-        capture_output=True, check=False, timeout_seconds=10)
+        compose_files=compose_files, capture_output=True, check=False, timeout_seconds=10)
     directory = root / "logs"
     state.ensure_private_directory(directory)
     destination = directory / "compose-startup.log"
     _read_log_tail(destination)  # Validate an existing owned log before replacement.
-    with tempfile.NamedTemporaryFile(prefix=".compose-startup-", dir=directory, delete=False) as output:
-        temporary = Path(output.name)
-        try:
-            os.fchmod(output.fileno(), state.PRIVATE_FILE_MODE)
-            output.write((result.stdout + result.stderr).encode("utf-8")[-MAX_LOG_TAIL_BYTES:])
-            output.flush()
-            os.fsync(output.fileno())
-            os.replace(temporary, destination)
-        finally:
-            temporary.unlink(missing_ok=True)
+    state.replace_private_file(destination, (result.stdout + result.stderr).encode("utf-8")[-MAX_LOG_TAIL_BYTES:])
     return destination
 
 
 def up(arguments: argparse.Namespace, *, before_agent: Callable[[], None] | None = None,
-       expected_configuration: installation_update.ConfigurationIdentity | None = None) -> dict[str, object]:
+       expected_configuration: installation_update.ConfigurationIdentity | None = None,
+       native: NativeInstallation | None = None) -> dict[str, object]:
     """Start the stack and finish optional Project preparation inside startup recovery."""
     if arguments.update_factory_installation and (arguments.factory_profiles is None or arguments.factory_agent_profile is None):
         raise LocalStandError("--update-factory-installation requires --factory-profiles and --factory-agent-profile")
@@ -395,7 +963,8 @@ def up(arguments: argparse.Namespace, *, before_agent: Callable[[], None] | None
             raise LocalStandError(str(error)) from error
     initializer.initialize(root, repository=REPOSITORY, openssl=arguments.openssl)
     with lifecycle.LifecycleState(root) as owner:
-        native = _prepare_native_installation(root)
+        native = native or _prepare_native_installation(root)
+        compose_root = _compose_inputs(root, native.snapshot, arguments.https_port)
         factory_inputs = {
             name: getattr(arguments, name) for name in (
                 "factory_profiles", "factory_runtime_bundle", "factory_delivery_bundle",
@@ -427,7 +996,9 @@ def up(arguments: argparse.Namespace, *, before_agent: Callable[[], None] | None
                 factory_agent_profile=arguments.factory_agent_profile,
                 **factory_inputs,
                 openssl=arguments.openssl, preflight=preflight, expected_configuration=expected_configuration,
-                stop=lambda: _stop_halves(owner, root, arguments.https_port, remove_volumes=False),
+                stop=lambda: _stop_halves(owner, lambda: _compose_down(
+                    root, arguments.https_port, remove_volumes=False, repair_compose_root=compose_root,
+                )),
             )
         with update:
             if not update_installation:
@@ -451,7 +1022,8 @@ def up(arguments: argparse.Namespace, *, before_agent: Callable[[], None] | None
                     integration_configurator.install_repository(root, arguments.github_repository)
                 except ValueError as error:
                     raise LocalStandError(str(error)) from error
-            _run_compose(root, arguments.https_port, ("config", "--quiet"))
+            compose_files = _configured_compose_files(root, compose_root or REPOSITORY)
+            _prepare_compose_attempt(root, arguments.https_port, compose_files)
             try:
                 _run_compose(
                     root,
@@ -465,6 +1037,7 @@ def up(arguments: argparse.Namespace, *, before_agent: Callable[[], None] | None
                         str(arguments.compose_wait_seconds),
                         "--remove-orphans",
                     ),
+                    compose_files=compose_files,
                     timeout_seconds=arguments.compose_wait_seconds + 60,
                 )
                 bootstrap_result = bootstrapper.bootstrap(
@@ -485,16 +1058,17 @@ def up(arguments: argparse.Namespace, *, before_agent: Callable[[], None] | None
                     startup_timeout_seconds=arguments.agent_wait_seconds,
                     factory_agent_profile=arguments.factory_agent_profile,
                 )
+                _record_compose_files(root, compose_files)
             except BaseException as cause:
                 try:
-                    saved = _save_startup_logs(root, arguments.https_port)
+                    saved = _save_startup_logs(root, arguments.https_port, compose_files=compose_files)
                     print(f"Startup diagnostics saved to {saved}", file=sys.stderr)
                 except Exception:
                     print("Startup diagnostics could not be retained", file=sys.stderr)
                 try:
-                    _stop_halves(
-                        owner, root, arguments.https_port, remove_volumes=False
-                    )
+                    _stop_halves(owner, lambda: _compose_down(
+                        root, arguments.https_port, remove_volumes=False, compose_files=compose_files,
+                    ))
                 except LocalStandError as cleanup_error:
                     raise LocalStandError(
                         f"stand startup failed ({cause}); cleanup also failed: {cleanup_error}"
@@ -521,15 +1095,8 @@ def _with_optional_lifecycle(root: Path) -> lifecycle.LifecycleState | None:
 def _down(arguments: argparse.Namespace) -> dict[str, object]:
     root = state.resolve_safe_root(arguments.root, REPOSITORY, Path.home())
     owner = _with_optional_lifecycle(root)
-    if owner is None:
-        disposition = _stop_halves(
-            None, root, arguments.https_port, remove_volumes=False
-        )
-    else:
-        with owner:
-            disposition = _stop_halves(
-                owner, root, arguments.https_port, remove_volumes=False
-            )
+    with owner if owner is not None else nullcontext():
+        disposition = _stop_halves(owner, lambda: _compose_down(root, arguments.https_port, remove_volumes=False))
     return {
         "schema_version": 1,
         "state": "stopped",
@@ -723,12 +1290,51 @@ def _logs(arguments: argparse.Namespace) -> dict[str, object]:
     }
 
 
-def _reset_targets(root: Path) -> dict[str, object]:
-    return {
-        "host_state": str(root),
-        "microsandbox_state": str(agent_configurator.microsandbox_state_root(root)),
-        "named_volumes": list(NAMED_VOLUMES),
-    }
+def _removable_compose_volumes(external: set[str]) -> list[str]:
+    result = _reset_docker_volumes("ls", "--quiet",
+        "--filter", f"label=com.docker.compose.project={PROJECT_NAME}",
+        "--filter", "label=com.docker.compose.volume")
+    return sorted(set(result.splitlines()) - external)
+
+
+def _configured_compose_volumes(root: Path, https_port: int,
+                                files: tuple[Path, ...]) -> tuple[str, set[str], set[str]]:
+    result = _run_compose(root, https_port, ("--all-resources", "config", "--format", "json"),
+                          compose_files=files, capture_output=True)
+    model = state.load_json_object(result.stdout.encode(), "effective Compose configuration")
+    services = model.get("services", {})
+    if not isinstance(services, dict) or any(not isinstance(service, dict) for service in services.values()):
+        raise LocalStandError("invalid services in effective Compose configuration")
+    for service in services.values():
+        # Compose already selected the active services and merged their label files.
+        service.pop("profiles", None)
+        service.pop("label_file", None)
+        dependencies = service.get("depends_on")
+        if isinstance(dependencies, dict):
+            for name in dependencies.keys() - services.keys():
+                dependency = dependencies[name]
+                if isinstance(dependency, dict) and dependency.get("required") is False:
+                    del dependencies[name]
+    volumes = model.get("volumes", {})
+    if not isinstance(volumes, dict):
+        raise LocalStandError("invalid volumes in effective Compose configuration")
+    managed, external = set(), set()
+    for volume in volumes.values():
+        if not isinstance(volume, dict) or not isinstance(volume.get("name"), str) or not volume["name"]:
+            raise LocalStandError("missing volume name in effective Compose configuration")
+        names = external if volume.get("external") is True else managed
+        names.add(volume["name"])
+    return json.dumps(model), managed, external
+
+
+def _reset_docker_volumes(*arguments: str) -> str:
+    try:
+        result = _capture_docker(["docker", "volume", *arguments], env=None,
+            timeout_seconds=DEFAULT_COMMAND_TIMEOUT_SECONDS, check=True, description="Docker volumes")
+    except (OSError, subprocess.SubprocessError) as error:
+        details = getattr(error, "stderr", None) or str(error)
+        raise LocalStandError(f"Docker volume {arguments[0]} failed: {details.strip()}") from error
+    return result.stdout
 
 
 def _remove_microsandbox_state(root: Path) -> None:
@@ -745,22 +1351,53 @@ def _remove_microsandbox_state(root: Path) -> None:
     shutil.rmtree(tombstone)
 
 
+def _reset_compose(root: Path, https_port: int, targets: dict[str, object], *, confirmed: bool) -> None:
+    selections, errors = _compose_cleanup_selections(root, remember=confirmed)
+    if not selections and not errors:
+        selections = (_configured_compose_files(root, REPOSITORY),)
+    models, managed, external = {}, {}, set()
+    for files in selections:
+        try:
+            model, names, protected = _configured_compose_volumes(root, https_port, files)
+            models[files] = model
+            managed[files] = names
+            external.update(protected)
+        except COMPOSE_RECOVERY_ERRORS as error:
+            errors.append(f"Checking Compose volumes for {files[0]}: {error}")
+    targets["named_volumes"] = [] if errors else _removable_compose_volumes(external)
+    print(json.dumps({"destructive_reset_targets": targets}, sort_keys=True))
+    if not confirmed:
+        if errors:
+            raise LocalStandError("; ".join(errors) + "; nothing was deleted")
+        raise LocalStandError(f"reset requires --confirm {RESET_CONFIRMATION}; nothing was deleted")
+
+    # Older models may still claim volumes that another model declares external.
+    cleanup = [(files, not errors and managed[files].isdisjoint(external)) for files in selections]
+    cleanup.sort(key=lambda selection: not selection[1])
+    # Use the same resolved models for volume checks and shutdown, even if a checkout changes.
+    _run_compose_down(root, https_port, cleanup, errors, models=None if errors else models)
+    volumes = _removable_compose_volumes(external)
+    if volumes:
+        _reset_docker_volumes("rm", "--", *volumes)
+
+
 def _reset(arguments: argparse.Namespace) -> dict[str, object]:
     root = state.resolve_safe_root(arguments.root, REPOSITORY, Path.home())
-    targets = _reset_targets(root)
-    print(json.dumps({"destructive_reset_targets": targets}, sort_keys=True))
-    if arguments.confirm != RESET_CONFIRMATION:
-        raise LocalStandError(
-            f"reset requires --confirm {RESET_CONFIRMATION}; nothing was deleted"
-        )
-
+    confirmed = arguments.confirm == RESET_CONFIRMATION
+    targets = {
+        "host_state": str(root),
+        "microsandbox_state": str(agent_configurator.microsandbox_state_root(root)),
+    }
+    if not confirmed:
+        _reset_compose(root, arguments.https_port, targets, confirmed=False)
     tombstone: Path | None = None
     owner = _with_optional_lifecycle(root)
-    if owner is None:
-        _stop_halves(None, root, arguments.https_port, remove_volumes=True)
-    else:
-        with owner:
-            _stop_halves(owner, root, arguments.https_port, remove_volumes=True)
+    with owner if owner is not None else nullcontext():
+        _stop_halves(
+            owner, lambda: _reset_compose(root, arguments.https_port, targets, confirmed=True),
+            stop_compose_on_agent_failure=lambda: _compose_down(root, arguments.https_port, remove_volumes=False),
+        )
+        if owner is not None:
             tombstone = root.with_name(
                 f".{root.name}.reset-{os.getpid()}-{time.time_ns()}"
             )

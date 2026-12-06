@@ -11,6 +11,10 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
+def git(repository, *args):
+    subprocess.run(["git", "-C", str(repository), *args], check=True, capture_output=True)
+
+
 class FactoryDeliveryUIBuildTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "guest state requires POSIX ownership")
     def test_environment_update_restores_retained_images_for_saved_runs_after_cache_loss(self):

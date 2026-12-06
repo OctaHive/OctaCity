@@ -111,16 +111,17 @@ def read_regular_file(
     *,
     max_bytes: int,
     modes: frozenset[int],
+    allow_empty: bool = False,
 ) -> bytes:
     """Open without following links, validate the handle, and read with a hard bound."""
 
     descriptor, metadata = open_regular_file(
-        path, description, max_bytes=max_bytes, modes=modes
+        path, description, max_bytes=max_bytes, modes=modes, allow_empty=allow_empty
     )
     try:
         with os.fdopen(descriptor, "rb", closefd=False) as source:
             contents = source.read(max_bytes + 1)
-        if len(contents) == 0 or len(contents) > max_bytes:
+        if (not contents and not allow_empty) or len(contents) > max_bytes:
             raise StateError(f"{description} has an invalid size: {path}")
         current = os.fstat(descriptor)
         if (
@@ -152,6 +153,7 @@ def open_regular_file(
     *,
     max_bytes: int,
     modes: frozenset[int],
+    allow_empty: bool = False,
 ) -> tuple[int, os.stat_result]:
     """Return one validated no-follow descriptor and its handle metadata."""
 
@@ -178,7 +180,7 @@ def open_regular_file(
         if stat.S_IMODE(metadata.st_mode) not in modes:
             rendered = " or ".join(f"{mode:04o}" for mode in sorted(modes))
             raise StateError(f"{description} must have mode {rendered}: {path}")
-        if metadata.st_size == 0 or metadata.st_size > max_bytes:
+        if (metadata.st_size == 0 and not allow_empty) or metadata.st_size > max_bytes:
             raise StateError(f"{description} has an invalid size: {path}")
         return descriptor, metadata
     except BaseException:
@@ -272,3 +274,19 @@ def publish_exclusive_private_file(path: Path, contents: bytes) -> bool:
         if descriptor >= 0:
             os.close(descriptor)
         temporary.unlink(missing_ok=True)
+
+
+def replace_private_file(path: Path, contents: bytes) -> None:
+    """Atomically replace a private file in an already validated directory."""
+
+    with tempfile.NamedTemporaryFile(prefix=f".{path.name}-", dir=path.parent, delete=False) as output:
+        temporary = Path(output.name)
+        try:
+            os.fchmod(output.fileno(), PRIVATE_FILE_MODE)
+            output.write(contents)
+            output.flush()
+            os.fsync(output.fileno())
+            output.close()
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)

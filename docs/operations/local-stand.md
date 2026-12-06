@@ -78,11 +78,114 @@ Microsandbox runtime state uses a deterministic owner-only directory named
 Unix-socket limit; `reset` reports and removes it together with the configured
 state root and named volumes. Ordinary `down` preserves it for the next `up`.
 
-Build inputs are taken from the committed Git `HEAD`, not from uncommitted
-working-tree files. Commit the revision that is meant to run before starting
-the stand. The first `up` builds and downloads pinned artifacts; later starts
-reuse verified images, archives, and native installations when their identities
-still match.
+The launcher captures the committed Git revision when preparing the native installation.
+Compose startup, bootstrap and the Server and gateway source build use that revision.
+The launcher retains the Compose files and the gateway's bind-mounted configuration
+under `compose-inputs/<revision>` so container restarts can still read them.
+Commit the revision that is meant to run before starting the stand. The first
+`up` builds and downloads pinned artifacts. Later starts reuse verified images,
+archives, and native installations when their identities still match.
+
+The launcher records the Compose source and the ordered list of files in
+`compose-inputs/active-revision`. `status` and `logs` use that selection
+even if the checkout or installed overlay configuration changes. Cleanup can
+read the record without creating or changing it.
+Startup and recovery run `docker compose config --quiet` with those files
+before writing the record. A full `up` records the new selection after
+bootstrap and Agent startup succeed. The preliminary bootstrap stack records
+its selection after its Compose commands succeed. A failed startup leaves the
+previous selection intact. Before staging a new revision, the launcher copies
+the previous active selection and the file lists observed on existing
+containers into the cleanup history. For a stopped legacy stand without a
+selection or container labels, `up` uses the same saved-snapshot fallback as
+`status` and archives the recovered selection. The history retains these
+selections when startup replaces the active record or removes old containers.
+If the previous metadata or YAML is unusable, startup reports a warning. The
+installed Agent's manifest can identify a snapshot directory. Confirmation of
+its file list requires a saved selection or an explicit container file list.
+When a receipt is unusable, `up` retains its original contents in cleanup
+history before publishing a new active revision. An empty `active-revision`
+is retained as an empty history record, so startup can continue while
+destructive cleanup remains blocked by the unresolved record.
+Cleanup requires every file in each saved list, including older
+`.superseded` records. A shorter selection from another record or a container
+label cannot substitute for a missing overlay. `reset` reports the missing
+file and preserves the volumes and host state. After the overlay is restored,
+`reset` uses the full list to check which volumes are external. With damaged
+or superseded history, `status` and `logs` can use inferred inputs for
+inspection without publishing them, and `up` and `down` preserve only
+confirmed previous file lists. `up` records the files it uses for its new
+startup attempt. A Factory update checks the previous Compose
+files before stopping the project. If those files are
+unusable, it validates the new files and uses them to stop the project
+while preserving its volumes. A Docker shutdown error still stops the update.
+Newly prepared snapshots require a successful startup record. A later
+`status` cannot select one from its directory or from leftover container
+labels after a failed startup.
+
+Before invoking Compose for startup, the launcher saves each distinct
+validated selection in `compose-inputs/start-attempts/`. A repeat with the
+same source and ordered files reuses the saved record. The previous
+`last-start-attempt` format remains readable. Cleanup also reads labels from
+remaining ordinary services, including stopped containers from older attempts.
+It saves their distinct file lists before removing the containers, even when
+the history already has newer entries. If an exact container label names a
+missing overlay, its full file list is retained as an unresolved attempt.
+Compose may reuse a service whose older label lists only the base YAML.
+`up` retains both lists and keeps the full attempt unresolved. `reset` reports
+the missing overlay and preserves volumes and host state until that history
+is usable.
+
+`down` and `reset` use the saved attempts and the active selection
+independently. They continue stopping services with the usable files if another
+selection fails and report the failures. `down` preserves volumes and the
+attempt records. After stopping Agent, a confirmed `reset` captures the
+effective Compose configurations with `--all-resources`. This includes unused
+volume declarations and declarations used only by disabled profiles. A volume
+declared `external: true` in any of those configurations is preserved under
+its actual Docker name, including volumes with historical Compose ownership
+labels. Shutdown uses the same captured configurations for volume removal.
+The initial capture resolves variables from `.env` and merges `label_file`
+entries into service labels. `down` uses the resolved values and labels and
+keeps the services selected by `COMPOSE_PROFILES` at capture time. It drops
+`depends_on` entries marked `required: false` only when the target service
+is absent from the captured configuration. If Compose cannot provide a
+complete configuration, `reset` preserves volumes and host state so cleanup
+can be retried. If Agent shutdown fails, the launcher still attempts to stop
+Compose services and preserves the volumes and host state.
+
+After Compose cleanup succeeds, `reset` also removes the remaining managed
+volumes identified by this project's Compose labels. This covers declarations
+renamed or removed from legacy YAML. The preview excludes external volumes,
+and the additional cleanup leaves volumes of other projects and volumes
+without Compose ownership labels untouched. `reset` deletes the host state
+only after volume cleanup succeeds. Neither command changes `active-revision`.
+
+For a stand without this file list, the launcher reads working-directory and
+Compose file labels from the stand's Postgres, MinIO, MinIO initializer, Server,
+and gateway services. It ignores one-off containers, other service names, and
+snapshots under another stand root. Running services take precedence over
+stopped services. Compose can keep the earlier file labels on services it
+reuses after an overlay is added. The launcher selects an observed list that
+contains every shorter list in its original order. It reports a conflict when
+the preferred labels point to different directories or no single observed
+list can account for the others.
+
+For a legacy checkout, `down` preserves the known working directory and ordered
+files in `compose-inputs/legacy-selection` without creating an active revision.
+`status` and `logs` can read that selection after the containers and their
+labels disappear. Cleanup history remains separate from this selection. Keep the
+original checkout available until the stand is upgraded or reset. Recovery
+accepts the base Compose file and the Factory and integrations overlays.
+
+A record containing only a revision still selects that saved snapshot. If
+there is no record and no eligible label, the launcher looks for the snapshot
+matching the installed Agent revision or the sole legacy snapshot with a
+Compose file. This fallback excludes snapshots that require a startup record.
+A missing or unreadable Agent configuration does not prevent this
+recovery. When the original file list is unavailable, the launcher uses the
+installed Factory and integrations configuration to select the overlays,
+validates the result, and records the list.
 
 ## Start, inspect, and stop
 

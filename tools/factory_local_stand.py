@@ -44,10 +44,19 @@ def _read_json(path: Path, *, description: str = "Factory fixture receipt", max_
                                   modes=frozenset({0o600})), description)
 
 
-def _prepare_bootstrap_services(root: Path) -> None:
-    launcher._run_compose(root, 8443, ("up", "--detach", "--wait", "postgres", "minio"), timeout_seconds=180)
-    launcher._run_compose(root, 8443, ("run", "--rm", "--no-deps", "minio-init"), timeout_seconds=60)
-    launcher._run_compose(root, 8443, ("run", "--rm", "--no-deps", "--entrypoint", "/bin/true", "gateway"), timeout_seconds=30)
+def _prepare_bootstrap_services(root: Path, native: launcher.NativeInstallation) -> None:
+    https_port = launcher.DEFAULT_HTTPS_PORT
+    with launcher.lifecycle.LifecycleState(root):
+        compose_root = launcher._compose_inputs(root, native.snapshot, https_port)
+        compose_files = launcher._configured_compose_files(root, compose_root or launcher.REPOSITORY)
+        launcher._prepare_compose_attempt(root, https_port, compose_files)
+        launcher._run_compose(root, https_port, ("up", "--detach", "--wait", "postgres", "minio"),
+                              compose_files=compose_files, timeout_seconds=180)
+        launcher._run_compose(root, https_port, ("run", "--rm", "--no-deps", "minio-init"),
+                              compose_files=compose_files, timeout_seconds=60)
+        launcher._run_compose(root, https_port, ("run", "--rm", "--no-deps", "--entrypoint", "/bin/true", "gateway"),
+                              compose_files=compose_files, timeout_seconds=30)
+        launcher._record_compose_files(root, compose_files)
 
 
 def _resume_vcs_intake(client, project: str, configuration: str, namespace: uuid.UUID, digest: str) -> None:
@@ -184,7 +193,7 @@ def run_triage_stand(root: Path, source: str | None, revision: str | None, *,
                 arguments = ["up", "--root", str(root), "--update-factory-installation"]
                 for name, path in selected.items():
                     arguments.extend(("--" + name.replace("_", "-"), str(path)))
-                launcher.up(launcher.parse_arguments(arguments), expected_configuration=expected)
+                launcher.up(launcher.parse_arguments(arguments), expected_configuration=expected, native=native)
             catalog = selected.get("factory_profiles", installed["factory_profiles"])
             delivery.publish_roles(client, project, namespace, catalog)
             delivery.provision_access_profile(client, project, namespace, catalog)
@@ -253,12 +262,12 @@ def run_triage_stand(root: Path, source: str | None, revision: str | None, *,
             upgraded_vcs = installed_vcs is None or installed_vcs.read_bytes() != vcs.read_bytes()
             if upgraded_vcs or upgraded_catalog or upgraded_session:
                 arguments.append("--update-factory-installation")
-            launcher.up(launcher.parse_arguments(arguments), before_agent=prepare_project)
+            launcher.up(launcher.parse_arguments(arguments), before_agent=prepare_project, native=native)
         install_delivery(retained["project"])
         return retained
     executable = install_runtime_executable(root, native.path)
     if not resources_file.exists() or not assets_file.exists():
-        _prepare_bootstrap_services(root)
+        _prepare_bootstrap_services(root, native)
         with bootstrap_server(root, native.path) as client:
             if resources_file.exists():
                 resources = _read_json(resources_file)
@@ -276,9 +285,9 @@ def run_triage_stand(root: Path, source: str | None, revision: str | None, *,
     frozen_source = None if installation["revision"] is None else {"kind": "exact_revision", "value": installation["revision"]}
     install_repository(root, repository, preparation_mapping=triage.preparation_mapping(resources["project"]), preparation_source=frozen_source)
     print("Starting the standard stand with isolated triage agents", flush=True)
-    launcher.run(launcher.parse_arguments(["up", "--root", str(root),
+    launcher.up(launcher.parse_arguments(["up", "--root", str(root),
         "--factory-profiles", assets["profiles"], "--factory-agent-profile", assets["agent_profile"],
-        "--factory-issue-mcp-readers", assets["issue_mcp_readers"], "--vcs-integrations", str(vcs)]))
+        "--factory-issue-mcp-readers", assets["issue_mcp_readers"], "--vcs-integrations", str(vcs)]), native=native)
     client = integration.LocalStandClient(root, bootstrap.DEFAULT_ORIGIN)
     configuration = _read_seed_configuration(client, resources["project"], _seed_configuration_id(namespace))
     triage.provision_project_policies(client, resources["project"], namespace, Path(assets["profiles"]), configuration)

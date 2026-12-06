@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 from pathlib import Path
 import subprocess
@@ -35,6 +36,25 @@ def git_revision(repository: Path) -> str:
         text=True,
     )
     return inputs.require_match(result.stdout.strip(), inputs.GIT_SHA1, "OctaCity revision")
+
+
+@dataclass(frozen=True)
+class BuildSnapshot:
+    """The committed source selected for one installation and its builds."""
+
+    repository: Path
+    revision: str
+
+    @classmethod
+    def capture(cls, repository: Path) -> BuildSnapshot:
+        return cls(repository, git_revision(repository))
+
+    def read_bytes(self, path: Path) -> bytes:
+        relative = path.relative_to(self.repository).as_posix()
+        return subprocess.run(
+            ["git", "-C", str(self.repository), "show", f"{self.revision}:{relative}"],
+            check=True, capture_output=True,
+        ).stdout
 
 
 def stage_octacity_source(repository: Path, destination: Path, revision: str) -> None:

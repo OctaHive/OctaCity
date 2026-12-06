@@ -96,8 +96,7 @@ class FactoryStandNativeTests(unittest.TestCase):
     def test_console_authors_triage_and_delivery_without_api_pipeline_preparation(self):
         inputs = json.loads(Path(os.environ["OCTACITY_TEST_FACTORY_STAND_UI_INPUT"]).read_text())
         project = "octacity-ui-" + uuid.uuid4().hex[:12]
-        with patch.object(stand.launcher, "PROJECT_NAME", project), \
-                patch.object(stand.launcher, "NAMED_VOLUMES", tuple(f"{project}_{name}" for name in ("postgres-data", "minio-data"))):
+        with patch.object(stand.launcher, "PROJECT_NAME", project):
             self._installed_stand(inputs, ui_authoring=True)
 
     @unittest.skipUnless(os.environ.get("OCTACITY_TEST_FACTORY_STAND_INPUT"), "requires explicit packaged development inputs and private credentials")
@@ -267,5 +266,4 @@ if __name__ == "__main__":
     parser.add_argument("--tooling-update", choices=("compatible", "incompatible"), required=True)
     arguments = parser.parse_args()
     stand.launcher.PROJECT_NAME = arguments.compose_project
-    stand.launcher.NAMED_VOLUMES = tuple(f"{arguments.compose_project}_{name}" for name in ("postgres-data", "minio-data"))
     update_verification_tools(arguments.root, arguments.project, arguments.tooling_update)

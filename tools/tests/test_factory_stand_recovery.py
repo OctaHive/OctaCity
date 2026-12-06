@@ -187,6 +187,8 @@ class FactoryStandRecoveryTests(unittest.TestCase):
         execute = subprocess.run
 
         def artifact_process(command, *args, **options):
+            if command[:2] == ["docker", "ps"]:
+                return subprocess.CompletedProcess(command, 0)
             if command[0] == "docker":
                 return types.SimpleNamespace(stdout="ab" * 32 + "  adapter\n", returncode=0)
             return execute(command, *args, **options)

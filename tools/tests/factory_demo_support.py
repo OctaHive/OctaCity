@@ -83,7 +83,7 @@ def run_stand(root: Path, source: str, revision: str | None, *, github_repositor
     launcher._build_images(native)
     runtime = None
     if not prepared_file.exists():
-        _prepare_bootstrap_services(root)
+        _prepare_bootstrap_services(root, native)
         print("Publishing ordinary prerequisite resources through the bootstrap API", flush=True)
         with bootstrap_server(root, native.path) as client:
             pool = client.post(bootstrap.POOL_PATH, bootstrap._stable_key(b"pool"), bootstrap.LOCAL_POOL_REQUEST)["resource"]["id"]
@@ -95,7 +95,7 @@ def run_stand(root: Path, source: str, revision: str | None, *, github_repositor
         if (root / "factory-runtime/project.json").exists():
             runtime = install_runtime(root, native.path, resources, None)
         else:
-            _prepare_bootstrap_services(root)
+            _prepare_bootstrap_services(root, native)
             with bootstrap_server(root, native.path) as client:
                 runtime = install_runtime(root, native.path, resources, client)
     profiles = root / "factory-demo/factory-profiles.json"
