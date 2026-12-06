@@ -787,6 +787,49 @@ async fn file_installation_advertises_one_current_contract_and_retains_both_nati
     2,
     "retain both physical executable revisions for old and new Runs"
   );
+  let mut upgraded = document.clone();
+  let prior = initial["execution_contracts"][0].clone();
+  upgraded["retained_execution_contracts"] = serde_json::json!([prior.clone()]);
+  upgraded["retained_execution_implementations"] = serde_json::json!([{
+    "build_configuration": old.build_configuration, "tool": old.executor,
+    "plugin": old.plugin, "model_or_tool": old.identity
+  }]);
+  let mut resources = crate::runtime::factory::factory_tests::resources();
+  resources.toolchain.octa.plugin_digests.insert(
+    current.plugin.identity().to_string(),
+    current.plugin.digest().to_string(),
+  );
+  // A compatible rebuild keeps one logical selection, even with old native history.
+  let compatible = parse(&upgraded).unwrap().install(resources).await.unwrap();
+  let FactoryConfigurationAvailability::Available(choices) =
+    compatible.capabilities.availability(project).await.unwrap()
+  else {
+    panic!("installed compatible Project")
+  };
+  let available: Vec<_> = choices.execution_implementations(logical.reference()).collect();
+  assert_eq!(available.len(), 1);
+  assert_eq!(available[0].build_configuration, current.build_configuration);
+
+  // An incompatible policy change must still resolve the published old digest.
+  upgraded["execution_contracts"][0]["capabilities"] = serde_json::json!([current.executor]);
+  let mut resources = crate::runtime::factory::factory_tests::resources();
+  resources.toolchain.octa.plugin_digests.insert(
+    current.plugin.identity().to_string(),
+    current.plugin.digest().to_string(),
+  );
+  let installed = parse(&upgraded).unwrap().install(resources).await.unwrap();
+  let FactoryConfigurationAvailability::Available(choices) =
+    installed.capabilities.availability(project).await.unwrap()
+  else {
+    panic!("installed upgraded Project")
+  };
+  let available: Vec<_> = choices.execution_implementations(logical.reference()).collect();
+  assert_eq!(available.len(), 1);
+  assert_eq!(available[0].build_configuration, old.build_configuration);
+  assert!(
+    choices.execution_is_retained(available[0]),
+    "historical bindings are not offered for new authoring"
+  );
   let mut duplicate = document.clone();
   let current = duplicate["execution_contracts"][0].clone();
   duplicate["execution_contracts"].as_array_mut().unwrap().push(current);

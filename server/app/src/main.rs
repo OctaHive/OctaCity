@@ -8,6 +8,7 @@ use octacity_server_domain::ProjectId;
 use tracing::{error, info};
 use tracing_subscriber::{EnvFilter, layer::SubscriberExt as _, util::SubscriberInitExt as _};
 
+mod factory_archive_records;
 mod factory_observation_schemas;
 
 #[derive(Debug, Parser)]
@@ -25,6 +26,10 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+  /// Check archived Factory records from newline-delimited JSON on stdin, without runtime services.
+  FactoryArchiveRecords,
+  /// Resolve exact Factory command selectors from JSON on stdin, without runtime services.
+  FactoryCommandSelections,
   /// Resolve canonical command-observation report references from a JSON array on stdin, without runtime services.
   FactoryObservationSchemas,
   /// Validate configuration without binding a socket.
@@ -69,12 +74,21 @@ enum LogFormat {
 
 fn main() -> ExitCode {
   let cli = Cli::parse();
-  let offline_schemas = matches!(cli.command, Command::FactoryObservationSchemas);
-  if !offline_schemas && let Err(error) = init_tracing(cli.log_filter.as_deref(), cli.log_format) {
+  let offline = matches!(
+    cli.command,
+    Command::FactoryArchiveRecords | Command::FactoryCommandSelections | Command::FactoryObservationSchemas
+  );
+  if !offline && let Err(error) = init_tracing(cli.log_filter.as_deref(), cli.log_format) {
     eprintln!("octacity-server: failed to initialize tracing: {error}");
     return ExitCode::FAILURE;
   }
   let result = match cli.command {
+    Command::FactoryArchiveRecords => {
+      factory_archive_records::validate(std::io::stdin().lock(), std::io::stdout().lock())
+    }
+    Command::FactoryCommandSelections => {
+      factory_archive_records::command_selections(std::io::stdin().lock(), std::io::stdout().lock())
+    }
     Command::FactoryObservationSchemas => {
       factory_observation_schemas::resolve(std::io::stdin().lock(), std::io::stdout().lock())
     }
@@ -93,7 +107,7 @@ fn main() -> ExitCode {
   match result {
     Ok(()) => ExitCode::SUCCESS,
     Err(error) => {
-      if offline_schemas {
+      if offline {
         eprintln!("octacity-server: {error}");
       } else {
         error!(%error, "server command failed");

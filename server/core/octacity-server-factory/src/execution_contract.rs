@@ -48,10 +48,7 @@ impl FactoryExecutionContract {
     major: NonZeroU16,
     mut definition: FactoryExecutionContractDefinition,
   ) -> Result<Self, FactoryError> {
-    if definition.outputs.is_empty()
-      || definition.outputs.len() > crate::MAX_EVIDENCE_ITEMS
-      || definition.capabilities.len() > crate::MAX_FACTORY_EXECUTOR_BINDINGS
-    {
+    if definition.outputs.is_empty() || definition.outputs.len() > crate::MAX_EVIDENCE_ITEMS {
       return Err(invalid());
     }
     definition.outputs.sort_by(|a, b| a.kind().cmp(b.kind()));
@@ -62,8 +59,7 @@ impl FactoryExecutionContract {
     {
       return Err(invalid());
     }
-    definition.capabilities.sort();
-    definition.capabilities.dedup();
+    Self::normalize_capabilities(&mut definition.capabilities)?;
     let bytes = serde_json::to_vec(&(&identity, major, &definition)).map_err(|_| invalid())?;
     if bytes.len() > MAX_EXECUTION_CONTRACT_BYTES {
       return Err(invalid());
@@ -75,6 +71,17 @@ impl FactoryExecutionContract {
     };
     Ok(Self { reference, definition })
   }
+
+  /// Validates the supplied count before converting the capabilities to an ordered set.
+  pub fn normalize_capabilities(capabilities: &mut Vec<ImmutableReference>) -> Result<(), FactoryError> {
+    if capabilities.len() > crate::MAX_FACTORY_EXECUTOR_BINDINGS {
+      return Err(invalid());
+    }
+    capabilities.sort();
+    capabilities.dedup();
+    Ok(())
+  }
+
   /// Canonicalizes only this native executor's physical revision. Independent
   /// verifiers, plugin/model protocols and every other reviewed grant stay exact.
   pub fn for_implementation(

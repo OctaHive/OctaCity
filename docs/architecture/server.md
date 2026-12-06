@@ -223,6 +223,19 @@ preserve that exclusion for every execution picker. Discovery does not infer
 replacement from physical names or shared tool/model references: an unrelated
 exact Build remains selectable. Native metadata and dispatch stay installed for
 retained Run pins; the exclusion changes only new authoring choices.
+
+Delivery UI verifiers also retain their full preceding declarations in
+`retained_execution_contracts`. The Server can resolve the older logical digest
+for a fresh admission from an existing Configuration. For an identical digest
+the current implementation takes precedence, with the newest available retained
+implementation as a fallback. Retained implementations stay out of authoring
+choices and still require their exact installed capabilities. A retained tool
+reference survives replacement of the current authoring alias.
+
+The offline Server commands `factory-archive-records` and
+`factory-command-selections` use the installation's typed catalog reader.
+They validate bounded input and return fingerprints or exact selectors
+without starting the Server or returning private catalog content.
 Existing Role/Profile settings validate
 against the qualified current implementation without another Profile publication;
 Project Runtime settings retain their original bytes and project only an already

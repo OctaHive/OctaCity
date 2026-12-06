@@ -2,15 +2,15 @@
 use crate::runtime::FactoryRuntimeInstallationError;
 use octacity_server_domain::ProjectId;
 use octacity_server_factory::*;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, Serialize};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ExecutionContractEntry {
   identity: FactoryKey,
   major: std::num::NonZeroU16,
   input: FlowDataSchema,
-  #[serde(default)]
+  #[serde(default, deserialize_with = "normalized_capabilities")]
   capabilities: Vec<ImmutableReference>,
   #[serde(default)]
   primary_schema: Option<ImmutableReference>,
@@ -18,8 +18,15 @@ pub(super) struct ExecutionContractEntry {
   tool: ImmutableReference,
   plugin: ImmutableReference,
   model_or_tool: ImmutableReference,
-  #[serde(default)]
+  // Archive recovery compares the resolved task identity separately from the declaration.
+  #[serde(default, skip_serializing)]
   task_digest: Option<FactoryDigest>,
+}
+
+fn normalized_capabilities<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<ImmutableReference>, D::Error> {
+  let mut capabilities = Vec::deserialize(input)?;
+  FactoryExecutionContract::normalize_capabilities(&mut capabilities).map_err(serde::de::Error::custom)?;
+  Ok(capabilities)
 }
 
 // File selectors may omit the static digest only when the full native catalog
@@ -62,6 +69,7 @@ impl ExecutionContractEntry {
     &self,
     projects: &mut [(ProjectId, FactoryConfigurationChoices)],
     natives: &[FactoryBuildPipelineContract],
+    retained: bool,
   ) -> Result<(), FactoryRuntimeInstallationError> {
     let (_, choices) = projects
       .iter_mut()
@@ -113,10 +121,16 @@ impl ExecutionContractEntry {
       &self.tool,
     )
     .map_err(|_| FactoryRuntimeInstallationError::Invalid)?;
-    *choices = choices
-      .clone()
-      .with_current_execution_contract(&native.selection(), logical)
-      .map_err(|_| FactoryRuntimeInstallationError::Invalid)?;
+    *choices = if retained {
+      choices
+        .clone()
+        .with_retained_execution_contract(&native.selection(), logical)
+    } else {
+      choices
+        .clone()
+        .with_current_execution_contract(&native.selection(), logical)
+    }
+    .map_err(|_| FactoryRuntimeInstallationError::Invalid)?;
     Ok(())
   }
 }

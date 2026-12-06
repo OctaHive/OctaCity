@@ -11,7 +11,7 @@ use octacity_server_application::{
 };
 use octacity_server_domain::{PipelineNodeId, ProjectId};
 use octacity_server_factory::*;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_PROFILE_BYTES: usize = 4 * 1024 * 1024;
@@ -314,6 +314,8 @@ struct CatalogFile {
   version: u16,
   #[serde(default)]
   execution_contracts: Vec<ExecutionContractEntry>,
+  #[serde(default)]
+  retained_execution_contracts: Vec<ExecutionContractEntry>,
   #[serde(default)]
   retained_execution_implementations: Vec<FactoryBuildPipelineSelection>,
   #[serde(default)]
@@ -767,7 +769,7 @@ struct RoleProfileDeclaration {
 
 /// Private installation input may delegate canonical pins to their existing
 /// domain owner. Retained pinned entries remain strict and are never repaired.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum McpConfigurationDeclaration {
   Pinned(FactoryMcpConfiguration),
@@ -850,33 +852,33 @@ struct BuildChoice {
   alias: FactoryKey,
   reference: BuildConfigurationRef,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Toolchain {
   plugin: ImmutableReference,
   executable: ImmutableReference,
   model: ImmutableReference,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct LocalPermissions {
   grants: FactoryPermissionSet,
   enforceable: Vec<PermissionCategory>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct CaptureProfile {
   tool: ImmutableReference,
   instruction: octacity_protocol::ChangeSetCaptureV3,
 }
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum CodexExecutionMode {
   ProtectedTools,
   ScopedValidation,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct CodexProfile {
   #[serde(default)]
@@ -908,6 +910,60 @@ struct CodexProfile {
 }
 
 impl FactoryRuntimeProfileCatalog {
+  /// Input bound for offline validation of archived catalog records.
+  pub const MAX_ARCHIVE_BYTES: usize = 3 * MAX_PROFILE_BYTES;
+
+  /// Projects exact selectors from the same typed command profiles as installation.
+  pub fn command_selections(
+    bytes: &[u8],
+  ) -> Result<Vec<FactoryBuildPipelineSelection>, FactoryRuntimeInstallationError> {
+    let invalid = FactoryRuntimeInstallationError::Invalid;
+    let profiles: Vec<CommandProfile> = serde_json::from_slice(bytes).map_err(|_| invalid)?;
+    profiles
+      .into_iter()
+      .map(|profile| Ok(profile.native()?.pipeline_contract().selection()))
+      .collect()
+  }
+
+  /// Fingerprints typed records for recovery deduplication, or names the first invalid collection.
+  /// Historical native binding resolution still belongs to installation preflight.
+  pub fn archive_record_digests(bytes: &[u8]) -> Result<BTreeMap<&'static str, Vec<FactoryDigest>>, &'static str> {
+    use serde_json::{Map, Value};
+
+    fn digests<T: serde::de::DeserializeOwned + Serialize>(
+      snapshot: &Map<String, Value>,
+      key: &'static str,
+    ) -> Result<Vec<FactoryDigest>, &'static str> {
+      let Some(records) = snapshot.get(key) else {
+        return Ok(Vec::new());
+      };
+      let records = Vec::<T>::deserialize(records).map_err(|_| key)?;
+      records
+        .iter()
+        .map(|record| {
+          let canonical = serde_json::to_vec(record).map_err(|_| key)?;
+          Ok(FactoryDigest::sha256(
+            "octacity.factory.archive-record.v1",
+            &[&canonical],
+          ))
+        })
+        .collect()
+    }
+
+    let snapshot = serde_json::from_slice(bytes).map_err(|_| "archive")?;
+    Ok(BTreeMap::from([
+      ("codex", digests::<CodexProfile>(&snapshot, "codex")?),
+      (
+        "execution_contracts",
+        digests::<ExecutionContractEntry>(&snapshot, "execution_contracts")?,
+      ),
+      (
+        "retained_execution_contracts",
+        digests::<ExecutionContractEntry>(&snapshot, "retained_execution_contracts")?,
+      ),
+    ]))
+  }
+
   /// Reads a stable owner-only regular file without exposing its path or private
   /// content in diagnostics. The same bounded parser validates loaded bytes.
   pub async fn load(path: &std::path::Path) -> Result<Self, FactoryRuntimeInstallationError> {
@@ -978,7 +1034,10 @@ impl FactoryRuntimeProfileCatalog {
     for (collection, actual) in [
       ("projects", file.projects.len()),
       ("codex", file.codex.len()),
-      ("execution_contracts", file.execution_contracts.len()),
+      (
+        "execution_contracts",
+        file.execution_contracts.len() + file.retained_execution_contracts.len(),
+      ),
       ("signals", file.signals.len()),
       (
         "issue_actions",
@@ -1484,10 +1543,13 @@ impl FactoryRuntimeProfileCatalog {
       crate::runtime::factory::factory_profiles::install_pipeline_contract(&mut catalog.projects, native.clone());
     }
     for declaration in &file.execution_contracts {
-      declaration.apply(&mut catalog.projects, &natives)?;
+      declaration.apply(&mut catalog.projects, &natives, false)?;
     }
     for retained in &file.retained_execution_implementations {
       super::factory_execution_contract_file::apply_retained(retained, &mut catalog.projects, &natives)?;
+    }
+    for declaration in file.retained_execution_contracts.iter().rev() {
+      declaration.apply(&mut catalog.projects, &natives, true)?;
     }
     Ok((catalog, bindings))
   }
