@@ -143,6 +143,47 @@ pub(crate) fn clock() -> std::sync::Arc<dyn crate::FactoryExecutionClock> {
   std::sync::Arc::new(FixtureClock)
 }
 
+/// Checks the durable rejection of an attempted node without an accepted result.
+pub(crate) fn assert_stopped_at_node(snapshot: &octacity_server_store::FactoryRunSnapshot, node: &str) {
+  use octacity_server_store::FactoryFlowFailurePhase;
+
+  assert_eq!(snapshot.run.state(), FactoryRunState::Stopped);
+  let checkpoint = snapshot
+    .lifecycle_checkpoints
+    .iter()
+    .find(|row| row.id == snapshot.current.lifecycle_checkpoint_id)
+    .unwrap();
+  let failure = checkpoint.flow_failure.as_ref().expect("retained Flow failure");
+  assert_eq!(failure.phase, FactoryFlowFailurePhase::NodeExecution);
+  assert_eq!(failure.node.as_ref().map(FactoryKey::as_str), Some(node));
+  let attempt = snapshot
+    .flow
+    .attempts
+    .iter()
+    .find(|attempt| {
+      attempt.flow_run_id() == failure.flow_run_id
+        && attempt.workflow_cycle_id() == failure.cycle_id
+        && attempt.node_key().as_str() == node
+    })
+    .expect("stopped node attempt at the retained Flow coordinates");
+  assert!(
+    !snapshot
+      .flow
+      .completions
+      .iter()
+      .any(|row| row.node_attempt_id() == attempt.id()),
+    "a refused node must not have a completion"
+  );
+  assert!(
+    !snapshot
+      .flow
+      .data
+      .records
+      .iter()
+      .any(|row| row.node_attempt_id() == attempt.id())
+  );
+}
+
 /// Drives the separate durable admission and observation turns in graph tests.
 /// Human and external waits remain visible; this performs at most two passes.
 pub(crate) async fn reconcile_admission_then_observe(

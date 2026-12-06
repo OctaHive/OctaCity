@@ -1,3 +1,4 @@
+use crate::factory_node_test_support::assert_stopped_at_node;
 use crate::*;
 use async_trait::async_trait;
 use octacity_server_domain::{ArtifactId, AttemptId, BuildId, ImmutableRevision, JobId, Timestamp};
@@ -743,7 +744,7 @@ async fn run(fixture: &Fixture) -> Result<FactoryRunSnapshot, ApplicationError> 
       .unwrap()
       .nodes()
       .len();
-    if snapshot.flow.data.records.len() == expected {
+    if snapshot.run.state() == FactoryRunState::Stopped || snapshot.flow.data.records.len() == expected {
       return Ok(snapshot);
     }
   }
@@ -904,8 +905,8 @@ fn model_shaped_assessment_and_unselected_plan_cannot_authorize_a_decision() {
   crate::factory::admission::tests::factory_admission_tests::run_ready(async {
     for (trusted, selected) in [(false, true), (true, false)] {
       let h = fixture(trusted, false, selected);
-      assert!(matches!(run(&h).await, Err(ApplicationError::InvalidInput)));
-      let snapshot = h.store.factory_run_snapshot(h.run).await.unwrap();
+      let snapshot = run(&h).await.unwrap();
+      assert_stopped_at_node(&snapshot, "choose-next-action");
       assert_eq!(snapshot.flow.data.records.len(), 3);
       assert!(!snapshot.flow.data.records.iter().any(|record| {
         record
@@ -924,11 +925,15 @@ pub(crate) async fn issue_action_records(
   qualified: bool,
 ) -> FactoryRunSnapshot {
   let h = fixture_for_work(work, run_id, qualified, failing, true);
-  let result = run(&h).await;
+  let snapshot = run(&h).await.unwrap();
   if qualified {
-    result.unwrap()
+    assert!(snapshot.flow.data.records.iter().any(|record| {
+      record
+        .discovery()
+        .is_some_and(|facts| facts.kind() == FlowDiscoveryKind::Decision)
+    }));
   } else {
-    assert!(result.is_err());
-    h.store.factory_run_snapshot(h.run).await.unwrap()
+    assert_stopped_at_node(&snapshot, "choose-next-action");
   }
+  snapshot
 }

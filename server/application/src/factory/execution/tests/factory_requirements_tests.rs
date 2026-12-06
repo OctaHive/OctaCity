@@ -1,7 +1,7 @@
 //! Owner/store contracts with qualified Build-output and protected-publication ports.
 use crate::factory_flow_tests::{Execution, FactoryTestOutputBuilder, Inputs, configured_fixture_with_work};
 use crate::factory_node_test_support::{
-  Builds, document_kind,
+  Builds, assert_stopped_at_node, document_kind,
   fixtures::{key, reference},
 };
 use crate::{
@@ -561,7 +561,14 @@ pub(crate) async fn verify_specified_owner<
     )
     .await
     {
-      Ok(FactoryFlowStep::Advanced) => {}
+      Ok(FactoryFlowStep::Advanced) => {
+        if stale {
+          let stopped = backend.factory_run_snapshot(admission.run.id()).await.unwrap();
+          assert_stopped_at_node(&stopped, "specification_publication");
+          blocked = true;
+          break;
+        }
+      }
       Ok(FactoryFlowStep::Resolved(outcome)) => {
         terminal = Some(outcome);
         break;
@@ -626,12 +633,8 @@ pub(crate) async fn verify_specified_owner<
         blocked = true;
         break;
       }
-      Err(ApplicationError::InvalidInput) if stale => {
-        blocked = true;
-        break;
-      }
       other => panic!(
-        "configured requirements at {time}: {other:?}; records {:?}",
+        "configured requirements for {behavior:?} at {time}: {other:?}; records {:?}",
         snapshot
           .flow
           .data

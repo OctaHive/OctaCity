@@ -1318,6 +1318,12 @@ evidence freshness boundary and the original deadline. Trusted time is checked
 after snapshot reads and before returning a result; elapsed time and structured
 output bytes are charged within the frozen ceilings.
 
+For a permanent node rejection, the Flow runner retains `flow_failure` and
+stops the Run. The review planning, Decision and expired specification publication
+tests check the failure's node and phase in the stored checkpoint and confirm
+that the rejected attempt produced no result. The Issue status-action test also
+checks that rejected review evidence cannot move the Issue.
+
 These portable tests use the existing authoritative in-memory journal contract.
 They qualify the planning action, persistence and replay semantics; production
 evidence construction, native PostgreSQL composition and evaluator execution

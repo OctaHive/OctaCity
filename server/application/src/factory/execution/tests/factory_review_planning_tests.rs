@@ -1,3 +1,4 @@
+use crate::factory_node_test_support::assert_stopped_at_node;
 use crate::*;
 use async_trait::async_trait;
 use octacity_server_domain::{ArtifactId, AttemptId, BuildId, ImmutableRevision, JobId, Timestamp};
@@ -1023,29 +1024,7 @@ fn review_planning_retains_one_complete_plan_and_replays_it_after_owner_restart(
 fn identical_evidence_json_without_trusted_facts_cannot_create_a_review_plan() {
   crate::factory::admission::tests::factory_admission_tests::run_ready(async {
     let h = fixture();
-    let runner = FactoryFlowRunner::new(
-      h.store.clone(),
-      executor(&h, false),
-      Arc::new(Inputs),
-      crate::factory_node_test_support::clock(),
-    );
-    let mut rejected = false;
-    for time in 11..30 {
-      match runner.reconcile_flow(h.run, h.claim, at(time)).await {
-        Err(ApplicationError::InvalidInput) => {
-          rejected = true;
-          break;
-        }
-        Ok(_) => {}
-        Err(other) => panic!("unexpected failure {other:?}"),
-      }
-    }
-    assert!(
-      rejected,
-      "a model-shaped evidence document must not establish trusted provenance"
-    );
-    let snapshot = h.store.factory_run_snapshot(h.run).await.unwrap();
-    assert_eq!(snapshot.flow.data.records.len(), 1, "no review result is committed");
+    let snapshot = rejected_review_plan(&h, executor(&h, false)).await;
     assert_eq!(
       snapshot.flow.data.records[0].payload().value(),
       &serde_json::to_value(&h.manifest).unwrap()
@@ -1121,38 +1100,34 @@ fn unavailable_required_evaluator_retains_a_configured_escalation_without_review
   });
 }
 
-async fn assert_selected_input_is_rejected(h: &Fixture) -> FactoryRunSnapshot {
+async fn rejected_review_plan(h: &Fixture, executors: Arc<FactoryNodeExecutorRegistry>) -> FactoryRunSnapshot {
+  const PLANNER: &str = "freeze_independent_checks";
   let runner = FactoryFlowRunner::new(
     h.store.clone(),
-    executor(h, true),
+    executors,
     Arc::new(Inputs),
     crate::factory_node_test_support::clock(),
   );
-  let mut rejected = false;
   for time in 11..30 {
-    match runner.reconcile_flow(h.run, h.claim, at(time)).await {
-      Err(ApplicationError::InvalidInput) => {
-        rejected = true;
-        break;
-      }
-      Ok(_) => {}
-      Err(other) => panic!("unexpected failure {other:?}"),
+    runner.reconcile_flow(h.run, h.claim, at(time)).await.unwrap();
+    let snapshot = h.store.factory_run_snapshot(h.run).await.unwrap();
+    if snapshot.run.state() == FactoryRunState::Stopped {
+      assert_stopped_at_node(&snapshot, PLANNER);
+      assert_eq!(
+        snapshot.flow.data.records.len(),
+        1,
+        "only producing evidence remains retained"
+      );
+      return snapshot;
     }
   }
-  assert!(rejected, "planner must refuse unqualified input or output authority");
-  let snapshot = h.store.factory_run_snapshot(h.run).await.unwrap();
-  assert_eq!(
-    snapshot.flow.data.records.len(),
-    1,
-    "only producing evidence remains retained"
-  );
-  snapshot
+  panic!("planner must stop the Run without publishing a review plan");
 }
 #[test]
 fn a_partial_input_projection_does_not_authorize_reading_its_full_source_record() {
   crate::factory::admission::tests::factory_admission_tests::run_ready(async {
     let h = fixture_with_limits(true, 10_000, false);
-    let snapshot = assert_selected_input_is_rejected(&h).await;
+    let snapshot = rejected_review_plan(&h, executor(&h, true)).await;
     let input = snapshot
       .flow
       .data
@@ -1177,7 +1152,7 @@ fn a_plan_cannot_publish_more_bytes_than_its_frozen_output_budget() {
   crate::factory::admission::tests::factory_admission_tests::run_ready(async {
     let h = fixture_with_limits(true, 16, true);
     assert_eq!(h.profile.policy.budget().max_output_bytes(), 16);
-    let snapshot = assert_selected_input_is_rejected(&h).await;
+    let snapshot = rejected_review_plan(&h, executor(&h, true)).await;
     assert!(snapshot.flow.data.records[0].discovery().is_some());
   });
 }
@@ -1235,46 +1210,26 @@ fn a_frozen_review_deadline_cannot_outlive_its_required_evidence() {
 
 #[test]
 fn evidence_expiring_during_snapshot_observation_cannot_publish_a_plan() {
-  struct CurrentClock;
+  use std::sync::atomic::{AtomicBool, Ordering};
+  struct CurrentClock(AtomicBool);
   impl FactoryExecutionClock for CurrentClock {
     fn now(&self) -> Result<Timestamp, ApplicationError> {
-      Ok(at(2000))
+      Ok(at(if self.0.swap(true, Ordering::SeqCst) { 80 } else { 0 }))
     }
   }
   crate::factory::admission::tests::factory_admission_tests::run_ready(async {
-    let h = fixture();
-    let runner = FactoryFlowRunner::new(
-      h.store.clone(),
-      executor_with_clock(&h, true, Arc::new(CurrentClock)),
-      Arc::new(Inputs),
-      crate::factory_node_test_support::clock(),
-    );
-    let mut rejected = false;
-    for time in 11..30 {
-      match runner.reconcile_flow(h.run, h.claim, at(time)).await {
-        Err(ApplicationError::InvalidInput) => {
-          rejected = true;
-          break;
-        }
-        Ok(_) => {}
-        Err(other) => panic!("unexpected failure {other:?}"),
-      }
-    }
-    assert!(
-      rejected,
-      "freshness must be checked with trusted time after the asynchronous snapshot read"
-    );
-    assert_eq!(
-      h.store
-        .factory_run_snapshot(h.run)
-        .await
-        .unwrap()
-        .flow
-        .data
-        .records
-        .len(),
-      1
-    );
+    let h = fixture_with_freshness(true, 10_000, true, 80);
+    let clock = Arc::new(CurrentClock(AtomicBool::new(false)));
+    let snapshot = rejected_review_plan(&h, executor_with_clock(&h, true, clock)).await;
+    let attempt = snapshot
+      .flow
+      .attempts
+      .iter()
+      .find(|row| row.node_key() == &key("freeze_independent_checks"))
+      .unwrap();
+    assert!(attempt.started_at() < at(80));
+    assert!(at(80) < attempt.deadline());
+    assert!(at(80) < attempt.claim().expires_at());
   });
 }
 
@@ -1288,29 +1243,7 @@ fn a_larger_node_window_cannot_reopen_an_expired_review_policy_window() {
   }
   crate::factory::admission::tests::factory_admission_tests::run_ready(async {
     let h = fixture();
-    let runner = FactoryFlowRunner::new(
-      h.store.clone(),
-      executor_with_clock(&h, true, Arc::new(CurrentClock)),
-      Arc::new(Inputs),
-      crate::factory_node_test_support::clock(),
-    );
-    let mut rejected = false;
-    for time in 11..30 {
-      match runner.reconcile_flow(h.run, h.claim, at(time)).await {
-        Err(ApplicationError::InvalidInput) => {
-          rejected = true;
-          break;
-        }
-        Ok(_) => {}
-        Err(other) => panic!("unexpected failure {other:?}"),
-      }
-    }
-    assert!(
-      rejected,
-      "the original installed policy window must end authority even while node, claim and evidence remain valid"
-    );
-    let snapshot = h.store.factory_run_snapshot(h.run).await.unwrap();
-    assert_eq!(snapshot.flow.data.records.len(), 1);
+    let snapshot = rejected_review_plan(&h, executor_with_clock(&h, true, Arc::new(CurrentClock))).await;
     let attempt = snapshot
       .flow
       .attempts
@@ -1318,7 +1251,12 @@ fn a_larger_node_window_cannot_reopen_an_expired_review_policy_window() {
       .find(|a| a.node_key() == &key("freeze_independent_checks"))
       .unwrap();
     assert!(at(1100) < attempt.deadline());
+    assert!(at(1100) < attempt.claim().expires_at());
     assert!(at(1100) < h.manifest.items()[0].fresh_until());
+    assert!(
+      attempt.started_at().unix_millis() + i64::try_from(h.profile.policy.budget().max_elapsed_millis()).unwrap()
+        <= 1100
+    );
   });
 }
 
