@@ -9,10 +9,12 @@ import json
 from pathlib import Path
 import re
 import shlex
+import sys
 import uuid
 from urllib.parse import urlencode, urlsplit
 
 import local_stand_state as state
+from configure_local_stand_server import MAX_FACTORY_PROFILE_BYTES
 from local_stand_build_inputs import BuildSnapshot
 from local_stand_output_limits import has_internal_output_counts, with_internal_output_counts
 
@@ -1082,13 +1084,62 @@ def _stage_agent_profile(directory: Path, agent_policy: dict) -> Path:
     return destination
 
 
-def provision_access_profile(client, project: str, namespace, catalog_path: Path) -> None:
+def _is_delivery_ceiling(row: dict) -> bool:
+    return row["kind"] == "permission_ceiling" and row["alias"].startswith("delivery-ceiling-")
+
+
+def _owns_access_head(client, base: str, namespace, receipts: Path, record: dict) -> bool:
+    from bootstrap_local_stand import HttpStatusError
+
+    reference = record["reference"]
+    version = reference["version"]
+    grants = record["definition"]["permissions"]
+    for path in (receipts / str(version)).glob("*.json"):
+        pending = state.load_json_object(state.read_regular_file(path, "Delivery access publication",
+            max_bytes=MAX_FACTORY_PROFILE_BYTES, modes=frozenset({0o600})), "Delivery access publication")
+        expected = pending["expected_current"]
+        if (pending["kind"] != "access" or pending["id"] != reference["id"]
+                or (version == 1 and expected is not None)
+                or (version > 1 and (not isinstance(expected, dict) or expected.get("version") != version - 1
+                    or expected.get("id") != reference["id"] or expected.get("project_id") != reference["project_id"]))):
+            raise ValueError("Invalid retained Delivery access publication")
+        if not triage.same_permissions(pending["definition"]["permissions"], grants):
+            continue
+        try:
+            # The prior head is fenced. Only an accepted replay can prove ownership of this version.
+            if triage.publish_access_profile(client, base, namespace, pending, validate=False) == reference:
+                return True
+        except HttpStatusError as error:
+            # A request without an accepted replay may fail current permission
+            # qualification before the server checks its stale predecessor.
+            if error.status not in (409, 412, 422):
+                raise
+    return False
+
+
+def _report_retained_access_profile(version: int, installed: dict, requested: dict) -> None:
+    limits = []
+    for section in ("resources", "outputs"):
+        for field, required in sorted(requested.get(section, {}).items()):
+            available = installed.get(section, {}).get(field, 0)
+            if type(required) is int and required > available:
+                limits.append(f"{field} requires {required}, available {available}")
+    requested_descendants = requested.get("max_descendants", 0)
+    available_descendants = installed.get("max_descendants", 0)
+    if requested_descendants > available_descendants:
+        limits.append(f"max_descendants requires {requested_descendants}, available {available_descendants}")
+    differences = f" ({', '.join(limits)})" if limits else ""
+    print(f"Retained Delivery v{version} has different permissions from the installed Delivery ceiling{differences}. "
+          "Review Project → Factory settings → Access profiles and publish a reviewed version if needed.", file=sys.stderr)
+
+
+def provision_access_profile(client, project: str, namespace, catalog_path: Path, receipts: Path) -> None:
     """Publish the installed Delivery ceiling without selecting it for triage."""
     catalog = state.load_json_object(state.read_regular_file(catalog_path, "Factory profile catalog",
-        max_bytes=triage.server.MAX_FACTORY_PROFILE_BYTES, modes=frozenset({0o600})), "Factory profile catalog")
+        max_bytes=MAX_FACTORY_PROFILE_BYTES, modes=frozenset({0o600})), "Factory profile catalog")
     ceilings = [row for owner in catalog["projects"] if owner["project_id"] == project
         for row in owner["references"]
-        if row["kind"] == "permission_ceiling" and row["alias"].startswith("delivery-ceiling-")]
+        if _is_delivery_ceiling(row)]
     if not ceilings:
         return
     # Additive installations append their current declaration after retained ceilings.
@@ -1104,12 +1155,20 @@ def provision_access_profile(client, project: str, namespace, catalog_path: Path
     if candidates:
         current = candidates[0]["reference"]["reference"]
         record = client.get(f"{base}/access/{current['id']}/versions/{current['version']}?digest={current['digest']}")["policy"]["policy"]
-        if record["definition"]["name"] == "Delivery" and triage.same_permissions(record["definition"]["permissions"], permissions):
+        installed = record["definition"]
+        if installed["name"] == "Delivery" and triage.same_permissions(installed["permissions"], permissions):
             return
-        if current["id"] != identity or record["definition"]["name"] != "Delivery":
+        if current["id"] != identity or installed["name"] != "Delivery":
             raise ValueError("Delivery access profile has operator changes; review the installed Delivery ceiling before retrying")
-    triage.publish_access_profile(client, base, namespace, {"kind": "access", "id": identity,
-        "expected_current": current, "definition": {"name": "Delivery", "permissions": permissions}})
+        if not _owns_access_head(client, base, namespace, receipts, record):
+            _report_retained_access_profile(current["version"], installed["permissions"], permissions)
+            return
+    draft = {"kind": "access", "id": identity, "expected_current": current,
+             "definition": {"name": "Delivery", "permissions": permissions}}
+    version = 1 if current is None else current["version"] + 1
+    filename = hashlib.sha256(json.dumps(draft, sort_keys=True).encode()).hexdigest() + ".json"
+    state.publish_immutable_json(receipts / str(version) / filename, draft)
+    triage.publish_access_profile(client, base, namespace, draft)
 
 
 

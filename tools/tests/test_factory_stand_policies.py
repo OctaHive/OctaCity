@@ -1,6 +1,8 @@
 """Stand policy setup uses the public versioned management contract."""
+from contextlib import redirect_stderr
 import copy
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -76,6 +78,7 @@ class FactoryStandPoliciesTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.catalog = Path(temporary.name) / 'catalog.json'
+        self.access_receipts = Path(temporary.name) / 'delivery-access'
         self.project, self.namespace = str(uuid.uuid4()), uuid.uuid4()
         self.permissions = {'mounts': [{'root': '/octacity/protected', 'mode': 'read_only'}],
             'secret_profiles': ['triage-model', 'triage-mcp']}
@@ -148,9 +151,95 @@ class FactoryStandPoliciesTests(unittest.TestCase):
                 for p in reversed(plugins)]}}})
         self.catalog.write_text(json.dumps(self.installed))
         before, defaults = self.client.get(self.base), self.client.get(self.base + '/defaults')
-        delivery.provision_access_profile(self.client, self.project, self.namespace, self.catalog)
+        delivery.provision_access_profile(self.client, self.project, self.namespace, self.catalog, self.access_receipts)
         self.assertEqual(self.client.get(self.base), before)
         self.assertEqual(self.client.get(self.base + '/defaults'), defaults)
+
+    def test_delivery_only_advances_unmodified_installer_permissions(self):
+        from unittest.mock import patch
+        from bootstrap_local_stand import TransportError
+
+        identity = str(uuid.uuid5(self.namespace, 'stand-delivery-access'))
+        self._delivery_ceiling(300000)
+        self._delivery_ceiling(420000)
+        self.assertEqual(self.client.records[('access', identity)][-1]['policy']['definition']['permissions'],
+            {'resources': {'elapsed_millis': 420000}})
+        publish = self.client.post
+        def lose_publication_response(path, key, draft):
+            result = publish(path, key, draft)
+            if path == self.base and draft['definition']['permissions']['resources']['elapsed_millis'] == 480000:
+                raise TransportError('lost accepted response')
+            return result
+        with patch.object(self.client, 'post', side_effect=lose_publication_response):
+            with self.assertRaises(TransportError):
+                self._delivery_ceiling(480000)
+        self.assertEqual(self.client.records[('access', identity)][-1]['policy']['definition']['permissions'],
+            {'resources': {'elapsed_millis': 480000}})
+        self._delivery_ceiling(560000)
+        self.assertEqual(self.client.records[('access', identity)][-1]['policy']['definition']['permissions'],
+            {'resources': {'elapsed_millis': 560000}})
+        manual = self.client.publish('access', identity, {'name': 'Delivery',
+            'permissions': {'resources': {'elapsed_millis': 210000}}})
+        self._delivery_ceiling(600000)
+        self._delivery_ceiling(600000)
+        self.assertEqual(self.client.records[('access', identity)][-1], manual)
+        restored = self.client.publish('access', identity, {'name': 'Delivery',
+            'permissions': {'resources': {'elapsed_millis': 300000}}})
+        self._delivery_ceiling(720000)
+        self.assertEqual(self.client.records[('access', identity)][-1], restored,
+            'an operator can intentionally restore an earlier installer value under a new policy version')
+
+    def test_delivery_explains_a_legacy_access_limit_without_overwriting_the_profile(self):
+        identity = str(uuid.uuid5(self.namespace, 'stand-delivery-access'))
+        legacy = {'kind': 'access', 'id': identity, 'expected_current': None,
+                  'definition': {'name': 'Delivery', 'permissions': {'resources': {'elapsed_millis': 300000}}}}
+        triage.publish_access_profile(self.client, self.base, self.namespace, legacy)
+        original = copy.deepcopy(self.client.records[('access', identity)])
+        defaults = self.client.get(self.base + '/defaults')
+        message = io.StringIO()
+        with redirect_stderr(message):
+            self._delivery_ceiling(420000)
+        self.assertIn('Delivery v1', message.getvalue())
+        self.assertIn('elapsed_millis requires 420000, available 300000', message.getvalue())
+        self.assertIn('Factory settings → Access profiles', message.getvalue())
+        self.assertEqual(self.client.records[('access', identity)], original)
+        self.assertEqual(self.client.get(self.base + '/defaults'), defaults)
+        self.assertFalse(self.access_receipts.exists())
+
+    def test_delivery_preserves_the_competing_head_if_stale_publication_no_longer_validates(self):
+        from unittest.mock import patch
+        from bootstrap_local_stand import HttpStatusError, TransportError
+
+        identity = str(uuid.uuid5(self.namespace, 'stand-delivery-access'))
+        self._delivery_ceiling(300000)
+        post = self.client.post
+        def drop_unaccepted_request(path, key, draft):
+            if path == self.base and draft['definition']['permissions']['resources']['elapsed_millis'] == 420000:
+                raise TransportError('request did not reach the server')
+            return post(path, key, draft)
+        with patch.object(self.client, 'post', side_effect=drop_unaccepted_request):
+            with self.assertRaises(TransportError):
+                self._delivery_ceiling(420000)
+        self.assertEqual(len(self.client.records[('access', identity)]), 1)
+        manual = self.client.publish('access', identity, {'name': 'Delivery',
+            'permissions': {'resources': {'elapsed_millis': 420000}}})
+        def reject_obsolete_request(path, key, draft):
+            if path == self.base:
+                self.assertEqual(draft['expected_current']['version'], 1)
+                self.assertEqual(draft['definition'], manual['policy']['definition'])
+                raise HttpStatusError('publish access profile', 422)
+            return post(path, key, draft)
+        with patch.object(self.client, 'post', side_effect=reject_obsolete_request):
+            self._delivery_ceiling(600000)
+        self.assertEqual(self.client.records[('access', identity)][-1], manual)
+
+    def _delivery_ceiling(self, elapsed):
+        alias = f'delivery-ceiling-{elapsed}'
+        permissions = {'resources': {'elapsed_millis': elapsed}}
+        self.installed['projects'][0]['references'].append({'kind': 'permission_ceiling', 'alias': alias,
+            'reference': triage._reference(alias), 'metadata': {'permission_declarations': permissions}})
+        self.catalog.write_text(json.dumps(self.installed))
+        delivery.provision_access_profile(self.client, self.project, self.namespace, self.catalog, self.access_receipts)
 
 class CommonIssueWriterCeilingTests(unittest.TestCase):
     def test_common_writer_cannot_expand_an_existing_reviewed_project_ceiling(self):

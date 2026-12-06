@@ -1560,6 +1560,19 @@ The ordinary stand installs the local classification capability, **Triage** and
 with the original root/installation arguments preserves published pipelines and
 operator data. Classification application remains an explicit Flow setting.
 
+The installer records its Project `Delivery` access profile publication before
+sending it. A replay of
+that exact request proves ownership of the current profile version, including
+after a lost response. If an unaccepted request is rejected during permission
+validation or version checking, the current publication stays in place. Older
+profiles without publication evidence and operator publications keep their own
+versions, including when their permissions match an old installer value. When
+such a retained profile differs from the installed ceiling, the launcher prints
+its version and any known limit shortfalls with the required and available
+values. Open **Project → Factory settings → Access profiles** and publish a
+reviewed version if the selected Flow needs additional authority. Existing
+Configurations keep their pinned access profile versions.
+
 The stand also seeds **Правила классификации Issue** from
 `deployment/local-stand/issue-classification-rules.ru.md`; its title and asset path
 are configured in `factory-triage.json`. It explains the eight default selected

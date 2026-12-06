@@ -351,10 +351,11 @@ def project_policies(client, base: str) -> list[dict]:
     raise ValueError("Factory policy catalog exceeded its page limit")
 
 
-def publish_access_profile(client, base: str, namespace: uuid.UUID, draft: dict) -> dict:
+def publish_access_profile(client, base: str, namespace: uuid.UUID, draft: dict, *, validate: bool = True) -> dict:
     """Validate and publish through the ordinary versioned policy owner."""
     key = str(uuid.uuid5(namespace, "access-profile/" + json.dumps(draft, sort_keys=True)))
-    client.post(f"{base}/validate", key, draft)
+    if validate:
+        client.post(f"{base}/validate", key, draft)
     return client.post(base, key, draft)["policy"]["policy"]["reference"]
 
 

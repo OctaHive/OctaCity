@@ -253,6 +253,32 @@ def load_json_object(contents: bytes, description: str) -> dict[str, object]:
     return document
 
 
+def json_document(value: dict) -> bytes:
+    """Encode stable UTF-8 bytes for immutable installation records and their digests."""
+
+    return (json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n").encode()
+
+
+def publish_immutable_json(path: Path, value: dict) -> None:
+    """Write a private installation record or accept an identical replay."""
+
+    publish_immutable_file(path, json_document(value))
+
+
+def publish_immutable_file(
+    path: Path, contents: bytes, *, description: str = "immutable local-stand record", max_bytes: int | None = None
+) -> None:
+    """Publish bounded bytes once, accepting only a byte-identical private file on replay."""
+
+    if max_bytes is not None and len(contents) > max_bytes:
+        raise ValueError(f"{path.name} exceeds {max_bytes} bytes")
+    ensure_private_directory(path.parent)
+    if publish_exclusive_private_file(path, contents):
+        return
+    if read_regular_file(path, description, max_bytes=len(contents), modes=frozenset({PRIVATE_FILE_MODE})) != contents:
+        raise ValueError(f"{description} differs: {path}")
+
+
 def publish_exclusive_private_file(path: Path, contents: bytes) -> bool:
     """Publish one private file without replacing an existing filesystem entry."""
 

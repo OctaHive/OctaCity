@@ -198,7 +198,8 @@ def run_triage_stand(root: Path, source: str | None, revision: str | None, *,
                 launcher.up(launcher.parse_arguments(arguments), expected_configuration=expected, native=native)
             catalog = selected.get("factory_profiles", installed["factory_profiles"])
             delivery_profiles = delivery.publish_roles(client, project, namespace, catalog)
-            delivery.provision_access_profile(client, project, namespace, catalog)
+            delivery.provision_access_profile(client, project, namespace, catalog,
+                root / "evidence" / "factory-delivery-access" / project)
             if seed_delivery and has_triage_example:
                 return factory_stand_flow.publish_delivery(client, project, repository_id, namespace,
                     delivery_profiles, delivery_write_directories)
