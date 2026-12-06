@@ -1317,7 +1317,7 @@ def _packaged_github() -> tuple[bytes, str]:
     return read("/bin/cat", "/usr/local/bin/octacity-github"), git[0].decode()
 
 
-def publish_roles(client, project: str, namespace, catalog_path: Path) -> None:
+def publish_roles(client, project: str, namespace, catalog_path: Path) -> dict:
     """Publish reusable roles with fixed initial keys through the Project owner."""
     import uuid
     import configure_local_stand_server as server
@@ -1356,6 +1356,7 @@ def publish_roles(client, project: str, namespace, catalog_path: Path) -> None:
         runtimes.get(TESTER_ANALYZE_MODE, {}).get("ceiling", {}).get("budget"))
     if separate_tester_budgets:
         declarations.append(("Tester", TESTER_ANALYZE_MODE, tester_description))
+    published = {}
     for name, kind, runtime, description in (
         (name, kind, alias, description) for name, kind, description in declarations
         for alias in sorted(runtimes.keys() & available) if alias == kind or
@@ -1376,11 +1377,12 @@ def publish_roles(client, project: str, namespace, catalog_path: Path) -> None:
         # an agent or overwrite operator-owned settings through an idempotency key.
         from bootstrap_local_stand import HttpStatusError
         try:
-            client.get(f"{base}/factory-role-profiles/{profile_id}")
+            retained = client.get(f"{base}/factory-role-profiles/{profile_id}")
         except HttpStatusError as error:
             if error.status != 404:
                 raise
         else:
+            published[runtime] = retained
             continue
         if name != "Tester":
             settings = {field: ceiling[field] for field in ("toolchain", "permissions")}
@@ -1401,9 +1403,13 @@ def publish_roles(client, project: str, namespace, catalog_path: Path) -> None:
             {"id": profile_id, "role": role, "capability": runtime, "definition": definition})
         if reviewed["incompatibility"] is not None:
             raise ValueError(f"Delivery {name} profile is incompatible with its installed Runtime")
-        client.post(f"{base}/factory-role-publications", f"{namespace}-{profile_key}-profile", {"profiles": [{
+        publication = client.post(f"{base}/factory-role-publications", f"{namespace}-{profile_key}-profile", {"profiles": [{
             "id": profile_id, "role": role, "expected_current_version": None,
             "definition": reviewed["profile"]["definition"]}]})
+        published[runtime] = publication["profiles"][0]
+    if not separate_tester_budgets and TESTER_PREPARE_MODE in published:
+        published[TESTER_ANALYZE_MODE] = published[TESTER_PREPARE_MODE]
+    return published
 
 
 def stage_publication(directory: Path, catalog: dict, project: dict, repository: dict, branch: str,

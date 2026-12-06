@@ -1006,6 +1006,14 @@ class FactoryStandTriageTests(unittest.TestCase):
                 original = copy.deepcopy(selected)
                 before_publication = len(calls)
                 receipt = stand.publish_triage(client, project, selected, namespace)
+                drafted = published["flows"][receipt["flow"]["id"]]["root"]["nodes"]
+                for node in drafted:
+                    if node["key"] in profiles:
+                        self.assertRegex(node["task"][0], "[А-Яа-я]")
+                russian_documents = {body["name"]: body["content"] for path, _, body in calls
+                                     if path == base + "/input-documents"}
+                for name in ("Цели проекта OctaCity", "Критерии завершения Triage"):
+                    self.assertRegex(russian_documents[name], "[А-Яа-я]")
                 first = copy.deepcopy(calls[before_publication:])
                 self.assertEqual(stand.publish_triage(client, project, selected, namespace), receipt)
                 self.assertEqual(calls[before_publication + len(first):], first,
@@ -1040,7 +1048,7 @@ class FactoryStandTriageTests(unittest.TestCase):
         self.assertEqual(set(nodes), {"eligibility", "eligibility_gate", "classification"})
         for stage in profiles:
             assignment = "\n".join(nodes[stage]["task"])
-            self.assertIn("protected result contract", assignment)
+            self.assertIn("контракт результата", assignment)
             self.assertEqual(nodes[stage]["profile_selection"]["candidates"]["selected"]["build"]["server_binding"], "exact-installed-compilation")
             self.assertEqual(nodes[stage]["profile_selection"]["role"], profiles[stage]["role"])
         self.assertEqual(nodes["classification"]["outcomes"][0]["issue_fields"]["policy"], "issue-fields")

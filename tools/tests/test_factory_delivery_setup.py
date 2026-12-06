@@ -1346,7 +1346,7 @@ JS
                     return {"role": {"reference": {"id": body["role"]["id"], "version": 1}}}
                 for row in body.get("profiles", []):
                     profiles[row["id"]] = copy.deepcopy(row)
-                return {}
+                return {"profiles": body.get("profiles", [])}
 
         with tempfile.TemporaryDirectory() as directory:
             catalog = Path(directory) / "catalog.json"
@@ -1400,7 +1400,7 @@ JS
                     return {"role": {"reference": {"id": body["role"]["id"], "version": 1}}}
                 for profile in body.get("profiles", []):
                     published[profile["id"]] = profile
-                return {}
+                return {"profiles": body.get("profiles", [])}
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "catalog.json"
             path.write_text(json.dumps(catalog)); path.chmod(0o600)
@@ -1441,7 +1441,7 @@ JS
                 if body.get("role"):
                     return {"role": {"reference": {"id": body["role"]["id"], "version": 1}}}
                 profiles.extend(body.get("profiles", []))
-                return {}
+                return {"profiles": body.get("profiles", [])}
         with tempfile.TemporaryDirectory() as directory:
             catalog = Path(directory) / "catalog.json"
             catalog.write_text(json.dumps({"projects": [{"project_id": "project", "role_profiles": {

@@ -419,6 +419,24 @@ class FactoryStandRecoveryTests(unittest.TestCase):
         self.publish_delivery_roles.assert_called_once()
         self.assertEqual((self.root / "evidence/factory-triage.json").read_bytes(), before)
 
+    def test_default_stand_seeds_delivery_after_installing_explicit_publication_authority(self):
+        token = self.root / "delivery-test-token"
+        token.write_text("fixture-token\n")
+        token.chmod(0o600)
+        profiles = {"delivery-coder": {"reference": {"id": "coder"}}}
+        self.publish_delivery_roles.return_value = profiles
+        calls = []
+        self.publish_delivery_roles.side_effect = lambda *_: calls.append("roles") or profiles
+        with mock.patch.object(stand.delivery, "provision_access_profile", side_effect=lambda *_: calls.append("access")), \
+                mock.patch.object(stand.factory_stand_flow, "publish_delivery", create=True,
+                                  side_effect=lambda *_: calls.append("publication")) as publish:
+            self._resume("--delivery-write-directory", "ui", "--delivery-target-branch", "main",
+                         "--delivery-token-file", str(token))
+        self.assertEqual(calls, ["roles", "access", "publication"])
+        self.assertEqual(publish.call_args.args[1:3], (self.project, self.repository))
+        self.assertEqual(publish.call_args.args[4:], (profiles, ["ui"]))
+        self.assertEqual(self.source_publications, [])
+
     def test_default_start_provisions_triage_and_delivery_access_with_one_standard_launch(self):
         triage_permissions = {"secret_profiles": ["triage-model", "triage-mcp"]}
         delivery_permissions = {"mounts": [{"root": "/workspace/source", "mode": "read_write"}],

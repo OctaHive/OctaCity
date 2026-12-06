@@ -139,6 +139,7 @@ def run_triage_stand(root: Path, source: str | None, revision: str | None, *,
     if delivery_test_packs and not receipt_file.exists():
         raise ValueError("install Delivery on an initialized Factory stand using the same --root")
     delivery_token = read_github_token(delivery_token_file) if delivery_token_file else None
+    seed_delivery = seed_example and delivery_token is not None and bool(delivery_write_directories)
     if (root / "config/server").exists() and not resources_file.exists():
         raise ValueError("this stand has another server installation; use a clean disposable stand root")
     if github_token_file is None and not (root / "evidence/factory-github-connection.json").exists():
@@ -178,7 +179,7 @@ def run_triage_stand(root: Path, source: str | None, revision: str | None, *,
         "integration_id": str(uuid.uuid5(namespace, "source")), "adapter_id": "git",
         "adapter_sha256": vcs_digest, "credential_handle": "anonymous"}]})
 
-    def install_delivery(project: str) -> None:
+    def install_delivery(project: str, *, has_triage_example: bool) -> dict | None:
         client = integration.LocalStandClient(root, bootstrap.DEFAULT_ORIGIN)
         repository_id = _read_json(resources_file)["repository"]
         packs = [delivery.read_test_pack(path, client=client, project=project) for path in delivery_test_packs or ()]
@@ -195,8 +196,12 @@ def run_triage_stand(root: Path, source: str | None, revision: str | None, *,
                     arguments.extend(("--" + name.replace("_", "-"), str(path)))
                 launcher.up(launcher.parse_arguments(arguments), expected_configuration=expected, native=native)
             catalog = selected.get("factory_profiles", installed["factory_profiles"])
-            delivery.publish_roles(client, project, namespace, catalog)
+            delivery_profiles = delivery.publish_roles(client, project, namespace, catalog)
             delivery.provision_access_profile(client, project, namespace, catalog)
+            if seed_delivery and has_triage_example:
+                return factory_stand_flow.publish_delivery(client, project, repository_id, namespace,
+                    delivery_profiles, delivery_write_directories)
+        return None
 
     if receipt_file.exists():
         # Bootstrap receipts are immutable seeds, not the current installation.
@@ -263,8 +268,8 @@ def run_triage_stand(root: Path, source: str | None, revision: str | None, *,
             if upgraded_vcs or upgraded_catalog or upgraded_session:
                 arguments.append("--update-factory-installation")
             launcher.up(launcher.parse_arguments(arguments), before_agent=prepare_project, native=native)
-        install_delivery(retained["project"])
-        return retained
+        delivery_configuration = install_delivery(retained["project"], has_triage_example=reference is not None)
+        return {**retained, "delivery": delivery_configuration} if delivery_configuration is not None else retained
     executable = install_runtime_executable(root, native.path)
     if not resources_file.exists() or not assets_file.exists():
         _prepare_bootstrap_services(root, native)
@@ -308,12 +313,13 @@ def run_triage_stand(root: Path, source: str | None, revision: str | None, *,
     if seed_example:
         selection = triage.pipeline_selection(client, resources, profiles, context, connection, namespace,
             settings["permissions"], policy_defaults=defaults)
-        published = publish_triage(client, resources["project"], selection, namespace, retained_configuration=configuration)
+        published = publish_triage(client, resources["project"], selection, namespace,
+            retained_configuration=configuration, **({"enabled": True} if seed_delivery else {}))
     receipt = {"schema_version": 1, "origin": bootstrap.DEFAULT_ORIGIN, "project": resources["project"],
         "profiles": profiles, "context": context, **published}
     _private_json(receipt_file, receipt)
-    install_delivery(resources["project"])
-    return receipt
+    delivery_configuration = install_delivery(resources["project"], has_triage_example=seed_example)
+    return {**receipt, "delivery": delivery_configuration} if delivery_configuration is not None else receipt
 
 
 def prepare_triage_resources(client, pool: str, source: str, image: str, namespace: uuid.UUID) -> dict:
@@ -480,7 +486,7 @@ def publish_triage_context(client, project: str, namespace: uuid.UUID) -> dict:
     """
     goals = launcher.REPOSITORY / "deployment/local-stand/project-goals.md"
     published = client.post(f"/api/v1/projects/{project}/input-documents",
-        f"{namespace}-triage-goals", {"name": "OctaCity project goals", "content": goals.read_text()})
+        f"{namespace}-triage-goals-ru", {"name": "Цели проекта OctaCity", "content": goals.read_text(encoding="utf-8")})
     rules = publish_classification_rules(client, project, namespace)
     return {"project_id": project, "goals": published["artifact"], "documents": {"classification-rules": rules}}
 
@@ -528,7 +534,7 @@ def publish_triage_roles(client, project: str, namespace: uuid.UUID, *,
 
 
 def publish_triage(client, project: str, selection: dict, namespace: uuid.UUID, *,
-                   retained_configuration: dict | None = None) -> dict:
+                   retained_configuration: dict | None = None, enabled: bool = False) -> dict:
     """Publish the ordinary example, retaining exact server references and disabled intake."""
     if retained_configuration is not None:
         configuration = retained_configuration
@@ -537,15 +543,16 @@ def publish_triage(client, project: str, selection: dict, namespace: uuid.UUID, 
         factory_stand_flow.prepare_project_fields(client, project, namespace)
         flow_id = str(uuid.uuid5(namespace, "flow/triage/manual-v1"))
         configuration_id = _seed_configuration_id(namespace)
-        criteria = client.post(f"/api/v1/projects/{project}/input-documents", f"{namespace}-manual-v1-criteria",
-            {"name": "Triage completion criteria", "content": factory_stand_flow.completion_document()["content"]})["artifact"]
+        criteria_document = launcher.REPOSITORY / "deployment/local-stand/factory-triage-example.ru.md"
+        criteria = client.post(f"/api/v1/projects/{project}/input-documents", f"{namespace}-manual-v1-criteria-ru",
+            {"name": "Критерии завершения Triage", "content": criteria_document.read_text(encoding="utf-8")})["artifact"]
         draft = factory_stand_flow.flow_draft(client, project, selection, namespace, criteria)
         body = {"id": flow_id, "project_id": project, "definition": draft}
         preview = client.post("/api/v1/flow-definitions/validate", f"{namespace}-manual-v1-flow-review", body)
         if preview.get("diagnostics", {}).get("errors"):
             raise ValueError("stand Flow requires explicit review before publication")
         reviewed = {key: preview[key] for key in ("closure", "limits", "data_schemas", "pools") if key in preview}
-        definition = {**copy.deepcopy(selection["configuration"]), "flow": reviewed, "enabled": False}
+        definition = {**copy.deepcopy(selection["configuration"]), "flow": reviewed, "enabled": enabled}
         validation = client.post("/api/v1/factory-configurations/validate", f"{namespace}-manual-v1-configuration-review",
             {"id": configuration_id, "project_id": project, "definition": definition})
         if validation.get("diagnostics", {}).get("errors"):
@@ -578,7 +585,7 @@ def main(arguments=None) -> int:
     parser.add_argument("--github-token-file", type=Path,
                         help="explicit private PAT file for the selected GitHub integration")
     parser.add_argument("--no-example-pipeline", action="store_true",
-                        help="install technical capabilities and profiles without authoring a Factory Flow or Configuration")
+                        help="install technical capabilities and profiles without publishing Triage or Delivery examples")
     parser.add_argument("--factory-profiles", type=Path,
                         help="complete private operator catalog; uses ordinary setup without seeding Runs")
     parser.add_argument("--factory-runtime-bundle", type=Path, help="private installed AI Runtime directory")

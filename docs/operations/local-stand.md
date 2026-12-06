@@ -1519,6 +1519,12 @@ profile history and published pipeline pins remain part of the installation.
 
 #### Build both pipelines entirely through UI
 
+On a clean stand, `tools/factory-stand` publishes the manual Triage and
+Delivery examples when you supply approved Delivery write directories, the
+target branch and its private publication token. Installation publishes the
+definitions and Russian Project documents without starting a Run. The GitHub
+Source for Triage remains disabled. See the [Russian installation and verification steps](triage-and-delivery-ui.ru.md).
+
 The ordinary stand installs the local classification capability, **Triage** and
 **Delivery** access profiles and the shared **Standard** launch policy. Updating
 with the original root/installation arguments preserves published pipelines and

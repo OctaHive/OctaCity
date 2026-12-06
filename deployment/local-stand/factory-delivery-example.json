@@ -1,0 +1,41 @@
+{
+  "preset": "ticket-delivery",
+  "ui_repository": "https://github.com/OctaHive/OctaCity",
+  "profiles": {
+    "specification_author": "delivery-coder",
+    "protected_tests": "delivery-tester-prepare",
+    "implementation": "delivery-coder",
+    "review": "delivery-reviewer",
+    "validation_classification": "delivery-reviewer",
+    "delivery_devops": "delivery-devops"
+  },
+  "baseline_command": "delivery-baseline-isolated-v2",
+  "candidate_commands": {
+    "v5": "delivery-candidate-diagnostics-isolated-v2",
+    "v4": "delivery-candidate-isolated-v2"
+  },
+  "required_fields": ["priority", "work_kind", "size", "risk", "reproducibility"],
+  "choice_thresholds": {"requirements_needed": "large"},
+  "admission": {
+    "risk": {"field": "risk", "values": {"low": "low", "high": "high"}},
+    "allowed": {"work_kind": ["feature_request", "defect"]}
+  },
+  "code": {
+    "specification_author": "write",
+    "protected_tests": "base",
+    "tests_on_base": "base",
+    "implementation": "write",
+    "review": "candidate",
+    "protected_validation": "candidate",
+    "validation_classification": "candidate",
+    "publish_pull_request": "candidate"
+  },
+  "instructions": {
+    "specification_author": ["Подготовь предложение, дизайн, изменения требований и задачи OpenSpec по принятому Issue. Сохрани исходные критерии приёмки. Для дефекта добавь наблюдаемый критерий регрессии."],
+    "protected_tests": ["Изучи исходный проект и его инструменты. Подготовь изолированные тесты по принятым требованиям и проверь, что они загружаются. Для дефекта подтверди ожидаемое падение проверки на исходном коде. Сохрани тесты в закрытом артефакте и передай исполнителю проверки только предусмотренные контрактом данные."],
+    "implementation": ["Внеси изменения в разрешённых каталогах. Изучи инструкции проекта и манифесты зависимостей. Запусти существующие тесты, применимые проверки сборки, типов и линтера, а также открытые регрессионные тесты. Исправь ошибки и перепроверь результат. При доработке используй public_feedback и remediation, сохраняя исходные критерии. Возвращай public_checks с командами и фактическими exit_code: 0 — успех, положительный код — ошибка, -1 — обязательную проверку не удалось запустить. Не запрашивай код закрытых тестов."],
+    "review": ["Проверь зафиксированный кандидат по принятым требованиям. Приведи конкретные замечания и доказательства, сохрани кандидат без правок. При ошибке кода установи public_tests в violated. Если публичная проверка не запустилась из-за окружения, установи indeterminate и подходящий preparation_failure. Передай в public_check_failures команду, фактический exit_code (-1, если запуск недоступен) и краткую публичную причину. Исключи секреты, личные пути, необработанные логи и код закрытых тестов."],
+    "validation_classification": ["По сохранённому отчёту отличи дефект кандидата от сбоя окружения или отсутствия доказательств. Укажи конкретную причину. Проверка, которая не завершилась, не подтверждает успех."],
+    "prepare_pull_request": ["Подготовь на русском короткий заголовок и описание черновика Pull Request: что исправлено, как проверено и какие замечания остались. Опираться можно только на принятые публичные материалы."]
+  }
+}
