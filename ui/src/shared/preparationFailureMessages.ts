@@ -3,6 +3,8 @@ export const preparationFailureMessages = {
   dependency_mismatch: 'factory.preparationDependencyMismatch',
   generated_contract_mismatch: 'factory.preparationContractMismatch',
   toolchain_unavailable: 'factory.preparationToolchainUnavailable',
+  octa_source_unavailable: 'factory.octaLockMissing',
+  api_export_failed: 'factory.apiExportFailed',
   preparation_timed_out: 'factory.preparationTimedOut',
   workspace_exhausted: 'factory.preparationWorkspaceExhausted',
   check_execution_failed: 'factory.checkExecutionFailed',

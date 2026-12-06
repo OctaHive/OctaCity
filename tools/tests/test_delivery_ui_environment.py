@@ -907,13 +907,12 @@ JS
             self.assertEqual(report["classes"], [{"class": "acceptance", "outcome": "indeterminate",
                                               "preparation_failure": "dependency_mismatch"}])
 
-    def test_workspace_exhaustion_remains_a_closed_cause_in_baseline_and_candidate_reports(self):
+    def test_preparation_diagnostics_remain_closed_in_baseline_and_candidate_reports(self):
         import hashlib
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source, tools, protected = (root / name for name in ("source", "tools", "protected"))
             stage_fixture(source, tools)
-            (tools / "prepare.mjs").write_text("process.stderr.write('ui_workspace_exhausted\\n');process.exitCode=2;\n")
             (protected / "tests").mkdir(parents=True)
             program = b"echo must-not-run >&2; exit 0\n"
             (protected / "tests/checks.sh").write_bytes(program)
@@ -926,21 +925,107 @@ JS
                 "candidate": {"candidate_revision": "revision", "changeset_digest": "b" * 64}, "tests": {}}))
             policy = {"ui_environment": str(tools), "entrypoints": ["checks.sh"], "explicit_assertion_failure": True,
                       "criterion": {}, "environment": {}}
-            for phase, filename in (("baseline", "baseline.json"), ("candidate", "validation.json")):
-                with self.subTest(phase=phase):
-                    output = root / phase
-                    output.mkdir()
-                    result = subprocess.run(["node", str(PREPARER.with_name("delivery-test-command.mjs")), phase,
-                        json.dumps(policy), str(protected), str(source), str(output)], capture_output=True, text=True)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    report = json.loads((output / filename).read_text())
-                    if phase == "baseline":
-                        self.assertEqual(report["status"], "environment_unavailable")
-                        self.assertEqual(report["preparation_failure"], "workspace_exhausted")
-                    else:
-                        self.assertEqual(report["classes"], [{"class": "acceptance", "outcome": "indeterminate",
-                                                            "preparation_failure": "workspace_exhausted"}])
-                    self.assertNotIn("must-not-run", result.stderr)
+            for stderr, reason in (
+                ("ui_workspace_exhausted", "workspace_exhausted"),
+                ("ui_octa_source_unavailable", "octa_source_unavailable"),
+                ("ui_api_export_failed", "api_export_failed"),
+                ("ui_api_export_failed\nprivate-compiler-canary", "toolchain_unavailable"),
+            ):
+                (tools / "prepare.mjs").write_text(
+                    f"process.stderr.write({json.dumps(stderr + chr(10))});process.exitCode=2;\n")
+                for phase, filename, precise in (("baseline", "baseline.json", False),
+                                                ("candidate", "validation.json", False),
+                                                ("candidate", "validation.json", True)):
+                    with self.subTest(phase=phase, reason=reason, precise=precise):
+                        with tempfile.TemporaryDirectory(dir=root) as output:
+                            result = subprocess.run(["node", str(PREPARER.with_name("delivery-test-command.mjs")), phase,
+                                json.dumps({**policy, "precise_candidate_diagnostics": precise}),
+                                str(protected), str(source), output], capture_output=True, text=True)
+                            self.assertEqual(result.returncode, 0, result.stderr)
+                            report = json.loads((Path(output) / filename).read_text())
+                        if phase == "baseline":
+                            self.assertEqual(report["status"], "environment_unavailable")
+                            self.assertEqual(report["preparation_failure"], reason)
+                        else:
+                            # Published candidate gates keep their original, closed vocabulary.
+                            compatible = {"octa_source_unavailable": "toolchain_unavailable",
+                                          "api_export_failed": "generated_contract_mismatch"}.get(reason, reason)
+                            self.assertEqual(report["classes"], [{"class": "acceptance", "outcome": "indeterminate",
+                                                                "preparation_failure": reason if precise else compatible}])
+                            self.assertIn(f"preparation failed: {reason}.", result.stderr)
+                        self.assertNotIn("must-not-run", result.stderr)
+                        self.assertNotIn("private-compiler-canary", result.stderr)
+
+    def test_ui_baseline_prepares_source_once_for_primary_and_supplement(self):
+        import base64
+        import hashlib
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, tools, protected, output = (root / name for name in ("source", "tools", "protected", "output"))
+            stage_fixture(source, tools)
+            calls = root / "preparations"
+            (tools / "prepare.mjs").write_text("import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';\n"
+                f"appendFileSync({json.dumps(str(calls))}, 'prepared\\n');\n"
+                "mkdirSync(process.argv[5]);\n"
+                "writeFileSync(process.argv[5] + '/generated', 'ready');\n")
+            output.mkdir()
+            (protected / "tests").mkdir(parents=True)
+            primary = b'test -s "$1/generated" || exit 2\ntouch "$1/primary-only" || exit 2\nexit 1\n'
+            extra = b'test -s "$1/generated" && test ! -e "$1/primary-only" || exit 2\n'
+            (protected / "tests/checks.sh").write_bytes(primary)
+            (protected / "test-inventory.json").write_text(json.dumps({
+                "files": [{"path": "checks.sh", "class": "acceptance", "artifact": {
+                    "content_digest": hashlib.sha256(primary).hexdigest(), "encoded_size": len(primary)}}],
+                "supplement": {"files": [{"path": "extra.sh", "content_base64": base64.b64encode(extra).decode(),
+                    "sha256": hashlib.sha256(extra).hexdigest()}], "entries": [{"kind": "shell", "path": "extra.sh"}]},
+            }))
+            (protected / "command-input.json").write_text(json.dumps({"node": {"input_digest": "a" * 64},
+                "input": {"subject": {}}, "profile": {"model_or_tool": {"identity": "baseline"}}}))
+            policy = {"ui_environment": str(tools), "entrypoints": ["checks.sh"], "criterion": {}, "environment": {}}
+            result = subprocess.run(["node", str(PREPARER.with_name("delivery-test-command.mjs")), "baseline",
+                json.dumps(policy), str(protected), str(source), str(output)], capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads((output / "baseline.json").read_text())
+            self.assertEqual((report["status"], report["finding"]), ("completed", "matched"))
+            self.assertEqual(calls.read_text().splitlines(), ["prepared"])
+            self.assertEqual(sorted(path.name for path in output.iterdir()), ["baseline.json"])
+
+    def test_ui_baseline_honors_the_shortest_frozen_limit_and_reports_preparation_timeout(self):
+        import hashlib
+        import time
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, tools, protected = (root / name for name in ("source", "tools", "protected"))
+            stage_fixture(source, tools)
+            (tools / "prepare.mjs").write_text("import { mkdirSync } from 'node:fs';\n"
+                "await new Promise(resolve => setTimeout(resolve, 600));\n"
+                "mkdirSync(process.argv[5]);\n")
+            (protected / "tests").mkdir(parents=True)
+            program = b"exit 0\n"
+            (protected / "tests/checks.sh").write_bytes(program)
+            (protected / "test-inventory.json").write_text(json.dumps({"files": [{"path": "checks.sh",
+                "class": "acceptance", "artifact": {"content_digest": hashlib.sha256(program).hexdigest(),
+                "encoded_size": len(program)}}]}))
+            policy = {"ui_environment": str(tools), "entrypoints": ["checks.sh"], "use_flow_deadline": True,
+                      "timeout": 5000, "criterion": {}, "environment": {}}
+            for resource_limit, deadline_remaining, status in (
+                (4000, 4000, "completed"),
+                (100, 4000, "environment_unavailable"),
+                (4000, -1, "environment_unavailable"),
+            ):
+                with self.subTest(resource_limit=resource_limit, deadline_remaining=deadline_remaining):
+                    frozen = {"node": {"input_digest": "a" * 64, "deadline": time.time_ns() // 1_000_000 + deadline_remaining},
+                              "permissions": {"resources": {"elapsed_millis": resource_limit}},
+                              "input": {"subject": {}}, "profile": {"model_or_tool": {"identity": "baseline"}}}
+                    (protected / "command-input.json").write_text(json.dumps(frozen))
+                    with tempfile.TemporaryDirectory(dir=root) as output:
+                        result = subprocess.run(["node", str(PREPARER.with_name("delivery-test-command.mjs")), "baseline",
+                            json.dumps(policy), str(protected), str(source), output], capture_output=True, text=True, timeout=8)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        report = json.loads((Path(output) / "baseline.json").read_text())
+                    self.assertEqual(report["status"], status)
+                    self.assertEqual(report.get("preparation_failure"),
+                                     None if status == "completed" else "preparation_timed_out")
 
     def test_missing_producer_evidence_and_old_manifests_cannot_attach_generated_contracts(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -23,6 +23,8 @@ pub enum FactoryCommandObservationReportVersion {
   V2,
   /// Adds workspace capacity failures without changing historical report schemas.
   V3,
+  /// Adds closed reasons for preparing the target revision's UI API.
+  V4,
 }
 impl FactoryCommandObservationReportVersion {
   fn is_legacy(&self) -> bool {
@@ -37,7 +39,7 @@ impl FactoryCommandObservationReportVersion {
       ToolchainUnavailable,
       PreparationTimedOut,
     ];
-    if matches!(self, Self::V2 | Self::V3) {
+    if matches!(self, Self::V2 | Self::V3 | Self::V4) {
       reasons.extend([
         CheckExecutionFailed,
         CheckTimedOut,
@@ -47,8 +49,11 @@ impl FactoryCommandObservationReportVersion {
         AssertionResultMissing,
       ]);
     }
-    if self == Self::V3 {
+    if matches!(self, Self::V3 | Self::V4) {
       reasons.push(WorkspaceExhausted);
+    }
+    if self == Self::V4 {
+      reasons.extend([OctaSourceUnavailable, ApiExportFailed]);
     }
     reasons
   }

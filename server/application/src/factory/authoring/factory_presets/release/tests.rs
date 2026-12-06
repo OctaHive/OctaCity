@@ -70,9 +70,14 @@ fn delivery_public_check_contract_shares_text_bounds_and_retains_reviewer_requir
 }
 
 #[test]
-fn delivery_diagnostics_releases_accept_every_shared_preparation_reason() {
+fn delivery_diagnostics_releases_keep_the_published_review_preparation_reasons() {
   use crate::factory_node_test_support::fixtures::key;
-  let reasons = serde_json::to_value(CommandPreparationFailure::ALL).unwrap();
+  use CommandPreparationFailure::{ApiExportFailed, OctaSourceUnavailable};
+  let (baseline_only, review): (Vec<_>, Vec<_>) = CommandPreparationFailure::ALL
+    .into_iter()
+    .partition(|reason| matches!(reason, ApiExportFailed | OctaSourceUnavailable));
+  let reasons = serde_json::to_value(review).unwrap();
+  let baseline_only = serde_json::to_value(baseline_only).unwrap();
   for release in [PREDECESSOR_DELIVERY_DIAGNOSTICS, ISSUE_DELIVERY_DIAGNOSTICS] {
     let template = release.load().unwrap().0;
     let schemas = template.data_schemas().unwrap();
@@ -90,10 +95,51 @@ fn delivery_diagnostics_releases_accept_every_shared_preparation_reason() {
       };
       assert_eq!(values.len(), reasons.as_array().unwrap().len());
       assert!(reasons.as_array().unwrap().iter().all(|reason| values.contains(reason)));
+      assert!(
+        baseline_only
+          .as_array()
+          .unwrap()
+          .iter()
+          .all(|reason| !values.contains(reason))
+      );
     }
     assert!(!reviewer.is_required());
     assert!(terminal.is_required());
   }
+}
+
+#[test]
+fn current_delivery_preset_accepts_precise_candidate_preparation_without_changing_published_presets() {
+  use crate::factory_node_test_support::fixtures::key;
+  use serde_json::json;
+  let latest = RELEASES
+    .into_iter()
+    .find(|release| release.identity == "ticket-delivery" && release.version == "v5")
+    .expect("Delivery has a release that can retain precise candidate diagnostics");
+  let schemas = latest.load().unwrap().0.data_schemas().unwrap();
+  let results = schemas[&key("validation_class_result")].shape();
+  let old = ISSUE_DELIVERY_DIAGNOSTICS.load().unwrap().0.data_schemas().unwrap();
+  for reason in ["octa_source_unavailable", "api_export_failed"] {
+    let report = json!({"class":"acceptance","outcome":"indeterminate","preparation_failure":reason});
+    assert!(results.accepts_value(&report));
+    assert!(!old[&key("validation_class_result")].shape().accepts_value(&report));
+  }
+  assert_ne!(
+    schemas[&key("protected_validation_report")].reference(),
+    old[&key("protected_validation_report")].reference()
+  );
+  assert_eq!(
+    schemas[&key("protected_validation_report")]
+      .reference()
+      .digest()
+      .to_string(),
+    "5020c3222d16244e37a239a804faaa3fea4a7ad5d9e07cdd2ae792cb43fe972e",
+    "the released graph and stand-installed verifier use the same report pin"
+  );
+  assert_eq!(
+    schemas[&key("protected_validation_facts")].reference(),
+    old[&key("protected_validation_facts")].reference()
+  );
 }
 
 #[test]

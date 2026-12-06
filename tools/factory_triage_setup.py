@@ -527,8 +527,14 @@ def prepare_runtime(root: Path, native: dict, resources: dict, client) -> dict:
             key:item[key] for key in ("path", "version", "platform", "sha256", "guest_filename")}
         agent_policy["tool_executables"][item["identity"]]["standalone"] = True
     contents = ("\n".join(f"{key} = {agent._toml_value(value)}" for key, value in agent_policy.items()) + "\n").encode()
-    if not state.publish_exclusive_private_file(agent_profile, contents):
-        if state.read_regular_file(agent_profile, "triage Agent policy", max_bytes=262144, modes=frozenset({0o600})) != contents:
+    # Older seeds can already exist after an interrupted bootstrap.
+    # Keep their original provenance while marking both limits on fresh seeds.
+    resources = permissions["resources"]
+    managed_time = contents + f"delivery_managed_elapsed_millis = {resources['elapsed_millis']}\n".encode()
+    managed = managed_time + f"delivery_managed_disk_bytes = {resources['disk_bytes']}\n".encode()
+    if not state.publish_exclusive_private_file(agent_profile, managed):
+        if state.read_regular_file(agent_profile, "triage Agent policy", max_bytes=262144, modes=frozenset({0o600})) not in (
+                contents, managed_time, managed):
             raise ValueError("triage Agent installation differs; use the explicit installation updater")
     return {"profiles": str(profiles), "agent_profile": str(agent_profile), "issue_mcp_readers": str(readers),
         "runtime_settings": str(root / "triage/runtime-settings.json")}

@@ -32,7 +32,7 @@ def rebuild_verification_tools(catalog: dict, project_id: str, change: str) -> d
     """Fixture updates use the real installer; they never publish business definitions.
 
     B rebuilds the verifier program under its unchanged contract. C changes the
-    reviewed timeout policy (60 to 50 seconds), requiring explicit UI adoption.
+    reviewed timeout policy, requiring explicit UI adoption.
     Both retain the old exact programs for already admitted Runs.
     """
     if change not in {"compatible", "incompatible"}:
@@ -47,6 +47,9 @@ def rebuild_verification_tools(catalog: dict, project_id: str, change: str) -> d
                    if "capture_tool" in row["inputs"]
                    and row["inputs"]["author_profile"] == author["toolchain"]["model"])
     runner = stand.delivery._verification_runner_source() + "\n// qualification tooling rebuild B\n"
+    policy = json.loads(stand.delivery.POLICY.read_text())
+    if change == "incompatible":
+        policy["ui_verification_timeout_millis"] = 240000
     for ui in (False, True):
         identity = "delivery-baseline-isolated-v2-" + ("ui-" if ui else "") + "tester-assertions"
         declaration, = (row for row in updated["execution_contracts"] if row["identity"] == identity)
@@ -61,7 +64,7 @@ def rebuild_verification_tools(catalog: dict, project_id: str, change: str) -> d
         with patch.object(stand.delivery, "_verification_runner_source", return_value=runner):
             stand.delivery.install_test_commands(updated, project, worker,
                 worker["project_permissions"]["plugins"], capture, None,
-                author=author, ui_environment=ui)
+                author=author, ui_environment=ui, stand_policy=policy)
     return updated
 
 

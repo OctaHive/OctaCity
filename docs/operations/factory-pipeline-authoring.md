@@ -759,7 +759,7 @@ publication receipt in the Run. Check the corresponding cards in the Issue's **O
 reproducible test environment, see [ticket delivery qualification](../testing/manual-factory-authoring.md#ticket-delivery-qualification).
 
 To use the optional example, choose **Add pipeline → Start from an example →
-Ticket delivery · v4**. This immediately opens the ordinary graph editor.
+Ticket delivery · v5**. This immediately opens the ordinary graph editor.
 Choose **Configure Issue snapshot** to inspect the Project definition version
 and required Issue fields. Under **Snapshot admission**, map priority choices to
 scheduling scores, map risk choices, and allow the supported `work_kind` values
@@ -850,9 +850,11 @@ and set the publisher's **published → Edit result → Show on Issue → Pull r
 to expose the confirmed PR in the Issue's Overview. Save the result, then validate
 and publish. Create a Configuration for this
 exact Flow with **Standard** launch policy and **Delivery** access profile, review
-and explicitly enable it. No triage Flow or Run is selected. `v3` is the current exact-producer variant.
-Previously discovered v1/v2 references still resolve their original content. The [headless resolver contract](../../config/factory/presets/ticket-delivery/README.md#current-v4-issue-snapshot-example)
-remains an alternative for API clients.
+and explicitly enable it. Version `v5` uses the Issue snapshot. Version `v3`
+remains available for Flows that pin a predecessor. Previously discovered
+v1–v4 references still resolve their original content. The
+[headless resolver contract](../../config/factory/presets/ticket-delivery/README.md#current-v5-issue-snapshot-example)
+remains available to API clients.
 
 Review/start the Issue against its current revision and returned snapshot
 digest. The normal snapshot path asks for no earlier Run and can serve a

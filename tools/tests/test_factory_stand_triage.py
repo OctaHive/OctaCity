@@ -518,6 +518,10 @@ class FactoryStandTriageTests(unittest.TestCase):
                 self.assertEqual(compiled["build_configuration"]["definition_digest"],
                     "26b3426b2593763c96d0890b4a77a0bbf66d13fc512b0c6b138a23c290f30a2a")
                 selected = agent.read_factory_agent_profile(Path(result["agent_profile"]))
+                self.assertEqual(selected.get("delivery_managed_elapsed_millis"),
+                    ceiling["permissions"]["resources"]["elapsed_millis"])
+                self.assertEqual(selected.get("delivery_managed_disk_bytes"),
+                    ceiling["permissions"]["resources"]["disk_bytes"])
                 any_arguments = [argument for command in selected["factory_permissions"]["commands"]
                     for argument in command["arguments"] if argument["kind"] == "any"]
                 self.assertTrue(any_arguments)

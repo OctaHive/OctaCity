@@ -1,5 +1,6 @@
 {
   "ui_verification_process_count": 256,
+  "ui_verification_timeout_millis": 300000,
   "candidate_patch_max_bytes": 4194304,
   "coder_budget": {
     "max_elapsed_millis": 3600000,

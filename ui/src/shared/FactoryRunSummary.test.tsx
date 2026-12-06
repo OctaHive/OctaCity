@@ -417,6 +417,8 @@ it.each([
     /API contracts or generators differ.*update the verification environment/i,
   ],
   ['toolchain_unavailable', /installed verification tools are missing or damaged/i],
+  ['octa_source_unavailable', /Octa source from Cargo.lock is missing in the image/i],
+  ['api_export_failed', /offline OpenAPI export failed/i],
   ['preparation_timed_out', /preparing the verification environment exceeded its time limit/i],
   ['check_execution_failed', /verification could not produce a trustworthy test result/i],
   ['check_timed_out', /running the verification exceeded its time limit/i],

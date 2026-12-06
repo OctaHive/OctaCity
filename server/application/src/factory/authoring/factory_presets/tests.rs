@@ -1280,7 +1280,7 @@ fn preset_discovery_retains_versions_with_lossless_pagination() {
       .collect::<Vec<_>>();
     assert_eq!(
       versions,
-      ["v1", "v2", "v3", "v4"],
+      ["v1", "v2", "v3", "v4", "v5"],
       "the usable Console release must remain discoverable alongside the Issue example"
     );
     let mut after = None;
@@ -1305,6 +1305,7 @@ fn preset_discovery_retains_versions_with_lossless_pagination() {
         ("ticket-delivery".into(), "v2".into()),
         ("ticket-delivery".into(), "v3".into()),
         ("ticket-delivery".into(), "v4".into()),
+        ("ticket-delivery".into(), "v5".into()),
         ("triage".into(), "v4".into())
       ]
     );

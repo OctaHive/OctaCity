@@ -1,8 +1,8 @@
 # Ticket delivery Flow branches
 
-## Current v4 Issue snapshot example
+## Current v5 Issue snapshot example
 
-`v4.json` is the current Issue-snapshot `ticket-delivery` release. Resolve its exact
+`v5.json` is the current Issue-snapshot `ticket-delivery` release. Resolve its exact
 reference from the Project preset catalog through the resolver API. Select the
 Project's published field-definition version and an explicit admission policy:
 
@@ -71,7 +71,7 @@ selects no comment or document text. Add any required ordinary fields, explicit
 materials/evidence and per-step projections through the generic Flow contract;
 prose grants no evidence or approval authority. The generic Flow editor supports
 Issue field/material selections and explicit admission mappings. Its **Start from
-an example → Ticket delivery · v4** action opens the ordinary Flow editor
+an example → Ticket delivery · v5** action opens the ordinary Flow editor
 immediately. Configure Project fields, admission, executors, commands and the
 publication target in that editor. API resolution/publication remains available; see the
 [operator walkthrough](../../../../docs/operations/factory-pipeline-authoring.md#author-ticket-delivery).
@@ -86,6 +86,11 @@ references. The catalog retains the original compiled templates and exact
 digests of v1 and v2. The generic base Flow and standalone v1
 requirements example retain their original schema catalogs. Existing preset
 selections and published Flow references resolve in their original forms.
+
+Release v5 adds closed reasons for missing pinned Octa source and failed API
+export to the candidate verification report. Choose a verifier publishing the
+v5 report contract. The stand retains the original candidate report for v1–v4.
+Both report contracts expose only bounded codes and observations.
 
 ## Retained v1 producer-result example
 

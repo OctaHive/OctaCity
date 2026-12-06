@@ -79,6 +79,7 @@ bundled_parts!(
   "flows/base-flow/schemas/protected_validation_input.json",
   "flows/base-flow/schemas/assertion_failure.json",
   "flows/base-flow/schemas/validation_class_result.json",
+  "flows/base-flow/schemas/validation_class_result_v2.json",
   "flows/base-flow/schemas/validation_class_results.json",
   "flows/base-flow/schemas/validation_feedback.json",
   "flows/base-flow/schemas/protected_validation_report.json",
@@ -150,6 +151,12 @@ const ISSUE_DELIVERY_DIAGNOSTICS: Release = Release {
   ..ISSUE_DELIVERY
 };
 
+const ISSUE_DELIVERY_VALIDATION_DIAGNOSTICS: Release = Release {
+  version: "v5",
+  manifest: manifest!("presets/ticket-delivery/v5.json"),
+  ..ISSUE_DELIVERY_DIAGNOSTICS
+};
+
 #[derive(Clone, Copy)]
 pub(super) struct Release {
   identity: &'static str,
@@ -187,11 +194,12 @@ pub(super) struct Incoming {
 }
 
 // Two explicit consumer input modes and one selected-field producer example.
-pub(super) const RELEASES: [Release; 5] = [
+pub(super) const RELEASES: [Release; 6] = [
   TICKET_DELIVERY,
   ISSUE_DELIVERY,
   PREDECESSOR_DELIVERY_DIAGNOSTICS,
   ISSUE_DELIVERY_DIAGNOSTICS,
+  ISSUE_DELIVERY_VALIDATION_DIAGNOSTICS,
   TRIAGE,
 ];
 

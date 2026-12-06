@@ -12,6 +12,10 @@ pub enum CommandPreparationFailure {
   GeneratedContractMismatch,
   /// Required installed tools are unavailable or damaged.
   ToolchainUnavailable,
+  /// The verification image lacks the Octa source selected by the target Cargo lockfile.
+  OctaSourceUnavailable,
+  /// Cargo could not resolve, build, or run the target revision's locked offline OpenAPI exporter.
+  ApiExportFailed,
   /// Environment preparation exhausted its execution deadline.
   PreparationTimedOut,
   /// Target preparation exhausted the Job's writable workspace, not host storage.
@@ -34,10 +38,12 @@ pub enum CommandPreparationFailure {
 
 impl CommandPreparationFailure {
   /// The finite report vocabulary, reused by schema publishers.
-  pub const ALL: [Self; 12] = [
+  pub const ALL: [Self; 14] = [
     Self::DependencyMismatch,
     Self::GeneratedContractMismatch,
     Self::ToolchainUnavailable,
+    Self::OctaSourceUnavailable,
+    Self::ApiExportFailed,
     Self::PreparationTimedOut,
     Self::WorkspaceExhausted,
     Self::CheckExecutionFailed,
@@ -128,7 +134,7 @@ pub struct FlowBuildBinding {
   /// Installation-owned logical requirement; concrete dependencies are frozen at Run admission.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub execution_contract: Option<crate::FactoryExecutionContractRef>,
-  /// Installed mode's reviewed request for reusable profiles; actual access stays on the step.
+  /// Installed step-mode execution permissions used for profile compatibility.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub execution_permissions: Option<Box<crate::FactoryPermissionSet>>,
   /// Exact selected harness or deterministic tool.

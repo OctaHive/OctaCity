@@ -820,15 +820,13 @@ The ABI regression starts that unchanged packaged runner inside the actual built
 guest with no network and a read-only release mount. Rebuild the ordinary stand
 to install this compatible environment fix; new Runs resolve it normally.
 
-Each selected UI check receives a disposable copy of the source with the
-installed `ui/node_modules` and `ui/.generated` attached. The isolated check sees
-that prepared source read-only. Original source is not modified. Package and
-lockfile fingerprints and the four installed API generator modules must match; extra
-source-only scripts and changes to build/architecture checkers do not invalidate
-the installation. Dependency or generator
-changes require a new toolchain installation instead of runtime downloads or
-candidate-controlled package installation. A mismatch remains
-`environment_unavailable / indeterminate`, never an assertion failure. The retained
+Each UI verifier command prepares one disposable copy of the source. Its checks,
+including supplemental checks, share that copy read-only. Preflight and
+verification each have their own writable scratch directory. Package and lockfile
+fingerprints must match the installed dependencies. A changed API producer or
+generator can regenerate `ui/.generated` offline in the disposable copy using
+the selected revision's inputs. A dependency mismatch remains
+`environment_unavailable / indeterminate`. The retained
 baseline report preserves a closed `preparation_failure` code: dependency mismatch,
 generated-contract mismatch, missing/damaged toolchain or preparation timeout.
 The same field covers failures after preparation: `check_execution_failed`,
@@ -1083,10 +1081,9 @@ does not publish more Builds. The private Factory Agent profile retains the last
 installer-managed value in `delivery_managed_disk_bytes`; it is installed
 atomically with that profile and is not passed to the Agent executable. Subsequent
 increases apply only while the current value still equals the retained managed
-value. An older profile without the marker can migrate from the original seed
-stored in its installed Triage catalog, independent of newer packaged defaults.
-Manual deviations are preserved, with required/available bytes in the refusal
-when too small. Historical Builds and Runs retain their limits.
+value. An explicit disk limit in an older profile without this marker stays
+manual. If it is insufficient, startup reports the required and available bytes.
+Historical Builds and Runs retain their limits.
 
 The preparer emits only `ui_workspace_exhausted` for a filesystem `ENOSPC` or
 compiler/generator capacity failure. Baseline and candidate reports retain
@@ -1164,20 +1161,147 @@ output and temporary dependency links are removed after generation, and a failed
 generation removes its incomplete disposable checkout. The original source and
 installed dependencies/generated files remain unchanged.
 
+`ui_verification_timeout_millis` in `deployment/local-stand/factory-delivery.json`
+defaults to 300000 ms. It sets the installed UI verifier's Build timeout,
+elapsed-time permission and the budget proposed for newly resolved Delivery
+steps, including values below the previous 60-second default. The shared
+`public_check_resources` field excludes time. Baseline and candidate UI checks
+share the setting because both can need a cold export. Each command prepares
+one source tree for its primary and supplemental checks. The command caps
+preparation and checks by the configured limit and reserves 10% of the shortest
+remaining window allowed by the authorized elapsed time, the Flow node deadline,
+and the live Build deadline. The Agent passes the Build deadline in the runner's
+Start message when the installed verifier opts in. Source and backend
+preparation have already used part of that time. A preparation
+timeout is reported as `preparation_timed_out` when the command can publish its
+report. Ordinary checks without UI preparation retain their existing timeout.
+
+Delivery preset `v5` shows `octa_source_unavailable` and `api_export_failed`
+in candidate verification results and in the Run when operator input is required.
+It accepts the new candidate report contract. The installer also offers the
+previous report contract for older presets and published Flows. That contract
+uses the original reason codes and records the precise reason in the command
+diagnostic. Both report contracts share the same timeout and verification logic.
+
+The installer publishes new command and Build bindings additively. A published
+Flow can admit further Runs using its previous command contract while that
+implementation and its pinned plugins remain installed. Authoring offers the
+current command. A compatible rebuild can continue to serve the same logical
+contract with one current implementation. Delivery retains full previous
+declarations for baseline and candidate verifiers, including ordinary, UI and
+diagnostic variants, and for the author and reproduction commands of imported
+packs. If an upgrade changes the executable under the same authoring alias,
+the installer also keeps an exact reference for the retained command. That
+reference is available to old Flows and stays out of new authoring choices.
+
+Older installations may have stored only the physical command selection. At
+startup the installer looks up its full logical declaration in the private
+runtime catalogs retained under `evidence`. It restores one valid archived
+contract for the exact Build, tool, plugin, policy and compiled task.
+The shared local-stand state writer stores each snapshot as private UTF-8 JSON
+with sorted object keys and a trailing newline. Identical bytes reuse the
+original file. The writer and recovery reader enforce the same archive size
+limit, and recovery continues to recognize older snapshot filenames.
+An absent optional field and an explicit `null` describe the same typed record.
+A selector with `task_digest: null` leaves the digest unspecified, even when the
+installed command has a static task digest. Recovery resolves an unspecified
+digest against the command profiles in that archive. The restored declaration
+pins that digest and must match the installed historical command. An absent
+or ambiguous declaration leaves the physical history intact for already admitted
+Runs. A fresh admission that requires the missing logical contract reports
+`execution_contract_unavailable`. Recovery keeps the recorded retirement
+order of legacy selections and the order of existing logical declarations.
+Equivalent legacy markers use their first recorded position. Recovery removes
+all copies of those markers once every required declaration is restored.
+Reactivating an exact verifier removes equivalent markers for that selector,
+including `task_digest: null` markers whose archives are still unavailable.
+The installer uses `octacity-server factory-command-selections` to resolve exact
+task digests during redeclaration, recovery and filtering. A selector with an
+omitted digest resolves when the remaining fields identify one command. If two
+commands share those fields after an update, the installer first pins the
+existing implicit bindings against the pre-update inventory. It then declares
+the new command with its own digest and keeps the retired command in history.
+Reinstalling the same compiled verifier reuses its existing registration.
+Both readiness and reinstallation treat omitted `facts` and
+`inputs.capture_tool` fields as equivalent to explicit `null`. These fields
+can be absent in a baseline verifier; candidate bindings keep their exact
+facts and capture tool. When the command profile and normalized binding match
+an installed verifier, the installer reuses it directly. It resolves compiled
+task digests for differing command profiles on the same toolchain.
+Distinct compiled tasks can coexist on the same Build, even when they use the
+same Octafile. A conflicting protected input or result binding for the same
+compiled task still fails installation. When the plugin
+or observation schema filters out a verifier, declarations pinned to its digest
+leave the active catalog even if a different verifier shares the other fields.
+The full installation input remains available in the catalog archive. Recovery
+groups declarations by the resolved command before comparing their archive
+digests. The restart check uses the exact selector from each current declaration
+to verify its script and resource limits. A historical profile with the same
+Build and executor cannot satisfy the current verifier's readiness check.
+Legacy selections predate the full retirement records written after the format
+change. When archives return over several starts, recovered entries still named
+by legacy selections anchor that part of the order. A Build reactivated and
+retired after the format change keeps its later priority when another legacy
+archive arrives.
+
+Updating an ordinary command dependency keeps the authored disk and elapsed-time
+limits of the step, Flow and admission policy. Direct replacement of a bound
+ordinary command keeps the step's disk and time limits. Binding the first
+command can initialize the step's request from its declared resources. Both
+editor paths apply the same step rules and can increase the output budget to
+cover the new command's declared artifacts and reports.
+At admission the Server freezes the elapsed ceiling from the qualified command.
+A Flow with only exact command bindings reads that ceiling from the installed
+catalog independently of AI Runtime settings. A Flow with logical bindings needs
+the configured Project catalog. The signed Job uses the shortest of the installed
+Project ceiling, the installed Agent/backend ceiling, the step budget and the
+admitted permissions. Runs admitted before this field was introduced retain
+their original execution intent.
+
+The Agent and Project access ceiling use the same qualified runtime catalog.
+An independent ordinary command may contribute to the Project access ceiling
+without changing the Agent limits needed to install Delivery.
+Historical verifier observation schemas and role bindings whose exact compiler
+is unavailable cannot raise today's requested limits. The Agent preserves
+manually configured disk and execution-time limits and reports the required
+and available values when either is too small. New bootstrap profiles record
+which limits they set. An older explicit limit without a marker stays manual
+even when it matches the bootstrap value. A successful reconciliation that
+observes a manual change removes the old marker, so a later manual return to
+that value stays manual. To change a limit or take ownership at the current
+value, make a private copy of the installed `config/factory-agent-profile.toml`.
+Edit `disk_bytes` or `elapsed_millis` under `factory_permissions.resources` in
+that copy and remove the corresponding `delivery_managed_disk_bytes` or
+`delivery_managed_elapsed_millis` marker. Supply the reviewed copy and the
+complete current catalog through the
+[explicit Factory installation update](#select-an-operator-owned-factory-installation).
+On the default stand, the installed catalog is
+`config/server/factory-profiles.json` under the stand root.
+
 Protected verification runs preparation inside its existing process/mount
 namespace before staging any test files, hiding the protected input root and
-result directory. Project exporters and generators cannot read protected tests.
-Compiler failure or unavailable offline prerequisites produces
-`toolchain_unavailable`; UI generation failure produces
-`generated_contract_mismatch`. Only these closed codes leave preparation, never
-raw compiler/generator output. Version-1/2 manifests remain unsupported; an old
-image lacking the offline compiler must be rebuilt before regenerating contracts.
-Rebuilding the stand supplies these tools automatically for new Runs; no manual
-Flow/Profile rebinding or project revision change is needed for compatible source
-updates.
+result directory. Checks mount the resulting tree read-only and use separate
+scratch directories. Project exporters and generators cannot read protected
+tests. The baseline Run summary distinguishes a missing locked Octa snapshot
+(`octa_source_unavailable`), a failed locked OpenAPI export (`api_export_failed`),
+unavailable installed tools (`toolchain_unavailable`), and a failed UI generator
+(`generated_contract_mismatch`).
+These are environment failures. Reports carry closed reason codes and omit raw
+compiler or generator output. Version 4 of the UI baseline report admits the two
+new codes. Older candidate reports keep their original schema for existing gates
+and use its corresponding categories. The command diagnostic retains the
+precise code. Previously installed commands and their report versions remain valid.
+Version-1/2 toolchain manifests require a rebuilt image for API regeneration.
+Rebuilding the stand supplies these tools for newly resolved Delivery presets.
+Use **Update dependencies** to adopt revisions of the existing logical verifier.
+The v5 candidate verifier has a separate logical identity. For precise
+candidate diagnostics, open **Ticket delivery · v5**, apply the
+reviewed settings, and select the candidate verifier with the v5 report contract.
+Publish the reviewed Flow and Configuration versions. Existing Configurations
+and Run history keep their original report contract.
 
-Reviewer reports may include the optional closed `preparation_failure` field,
-using the same reason vocabulary as command verification. Examples are
+Reviewer reports may include the optional closed `preparation_failure` field.
+Examples admitted by the review schema are
 `toolchain_unavailable`, `check_dependency_unavailable`,
 `generated_contract_mismatch` and `check_timed_out`. Code, type, lint and assertion
 failures do not set that field: they report their positive exit code in
@@ -1345,13 +1469,26 @@ both ceilings into the native verifier, Agent policy and installed Delivery
 access declaration. Ordinary checks keep their original process limits; core
 Factory execution still enforces each accepted Job's exact permissions.
 
-Startup detects UI commands with an older process ceiling, including unchanged
-scripts, and installs a separate native generation. Repeated updates reuse it;
-historical commands and admitted Runs keep their original limits. After updating
-the stand, review the new UI commands through **Update pipeline dependencies**,
-publish the Flow and Configuration, and select the current **Delivery** access
-profile version where the old ceiling no longer covers the requested resources.
-An existing blocked Run cannot acquire larger permissions by retrying it.
+Startup detects UI commands with an older process ceiling even when their
+scripts are unchanged. Readiness checks memory, disk, time and artifact/report
+counts and byte budgets on the exact Build Configuration. Each immutable Build
+version is read once per readiness pass. Ordinary verifier readiness requires
+the Build to cover the full elapsed grant signed into the Job. Installation
+rounds that grant up to whole seconds and preserves a longer template timeout.
+The command itself spends at most 60 seconds and half the installed elapsed
+grant on ordinary checks. The UI verifier uses `ui_verification_timeout_millis`.
+New verifier commands also reserve ten percent of the effective execution
+window for reporting and cleanup. The earlier deadline and any narrower
+manual time limit still apply. If the Agent omits deadline metadata, the
+verifier uses the frozen Flow deadline and authorized time. Older Agents omit
+it, and Windows omits it because rooted reads of protected files are
+unsupported. Repeated updates reuse compatible bindings. Published Flow limits,
+admitted Runs and their exact verifier bindings keep their original settings.
+After updating the stand, review the new UI commands through **Update
+pipeline dependencies** and publish the Flow and Configuration. If the launcher
+reported a shortfall in a retained **Delivery** access profile, review and
+publish its replacement before selecting it for the Configuration. An existing
+blocked Run cannot acquire larger permissions by retrying it.
 
 Standard baseline and candidate verifier generations include their exact test
 author profile pin as well as the test policy. Changing the author budget or
@@ -1616,8 +1753,8 @@ the shared **Standard** launch policy; each step requests its own narrower scope
    priority/type choices and supported custom fields. Retain stable IDs and the
    catalog version. Configure **Sizes** in increasing order (initially
    `small`, `medium`, `large`) and review the Delivery specification threshold. For the complete
-   `ticket-delivery/v4` example, also publish its required semantic fields from
-   the [resolver prerequisites](../../config/factory/presets/ticket-delivery/README.md#current-v4-issue-snapshot-example).
+   `ticket-delivery/v5` example, also publish its required semantic fields from
+   the [resolver prerequisites](../../config/factory/presets/ticket-delivery/README.md#current-v5-issue-snapshot-example).
 2. Prepare requirements/acceptance and classification in Issue **Properties**,
    or explicitly configure
    [Apply classification to Issue](factory.md#explicit-local-issue-classification-actions)
@@ -1632,7 +1769,7 @@ the shared **Standard** launch policy; each step requests its own narrower scope
    [operator walkthrough](factory-pipeline-authoring.md#author-ticket-delivery)
    and [headless sequence](../reference/issues.md#headless-issue-snapshot-sequence).
    The generic editor includes admission controls; **Start from an example →
-   Ticket delivery · v4** collects the same selections and opens an editable Flow. Keep automatic Source input and
+   Ticket delivery · v5** collects the same selections and opens an editable Flow. Keep automatic Source input and
    Reporter effects disabled for this manual trial.
 4. In **Documents**, create an Issue-owned publication and a new immutable
    version. Verify they are absent from Project documents/step selectors and
@@ -1772,8 +1909,10 @@ tools/factory-stand --root /absolute/private/triage-stand \
 
 The launcher pins the exact title, description, acceptance criteria, and script.
 Repeat `--delivery-test-pack` for additional Issues. If the Issue or script
-changes, rerun the command and select the newly installed versions in the Flow.
-The installed Coder scope is retained when subsequent invocations omit it.
+changes, rerun the command and select the newly installed versions when updating
+the Flow. A published Flow stays pinned to its previous pack contracts while the
+matching Builds and plugins remain installed. The installed Coder scope is
+retained when subsequent invocations omit it.
 
 Use **AI-агент → Команда** (English **AI agent → Command**) for the protected
 test author and select `delivery-author-issue-23-…`. Attach the Work task and

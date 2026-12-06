@@ -2272,13 +2272,15 @@ export const enMessages = {
   'factory.executionFailed': 'Execution stopped',
   'factory.runOutcome': 'Run outcome: {outcome}',
   'factory.preparationDependencyMismatch':
-    'The source dependencies differ from the installed toolchain. Update the verification environment for the selected lockfile.',
+    'Dependencies differ. Update the verification environment for this lockfile.',
   'factory.preparationContractMismatch':
-    'The source API contracts or generators differ from the installed verification environment. Update the verification environment for this source version.',
+    'API contracts or generators differ. Update the verification environment for this revision.',
   'factory.preparationToolchainUnavailable':
-    'The installed verification tools are missing or damaged. Reinstall the verification environment and select the updated commands.',
+    'Installed verification tools are missing or damaged. Reinstall them and select the updated commands.',
+  'factory.octaLockMissing': 'Octa source from Cargo.lock is missing in the image.',
+  'factory.apiExportFailed': 'Offline OpenAPI export failed.',
   'factory.checkProcessDenied':
-    'The sandbox denied starting a subprocess (EPERM/EACCES). Public checks did not run reliably. Update the executor sandbox policy and repeat verification; this is an environment failure, not a code verdict.',
+    'The sandbox denied starting a subprocess (EPERM/EACCES). Check the executor policy.',
   'factory.checkExecutionFailed':
     'Verification could not produce a trustworthy test result. Check the verification script and environment before retrying.',
   'factory.checkTimedOut':
@@ -2292,11 +2294,11 @@ export const enMessages = {
   'factory.assertionResultMissing':
     'Verification exited without a confirmed assertion result or usable failure data. Check the scenario and its structured feedback.',
   'factory.preparationWorkspaceExhausted':
-    'The verification workspace ran out of disk space. Increase the workspace disk limit or select a profile with sufficient capacity.',
+    'The verification workspace ran out of disk space. Increase the workspace disk limit.',
   'factory.preparationTimedOut':
-    'Preparing the verification environment exceeded its time limit. Check the source size and verification budget before retrying.',
+    'Preparing the verification environment exceeded its time limit. Check the verification budget.',
   'factory.environmentUnavailable':
-    'The verification environment is unavailable. Its dependencies or tools could not be prepared, so verification is inconclusive. Open the step execution for details.',
+    'The verification environment is unavailable. See the failed step for details.',
   'factory.verificationNeedsInput':
     'Verification requires additional input. Open the step diagnostics before starting a new Run.',
   'factory.terminalReached': 'Reached the configured Flow terminal: {terminal}.',

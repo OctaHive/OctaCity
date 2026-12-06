@@ -86,7 +86,7 @@ AI Profile выбранного агента и Access profile конфигур�
 3. В **Components** добавьте компоненты проекта. Для примера: имя `Console`,
    стабильный ID `console`. Список у каждого Project свой.
 4. В **Issue types** оставьте или настройте `defect`, `feature_request`.
-   Пример **Ticket delivery · v4** поддерживает именно эти два маршрута;
+   Пример **Ticket delivery · v5** поддерживает именно эти два маршрута;
    новый тип требует отдельной настройки графа.
 5. В **Sizes / Размеры** настройте варианты и их порядок **от меньшего к
    большему** кнопками **Up / Down**. Исходный порядок:
@@ -299,7 +299,7 @@ reasoning**, а для `classification` — **Systems analyst / Systems analysis
 результаты тестов и ревью старого кандидата не подменяют проверку нового.
 
 1. В **Factory** выберите **Add pipeline → Start from an example →
-   Ticket delivery · v4**. Сразу откроется общий редактор. Задайте имя
+   Ticket delivery · v5**. Сразу откроется общий редактор. Задайте имя
    в **Pipeline name**.
 2. Нажмите **Configure Issue snapshot**. Проверьте версию определений Project. Для каждого **Issue input field**
    выберите встроенное поле или обычное поле Project, которое будет источником

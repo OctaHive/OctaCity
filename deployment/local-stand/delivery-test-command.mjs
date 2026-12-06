@@ -1,7 +1,7 @@
 // Installed command for running protected checks against the exact selected source.
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { constants, fstatSync, openSync, readSync, closeSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { constants, cpSync, fstatSync, openSync, readSync, closeSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 
@@ -185,9 +185,7 @@ function assertionFeedback(stdout) {
   } catch { return null; }
 }
 
-function runChecks(checks, source, deadline, testsRoot, output, octaRunner, policy, protectedRoot) {
-  const outcomes = new Map();
-  let preparationFailure = null;
+function verifyGroups(groups, source, deadline, testsRoot, output, octaRunner, policy, protectedRoot) {
   const env = { PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C', HOME: '/workspace/scratch',
     ...(policy.ui_environment ? { PLAYWRIGHT_BROWSERS_PATH: join(policy.ui_environment, 'browsers') } : {}) };
   const scratchRoot = policy.isolate_checks ? join(dirname(output), 'scratch') : output;
@@ -202,6 +200,41 @@ function runChecks(checks, source, deadline, testsRoot, output, octaRunner, poli
     result.status = result.status === 10 ? 1 : result.status === 0 ? 0 : null;
     return result;
   };
+  const preparation = policy.ui_environment ? mkdtempSync(join(scratchRoot, '.verification-source-')) : null;
+  const prepared = preparation && join(preparation, 'source');
+  try {
+    if (prepared) {
+      const remaining = Math.floor(deadline - performance.now());
+      // Prepare before staging tests, with the original protected mounts hidden.
+      const result = remaining > 0 ? execute(process.execPath,
+        [join(policy.ui_environment, 'prepare.mjs'), 'prepare', policy.ui_environment, source,
+          policy.isolate_checks ? join(scratchRoot, 'source') : prepared],
+        { cwd: policy.isolate_checks ? scratchRoot : source,
+          encoding: 'utf8', timeout: remaining, maxBuffer: 4096, env }, preparation, null, protectedRoot) : null;
+      if (result?.status !== 0) {
+        const reasons = { ui_dependency_mismatch: 'dependency_mismatch',
+          ui_schema_mismatch: 'generated_contract_mismatch', ui_workspace_exhausted: 'workspace_exhausted',
+          ui_octa_source_unavailable: 'octa_source_unavailable', ui_api_export_failed: 'api_export_failed' };
+        const reason = !result || result.error?.code === 'ETIMEDOUT' ? 'preparation_timed_out'
+          : Object.hasOwn(reasons, result.stderr?.trim()) ? reasons[result.stderr.trim()] : 'toolchain_unavailable';
+        process.stderr.write(`Verification environment preparation failed: ${reason}.\n`);
+        return groups.map((checks) => ({
+          preparationFailure: checks.length ? reason : null,
+          classes: [...new Set(checks.map(({ testClass }) => testClass))].sort().map((testClass) =>
+            ({ class: testClass, outcome: 'indeterminate', preparation_failure: reason })),
+        }));
+      }
+    }
+    const execution = { source, deadline, testsRoot, octaRunner, policy, env, scratchRoot, execute, prepared };
+    return groups.map((checks) => runChecks(checks, execution));
+  } finally {
+    if (preparation) rmSync(preparation, { recursive: true, force: true });
+  }
+}
+
+function runChecks(checks, { source, deadline, testsRoot, octaRunner, policy, env, scratchRoot, execute, prepared }) {
+  const outcomes = new Map();
+  let preparationFailure = null;
   for (const { testClass, program, script, octafile, task, files } of checks) {
     const scratch = policy.isolate_checks || files || policy.ui_environment
       ? mkdtempSync(join(scratchRoot, '.verification-')) : null;
@@ -210,33 +243,15 @@ function runChecks(checks, source, deadline, testsRoot, output, octaRunner, poli
     let classFailure = null;
     let assertions = [];
     try {
-      const prepared = policy.ui_environment ? join(scratch, 'source') : null;
-      let available = true;
-      if (prepared) {
-        const remaining = Math.floor(deadline - performance.now());
-        // Project exporters and generators execute before any private test files
-        // enter scratch, with the original protected mounts hidden as well.
-        const result = remaining > 0 ? execute(process.execPath,
-          [join(policy.ui_environment, 'prepare.mjs'), 'prepare', policy.ui_environment, source,
-            policy.isolate_checks ? join(scratchRoot, 'source') : prepared],
-          { cwd: policy.isolate_checks ? scratchRoot : source,
-            encoding: 'utf8', timeout: remaining, maxBuffer: 4096, env }, scratch, null, protectedRoot) : null;
-        available = result?.status === 0;
-        if (!available) {
-          const reasons = { ui_dependency_mismatch: 'dependency_mismatch',
-            ui_schema_mismatch: 'generated_contract_mismatch', ui_workspace_exhausted: 'workspace_exhausted' };
-          const reason = !result || result.error?.code === 'ETIMEDOUT' ? 'preparation_timed_out'
-            : Object.hasOwn(reasons, result.stderr?.trim()) ? reasons[result.stderr.trim()] : 'toolchain_unavailable';
-          preparationFailure ??= reason;
-          classFailure = reason;
-          // Only a closed code crosses the private process boundary, never its text.
-          process.stderr.write(`Verification environment preparation failed: ${reason}.\n`);
-        }
+      let checkedSource = source;
+      if (prepared && !policy.isolate_checks) {
+        // Standalone checks have no read-only bind mount. Keep their writable copies separate.
+        checkedSource = join(scratch, 'source');
+        cpSync(prepared, checkedSource, { recursive: true, verbatimSymlinks: true });
       }
       if (files) stageFiles(files, scratch);
-      const checkedSource = prepared && !policy.isolate_checks ? prepared : source;
       const remaining = Math.floor(deadline - performance.now());
-      if (available && remaining > 0) {
+      if (remaining > 0) {
         const options = { cwd: fixtureRoot ?? checkedSource, stdio: ['pipe', 'pipe', 'pipe'],
           encoding: 'utf8', maxBuffer: 64 * 1024, env, timeout: remaining };
         if (octafile) {
@@ -298,7 +313,7 @@ function runChecks(checks, source, deadline, testsRoot, output, octaRunner, poli
             }
           }
         }
-      } else if (available) {
+      } else {
         classFailure = 'check_timed_out';
       }
     } finally {
@@ -352,13 +367,23 @@ try {
     if (validation && (!Array.isArray(validation.classes) || validation.classes.length !== classes.length ||
         !classes.every((testClass, index) => testClass === validation.classes[index]))) throw new Error();
     const supplements = inventory?.supplement ? supplementPrograms(inventory.supplement, classes[0]) : [];
-    const deadline = performance.now() + (pack.timeout ?? 60000);
-    const run = (programs) => runChecks(programs, source, deadline,
+    let remaining = pack.timeout ?? 60000;
+    if (pack.use_flow_deadline) {
+      const authorized = frozen.permissions.resources.elapsed_millis;
+      const flowDeadline = frozen.node.deadline;
+      const buildDeadline = Number(process.env.OCTACITY_BUILD_DEADLINE_UNIX_MS || flowDeadline);
+      if (![authorized, flowDeadline, buildDeadline].every(Number.isSafeInteger)) throw new Error();
+      // The Agent's deadline already includes time spent preparing the Build.
+      // Keep part of the earliest window available for reporting and cleanup.
+      const available = Math.min(authorized, Math.min(flowDeadline, buildDeadline) - Date.now());
+      remaining = Math.min(remaining, Math.floor(available * 0.9));
+    }
+    const deadline = performance.now() + remaining;
+    const groups = mode === 'candidate' ? [[...checks, ...supplements]] : [checks, supplements];
+    const [checked, supplemental] = verifyGroups(groups, source, deadline,
       installed ? null : join(protectedRoot, 'tests'), output, octaRunner, pack, protectedRoot);
     if (mode !== 'candidate') {
       // Only the Tester-authored assertion can demonstrate the expected failure.
-      const checked = run(checks);
-      const supplemental = run(supplements);
       const testClasses = checked.classes;
       const supplementalClasses = supplemental.classes;
       const preparationFailure = checked.preparationFailure ?? supplemental.preparationFailure;
@@ -381,7 +406,17 @@ try {
           ({ class: testClass, outcome })) } : {}),
       }));
     } else {
-      const report = JSON.stringify({ ...validation, classes: run([...checks, ...supplements]).classes });
+      // Saved candidate gates validate the original report contract, including its reason enum.
+      // The precise preparation code is still available in the command diagnostic.
+      const compatibleReasons = new Map([
+        ['octa_source_unavailable', 'toolchain_unavailable'],
+        ['api_export_failed', 'generated_contract_mismatch'],
+      ]);
+      const classes = pack.precise_candidate_diagnostics ? checked.classes : checked.classes.map((result) => {
+        const reason = compatibleReasons.get(result.preparation_failure);
+        return reason ? { ...result, preparation_failure: reason } : result;
+      });
+      const report = JSON.stringify({ ...validation, classes });
       write('validation.json', report);
       write('validation-facts.json', JSON.stringify({
         accepted: true, input_digest: frozen.node.input_digest, report_digest: sha256(report),

@@ -157,11 +157,12 @@ def read_factory_agent_profile(path: Path) -> dict[str, Any]:
         )
         document = tomllib.loads(contents.decode("utf-8"))
         required = {"version", "factory_permissions", "tool_executables", "allowed_network_hosts"}
-        if not required <= set(document) or set(document) - required - {"change_set_capture", "factory_credential_profiles", "protected_reader", "delivery_managed_disk_bytes"} or type(document["version"]) is not int or document["version"] != 1:
+        managed_limits = {"delivery_managed_disk_bytes", "delivery_managed_elapsed_millis"}
+        if not required <= set(document) or set(document) - required - managed_limits - {"change_set_capture", "factory_credential_profiles", "protected_reader"} or type(document["version"]) is not int or document["version"] != 1:
             raise ValueError("shape")
-        managed_disk = document.get("delivery_managed_disk_bytes")
-        if "delivery_managed_disk_bytes" in document and (type(managed_disk) is not int or not 0 < managed_disk < 2**63):
-            raise ValueError("managed Delivery disk")
+        for field in managed_limits & document.keys():
+            if type(document[field]) is not int or not 0 < document[field] < 2**63:
+                raise ValueError(field)
         grants, tools, hosts = document["factory_permissions"], document["tool_executables"], document["allowed_network_hosts"]
         if not isinstance(grants, dict) or not isinstance(tools, dict) or not 1 <= len(tools) <= 32 or not isinstance(hosts, list) or len(hosts) > 128:
             raise ValueError("shape")

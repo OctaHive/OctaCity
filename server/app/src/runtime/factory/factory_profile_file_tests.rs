@@ -845,7 +845,7 @@ async fn standard_installer_timeout_update_hides_retained_commands_in_public_dis
   use octacity_server_factory::*;
   use octacity_server_store::testing::InMemoryFactoryConfigurationStore;
   let pin = crate::runtime::factory::factory_tests::managed::reference("observation", "v1");
-  let contract: FactoryCommandObservationContract = serde_json::from_value(serde_json::json!({
+  let mut contract: FactoryCommandObservationContract = serde_json::from_value(serde_json::json!({
     "environment":pin,"criterion":pin,"requires_protected_tests":true,
     "observations":FlowDataSchema::new("observation".parse().unwrap(),"v1".parse().unwrap(),
       FlowValueSchema::Object { fields: [("failed".parse().unwrap(),FlowFieldSchema::required(FlowValueSchema::Boolean))].into() }).unwrap(),
@@ -854,7 +854,19 @@ async fn standard_installer_timeout_update_hides_retained_commands_in_public_dis
       "comparison":"equal","right":{"source":"literal","value":true}}
   })).unwrap();
   // The packaged schema service is the external seam. Supply its actual Rust-derived pin.
-  let schema = contract.report_schema().unwrap().reference().clone();
+  contract.report_version = FactoryCommandObservationReportVersion::V3;
+  let plain = contract.report_schema().unwrap().reference().clone();
+  contract.report_version = FactoryCommandObservationReportVersion::V4;
+  let ui = contract.report_schema().unwrap().reference().clone();
+  let schemas = serde_json::json!({"v3": plain, "v4": ui});
+  let verifier_identities = [
+    "delivery-baseline-isolated-v2-tester-assertions",
+    "delivery-baseline-isolated-v2-ui-tester-assertions",
+    "delivery-candidate-diagnostics-isolated-v2-tester-assertions",
+    "delivery-candidate-diagnostics-isolated-v2-ui-tester-assertions",
+    "delivery-candidate-isolated-v2-tester-assertions",
+    "delivery-candidate-isolated-v2-ui-tester-assertions",
+  ];
   for current_qualified in [true, false] {
     let program = format!(
       "current_qualified={}\n{}",
@@ -865,12 +877,14 @@ worker=copy.deepcopy(c['codex'][0])
 worker['build_configuration']=r['code']
 author=next(row for row in c['codex'] if row.get('protected_tests'))
 plugins=[worker['toolchain']['plugin'],_reference('shell')]
-setup.resolve_observation_schemas=lambda contracts: [r['observation_schema'] for contract in contracts]
+setup.resolve_observation_schemas=lambda contracts: [r['observation_schema'][contract['report_version']] for contract in contracts]
+policy=json.loads(setup.POLICY.read_text())
 for ui in (False,True):
     for elapsed in (100000,80000):
         worker['project_permissions']['resources']['elapsed_millis']=elapsed
         selected=plugins if current_qualified or elapsed==100000 else [plugins[0],_reference('shell','v2')]
-        setup.install_test_commands(c,project,worker,selected,_reference('git'),None,author=author,ui_environment=ui)
+        setup.install_test_commands(c,project,worker,selected,_reference('git'),None,author=author,ui_environment=ui,
+            stand_policy={**policy,'ui_verification_timeout_millis':elapsed},precise_candidate=True)
 # A separately installed exact Build sharing the old tool/policy is still an ordinary choice.
 independent=copy.deepcopy(c['protected_validation'][0])
 independent['profiles'][0]['build_configuration']=r['scoped']
@@ -880,7 +894,7 @@ if not current_qualified:
 json.dump(c,sys.stdout)
 "#
     );
-    let (project, bytes) = standard_installer_catalog(&program, Some(schema.clone()));
+    let (project, bytes) = standard_installer_catalog(&program, Some(schemas.clone()));
     let document: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     let independent = &document["protected_validation"].as_array().unwrap().last().unwrap()["profiles"][0];
     let independent_build: BuildConfigurationRef =
@@ -907,9 +921,32 @@ json.dump(c,sys.stdout)
         .iter()
         .filter(|native| native.command.is_some())
         .count(),
-      if current_qualified { 9 } else { 5 },
+      if current_qualified { 13 } else { 7 },
       "retained commands and the independent exact Build remain installed"
     );
+    let mut retained = choices
+      .build_pipeline_contracts()
+      .iter()
+      .filter(|native| choices.execution_is_retained(native))
+      .filter_map(|native| {
+        native
+          .execution_contract
+          .as_ref()
+          .map(FactoryExecutionContract::reference)
+      })
+      .collect::<Vec<_>>();
+    retained.sort_unstable_by_key(|contract| contract.identity.as_str());
+    assert_eq!(
+      retained
+        .iter()
+        .map(|contract| contract.identity.as_str())
+        .collect::<Vec<_>>(),
+      verifier_identities,
+      "old ordinary and UI verifier contracts remain available for previously published Flows"
+    );
+    for contract in retained {
+      assert_eq!(choices.execution_implementations(contract).count(), 1);
+    }
     let store = Arc::new(InMemoryFactoryConfigurationStore::new());
     store.seed_project(project).unwrap();
     store.enable_project(project, choices).unwrap();
@@ -937,14 +974,9 @@ json.dump(c,sys.stdout)
     assert_eq!(
       logical,
       if current_qualified {
-        vec![
-          "delivery-baseline-isolated-v2-tester-assertions",
-          "delivery-baseline-isolated-v2-ui-tester-assertions",
-          "delivery-candidate-isolated-v2-tester-assertions",
-          "delivery-candidate-isolated-v2-ui-tester-assertions",
-        ]
+        &verifier_identities[..]
       } else {
-        vec![]
+        &[]
       }
     );
     assert!(
@@ -958,12 +990,12 @@ json.dump(c,sys.stdout)
     );
     assert_eq!(
       result.commands.len(),
-      if current_qualified { 5 } else { 1 },
+      if current_qualified { 7 } else { 1 },
       "new drafts see qualified current verifiers and the independent exact Build"
     );
     assert_eq!(
       result.verification_runners.len(),
-      if current_qualified { 5 } else { 1 },
+      if current_qualified { 7 } else { 1 },
       "retained-only validators must not leak into the runner picker"
     );
   }
@@ -1269,7 +1301,7 @@ json.dump({'initial':initial,'updated':updated,'worker':worker},sys.stdout)
 /// Use the real installer with a native source-free profile; no Docker/model/provider is needed.
 fn standard_installer_catalog(
   program: &str,
-  observation_schema: Option<ImmutableReference>,
+  observation_schema: Option<serde_json::Value>,
 ) -> (octacity_server_domain::ProjectId, Vec<u8>) {
   use octacity_server_factory::*;
   use std::io::Write;

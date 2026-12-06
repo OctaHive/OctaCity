@@ -639,7 +639,8 @@ fn preparation_template(extra_parts: &[&str], issue_input: bool) -> FlowDefiniti
     }
   }
   template.terminals.remove(&key("ready"));
-  let observation = crate::factory_node_test_support::probe_observation_contract();
+  let mut observation = crate::factory_node_test_support::probe_observation_contract();
+  observation.report_version = crate::FactoryCommandObservationReportVersion::V4;
   let schema = observation.report_schema().unwrap();
   template.schemas.insert(
     key("baseline_report"),
@@ -696,13 +697,20 @@ fn ticket_delivery_protected_preparation_requires_observed_behavioral_failure() 
       key("observed"),
       FlowTransitionTarget::Terminal(key("implemented")),
     ));
-    for (status, finding, terminal) in [
-      ("completed", "matched", None),
-      ("completed", "not_matched", Some("already_satisfied")),
+    for (status, finding, terminal, reason) in [
+      ("completed", "matched", None, None),
+      ("completed", "not_matched", Some("already_satisfied"), None),
       (
         "environment_unavailable",
         "indeterminate",
         Some("test_preparation_blocked"),
+        Some("octa_source_unavailable"),
+      ),
+      (
+        "environment_unavailable",
+        "indeterminate",
+        Some("test_preparation_blocked"),
+        Some("api_export_failed"),
       ),
     ] {
       let summary = json!({"work_kind":"defect","size":"small","risk":"low","admission_risk":"low",
@@ -712,9 +720,11 @@ fn ticket_delivery_protected_preparation_requires_observed_behavioral_failure() 
         delivery_requirements_fixture(template.clone(), json!({"summary": summary, "priority_assessment": 50}));
       let mut execution = Arc::try_unwrap(execution).ok().unwrap();
       let exact = admission.work.subject().repository().unwrap();
-      execution
-        .reports
-        .insert(key("tests_on_base"), baseline_report(exact, status, finding));
+      let mut report = baseline_report(exact, status, finding);
+      if let Some(reason) = reason {
+        report["preparation_failure"] = json!(reason);
+      }
+      execution.reports.insert(key("tests_on_base"), report);
       let execution = Arc::new(execution);
       let registry = delivery_execution_registry(&admission, &execution, false);
       let store = Arc::new(testing::InMemoryFactoryConfigurationStore::new());
@@ -783,6 +793,9 @@ fn ticket_delivery_protected_preparation_requires_observed_behavioral_failure() 
         }
         if let FactoryFlowStep::Resolved(outcome) = step {
           assert_eq!(Some(outcome.as_str()), terminal);
+          let summary = FactoryRunSummaryDiagnostics::from_snapshot(&snapshot).unwrap();
+          let completion = serde_json::to_value(summary.completion.unwrap()).unwrap();
+          assert_eq!(completion["preparation_failure"].as_str(), reason);
           assert_eq!(
             intents.len(),
             2,
@@ -1371,15 +1384,24 @@ fn ticket_delivery_allows_five_implementation_attempts_before_requesting_closure
 #[test]
 fn ticket_delivery_protected_validation_wait_shows_retained_preparation_failure() {
   crate::factory_flow_tests::run_ready(async {
+    let mut template = delivery_development_template();
+    let schema = serde_json::from_slice::<Value>(include_bytes!(concat!(
+      env!("CARGO_MANIFEST_DIR"),
+      "/../../config/factory/flows/base-flow/schemas/validation_class_result_v2.json"
+    )))
+    .unwrap();
+    template.schemas.insert(
+      key("validation_class_result"),
+      serde_json::from_value(schema["schemas"]["validation_class_result"].clone()).unwrap(),
+    );
     let checks = TicketDeliveryChecks {
       review: ["satisfied"; 2],
-      repository: ["browser_unavailable", "passed"],
+      repository: ["octa_source_unavailable", "passed"],
       candidates: Mutex::default(),
       review_ttl_millis: None,
       validation_ttl_millis: None,
     };
-    let (snapshot, terminal, store) =
-      ticket_delivery_development_snapshot(delivery_development_template(), checks, None).await;
+    let (snapshot, terminal, store) = ticket_delivery_development_snapshot(template, checks, None).await;
     assert_eq!(terminal, key("validation_needs_human_input"));
     assert_eq!(snapshot.run.state(), FactoryRunState::Waiting);
     let bounded = store
@@ -1401,7 +1423,7 @@ fn ticket_delivery_protected_validation_wait_shows_retained_preparation_failure(
       .find(|action| action.node_key == key("validation_needs_human_input"))
       .unwrap();
     let wire = serde_json::to_value(action).unwrap();
-    assert_eq!(wire["context"]["preparation_failure"], "check_browser_unavailable");
+    assert_eq!(wire["context"]["preparation_failure"], "octa_source_unavailable");
     assert!(wire["context"].get("classes").is_none());
     assert_eq!(action.candidate.as_ref(), Some(candidate));
   });
@@ -1943,12 +1965,14 @@ impl FactoryTestOutputBuilder for TicketDeliveryChecks {
           .iter()
           .position(|candidate| candidate == &input["candidate_revision"])
           .expect("a candidate must be reviewed before validation");
-        let repository = if self.repository[index.min(self.repository.len() - 1)] == "browser_unavailable" {
-          json!({"class":"repository.checks","outcome":"indeterminate","preparation_failure":"check_browser_unavailable"})
-        } else if self.repository[index.min(self.repository.len() - 1)] == "failed" {
-          json!({"class":"repository.checks","outcome":"failed","assertions":[{"acceptance_line":2,"comparison":"equal","expected":1,"actual":0}]})
-        } else {
-          json!({"class":"repository.checks","outcome":self.repository[index.min(self.repository.len() - 1)]})
+        let repository = match self.repository[index.min(self.repository.len() - 1)] {
+          reason @ "octa_source_unavailable" => {
+            json!({"class":"repository.checks","outcome":"indeterminate","preparation_failure":reason})
+          }
+          "failed" => {
+            json!({"class":"repository.checks","outcome":"failed","assertions":[{"acceptance_line":2,"comparison":"equal","expected":1,"actual":0}]})
+          }
+          outcome => json!({"class":"repository.checks","outcome":outcome}),
         };
         Some(
           json!({"changeset_id":ChangeSetId::generate(),"candidate":c.context.subject().candidate().unwrap(),

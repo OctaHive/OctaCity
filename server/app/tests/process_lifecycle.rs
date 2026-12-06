@@ -704,3 +704,340 @@ fn offline_factory_cli_emits_only_safe_installation_diagnostics_for_the_launcher
   assert!(decoded.status.success());
   assert!(String::from_utf8_lossy(&decoded.stdout).contains("catalog schema is invalid at line 1, column"));
 }
+
+#[cfg(unix)]
+#[test]
+fn offline_server_accepts_a_reactivated_verifier_without_its_archive() {
+  assert_verifier_catalog_update("null_marker");
+}
+
+#[cfg(unix)]
+#[test]
+fn offline_server_accepts_reactivation_with_the_matching_task_digest() {
+  assert_verifier_catalog_update("explicit_marker");
+}
+
+#[cfg(unix)]
+#[test]
+fn offline_server_accepts_redeclaration_with_the_matching_task_digest() {
+  assert_verifier_catalog_update("current");
+}
+
+#[cfg(unix)]
+#[test]
+fn offline_server_accepts_redeclaration_with_another_verifier_on_the_same_toolchain() {
+  assert_verifier_catalog_update("two_verifiers");
+}
+
+#[cfg(unix)]
+#[test]
+fn offline_server_keeps_the_old_task_when_a_verifier_shares_its_toolchain() {
+  assert_verifier_catalog_update("extend_verifier");
+}
+
+#[cfg(unix)]
+#[test]
+fn offline_server_accepts_projection_without_the_retired_verifier_plugin() {
+  assert_verifier_catalog_update("project_marker");
+  assert_verifier_catalog_update("project_contract");
+}
+
+#[cfg(unix)]
+#[test]
+fn offline_server_restores_a_verifier_from_equivalent_qualified_archives() {
+  assert_verifier_catalog_update("archives");
+}
+
+#[cfg(unix)]
+#[test]
+fn offline_server_restores_only_the_task_named_by_the_archived_catalog() {
+  assert_verifier_catalog_update("archive_other");
+}
+
+#[cfg(unix)]
+fn assert_verifier_catalog_update(scenario: &str) {
+  use octacity_server_application::{FactoryCommandBuildProfile, FactoryCommandProgram};
+  use octacity_server_factory::{FactoryPermissionSet, FlowDataSchema, FlowValueSchema, LocalPermissionCeiling};
+  use serde_json::json;
+  use std::{
+    io::Write as _,
+    os::unix::fs::PermissionsExt as _,
+    process::{Command, Stdio},
+  };
+
+  let directory = tempfile::tempdir().unwrap();
+  let profiles = directory.path().join("factory-profiles.json");
+  let config = directory.path().join("server.toml");
+  let source = production_test_config_source(directory.path(), 1);
+  std::fs::write(&config, format!("factory_profiles_file={}\n{source}\n[factory]\npoll_interval_milliseconds=10\nclaim_lifetime_milliseconds=1000\nbatch_size=4\nconcurrency=2\n",
+    json!(profiles))).unwrap();
+  let validate = || {
+    Command::new(env!("CARGO_BIN_EXE_octacity-server"))
+      .arg("validate")
+      .arg(&config)
+      .output()
+      .unwrap()
+  };
+  let require_valid = |stage: &str| {
+    let result = validate();
+    assert!(
+      result.status.success(),
+      "{stage}: {}\n{}",
+      String::from_utf8_lossy(&result.stdout),
+      String::from_utf8_lossy(&result.stderr)
+    );
+  };
+
+  let project = "11111111-1111-4111-8111-111111111111";
+  let build = json!({"project_id":project,"id":"22222222-2222-4222-8222-222222222222",
+    "version":1,"definition_digest":"b".repeat(64)});
+  let reference = |name| json!({"identity":name,"version":"v1","digest":"a".repeat(64)});
+  let (tool, plugin, policy) = (
+    reference("verifier"),
+    reference("shell"),
+    reference("verification-policy"),
+  );
+  let permissions = FactoryPermissionSet::default();
+  let project_verifiers = matches!(scenario, "project_marker" | "project_contract");
+  let input = FlowDataSchema::new(
+    "command-input".parse().unwrap(),
+    "v1".parse().unwrap(),
+    FlowValueSchema::Object {
+      fields: Default::default(),
+    },
+  )
+  .unwrap();
+  let mut document = json!({"version":1,"codex":[],"projects":[{"project_id":project,
+    "references":[{"kind":"node_capability","alias":"verifier","reference":tool},
+                  {"kind":"node_capability","alias":"shell","reference":plugin},
+                  {"kind":"node_capability","alias":"policy","reference":policy}],
+    "build_configurations":[{"alias":"verifier","reference":build}]}],
+    "commands":[{"identity":policy,"executor":tool,"plugin":plugin,"build_configuration":build,
+      "pipeline_node":"verify","program":{"octafile":r#"{"version":1,"tasks":{"check":{"shell":"true"}}}"#,"tasks":["check"]},
+      "input_destination":"/octacity/protected/input.json","parameters":{},"project_permissions":permissions,
+      "local_permissions":{"grants":permissions,"enforceable":[]},
+      "outputs":[{"kind":"receipt","output_kind":"report","schema":reference("receipt"),"tool":tool,"plugin":plugin}]}],
+    "retained_execution_implementations":[{"build_configuration":build,"tool":tool,"plugin":plugin,"model_or_tool":policy,"task_digest":null}]
+  });
+  if scenario != "null_marker" {
+    let command = document["commands"][0].clone();
+    let mut profile = FactoryCommandBuildProfile {
+      identity: serde_json::from_value(policy).unwrap(),
+      plugin: serde_json::from_value(plugin).unwrap(),
+      executor: serde_json::from_value(tool).unwrap(),
+      build_configuration: serde_json::from_value(build.clone()).unwrap(),
+      pipeline_node: "verify".parse().unwrap(),
+      program: serde_json::from_value::<FactoryCommandProgram>(command["program"].clone()).unwrap(),
+      input_destination: command["input_destination"].as_str().unwrap().to_owned(),
+      parameters: Default::default(),
+      project_permissions: permissions.clone(),
+      local_permissions: LocalPermissionCeiling::try_new(permissions, Vec::new()).unwrap(),
+      candidate_capture_tool: None,
+      outputs: serde_json::from_value(command["outputs"].clone()).unwrap(),
+      observation_contract: None,
+    };
+    document["retained_execution_implementations"][0]["task_digest"] = json!(profile.task_digest());
+    if matches!(scenario, "two_verifiers" | "archive_other" | "extend_verifier") || project_verifiers {
+      let mut other = command;
+      other["program"]["octafile"] = json!(r#"{"version":1,"tasks":{"check":{"shell":"false"}}}"#);
+      if project_verifiers {
+        let extra = reference("extra-plugin");
+        other["project_permissions"]["plugins"] = json!([extra]);
+        profile.project_permissions = serde_json::from_value(other["project_permissions"].clone()).unwrap();
+        document["projects"][0]["references"]
+          .as_array_mut()
+          .unwrap()
+          .push(json!({"kind":"node_capability","alias":"extra-plugin","reference":extra}));
+      }
+      profile.program = serde_json::from_value(other["program"].clone()).unwrap();
+      document["commands"].as_array_mut().unwrap().push(other);
+      let mut marker = document["retained_execution_implementations"][0].clone();
+      marker["task_digest"] = json!(profile.task_digest());
+      document["retained_execution_implementations"]
+        .as_array_mut()
+        .unwrap()
+        .push(marker);
+    }
+  }
+  if matches!(scenario, "current" | "two_verifiers") || project_verifiers {
+    let mut entry = document["retained_execution_implementations"][0].clone();
+    entry["identity"] = json!("delivery-check");
+    entry["major"] = json!(1);
+    entry["input"] = json!(input);
+    document["execution_contracts"] = json!([entry]);
+    document["retained_execution_implementations"]
+      .as_array_mut()
+      .unwrap()
+      .remove(0);
+  }
+  if scenario == "project_contract" {
+    let mut entry = document["retained_execution_implementations"]
+      .as_array_mut()
+      .unwrap()
+      .remove(0);
+    entry["identity"] = json!("retired-check");
+    entry["major"] = json!(1);
+    entry["input"] = json!(input);
+    document["retained_execution_contracts"] = json!([entry]);
+  }
+  let mut historical = None;
+  let mut addition = None;
+  if scenario == "extend_verifier" {
+    let pins = document["retained_execution_implementations"].as_array_mut().unwrap();
+    let new_pin = pins.pop().unwrap();
+    let old_pin = pins.pop().unwrap();
+    addition = Some(json!({
+      "command":document["commands"].as_array_mut().unwrap().pop().unwrap(),
+      "old_task":old_pin["task_digest"],"new_task":new_pin["task_digest"]
+    }));
+    let mut entry = old_pin.as_object().unwrap().clone();
+    entry.remove("task_digest");
+    entry.extend(
+      json!({"identity":"delivery-check","major":1,"input":input})
+        .as_object()
+        .unwrap()
+        .clone(),
+    );
+    document["execution_contracts"] = json!([entry]);
+  }
+  if scenario == "archive_other" {
+    let mut archive = document.clone();
+    archive["commands"] = json!([document["commands"][0]]);
+    archive["execution_contracts"] = json!([{
+      "identity":"old-verifier","major":1,"input":input,"build_configuration":build,
+      "tool":document["commands"][0]["executor"],"plugin":document["commands"][0]["plugin"],
+      "model_or_tool":document["commands"][0]["identity"],
+    }]);
+    archive["retained_execution_implementations"] = json!([]);
+    std::fs::write(&profiles, serde_json::to_vec(&archive).unwrap()).unwrap();
+    std::fs::set_permissions(&profiles, std::fs::Permissions::from_mode(0o600)).unwrap();
+    require_valid("old catalog with a different task on the same toolchain");
+    historical = Some(archive);
+    document["commands"] = json!([document["commands"][1]]);
+    document["retained_execution_implementations"] = json!([document["retained_execution_implementations"][1]]);
+  }
+  std::fs::write(&profiles, serde_json::to_vec(&document).unwrap()).unwrap();
+  std::fs::set_permissions(&profiles, std::fs::Permissions::from_mode(0o600)).unwrap();
+  require_valid("retained installation before archive recovery");
+
+  let mut python = Command::new("python3")
+    .arg("-c")
+    .arg(
+      r#"
+import json, subprocess, sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+from factory_delivery_setup import archive_runtime_catalog, current_runtime_catalog, recover_retained_command_contracts
+from factory_execution_contracts import declare, retain_available
+
+request = json.load(sys.stdin)
+catalog = request['catalog']
+root, scenario = Path(sys.argv[2]), sys.argv[4]
+assert not (root / 'evidence').exists()
+run = subprocess.run
+def offline_server(command, *args, **kwargs):
+    assert command[0:2] == ['docker', 'run']
+    return run([sys.argv[3], command[-1]], *args, **kwargs)
+with patch.object(subprocess, 'run', side_effect=offline_server):
+    if scenario == 'archives':
+        entry = dict(catalog['retained_execution_implementations'][0], identity='delivery-check', major=1,
+                     input=request['input'])
+        unqualified = dict(entry)
+        unqualified.pop('task_digest')
+        for row in (entry, unqualified, dict(unqualified, task_digest=None), dict(entry, task_digest='0' * 64)):
+            archive_runtime_catalog(root, dict(catalog, execution_contracts=[row],
+                                               retained_execution_implementations=[]))
+        assert recover_retained_command_contracts(catalog, catalog['projects'][0], root), 'one verifier should be restored'
+    elif scenario == 'archive_other':
+        old = request['historical']
+        archive_runtime_catalog(root, old)
+        assert not recover_retained_command_contracts(catalog, catalog['projects'][0], root), 'another task cannot restore this verifier'
+        assert catalog['retained_execution_implementations'] and not catalog.get('retained_execution_contracts')
+        matching = dict(old, commands=catalog['commands'],
+                        execution_contracts=[dict(old['execution_contracts'][0], identity='matching-verifier')])
+        archive_runtime_catalog(root, matching)
+        assert recover_retained_command_contracts(catalog, catalog['projects'][0], root)
+    elif scenario == 'extend_verifier':
+        compiler = request['addition']['command']
+        declare(catalog, 'delivery-check', 1, compiler, request['input'], retain_contract=True)
+        catalog['commands'].append(compiler)
+    elif scenario.startswith('project_'):
+        catalog = current_runtime_catalog(catalog, [catalog['commands'][0]['plugin']])
+    else:
+        if scenario != 'two_verifiers':
+            assert not recover_retained_command_contracts(catalog, catalog['projects'][0], root)
+        declare(catalog, 'delivery-check', 1, catalog['commands'][0], request['input'], retain_contract=True)
+    if not scenario.startswith('project_'):
+        retain_available(catalog)
+json.dump(catalog, sys.stdout)
+"#,
+    )
+    .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools"))
+    .arg(directory.path())
+    .arg(env!("CARGO_BIN_EXE_octacity-server"))
+    .arg(scenario)
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+  python
+    .stdin
+    .take()
+    .unwrap()
+    .write_all(
+      &serde_json::to_vec(&json!({
+        "catalog":document,"input":input,"historical":historical,"addition":addition
+      }))
+      .unwrap(),
+    )
+    .unwrap();
+  let staged = python.wait_with_output().unwrap();
+  assert!(staged.status.success(), "{}", String::from_utf8_lossy(&staged.stderr));
+  std::fs::write(&profiles, &staged.stdout).unwrap();
+  require_valid(scenario);
+  let staged: serde_json::Value = serde_json::from_slice(&staged.stdout).unwrap();
+  let (selected, other) = if matches!(scenario, "archives" | "archive_other") {
+    ("retained_execution_contracts", "execution_contracts")
+  } else {
+    ("execution_contracts", "retained_execution_contracts")
+  };
+  assert_eq!(staged[selected].as_array().unwrap().len(), 1);
+  assert_eq!(staged[selected][0]["build_configuration"], build);
+  if scenario == "two_verifiers" {
+    assert_eq!(
+      staged["execution_contracts"][0]["task_digest"],
+      document["execution_contracts"][0]["task_digest"]
+    );
+    assert_eq!(
+      staged["retained_execution_implementations"],
+      document["retained_execution_implementations"]
+    );
+  } else {
+    assert_eq!(staged["retained_execution_implementations"], json!([]));
+  }
+  if let Some(addition) = addition {
+    assert_eq!(staged["execution_contracts"][0]["task_digest"], addition["new_task"]);
+    assert_eq!(staged["retained_execution_contracts"].as_array().unwrap().len(), 1);
+    assert_eq!(
+      staged["retained_execution_contracts"][0]["task_digest"],
+      addition["old_task"]
+    );
+  } else {
+    assert!(staged[other].as_array().is_none_or(Vec::is_empty));
+  }
+  if matches!(scenario, "archives" | "archive_other") {
+    assert_eq!(
+      staged[selected][0]["task_digest"],
+      document["retained_execution_implementations"][0]["task_digest"]
+    );
+  }
+  if scenario == "archive_other" {
+    assert_eq!(staged[selected][0]["identity"], "matching-verifier");
+  }
+  if project_verifiers {
+    assert_eq!(staged["execution_contracts"], document["execution_contracts"]);
+    assert_eq!(staged["commands"], json!([document["commands"][0]]));
+  }
+}

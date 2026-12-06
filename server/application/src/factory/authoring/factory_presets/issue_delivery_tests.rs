@@ -323,7 +323,7 @@ fn issue_delivery_command_budget_covers_its_selected_execution_request() {
     selection.issue_snapshot = Some(issue_input());
     let execution = selection.execution.as_ref().unwrap();
     let mut permissions = serde_json::to_value(execution.permissions()).unwrap();
-    permissions["resources"]["elapsed_millis"] = serde_json::json!(180_000);
+    permissions["resources"]["elapsed_millis"] = serde_json::json!(45_000);
     permissions["outputs"] = serde_json::json!({
       "kinds":["report"], "max_artifact_count":1,"max_artifact_bytes":4_194_304,
       "max_report_count":1,"max_report_bytes":1_048_576
@@ -357,7 +357,7 @@ fn issue_delivery_command_budget_covers_its_selected_execution_request() {
       .iter()
       .find(|node| node.key() == &key("tests_on_base"))
       .unwrap();
-    assert_eq!(command.budget().max_elapsed_millis(), 180_000);
+    assert_eq!(command.budget().max_elapsed_millis(), 45_000);
     assert_eq!(
       command.budget().max_output_bytes(),
       5_242_880,

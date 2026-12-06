@@ -113,8 +113,10 @@ pub(super) fn bind_installed_steps(
       }
     }
     node.permissions = command.permissions.clone();
-    // The installed compiler's resource request must fit the authored node's
-    // budget; retain any larger limits already reviewed in the template.
+    // A selected command with an elapsed allowance sets the initial budget.
+    // A denied resource has no positive allowance to use as a node budget.
+    let elapsed = std::num::NonZeroU64::new(command.permissions.resources().elapsed_millis())
+      .map_or(node.budget.max_elapsed_millis(), std::num::NonZeroU64::get);
     let output_bytes = command
       .permissions
       .outputs()
@@ -123,10 +125,7 @@ pub(super) fn bind_installed_steps(
       .ok_or_else(path)?;
     node.budget = BudgetLimit::new(
       node.budget.max_attempts(),
-      node
-        .budget
-        .max_elapsed_millis()
-        .max(command.permissions.resources().elapsed_millis()),
+      elapsed,
       node.budget.max_tokens(),
       node.budget.max_cost_micro_units(),
       node.budget.max_output_bytes().max(output_bytes),

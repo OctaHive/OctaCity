@@ -37,25 +37,39 @@ fn historical_observation_contract_rejects_new_reasons_without_changing_its_wire
   assert!(serde_json::from_value::<FactoryCommandObservationContract>(wire).is_err());
 }
 #[test]
-fn workspace_exhaustion_requires_a_new_observation_version_and_preserves_historical_contracts() {
+fn new_preparation_reasons_preserve_historical_observation_contracts() {
   let old = contract();
   let retained = serde_json::to_value(&old).unwrap();
   let old_schema = old.report_schema().unwrap().reference().clone();
   let mut wire = retained.clone();
   wire["report_version"] = json!("v3");
-  let current: FactoryCommandObservationContract = serde_json::from_value(wire).unwrap();
+  let workspace: FactoryCommandObservationContract = serde_json::from_value(wire.clone()).unwrap();
   let (intent, _, _) = crate::factory::commands::tests::factory_command_tests::command_fixture();
-  let mut value = report(&intent, &current);
+  let mut value = report(&intent, &workspace);
   value["status"] = json!("environment_unavailable");
   value["finding"] = json!("indeterminate");
   value["preparation_failure"] = json!("workspace_exhausted");
   value.as_object_mut().unwrap().remove("observations");
   assert_eq!(
-    verify_factory_command_observation(&current, &intent, &value).unwrap(),
+    verify_factory_command_observation(&workspace, &intent, &value).unwrap(),
     FactoryCommandFinding::Indeterminate
   );
   assert!(verify_factory_command_observation(&old, &intent, &value).is_err());
-  assert_ne!(current.report_schema().unwrap().reference(), &old_schema);
+  assert_ne!(workspace.report_schema().unwrap().reference(), &old_schema);
+  wire["report_version"] = json!("v4");
+  let current: FactoryCommandObservationContract = serde_json::from_value(wire).unwrap();
+  let workspace_schema = workspace.report_schema().unwrap();
+  let current_schema = current.report_schema().unwrap();
+  for reason in ["octa_source_unavailable", "api_export_failed"] {
+    value["preparation_failure"] = json!(reason);
+    assert!(verify_factory_command_observation(&workspace, &intent, &value).is_err());
+    assert!(FlowPayload::new(&workspace_schema, value.clone()).is_err());
+    assert!(FlowPayload::new(&current_schema, value.clone()).is_ok());
+    assert_eq!(
+      verify_factory_command_observation(&current, &intent, &value).unwrap(),
+      FactoryCommandFinding::Indeterminate
+    );
+  }
   let restored: FactoryCommandObservationContract = serde_json::from_value(retained.clone()).unwrap();
   assert_eq!(serde_json::to_value(restored).unwrap(), retained);
   assert_eq!(old.report_schema().unwrap().reference(), &old_schema);
