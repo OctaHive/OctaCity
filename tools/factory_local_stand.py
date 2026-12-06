@@ -107,9 +107,13 @@ def _read_seed_configuration(client, project: str, identity: str, version: int =
     try:
         result = client.get(f"/api/v1/factory-configurations/{identity}/versions/{version}")["configuration"]
     except bootstrap.HttpStatusError as error:
-        if error.status == 404 and not required:
+        if error.status != 404:
+            raise
+        if not required:
             return None
-        raise
+        raise ValueError(f"Triage Configuration {identity} v{version} for Project {project} was not found (HTTP 404). "
+            "Restore the PostgreSQL data matching this stand's installation receipt, or follow the clean installation "
+            "procedure in docs/operations/triage-and-delivery-ui.ru.md for a disposable stand.") from error
     reference = result["reference"]
     if (reference["project_id"], reference["id"], reference["version"]) != (project, identity, version):
         raise ValueError("stand Configuration differs from its retained identity")

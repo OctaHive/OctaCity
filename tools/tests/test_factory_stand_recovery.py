@@ -477,6 +477,25 @@ class FactoryStandRecoveryTests(unittest.TestCase):
         self._resume()
         self.assertEqual(self.policy_requests[-1][1], self.policy_requests[0][1])
 
+    def test_resume_reports_missing_retained_triage_configuration_without_republishing(self):
+        receipt = self.root / "evidence/factory-triage.json"
+        saved_receipt = receipt.read_bytes()
+        configuration = self.retained_configuration
+        reference = configuration["reference"]
+        self.retained_configuration = None
+
+        self._resume(expected_error=(
+            f"Triage Configuration {reference['id']} v{reference['version']} for Project {self.project} "
+            "was not found (HTTP 404). Restore the PostgreSQL data matching this stand's installation receipt"
+        ))
+
+        self.assertEqual(receipt.read_bytes(), saved_receipt)
+        self.assertEqual(self.policy_requests, [])
+        self.assertEqual(self.source_publications, [])
+        self.stage_delivery.assert_not_called()
+        self.retained_configuration = configuration
+        self._resume()
+
     def test_technical_installation_leaves_pipeline_authoring_to_the_console(self):
         self._first_publication(seed_example=False)
 

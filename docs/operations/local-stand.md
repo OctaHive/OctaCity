@@ -2765,6 +2765,18 @@ current ID and version only when its policy exactly matches the standard stand
 policy. It does not overwrite a customized pool or ignore other API failures.
 This allows an interrupted Factory startup to resume without resetting data.
 
+### A retained Triage Configuration returns HTTP 404
+
+After the gateway becomes ready, Factory checks the exact Triage Configuration
+recorded in `evidence/factory-triage.json`. If the Server returns HTTP 404,
+startup reports the Configuration ID, version, and Project. This can happen when
+the host state is reused with a recreated PostgreSQL volume or a database backup
+that predates the saved receipt. Startup keeps the receipt and stops before
+republishing the pipelines. Restore the matching state and database using the
+[backup and restore guide](backup-restore.md). For disposable data, follow the
+[destructive reset](#destructive-reset) and repeat the
+[clean Factory installation](triage-and-delivery-ui.ru.md).
+
 ### Agent registration expired while the stand was stopped
 
 Registrations have a server-controlled lifetime. A stopped Agent can therefore
