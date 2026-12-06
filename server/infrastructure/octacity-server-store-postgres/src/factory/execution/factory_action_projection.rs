@@ -69,17 +69,12 @@ fn version(value: i64) -> Result<FactoryRunVersion, StoreError> {
 impl FactoryActionProjectionStore for PostgresStore {
   async fn factory_action_projection_work(&self, limit: u16) -> Result<FactoryActionProjectionWorkBatch, StoreError> {
     validate_action_projection_limit(limit)?;
-    let rows: Vec<(uuid::Uuid, i64)> = sqlx::query_as(
-      "SELECT r.id,r.version FROM factory_runs r \
-       LEFT JOIN factory_action_projections p ON p.run_id=r.id AND p.source_version=r.version AND p.format_revision=$2 \
-       WHERE r.visible AND r.state NOT IN ('completed','cancelled') AND p.run_id IS NULL \
-       ORDER BY r.updated_at,r.id LIMIT $1",
-    )
-    .bind(i64::from(limit) + 1)
-    .bind(ACTION_PROJECTION_FORMAT)
-    .fetch_all(self.pool())
-    .await
-    .map_err(unavailable)?;
+    let rows: Vec<(uuid::Uuid, i64)> = sqlx::query_as(include_str!("factory_action_projection_work.sql"))
+      .bind(i64::from(limit) + 1)
+      .bind(ACTION_PROJECTION_FORMAT)
+      .fetch_all(self.pool())
+      .await
+      .map_err(unavailable)?;
     let has_more = rows.len() > usize::from(limit);
     let items = rows
       .into_iter()
@@ -112,9 +107,14 @@ impl FactoryActionProjectionStore for PostgresStore {
     }
     let projection = FactoryActionProjection::from_snapshot(&snapshot, at)?;
     sqlx::query(
-      "INSERT INTO factory_action_projections(run_id,source_version,observed_at_millis) VALUES($1,$2,$3) \
+      "INSERT INTO factory_action_projections( \
+         run_id,source_version,observed_at_millis,format_revision, \
+         published_source_version,published_observed_at_millis,published_item_count \
+       ) VALUES($1,$2,$3,$4,$2,$3,$5) \
        ON CONFLICT(run_id) DO UPDATE SET \
-         source_version=EXCLUDED.source_version,observed_at_millis=EXCLUDED.observed_at_millis",
+         source_version=EXCLUDED.source_version,observed_at_millis=EXCLUDED.observed_at_millis, \
+         format_revision=EXCLUDED.format_revision,published_source_version=EXCLUDED.published_source_version, \
+         published_observed_at_millis=EXCLUDED.published_observed_at_millis,published_item_count=EXCLUDED.published_item_count",
     )
     .bind(work.run_id.as_uuid())
     .bind(number(
@@ -122,6 +122,8 @@ impl FactoryActionProjectionStore for PostgresStore {
       StoreOperation::ProjectFactoryActions,
     )?)
     .bind(at.unix_millis())
+    .bind(ACTION_PROJECTION_FORMAT)
+    .bind(i64::try_from(projection.items.len()).map_err(|_| StoreError::Unavailable)?)
     .execute(&mut *tx)
     .await
     .map_err(unavailable)?;
@@ -135,25 +137,18 @@ impl FactoryActionProjectionStore for PostgresStore {
       let deadline = item.deadline.map(|t| t.unix_millis());
       let (description, diagnostics) = split_action(item);
       sqlx::query(
-        "INSERT INTO factory_action_items(run_id,node_attempt_id,deadline_millis,description,context_diagnostics) VALUES($1,$2,$3,$4,$5)",
+        "INSERT INTO factory_action_items(run_id,node_attempt_id,deadline_millis,description,context_diagnostics,format_revision) VALUES($1,$2,$3,$4,$5,$6)",
       )
       .bind(work.run_id.as_uuid())
       .bind(id)
       .bind(deadline)
       .bind(Json(description))
       .bind(diagnostics.map(Json))
-      .execute(&mut *tx)
-      .await
-      .map_err(unavailable)?;
-    }
-    // Publish the format only after all descriptions share it. Older writers
-    // leave the legacy default or invalidate it through the migration trigger.
-    sqlx::query("UPDATE factory_action_projections SET format_revision=$2 WHERE run_id=$1")
-      .bind(work.run_id.as_uuid())
       .bind(ACTION_PROJECTION_FORMAT)
       .execute(&mut *tx)
       .await
       .map_err(unavailable)?;
+    }
     tx.commit().await.map_err(unavailable)
   }
   async fn read_factory_action_projection(
@@ -181,7 +176,7 @@ impl FactoryActionProjectionStore for PostgresStore {
       return Ok(FactoryActionProjectionPage::for_terminal_run(current));
     }
     let header: Option<(i64, i64)> = sqlx::query_as(
-      "SELECT source_version,observed_at_millis FROM factory_action_projections WHERE run_id=$1 AND format_revision=$2",
+      "SELECT source_version,observed_at_millis FROM factory_current_action_projections WHERE run_id=$1 AND format_revision=$2",
     )
     .bind(query.run_id.as_uuid())
     .bind(ACTION_PROJECTION_FORMAT)

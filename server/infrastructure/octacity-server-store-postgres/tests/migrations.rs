@@ -73,6 +73,63 @@ async fn migration_preserves_stricter_postgres_timeouts() {
 
 #[tokio::test]
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn action_index_upgrade_waits_for_retention_without_locking_its_header() {
+  use std::time::Duration;
+
+  let database = TestDatabase::empty().await;
+  let before = Migrator::with_migrations(MIGRATOR.iter().filter(|m| m.version <= 137).cloned().collect());
+  octacity_server_store_postgres::run_migrator(&database.pool, &before)
+    .await
+    .unwrap();
+
+  let mut retention = database.pool.begin().await.unwrap();
+  sqlx::query("DELETE FROM factory_action_items WHERE FALSE")
+    .execute(&mut *retention)
+    .await
+    .unwrap();
+  let worker = sqlx::postgres::PgPoolOptions::new()
+    .max_connections(1)
+    .connect_with(
+      (*database.pool.connect_options())
+        .clone()
+        .options([("lock_timeout", "3s")]),
+    )
+    .await
+    .unwrap();
+  let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+    .fetch_one(&worker)
+    .await
+    .unwrap();
+  let running = tokio::spawn({
+    let worker = worker.clone();
+    async move { octacity_server_store_postgres::migrate(&worker).await }
+  });
+  tokio::time::timeout(Duration::from_secs(5), async {
+    loop {
+      let waiting: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE pid=$1 AND relation='factory_action_items'::regclass AND NOT granted)",
+      )
+      .bind(pid).fetch_one(&mut *retention).await.unwrap();
+      if waiting { break; }
+      tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+  })
+  .await
+  .expect("migration must reach the table held by retention");
+
+  let deleted = sqlx::query("DELETE FROM factory_action_projections WHERE FALSE")
+    .execute(&mut *retention)
+    .await;
+  retention.commit().await.unwrap();
+  let migrated = running.await.unwrap();
+  worker.close().await;
+  database.cleanup().await;
+  deleted.expect("retention must be able to advance from items to headers");
+  migrated.expect("action index migration must succeed after retention");
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn cancelled_index_migration_releases_its_session_lock() {
   use std::time::Duration;
 
@@ -1147,13 +1204,16 @@ async fn verify_factory_constraint_enforcement(pool: &sqlx::PgPool) -> Result<()
     Some("23505")
   );
 
+  // Migration 0135 bounds the stored JSONB independently of the canonical
+  // one-MiB Configuration limit enforced by the publication port.
   let unbounded = sqlx::query(
     "INSERT INTO factory_configuration_versions \
        (factory_configuration_id, version, definition_digest, definition, enabled, published_at) \
-     VALUES ($1, 2, $2, jsonb_build_object('payload', repeat('x', 1048577)), true, now())",
+     VALUES ($1, 2, $2, jsonb_build_object('payload', repeat('x', $3)), true, now())",
   )
   .bind(configuration_id)
   .bind(vec![3_u8; 32])
+  .bind(16 * 1024 * 1024 + 1)
   .execute(pool)
   .await
   .unwrap_err();

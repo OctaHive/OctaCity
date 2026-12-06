@@ -3,11 +3,10 @@ use sqlx::{
   migrate::{MigrateError, Migrator},
 };
 
-/// Last schema version supported by the immediately preceding server binary.
+/// Historical released schema pinned by the rollback rehearsal.
 ///
-/// A rollback to that binary requires restoring a database snapshot captured
-/// at this exact version. A previous binary is never allowed to open a database
-/// containing migrations it does not know.
+/// Operational rollback restores the pre-upgrade snapshot verified against
+/// the specific binary being restored.
 pub const PREVIOUS_BINARY_SCHEMA_VERSION: i64 = 46;
 
 /// Ordered embedded forward migrations for the authoritative PostgreSQL store.
@@ -138,7 +137,7 @@ mod tests {
   use super::*;
 
   #[test]
-  fn rollback_version_matches_the_last_released_binary_schema() {
+  fn rollback_rehearsal_keeps_its_historical_schema_boundary() {
     assert_eq!(PREVIOUS_BINARY_SCHEMA_VERSION, 46);
     assert!(current_schema_version() > PREVIOUS_BINARY_SCHEMA_VERSION);
   }

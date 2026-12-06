@@ -1386,6 +1386,103 @@ async fn factory_configuration_admission_and_discovery_match_the_in_memory_contr
 
 #[tokio::test]
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn action_backfill_plan_avoids_pairwise_comparisons_on_a_full_index() {
+  const RUNS: i32 = 5_000;
+  const ACTIONS_PER_RUN: i32 = 8;
+
+  fn filtered_rows(node: &Value) -> u64 {
+    // EXPLAIN reports each removal counter as an average per loop.
+    let scan_filter = node["Rows Removed by Filter"].as_u64().unwrap_or_default();
+    let join_filter = node["Rows Removed by Join Filter"].as_u64().unwrap_or_default();
+    let loops = node["Actual Loops"].as_u64().unwrap_or_default();
+    (scan_filter + join_filter) * loops
+      + node["Plans"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(filtered_rows)
+        .sum::<u64>()
+  }
+
+  let database = TestDatabase::migrated().await;
+  let project = project_id(1);
+  let repository = repository(project, repository_id(301));
+  seed_projects(&database.pool, project, project_id(2)).await;
+  seed_repository(&database.pool, &repository).await;
+  seed_plan_rows(&database.pool, project, repository.id).await;
+
+  sqlx::query(
+    "WITH cloned AS (
+       INSERT INTO factory_work_envelopes (
+         id, project_id, factory_configuration_id, factory_configuration_version, source_kind,
+         security_scope_digest, external_identity, repository_id, repository_version, exact_revision,
+         intent_digest, envelope_digest, envelope, admitted_at)
+       SELECT md5('action-plan-work-' || n)::uuid, project_id, factory_configuration_id,
+         factory_configuration_version, source_kind, security_scope_digest, 'action-plan-work-' || n,
+         repository_id, repository_version, exact_revision, intent_digest,
+         sha256(convert_to('action-plan-work-' || n, 'UTF8')), envelope, to_timestamp(n)
+       FROM factory_work_envelopes CROSS JOIN generate_series(2, $1) n WHERE id=$2
+       RETURNING id, project_id, factory_configuration_id, factory_configuration_version, intent_digest, admitted_at
+     )
+     INSERT INTO factory_runs (id, project_id, work_envelope_id, factory_configuration_id,
+       factory_configuration_version, state, version, subject_digest, flow_admission_limits, admitted_at, updated_at)
+     SELECT id, project_id, id, factory_configuration_id, factory_configuration_version,
+       'admitted', 1, intent_digest, '{}'::jsonb, admitted_at, admitted_at FROM cloned",
+  )
+  .bind(RUNS)
+  .bind(work_id(601).as_uuid())
+  .execute(&database.pool)
+  .await
+  .unwrap();
+  sqlx::query(
+    "INSERT INTO factory_action_projections (run_id, source_version, observed_at_millis, format_revision,
+       published_source_version, published_observed_at_millis, published_item_count)
+     SELECT id,version,12,2,version,12,$1 FROM factory_runs",
+  )
+  .bind(i64::from(ACTIONS_PER_RUN))
+  .execute(&database.pool)
+  .await
+  .unwrap();
+  sqlx::query(
+    "INSERT INTO factory_action_items (run_id,node_attempt_id,description,format_revision)
+     SELECT run_id,md5('action-plan-item-' || n)::uuid,'{}'::jsonb,2
+     FROM factory_action_projections CROSS JOIN generate_series(1,$1) n",
+  )
+  .bind(ACTIONS_PER_RUN)
+  .execute(&database.pool)
+  .await
+  .unwrap();
+  sqlx::query("ANALYZE factory_runs, factory_action_projections, factory_action_items")
+    .execute(&database.pool)
+    .await
+    .unwrap();
+
+  let statement = concat!(
+    "EXPLAIN (ANALYZE, FORMAT JSON, TIMING OFF) ",
+    include_str!("../src/factory/execution/factory_action_projection_work.sql")
+  );
+  let Json(plan) = sqlx::query_scalar::<_, Json<Value>>(statement)
+    .bind(9_i64)
+    .bind(2_i16)
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+  let root = &plan[0]["Plan"];
+  assert_eq!(
+    root["Actual Rows"].as_f64(),
+    Some(0.0),
+    "the fixture has no pending work"
+  );
+  let rejected = filtered_rows(root);
+  assert!(
+    rejected <= (i64::from(RUNS) * i64::from(ACTIONS_PER_RUN)) as u64,
+    "the worker filtered out {rejected} rows for {RUNS} ready runs"
+  );
+  database.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn representative_factory_discovery_plans_use_only_justified_indexes() {
   let database = TestDatabase::migrated().await;
   let foreign_project_id = project_id(2);
@@ -1437,13 +1534,10 @@ async fn representative_factory_discovery_plans_use_only_justified_indexes() {
   .await;
   assert_plan_uses(&state_plan, "factory_runs_state_discovery_idx");
 
-  let backfill = sqlx::query_scalar::<_, Json<Value>>(
-    "EXPLAIN (FORMAT JSON, COSTS OFF)
-     SELECT r.id,r.version FROM factory_runs r
-     LEFT JOIN factory_action_projections p ON p.run_id=r.id AND p.source_version=r.version AND p.format_revision=$2
-     WHERE r.visible AND r.state NOT IN ('completed','cancelled') AND p.run_id IS NULL
-     ORDER BY r.updated_at,r.id LIMIT $1",
-  )
+  let backfill = sqlx::query_scalar::<_, Json<Value>>(concat!(
+    "EXPLAIN (FORMAT JSON, COSTS OFF) ",
+    include_str!("../src/factory/execution/factory_action_projection_work.sql")
+  ))
   .bind(9_i64)
   .bind(2_i16)
   .fetch_one(&mut *transaction)

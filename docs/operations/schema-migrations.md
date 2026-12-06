@@ -15,19 +15,19 @@ false, so the server accepts neither management mutations nor Agent leases.
 Migration failure also keeps readiness false. The failed PostgreSQL session is
 discarded so its session-level advisory lock cannot block a later retry.
 
-## Declared rollback window
+## Rollback from a pre-upgrade snapshot
 
-The PostgreSQL adapter declares `PREVIOUS_BINARY_SCHEMA_VERSION`, which is the
-single schema boundary supported for rollback to the immediately preceding
-server binary. A unit test requires it to remain exactly one migration behind
-`current_schema_version()`, so every schema change must deliberately move the
-window and rehearse it in CI.
+The migration rehearsal pins `PREVIOUS_BINARY_SCHEMA_VERSION` to historical
+schema version 46. The unit test checks that this baseline stays pinned and
+that the current schema is newer. For an operational rollback, use the snapshot
+captured before the upgrade and verify its migration history against the
+specific server binary you intend to restore.
 
 The window is snapshot-based. It does **not** permit a previous binary to open
 a database already migrated by a newer binary. Before an upgrade:
 
 1. stop mutating traffic and record the verified previous release;
-2. capture the database at `PREVIOUS_BINARY_SCHEMA_VERSION` as part of the
+2. capture the database at the schema used by that release, as part of the
    same consistency unit as object storage;
 3. retain that immutable snapshot until the rollback window closes;
 4. start the new binary and allow its forward migration;
@@ -43,7 +43,7 @@ binary.
 ## Executable rehearsal
 
 The PostgreSQL migration contract creates an actual disposable database at the
-declared previous boundary, writes a durable marker, and snapshots it with
+pinned historical boundary, writes a durable marker, and snapshots it with
 PostgreSQL `CREATE DATABASE ... TEMPLATE`. Independent restores then prove:
 
 - the current migrator advances the snapshot and preserves its data;

@@ -3139,12 +3139,20 @@ Raw gate inputs, executable Context, response values and operator reasons stay
 out of the description. Artifact content requires a separate authorized read.
 
 Migration 0131 introduces format-revision fencing and stores supplemental
-diagnostics separately from the legacy descriptor. Workers rebuild stale
-descriptions at the existing source version, while migration 0132 keeps backfill
-on visible active Runs. Migration 0133 honors the admitted outcome's explicit
-`public_result` permission for terminal check text. Closed results still show
-their typed cause. A server with an older migration ledger stops passing
-readiness after the newer migrations are applied.
+diagnostics separately from the legacy descriptor. Migration 0138 limits
+supplemental diagnostics to JSON objects of at most 1 MiB. It clears non-object
+and oversized values during upgrade. Objects with an invalid diagnostics
+structure are still rejected by the reader. Migration 0139 removes the
+trigger. The worker records the Run version, observation time, item count
+and item formats in the same transaction. Reads treat a legacy replacement as
+incomplete when it no longer matches that publication, even at the same Run
+version and time. After upgrade, existing active indexes remain incomplete until
+the worker rebuilds them at the existing Run version. Each queue response
+uses the same publication check for coverage, total count and page contents.
+Migration 0132 keeps backfill on visible active Runs. Migration 0133 honors
+the admitted outcome's explicit `public_result` permission for terminal check
+text. Closed results still show their typed cause. A server with an older
+migration ledger stops passing readiness after the newer migrations are applied.
 
 The exact observation distinguishes `waiting`, `recorded`, `consumed` and
 `historical`. `recorded_version` and `recorded_at` retain original acceptance

@@ -237,18 +237,23 @@ identity. It receives the actual size and limit, then publishes the original
 valid Configuration with the same intent. The candidate deliverable contract
 retains its own 16 KiB limit.
 
-The index test first showed a legacy writer could publish a page that the new
-reader treated as complete. A format revision now fences inserts and conflict
-updates from legacy writers. Recovery refreshes descriptions at the original
-Run version and keeps the journal and accepted controls intact. Migrations
-leave existing rows in place and take the header lock before the item lock, in
-the same order as the worker. New diagnostic fields are stored in a separate
-column so the legacy strict decoder still accepts the description. An old
-writer that updates the header after a current publication makes the page
-incomplete again until the current worker rebuilds it.
-In a two-session PostgreSQL check, the old worker acquired the header lock
-first and committed its item replacement while the upgrade waited. The
-migrations then completed and preserved the index row.
+The action-index regression exercises a legacy worker that replaces a current
+publication with the same Run version and observation time. Both a legacy item
+and an empty replacement invalidate a previously nonempty page. The current
+worker detects the gap and rebuilds the page at the original Run version.
+Migration 0139 replaces the trigger with a check of the committed header
+coordinates, item count and item formats. Migration 0138 commits the item
+schema separately from the header changes in 0139. This lets publishers and
+retention continue to access the two tables in their existing orders.
+Supplemental diagnostics stay in a
+separate nullable column so the legacy strict decoder can still read the
+description. The upgrade test retains valid diagnostics, clears an oversized
+value, verifies that PostgreSQL rejects oversized and non-object writes, and
+checks that rebuilding the index preserves the Run snapshot.
+The retention regression holds the item table in one session while
+the migration waits in another. Retention can still access the header table
+and commit before the migration completes. The queue regression checks that
+coverage, total count and the page share one publication check per visible Run.
 Completed and cancelled Runs do not need a derived action page. The terminal
 Run regression first found that the in-memory worker still scheduled them.
 Both stores now omit terminal Runs from backfill and return complete empty
@@ -257,6 +262,9 @@ The query plan regression initially selected the broad index and filtered by
 state. Migration 0132 replaces it with a partial index over visible active
 Runs. In a disposable PostgreSQL fixture with 25,000 completed Runs, the
 worker query switched from scanning the archive to using the partial index.
+The filled-index regression runs the worker's actual SQL with 5,000 active Runs
+and 40,000 already-published actions. It checks that an empty work batch does
+not require comparing each Run with unrelated publications.
 The supplemental diagnostics test first reproduced an overwrite of the
 legacy action instructions. The typed decoder now rejects extra keys in both
 the exact action page and the queue.
