@@ -367,9 +367,7 @@ pub fn source_scan_schedule(
     ApplicationError::FactoryValidation(_) if awaiting_legacy_policy => (WorkSourceFailure::Unavailable, None),
     ApplicationError::CapabilityUnavailable => (WorkSourceFailure::Unavailable, None),
     ApplicationError::Store(StoreError::Unavailable) => (WorkSourceFailure::Transient, None),
-    ApplicationError::Store(StoreError::Conflict {
-      entity: octacity_server_domain::EntityKind::FactoryRun,
-    }) => (WorkSourceFailure::AdmissionCapacity, None),
+    ApplicationError::Store(StoreError::FactoryRunLimitReached { .. }) => (WorkSourceFailure::AdmissionCapacity, None),
     ApplicationError::Store(_) => (WorkSourceFailure::Conflict, None),
     _ => (WorkSourceFailure::InvalidConfiguration, None),
   };

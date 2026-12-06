@@ -600,6 +600,28 @@ fn source_launch_denial_is_a_blocked_policy_outcome_without_dependency_retry() {
 }
 
 #[test]
+fn source_run_limit_preserves_the_provider_retry_budget_and_poll_interval() {
+  use octacity_server_store::{StoreError, WorkSourceFailure};
+
+  let interval = std::time::Duration::from_secs(1);
+  let retry = crate::DurableRetryPolicy::new(2, 1000, 10000).unwrap();
+  let dependency = crate::ApplicationError::unavailable();
+  let previous = crate::source_scan_schedule(None, time(10), interval, retry, Some(&dependency)).unwrap();
+  assert_eq!(previous.attempts, 1);
+
+  let capacity = StoreError::FactoryRunLimitReached {
+    active_runs: 2,
+    max_active_runs: 2,
+  }
+  .into();
+  let schedule = crate::source_scan_schedule(Some(&previous), time(1010), interval, retry, Some(&capacity)).unwrap();
+  assert_eq!(schedule.failure, Some(WorkSourceFailure::AdmissionCapacity));
+  assert_eq!(schedule.attempts, 1);
+  assert_eq!(schedule.retry_at, time(2010));
+  assert!(!schedule.exhausted);
+}
+
+#[test]
 fn source_waits_for_legacy_policy_backfill_without_exhausting_its_scan() {
   let missing = crate::factory::authoring::factory_configuration_policies::prerequisite(
     octacity_server_store::FactoryPolicyPrerequisite::AccessUnmapped,

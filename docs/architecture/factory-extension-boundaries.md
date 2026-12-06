@@ -309,13 +309,15 @@ bound each pass. Retries retain safe per-target class, attempt count, earliest
 retry and exhaustion in the existing scan record. Source uses the explicitly
 installed `FactorySourceWorkerSettings.max_attempts` as its positive per-target
 failure budget, independently of the supervisor's consecutive-failure circuit
-threshold; success resets it and an
-immutable definition replacement resets exhausted state. Provider retry lower
+threshold. A successful pass resets the retry count. Provider retry lower
 bounds are never shortened to the local exponential backoff ceiling. Classified
 invalid/protocol/conflict results require definition repair. Cancellation retains
-the budget rather than spending an attempt. Ordinary Factory WIP backpressure
-also retains the prepared item and retry budget; capacity does not disable a
-Source or republish its immutable inputs. Expired preparations wait for the
+the budget rather than spending an attempt. When admission reaches the
+Configuration's active Run limit, Source records `admission_capacity`, keeps the
+current retry count, and checks again at the configured polling interval. The
+next pass can admit the original prepared item when a slot is free, reusing its
+immutable inputs. A scan already marked exhausted still requires an immutable
+definition replacement to resume. Expired preparations wait for the
 independent retention sweep without spending attempts; cleaned/rejected originals
 are settled as retained dispositions, never remapped or renewed from a new poll.
 

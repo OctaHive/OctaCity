@@ -1701,6 +1701,7 @@ async fn factory_wip_backpressure_does_not_exhaust_the_provider_retry_budget_or_
       .await
       .unwrap()
       .unwrap();
+    assert_eq!(schedule.failure, Some(WorkSourceFailure::AdmissionCapacity));
     assert!(
       !schedule.exhausted,
       "ordinary Factory WIP must defer the retained item without disabling its Source"
