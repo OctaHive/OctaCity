@@ -1,4 +1,8 @@
 import { FactoryEffectDelivery } from './FactoryEffectDelivery';
+import {
+  FactoryCompletionCheckDiagnostics,
+  type CompletionChecks,
+} from './FactoryPublicCheckDiagnostics';
 import { FactoryTriageResult } from './FactoryTriageResult';
 import type { components, operations } from '../../.generated/api/schema';
 type FactoryDiagnostic = components['schemas']['FactoryDiagnosticPage']['items'][number];
@@ -344,7 +348,13 @@ function MetadataList({ items, depth }: { items: readonly unknown[]; depth: numb
 }
 
 /** Shares the existing privacy allowlists across Factory and exact Issue result views. */
-export function DiagnosticRecordDetails({ item }: { item: FactoryDiagnostic }) {
+export function DiagnosticRecordDetails({
+  item,
+  completionChecksFallback,
+}: {
+  item: FactoryDiagnostic;
+  completionChecksFallback?: CompletionChecks | undefined;
+}) {
   const { t } = usePresentation();
   return item.kind === 'domain_fact' ? (
     <>
@@ -370,6 +380,9 @@ export function DiagnosticRecordDetails({ item }: { item: FactoryDiagnostic }) {
       {item.kind === 'node_completion' ? (
         <>
           <FactoryTriageResult record={item.record} />
+          <FactoryCompletionCheckDiagnostics
+            checks={item.record.check_diagnostics ?? completionChecksFallback}
+          />
           {item.record.public_result !== undefined ? (
             <section aria-label={t('triageResult.provenance')}>
               <h4>{t('triageResult.provenance')}</h4>

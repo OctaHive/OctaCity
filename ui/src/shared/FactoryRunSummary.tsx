@@ -8,11 +8,10 @@ type FactoryRun = Pick<
 > & { issue_association?: components['schemas']['IssueWorkAssociation'] | null };
 import { FactoryExecutionFailureDetails } from './FactoryExecutionFailureDetails';
 import { AccessProfileConflict } from './AccessProfileConflict';
-import { FactoryPublicCheckDiagnostics } from './FactoryPublicCheckDiagnostics';
+import { FactoryCompletionCheckDiagnostics } from './FactoryPublicCheckDiagnostics';
 import { FactoryActionDetails } from './FactoryActionDetails';
 import styles from './FactoryRead.module.css';
 import notice from './QueryStateNotice.module.css';
-import { preparationFailureMessages } from './preparationFailureMessages';
 
 const budgetResourceMessages = {
   attempts: 'factory.budgetAttempts',
@@ -60,11 +59,10 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
     (flowFailure || inputRejection || failure?.access_conflict || preparationFailure);
   const completion = state === 'completed' ? diagnostics.completion : null;
   const completionFailed = completion?.kind === 'failure';
-  const hasCheckBlocker = completion?.public_check_failures?.some((check) => check.blocker_reason);
-  const hasSpecificCompletionReason =
-    completion?.triage_review_reason ||
-    (completion?.preparation_failure &&
-      completion.preparation_failure !== 'check_execution_failed');
+  const hasCompletionCause =
+    completionFailed &&
+    (completion.preparation_failure ||
+      completion.public_check_failures?.some((check) => check.blocker_reason));
   const stepHref = (attempt: string) => {
     const encoded = encodeURIComponent(attempt);
     return `/factory/${encodeURIComponent(id)}?diagnostic=node-attempts&diagnostic_id=${encoded}&node_attempt_id=${encoded}`;
@@ -116,21 +114,14 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
                 ? t('factory.failureStep', { node: execution?.node ?? completion.node })
                 : t('factory.nodeTarget', { name: completion.node })}
             </p>
-            {hasCheckBlocker && !hasSpecificCompletionReason ? null : (
-              <p>
-                {completion.triage_review_reason
-                  ? t(`triageResult.value.${completion.triage_review_reason}`)
-                  : completion.preparation_failure
-                    ? t(preparationFailureMessages[completion.preparation_failure])
-                    : completion.command_status === 'environment_unavailable'
-                      ? t('factory.environmentUnavailable')
-                      : completion.command_status === 'needs_input'
-                        ? t('factory.verificationNeedsInput')
-                        : t('factory.terminalReached', { terminal: completion.terminal })}
-              </p>
-            )}
-            <FactoryPublicCheckDiagnostics failures={completion.public_check_failures} />
-            <Link to={stepHref(execution?.node_attempt_id ?? completion.node_attempt_id)}>
+            <FactoryCompletionCheckDiagnostics checks={completion} terminal={completion.terminal} />
+            <Link
+              to={
+                hasCompletionCause
+                  ? `/factory/${encodeURIComponent(id)}?diagnostic=node-completions&node_attempt_id=${encodeURIComponent(completion.node_attempt_id)}`
+                  : stepHref(execution?.node_attempt_id ?? completion.node_attempt_id)
+              }
+            >
               {t('factory.openStepDiagnostics')}
             </Link>
             {execution ? (

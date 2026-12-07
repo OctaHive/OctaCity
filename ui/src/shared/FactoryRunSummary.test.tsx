@@ -286,9 +286,12 @@ it.each(['check_execution_failed', 'check_timed_out', 'check_dependency_unavaila
     expect(target.searchParams.get('configuration_id')).toBe(original.configuration_id);
     expect(target.searchParams.get('focus_field')).toBe('/permission_ceiling');
     expect(target.searchParams.get('edit_configuration')).toBe(original.configuration_id);
-    expect(
-      within(alert).getByRole('link', { name: 'Open step diagnostics' }).getAttribute('href'),
-    ).toContain('node_attempt_id=verification-attempt');
+    const journal = new URL(
+      within(alert).getByRole('link', { name: 'Open step diagnostics' }).getAttribute('href')!,
+      'https://console.test',
+    );
+    expect(journal.searchParams.get('diagnostic')).toBe('node-completions');
+    expect(journal.searchParams.get('node_attempt_id')).toBe('gate-attempt');
   },
 );
 

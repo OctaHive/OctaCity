@@ -7,6 +7,36 @@ import { triageCompletion } from '../../tests/fixtures/factoryTriage';
 import { DiagnosticRecordDetails, SafeFactoryMetadata } from './FactoryDiagnosticRecord';
 
 afterEach(cleanup);
+
+it.each([
+  ['baseline_failure', 1, 'The same check failed on the original revision.'],
+  ['environment_failure', 127, 'The execution environment could not complete this check.'],
+] as const)(
+  'shows the retained %s in the Delivery step details',
+  (blocker_reason, exit_code, reason) => {
+    const record: components['schemas']['FactoryNodeCompletionDiagnostic'] = {
+      ...triageCompletion('eligibility'),
+      node_key: 'implementation_result_gate',
+      outcome: 'blocked',
+      output_schema: {
+        identity: 'factory.review-environment',
+        version: 'v2',
+        digest: 'a'.repeat(64),
+      },
+      public_result: { status: 'environment_unavailable', raw_output: 'unprojected-output-canary' },
+      check_diagnostics: {
+        command_status: blocker_reason === 'baseline_failure' ? null : 'environment_unavailable',
+        public_check_failures: [{ command: 'project test', exit_code, blocker_reason }],
+      },
+    };
+    render(<DiagnosticRecordDetails item={{ kind: 'node_completion', record }} />);
+    expect(screen.getByText('project test')).toBeTruthy();
+    expect(screen.getByText(`Exit code: ${exit_code}`)).toBeTruthy();
+    expect(screen.getByText(reason)).toBeTruthy();
+    expect(screen.queryByText('unprojected-output-canary')).toBeNull();
+  },
+);
+
 it('shows unpriced monetary metadata while excluding unrelated private members', () => {
   render(
     <SafeFactoryMetadata

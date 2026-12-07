@@ -13,6 +13,183 @@ import { FactoryRunDiagnostics } from './FactoryRunDiagnostics';
 
 afterEach(cleanup);
 
+const deniedReviewerCheck =
+  'The sandbox denied starting a subprocess (EPERM/EACCES). Check the executor policy.';
+
+it.each([
+  [true, 'baseline_failure', null, 'The same check failed on the original revision.', 'v2'],
+  [
+    false,
+    'environment_failure',
+    'check_execution_failed',
+    'The execution environment could not complete this check.',
+    'v2',
+  ],
+  [
+    true,
+    'environment_failure',
+    'check_dependency_unavailable',
+    'The execution environment could not complete this check.',
+    'v2',
+  ],
+  [true, null, 'check_process_denied', deniedReviewerCheck, 'v2'],
+  [true, null, 'check_process_denied', deniedReviewerCheck, 'v1'],
+] as const)(
+  'opens the exact check reason (first page: %s, blocker: %s, preparation: %s)',
+  async (onFirstPage, blocker_reason, preparation_failure, message, receiptVersion) => {
+    const run = runFixture();
+    run.state = 'completed';
+    const reviewer = blocker_reason === null;
+    const gate = reviewer ? 'review_environment_gate' : 'implementation_result_gate';
+    const build = reviewer ? 'reviewer-build' : 'coder-build';
+    const check = blocker_reason && {
+      command: 'project test',
+      exit_code: blocker_reason === 'baseline_failure' ? 1 : 127,
+      blocker_reason,
+    };
+    const checks = {
+      command_status:
+        blocker_reason === 'baseline_failure' ? null : ('environment_unavailable' as const),
+      ...(preparation_failure ? { preparation_failure } : {}),
+    };
+    run.diagnostics.completion = {
+      terminal: reviewer ? 'review_environment_unavailable' : 'implementation_checks_unavailable',
+      node_attempt_id: 'terminal-gate',
+      node: gate,
+      outcome: 'blocked',
+      kind: 'failure',
+      ...checks,
+      ...(check ? { public_check_failures: [check] } : {}),
+    };
+    run.diagnostics.failure_context = {
+      node_attempt_id: reviewer ? 'reviewer-attempt' : 'coder-attempt',
+      node: reviewer ? 'review' : 'implementation',
+      build_id: build,
+      definition: { id: 'flow', version: 1, digest: 'c'.repeat(64) },
+      node_index: 1,
+      limits: [],
+    };
+    const completion = {
+      ...triageCompletion('eligibility'),
+      id: 'terminal-completion',
+      node_attempt_id: 'terminal-gate',
+      node_key: gate,
+      output_schema: {
+        identity: 'factory.review-environment',
+        version: receiptVersion,
+        digest: 'a'.repeat(64),
+      },
+      ...(receiptVersion === 'v2'
+        ? {
+            check_diagnostics: {
+              ...checks,
+              public_check_failures: check
+                ? [{ ...check, diagnostic: 'The exact completion details.' }]
+                : [],
+            },
+          }
+        : {}),
+    };
+    const listDiagnostics = vi.fn<FactoryApi['listDiagnostics']>(async (_run, collection) => ({
+      next_cursor: collection === 'node-completions' && !onFirstPage ? 'next-completions' : null,
+      items:
+        collection === 'node-completions'
+          ? [
+              {
+                kind: 'node_completion',
+                record: { ...completion, id: 'older-completion', node_attempt_id: 'older-gate' },
+              },
+              ...(onFirstPage ? [{ kind: 'node_completion' as const, record: completion }] : []),
+            ]
+          : [],
+    }));
+    const api = {
+      ...factoryApi,
+      getConfiguration: vi.fn(async () => configurationFixture()),
+      listDiagnostics,
+    };
+    function openRun(search = '') {
+      const router = createMemoryRouter(
+        [
+          {
+            path: '*',
+            element: <FactoryRunDiagnostics runRead={readyRunRead} api={api} run={run} />,
+          },
+        ],
+        { initialEntries: [`/factory/${run.id}${search}`] },
+      );
+      const view = render(
+        <QueryClientProvider client={createConsoleQueryClient()}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>,
+      );
+      return { router, unmount: view.unmount };
+    }
+    const { router, unmount } = openRun();
+    expect(screen.getByRole('link', { name: 'Open execution Build' }).getAttribute('href')).toBe(
+      `/builds/${build}`,
+    );
+    await userEvent.click(screen.getByRole('link', { name: 'Open step diagnostics' }));
+    const search = new URLSearchParams(router.state.location.search);
+    expect(search.get('diagnostic')).toBe('node-completions');
+    expect(search.get('node_attempt_id')).toBe('terminal-gate');
+    const journalRegion = screen.getByRole('region', { name: 'Execution journal' });
+    const journal = within(journalRegion);
+    const summary = within(screen.getByRole('alert'));
+    expect(await journal.findByText(message)).toBeTruthy();
+    expect(summary.getByText(message)).toBeTruthy();
+    for (const view of [summary, journal]) {
+      expect(
+        view.queryByText(/Verification could not produce a trustworthy test result/),
+      ).toBeNull();
+      if (preparation_failure === 'check_dependency_unavailable') {
+        expect(
+          view.getByText(/Verification reported a missing or unavailable module/),
+        ).toBeTruthy();
+      }
+    }
+    expect(journalRegion.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement?.textContent).toContain(message);
+    expect(
+      journal
+        .getByRole('button', { name: 'Inspect record · older-completion' })
+        .getAttribute('aria-pressed'),
+    ).toBe('false');
+    if (onFirstPage) {
+      expect(
+        journal
+          .getByRole('button', { name: 'Inspect record · terminal-completion' })
+          .getAttribute('aria-pressed'),
+      ).toBe('true');
+      if (check) expect(journal.getByText('The exact completion details.')).toBeTruthy();
+    }
+    if (receiptVersion === 'v1') {
+      await userEvent.click(
+        journal.getByRole('button', { name: 'Inspect record · terminal-completion' }),
+      );
+      expect(new URLSearchParams(router.state.location.search).get('diagnostic_id')).toBe(
+        'terminal-completion',
+      );
+      expect.soft(journal.queryByText(message)?.textContent).toBe(message);
+
+      await userEvent.click(
+        journal.getByRole('button', { name: 'Inspect record · older-completion' }),
+      );
+      expect(journal.queryByText(message)).toBeNull();
+
+      unmount();
+      openRun('?diagnostic=node-completions&diagnostic_id=terminal-completion');
+      const opened = within(screen.getByRole('region', { name: 'Execution journal' }));
+      expect(
+        (
+          await opened.findByRole('button', { name: 'Inspect record · terminal-completion' })
+        ).getAttribute('aria-pressed'),
+      ).toBe('true');
+      expect(opened.queryByText(message)?.textContent).toBe(message);
+    }
+  },
+);
+
 it('shows a stop and a pending usage observation only on their exact attempts', async () => {
   const run = { ...runFixture(), state: 'stopped' as const, updated_at_unix_ms: 110 };
   const stopped = 'attempt-timeout';

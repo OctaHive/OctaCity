@@ -1,8 +1,8 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { AgentActivity } from '../../shared/AgentActivity';
 import { isTriageCompletion } from '../../shared/FactoryTriageResult';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { AGENT_ACTIVITY_REFRESH_MILLISECONDS, queryKeys } from '../../app/query';
 import { usePresentation } from '../../app/presentation/PresentationProvider';
 import { PagedExplorerBranch, useCursorPage } from '../../shared/PagedExplorerBranch';
@@ -14,6 +14,7 @@ import {
 import { SelectMenu } from '../../shared/SelectMenu';
 import { FlowGraphOverview } from './FlowGraphOverview';
 import { FactoryRunSummary } from '../../shared/FactoryRunSummary';
+import { FactoryCompletionCheckDiagnostics } from '../../shared/FactoryPublicCheckDiagnostics';
 import { FactoryFlowRunGraph } from './FactoryFlowRunGraph';
 import { FactoryPools } from './FactoryPools';
 import { FactoryRunCommands, type RunCommandRead } from './FactoryRunCommands';
@@ -92,6 +93,27 @@ export function FactoryRunDiagnostics({
       (key) => key === selected,
     ) ?? 'node-attempts';
   const records = useFactoryDiagnostics(api, run.id, collection, params.get('diagnostic_after'));
+  const explicitRecordId = params.get('diagnostic_id');
+  const terminal = run.diagnostics.completion ?? undefined;
+  const isTerminalCompletion = (item: FactoryDiagnostic) =>
+    item.kind === 'node_completion' && item.record.node_attempt_id === terminal?.node_attempt_id;
+  const focusedCompletion =
+    collection === 'node-completions' &&
+    !explicitRecordId &&
+    terminal?.node_attempt_id === params.get('node_attempt_id')
+      ? terminal
+      : undefined;
+  const focusedCompletionId =
+    focusedCompletion &&
+    records.data?.pages.flatMap((page) => page.items).find(isTerminalCompletion)?.id;
+  const selectedRecordId = explicitRecordId ?? focusedCompletionId;
+  const journalRef = useRef<HTMLElement>(null);
+  const completionRef = useRef<HTMLElement>(null);
+  const focusedAttemptId = focusedCompletion?.node_attempt_id;
+  const { key: locationKey } = useLocation();
+  useEffect(() => {
+    if (focusedAttemptId) (completionRef.current ?? journalRef.current)?.focus();
+  }, [focusedAttemptId, focusedCompletionId, locationKey]);
   const active = run.state === 'running' || run.state === 'waiting';
   const builds = useFactoryDiagnostics(api, run.id, 'builds', null, active);
   const nodes = useFactoryDiagnostics(api, run.id, 'node-attempts');
@@ -333,7 +355,12 @@ export function FactoryRunDiagnostics({
           fields={['base_revision', 'candidate', 'latest_decision', 'escalation', 'delivery']}
         />
       </details>
-      <section className={styles.panel} aria-label={t('factory.executionJournal')}>
+      <section
+        ref={journalRef}
+        tabIndex={-1}
+        className={styles.panel}
+        aria-label={t('factory.executionJournal')}
+      >
         <h2>{t('factory.executionJournal')}</h2>
         <SelectMenu
           ariaLabel={t('factory.diagnosticCollection')}
@@ -350,6 +377,9 @@ export function FactoryRunDiagnostics({
           )}
         />
         <h3>{label}</h3>
+        {focusedCompletion && !focusedCompletionId ? (
+          <FactoryCompletionCheckDiagnostics checks={focusedCompletion} />
+        ) : null}
         <p>{t('factory.boundedDiagnostics')}</p>
         {collection === 'decision-signals' ? <p>{t('factory.signalObservation')}</p> : null}
         <PagedExplorerBranch
@@ -450,10 +480,15 @@ export function FactoryRunDiagnostics({
                 </table>
               ) : null}
               {items.map((item) => (
-                <section className={styles.recordCard} key={item.id}>
+                <section
+                  className={styles.recordCard}
+                  key={item.id}
+                  ref={item.id === focusedCompletionId ? completionRef : undefined}
+                  tabIndex={item.id === focusedCompletionId ? -1 : undefined}
+                >
                   <button
                     type="button"
-                    aria-pressed={params.get('diagnostic_id') === item.id}
+                    aria-pressed={selectedRecordId === item.id}
                     onClick={() => inspect(item, item.id)}
                   >
                     {t('factory.inspectDiagnostic', { id: item.id })}
@@ -463,8 +498,11 @@ export function FactoryRunDiagnostics({
                       {t('factory.openBuild')}
                     </Link>
                   ) : null}
-                  {params.get('diagnostic_id') === item.id ? (
-                    <DiagnosticRecordDetails item={item} />
+                  {selectedRecordId === item.id ? (
+                    <DiagnosticRecordDetails
+                      item={item}
+                      completionChecksFallback={isTerminalCompletion(item) ? terminal : undefined}
+                    />
                   ) : null}
                 </section>
               ))}

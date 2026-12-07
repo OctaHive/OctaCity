@@ -2,6 +2,45 @@ import type { components } from '../../.generated/api/schema';
 import { useDraftRowKeys } from './useDraftRowKeys';
 import styles from './FactoryPublicCheckDiagnostics.module.css';
 import { usePresentation } from '../app/presentation/PresentationProvider';
+import { preparationFailureMessages } from './preparationFailureMessages';
+
+type RunCompletion = NonNullable<
+  components['schemas']['FactoryRunSummaryResource']['diagnostics']['completion']
+>;
+export type CompletionChecks = Pick<
+  RunCompletion,
+  'command_status' | 'preparation_failure' | 'public_check_failures' | 'triage_review_reason'
+>;
+
+/** Displays the server's classified reason without interpreting its original payload. */
+export function FactoryCompletionCheckDiagnostics({
+  checks,
+  terminal,
+}: {
+  checks?: CompletionChecks | undefined;
+  terminal?: string;
+}) {
+  const { t } = usePresentation();
+  if (!checks) return null;
+  const { preparation_failure, public_check_failures, triage_review_reason, command_status } =
+    checks;
+  const hasBlocker = public_check_failures?.some((check) => check.blocker_reason);
+  let reason: string | undefined;
+  if (triage_review_reason) reason = t(`triageResult.value.${triage_review_reason}`);
+  else if (preparation_failure && (!hasBlocker || preparation_failure !== 'check_execution_failed'))
+    reason = t(preparationFailureMessages[preparation_failure]);
+  else if (!hasBlocker) {
+    if (command_status === 'environment_unavailable') reason = t('factory.environmentUnavailable');
+    else if (command_status === 'needs_input') reason = t('factory.verificationNeedsInput');
+    else if (terminal) reason = t('factory.terminalReached', { terminal });
+  }
+  return (
+    <>
+      {reason ? <p>{reason}</p> : null}
+      <FactoryPublicCheckDiagnostics failures={public_check_failures} />
+    </>
+  );
+}
 
 /** Public, producer-redacted observations. React renders report text without interpreting markup. */
 export function FactoryPublicCheckDiagnostics({
