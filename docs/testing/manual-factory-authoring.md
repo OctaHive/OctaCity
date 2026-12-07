@@ -309,13 +309,24 @@ databases/directories. Do not reuse or delete a personal stand as cleanup.
 
 Before asserting that an ordinary Build failed, the journey saves
 `om-*/failed-build-<build-id>/` beneath that private evidence directory. Collection
-also runs before accepting a terminal Factory Run state. The folder contains
+also runs before accepting a completed Factory Run. The folder contains
 `build.json`, `attempt.json`, all pages of each Job's events merged into
 `job-<job-id>-events.json`, Artifact metadata in `artifacts.json`, and the exact
 `codex-run-result.json` and `codex-run-trace.ndjson` bodies downloaded through the
 ordinary Artifact API. Files have mode `0600` and the folder has mode `0700`.
 Existing CI evidence upload includes this folder before disposable services are
 removed; no separate workflow setting is required.
+
+When the Server reports `stopped`, the unattended journey saves the Run version,
+state, active nodes and retained failure diagnostics in
+`om-*/manual-run-failure.json` before collecting available failed Build evidence.
+This order applies both before the recovery checkpoint and during completion
+polling. An unavailable Build endpoint or an exhausted deadline preserves the
+observed Run reason. A polling deadline saves the last observed Run in the same
+file. An existing complete copy of that snapshot counts as saved. An incomplete
+or different file still produces a diagnostic write warning.
+The panic gives the evidence directory without printing the Run body or its
+operator inputs.
 
 Collection keeps available Codex outputs when Attempt/events or another output
 is unavailable. `collection-error.json` records unavailable sources with bounded

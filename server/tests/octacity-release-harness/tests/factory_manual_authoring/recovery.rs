@@ -2,9 +2,15 @@
 use super::*;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-pub(super) async fn checkpoint(client: &Client, origin: &str, run: &str) -> Value {
+pub(super) async fn checkpoint(client: &Client, origin: &str, project: &str, run: &str, directory: &Path) -> Value {
+  let mut last_state = None;
   timeout(Duration::from_secs(180), async {
     loop {
+      let state = last_state.insert(get_json(client, format!("{origin}/api/v1/factory-runs/{run}")).await);
+      let failed_build_project = diagnostics::run_failure(state).map(|_| project);
+      if diagnostics::manual_run_completed(client, origin, failed_build_project, state, directory).await {
+        diagnostics::fail_manual_run("manual pipeline completed before recovery checkpoint", Some(state), directory);
+      }
       let calls = get_json(client, format!("{origin}/api/v1/factory-runs/{run}/calls?limit=100")).await;
       assert!(
         calls["items"].as_array().unwrap().len() <= 1,
@@ -19,11 +25,11 @@ pub(super) async fn checkpoint(client: &Client, origin: &str, run: &str) -> Valu
         assert_eq!(builds["items"].as_array().unwrap().len(), 1);
         return json!({"gate":gate["record"],"calls":calls["items"],"builds":builds["items"],"node-completions":completions["items"]});
       }
-      let state = get_json(client, format!("{origin}/api/v1/factory-runs/{run}")).await;
-      assert!(!["failed", "cancelled", "completed"].contains(&state["state"].as_str().unwrap()), "Run stopped before the checkpoint: {state}");
       sleep(Duration::from_millis(100)).await;
     }
-  }).await.expect("accepted predecessor did not reach the recovery checkpoint")
+  }).await.unwrap_or_else(|_| {
+    diagnostics::fail_manual_run("accepted predecessor did not reach the recovery checkpoint", last_state.as_ref(), directory)
+  })
 }
 
 pub(super) async fn edit_documents(client: &Client, origin: &str, project: &str, original: &isolation::Authored) {

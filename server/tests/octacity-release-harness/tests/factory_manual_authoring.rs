@@ -482,7 +482,7 @@ async fn journey(scenario: Scenario<'_>) {
     &agent_directory.join("stderr.log"),
   );
   if matches!(scenario, Scenario::Recovery) {
-    let checkpoint = recovery::checkpoint(&client, &origin, &run).await;
+    let checkpoint = recovery::checkpoint(&client, &origin, &resources.project, &run, &directory).await;
     recovery::edit_documents(&client, &origin, &resources.project, isolated.as_ref().unwrap()).await;
     // The installed Agent has finite transport retries; restart its normal
     // process with the same durable state after the Server is available again.
@@ -499,14 +499,13 @@ async fn journey(scenario: Scenario<'_>) {
     );
     recovery::resume(&client, &origin, &run, &checkpoint).await;
   }
-  let state = timeout(Duration::from_secs(240), async {
+  let mut last_state = None;
+  let build_project = (!matches!(scenario, Scenario::CiAnalysis)).then_some(resources.project.as_str());
+  timeout(Duration::from_secs(240), async {
     loop {
-      let state = get_json(&client, format!("{origin}/api/v1/factory-runs/{run}")).await;
-      if !matches!(scenario, Scenario::CiAnalysis) {
-        diagnostics::assert_no_failed_builds(&client, &origin, &resources.project, &directory).await;
-      }
-      if ["completed", "failed", "cancelled"].contains(&state["state"].as_str().unwrap_or("")) {
-        break state;
+      let state = last_state.insert(get_json(&client, format!("{origin}/api/v1/factory-runs/{run}")).await);
+      if diagnostics::manual_run_completed(&client, &origin, build_project, state, &directory).await {
+        break;
       }
       if let Some(status) = worker.try_wait().unwrap() {
         panic!("Agent exited: {status}; private evidence: {}", directory.display());
@@ -515,13 +514,9 @@ async fn journey(scenario: Scenario<'_>) {
     }
   })
   .await
-  .expect("manual pipeline did not become terminal");
-  assert_eq!(
-    state["state"],
-    "completed",
-    "{state}; private evidence: {}",
-    directory.display()
-  );
+  .unwrap_or_else(|_| {
+    diagnostics::fail_manual_run("manual pipeline deadline elapsed", last_state.as_ref(), &directory)
+  });
   let retained = if matches!(scenario, Scenario::CiAnalysis) {
     console::author(
       &client,

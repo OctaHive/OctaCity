@@ -1,29 +1,108 @@
 //! Failure evidence belongs to the private scenario directory, never the public panic.
 use super::*;
-use std::{io::Write as _, os::unix::fs::OpenOptionsExt as _};
+use std::{
+  io::{self, Write as _},
+  os::unix::fs::OpenOptionsExt as _,
+};
 
 const PAGE_LIMIT: usize = 100;
 // Match the manual journey's single-output ceiling when buffering HTTP response bodies.
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
-pub(super) async fn assert_no_failed_builds(client: &Client, origin: &str, project: &str, directory: &Path) {
-  let builds = get_json(client, format!("{origin}/api/v1/projects/{project}/builds?limit=100")).await;
-  for build in builds["items"].as_array().unwrap() {
-    if build["state"] == "failed"
-      && let Err(error) = retain(client, origin, build, directory).await
-    {
-      eprintln!(
-        "failure diagnostic collection incomplete ({error}); private evidence: {}",
-        directory.display()
-      );
+pub(super) async fn manual_run_completed(
+  client: &Client,
+  origin: &str,
+  project: Option<&str>,
+  run: &Value,
+  directory: &Path,
+) -> bool {
+  let failure = run_failure(run);
+  if let Some(reason) = failure {
+    save_manual_run_failure(reason, Some(run), directory);
+  }
+  if let Some(project) = project {
+    match retain_failed_build(client, origin, project, directory).await {
+      Ok(true) if failure.is_none() => panic_at_evidence("ordinary Build failed", directory),
+      Err(error) if failure.is_none() => panic_at_evidence(error, directory),
+      Err(error) => eprintln!("failure diagnostic collection incomplete ({error})"),
+      Ok(_) => {}
     }
-    assert_ne!(
-      build["state"],
-      "failed",
-      "ordinary Build failed: {build}; private evidence: {}",
+  }
+  if let Some(reason) = failure {
+    panic_at_evidence(reason, directory);
+  }
+  run["state"] == "completed"
+}
+
+pub(super) fn run_failure(run: &Value) -> Option<&'static str> {
+  match run["state"].as_str() {
+    Some("stopped") => Some("manual pipeline is stopped"),
+    Some("failed" | "cancelled") => Some("manual pipeline ended without completing"),
+    _ => None,
+  }
+}
+
+pub(super) fn fail_manual_run(failure: &str, run: Option<&Value>, directory: &Path) -> ! {
+  let failure = run.and_then(run_failure).unwrap_or(failure);
+  save_manual_run_failure(failure, run, directory);
+  panic_at_evidence(failure, directory)
+}
+
+fn save_manual_run_failure(failure: &str, run: Option<&Value>, directory: &Path) {
+  let run = run.map(|run| {
+    let diagnostics = &run["diagnostics"];
+    json!({
+      "id": run["id"],
+      "version": run["version"],
+      "state": run["state"],
+      "diagnostics": {
+        "current_nodes": diagnostics["current_nodes"],
+        "execution_failure": diagnostics["execution_failure"],
+        "failure_context": diagnostics["failure_context"],
+        "flow_failure": diagnostics["flow_failure"],
+        "input_rejection": diagnostics["input_rejection"],
+      },
+    })
+  });
+  let evidence = serde_json::to_vec_pretty(&json!({"failure":failure,"run":run})).unwrap();
+  let path = directory.join("manual-run-failure.json");
+  if let Err(error) = write_private_evidence(&path, &evidence) {
+    // The deadline may interrupt Build collection after this exact snapshot was saved.
+    let already_saved = error.kind() == io::ErrorKind::AlreadyExists
+      && octacity_private_fs::read_bounded_regular_file(&path, evidence.len() as u64)
+        .is_ok_and(|retained| retained == evidence);
+    if !already_saved {
+      eprintln!("could not save manual Run diagnostics (private_file_failed)");
+    }
+  }
+}
+
+fn panic_at_evidence(failure: &str, directory: &Path) -> ! {
+  panic!("{failure}; private evidence: {}", directory.display());
+}
+
+async fn retain_failed_build(
+  client: &Client,
+  origin: &str,
+  project: &str,
+  directory: &Path,
+) -> Result<bool, &'static str> {
+  let builds = read_json(client.get(format!("{origin}/api/v1/projects/{project}/builds?limit={PAGE_LIMIT}"))).await?;
+  let Some(build) = builds["items"]
+    .as_array()
+    .ok_or("invalid_build_items")?
+    .iter()
+    .find(|build| build["state"] == "failed")
+  else {
+    return Ok(false);
+  };
+  if let Err(error) = retain(client, origin, build, directory).await {
+    eprintln!(
+      "failure diagnostic collection incomplete ({error}); private evidence: {}",
       directory.display()
     );
   }
+  Ok(true)
 }
 
 async fn retain(client: &Client, origin: &str, build: &Value, directory: &Path) -> Result<(), &'static str> {
@@ -138,13 +217,16 @@ fn identity(value: &Value) -> Result<Uuid, &'static str> {
 }
 
 fn save(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), &'static str> {
+  write_private_evidence(&directory.join(name), bytes).map_err(|_| "private_file_failed")
+}
+
+fn write_private_evidence(path: &Path, bytes: &[u8]) -> io::Result<()> {
   fs::OpenOptions::new()
     .write(true)
     .create_new(true)
     .mode(0o600)
-    .open(directory.join(name))
+    .open(path)
     .and_then(|mut file| file.write_all(bytes))
-    .map_err(|_| "private_file_failed")
 }
 
 async fn read_json(request: reqwest::RequestBuilder) -> Result<Value, &'static str> {
