@@ -188,8 +188,10 @@ VERIFY
     @unittest.skipUnless(shutil.which("cargo") and shutil.which("rustup"), "requires installed Rust")
     def test_target_revision_api_generation_is_offline_and_keeps_failures_private(self):
         for change in ("implementation", "contract", "generator", "locked_octa", "missing_octa",
-                       "broken_generator", "broken_exporter", "disk_exhausted"):
+                       "broken_generator", "broken_exporter", "killed_cargo", "disk_exhausted"):
             with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:
+                if change == "killed_cargo" and os.name != "posix":
+                    self.skipTest("requires a POSIX Cargo wrapper and termination signals")
                 root = Path(directory)
                 source, tools = root / "source", root / "tools"
                 stage_fixture(source, tools)
@@ -252,6 +254,12 @@ writeFileSync('.generated/api/constraints.ts', `export const version = ${schema.
                     (source / "ui/scripts/generate-api.mjs").write_text("throw new Error('private-generator-canary');\n")
                 elif change == "disk_exhausted":
                     exporter.write_text('fn main() { eprintln!("failed to write private-compiler-canary: No space left on device (os error 28)"); std::process::exit(101); }\n')
+                elif change == "killed_cargo":
+                    cargo = tools / "rust/bin/cargo"
+                    cargo.unlink()
+                    cargo.write_text('#!/bin/sh\necho private-cargo-canary >&2\nkill -KILL "$$"\n')
+                    cargo.chmod(0o755)
+                    exporter.write_text(exporter.read_text() + "// force a cold export\n")
                 else:
                     exporter.write_text('compile_error!("private-compiler-canary");\n')
                 locked = lock.read_bytes()
@@ -267,8 +275,12 @@ writeFileSync('.generated/api/constraints.ts', `export const version = ${schema.
                     self.assertEqual(result.returncode, 2)
                     reason = {"broken_generator": "ui_schema_mismatch", "disk_exhausted": "ui_workspace_exhausted",
                               "missing_octa": "ui_octa_source_unavailable",
-                              "broken_exporter": "ui_api_export_failed"}[change]
+                              "broken_exporter": "ui_api_export_failed", "killed_cargo": "ui_api_export_failed"}[change]
                     self.assertEqual(result.stderr.strip(), reason)
+                    if change == "broken_exporter":
+                        self.assertEqual(result.stdout.strip(), "OpenAPI export: Cargo exited with code 101.")
+                    if change == "killed_cargo":
+                        self.assertEqual(result.stdout.strip(), "OpenAPI export: Cargo terminated by SIGKILL.")
                     self.assertNotIn("private-", result.stdout + result.stderr)
                     self.assertFalse(prepared.exists())
                 self.assertEqual((tools / "generated/api/constraints.ts").read_text(), "export const version = 1;\n")

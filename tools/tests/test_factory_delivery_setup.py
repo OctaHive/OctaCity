@@ -234,6 +234,9 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         instruction = compiler["instructions"]
         self.assertIn("On every attempt", instruction)
         self.assertIn("/opt/octacity/ui-verification/prepare.mjs", instruction)
+        self.assertIn("Use the installed UI preparation when the selected checks require the UI toolchain", instruction)
+        self.assertIn("Wait for preparation to succeed before editing or running any checks", instruction)
+        self.assertIn("Run public checks sequentially", instruction)
         self.assertIn("public_checks", instruction)
         self.assertIn("diagnostic", instruction)
         self.assertIn("existing tests", instruction)
@@ -242,6 +245,8 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         self.assertIn("Copy only approved source edits back", instruction)
         self.assertIn("Never install packages or fetch browsers", instruction)
         self.assertIn("leave browser/server assertions to independent validation", instruction)
+        self.assertIn("Exclude those deferred checks from public_checks", instruction)
+        self.assertIn("Use -1 only when a required Coder check could not run", instruction)
 
     def test_coder_public_checks_have_reviewed_resources_without_widening_other_roles(self):
         import factory_delivery_setup as setup

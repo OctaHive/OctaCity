@@ -1161,6 +1161,10 @@ output and temporary dependency links are removed after generation, and a failed
 generation removes its incomplete disposable checkout. The original source and
 installed dependencies/generated files remain unchanged.
 
+When Cargo fails, the preparation command includes its exit code or termination
+signal in the execution log. The verifier still reads the single reason code
+from stderr. Compiler output stays inside the preparation process.
+
 `ui_verification_timeout_millis` in `deployment/local-stand/factory-delivery.json`
 defaults to 300000 ms. It sets the installed UI verifier's Build timeout,
 elapsed-time permission and the budget proposed for newly resolved Delivery

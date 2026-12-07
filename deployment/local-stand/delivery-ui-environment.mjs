@@ -114,8 +114,11 @@ function generateTargetApi(toolchain, destination) {
       'run', '--quiet', '--offline', '--locked', '--package', 'octacity-server-api-rest', '--example', 'export_openapi',
     ], { cwd: destination, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, env: environment });
     if (exported.status !== 0) {
-      throw processFailure(exported, exported.error?.code === 'ENOENT'
+      const failure = processFailure(exported, exported.error?.code === 'ENOENT'
         ? 'ui_toolchain_unavailable' : 'ui_api_export_failed');
+      if (exported.signal) failure.cargoExit = `terminated by ${exported.signal}`;
+      else if (exported.status !== null) failure.cargoExit = `exited with code ${exported.status}`;
+      throw failure;
     }
     const schema = join(scratch, 'openapi.json');
     try { JSON.parse(exported.stdout); }
@@ -184,6 +187,9 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
       'ui_octa_source_unavailable', 'ui_api_export_failed'];
     const reason = error.code === 'ENOSPC' ? 'ui_workspace_exhausted'
       : allowed.includes(error.message) ? error.message : 'ui_toolchain_unavailable';
+    // Keep stderr machine-readable for the protected verifier. Only the child
+    // exit status is safe to show alongside the public preparation command.
+    if (error.cargoExit) process.stdout.write(`OpenAPI export: Cargo ${error.cargoExit}.\n`);
     process.stderr.write(`${reason}\n`);
     process.exitCode = 2;
   }
