@@ -246,6 +246,8 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         self.assertIn("Never install packages or fetch browsers", instruction)
         self.assertIn("leave browser/server assertions to independent validation", instruction)
         self.assertIn("Exclude those deferred checks from public_checks", instruction)
+        self.assertIn("Report one final result per required check of the final candidate in public_checks", instruction)
+        self.assertIn("Keep baseline results, expected TDD Red failures and superseded attempts in the execution log", instruction)
         self.assertIn("Use -1 only when a required Coder check could not run", instruction)
 
     def test_coder_public_checks_have_reviewed_resources_without_widening_other_roles(self):

@@ -1006,10 +1006,13 @@ capture. Dependency packages and generated API files are never copied into the
 candidate. Each prepared workspace has its own writable tool-cache directories;
 the installed packages and the original checkout remain unchanged.
 
-The structured `public_checks` array records commands and actual exit codes.
+The structured `public_checks` array records one final outcome per required
+check of the final candidate, with the command and its actual exit code.
+Baseline runs, expected TDD Red failures and superseded attempts remain in the
+execution log. Rerun the same check after a fix before reporting its new outcome.
 Only a nonempty all-zero array permits independent review. A required check that
-could not run uses `-1`; a missing/empty array also blocks the branch. Positive
-exits return the candidate to implementation with its retained public report.
+could not run uses `-1`. A missing or empty array also blocks the branch.
+Positive exits return the candidate to implementation with its retained public report.
 The Coder captures unchanged snapshots as well, allowing an unavailable check
 to be reported before any edit. Empty source changes no longer mask `-1` behind
 a capture error. This does not bypass path/byte/secret policy, public-check
@@ -2606,6 +2609,10 @@ python3 -m unittest tools.tests.test_start_local_stand_agent
 python3 -m unittest discover -s tools/tests -p test_start_local_stand_agent.py
 python3 -m unittest tools.tests.test_native_agent_test_entrypoints
 ```
+
+The Delivery validation worker startup test supplies a local sandbox archive
+and rejects HTTP downloads. It checks startup of the separate worker and
+image preparation without contacting GitHub.
 
 Shared fixtures use their `tools.tests` package path. An unqualified
 `from test_bootstrap_local_stand import ...` can work during discovery but fail

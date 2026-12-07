@@ -123,6 +123,9 @@ class DeliveryExampleTests(unittest.TestCase):
         self.assertEqual(flow["root"]["name"], "Delivery")
         self.assertEqual(flow["root"]["nodes"][0]["build"]["capture_write_paths"], ["ui"])
         self.assertRegex(flow["root"]["nodes"][0]["task"][0], "[А-Яа-я]")
+        implementation = " ".join(flow["root"]["nodes"][0]["task"])
+        self.assertIn("один итоговый результат каждой обязательной проверки конечного кандидата", implementation)
+        self.assertIn("ожидаемый TDD Red и предыдущие попытки оставляй в журнале выполнения", implementation)
         self.assertEqual(flow["root"]["nodes"][2].get("code"), {"kind": "none"})
         published_outcome, rejected_outcome = flow["root"]["nodes"][1]["outcomes"]
         self.assertEqual(published_outcome["issue_presentation"], {"kind": "publication_v1"})
