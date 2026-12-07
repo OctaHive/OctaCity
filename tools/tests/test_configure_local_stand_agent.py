@@ -226,7 +226,7 @@ class LocalStandAgentConfigurationTests(unittest.TestCase):
 
     def test_agent_configuration_uses_the_installer_snapshot_for_native_limits(self):
         from local_stand_build_inputs import BuildSnapshot
-        from tools.tests.test_factory_delivery_ui import git, ui_build_repository
+        from tools.tests.stand_git_fixture import git, ui_build_repository
 
         checkout = Path(self.temporary.name) / "checkout"
         ui_build_repository(checkout)
@@ -624,7 +624,9 @@ else:
             mock.patch.object(launcher, "_prepare_native_installation",
                 return_value=launcher.NativeInstallation(candidate, {})),
             mock.patch.object(launcher, "_build_images"),
-            mock.patch.object(launcher, "_run_compose") as compose,
+            mock.patch.object(launcher, "_capture_docker", return_value=types.SimpleNamespace(stdout="")),
+            mock.patch.object(launcher, "_run_compose",
+                return_value=types.SimpleNamespace(stdout="", stderr="")) as compose,
             mock.patch.object(launcher.installation_update, "validate_factory_installation"),
             mock.patch.object(launcher.bootstrapper, "bootstrap",
                 return_value=types.SimpleNamespace(state="registered")),

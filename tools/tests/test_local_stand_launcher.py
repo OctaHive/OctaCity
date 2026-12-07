@@ -24,6 +24,8 @@ sys.path.insert(0, str(REPOSITORY / "tools"))
 import local_stand_launcher as launcher  # noqa: E402
 import local_stand_lifecycle as lifecycle  # noqa: E402
 
+requires_private_compose_state = unittest.skipUnless(os.name == "posix", "private Compose state requires POSIX ownership")
+
 
 def compose_inventory(command, containers):
     """Render the selected Docker ps label columns for the supplied containers."""
@@ -271,6 +273,7 @@ class LocalStandLauncherTests(unittest.TestCase):
             self.assertNotIn("private-canary", str(error.exception))
         self.assertFalse(list(self.root.glob(".factory-preflight-*")))
 
+    @requires_private_compose_state
     def test_up_orders_complete_convergence_and_validates_compose(self):
         events: list[object] = []
         native = launcher.NativeInstallation(Path("/verified/native"), {"sources": {}})
@@ -356,6 +359,7 @@ class LocalStandLauncherTests(unittest.TestCase):
         initialize.assert_not_called()
         self.assertFalse(self.root.exists())
 
+    @requires_private_compose_state
     def test_source_only_up_installs_before_starting_without_factory_profiles_or_runtime(self):
         import factory_integrations
         events = []
@@ -523,7 +527,7 @@ class LocalStandLauncherTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "native staging uses private POSIX state")
     def test_native_installation_and_image_verification_share_the_captured_commit(self):
         from local_stand_build_inputs import git_revision
-        from tools.tests.test_factory_delivery_ui import git, ui_build_repository
+        from tools.tests.stand_git_fixture import git, ui_build_repository
 
         checkout = self.root.parent / "checkout"
         ui_build_repository(checkout)
@@ -569,15 +573,14 @@ class LocalStandLauncherTests(unittest.TestCase):
         self.assertEqual(server.call_args.args[-1], committed)
         self.assertEqual(gateway.call_args.args[2:4], (committed, expected_node))
 
+    @requires_private_compose_state
     def test_compose_lifecycle_uses_the_started_snapshot_after_checkout_changes(self):
         import factory_local_stand as factory
-        from tools.tests.test_factory_delivery_ui import git
+        from tools.tests.stand_git_fixture import git, init_git_repository
 
         checkout = self.root.parent / "checkout"
         checkout.mkdir()
-        git(checkout, "init", "-q")
-        git(checkout, "config", "user.name", "Compose Fixture")
-        git(checkout, "config", "user.email", "fixture@example.invalid")
+        init_git_repository(checkout)
         compose = checkout / "compose.yaml"
         deployment = checkout / "deployment/local-stand"
         deployment.mkdir(parents=True)
@@ -664,6 +667,7 @@ class LocalStandLauncherTests(unittest.TestCase):
         self.assertNotIn("--volumes", invocations[-2][0])
         self.assertIn("--volumes", invocations[-1][0])
 
+    @requires_private_compose_state
     def test_existing_stand_uses_the_compose_snapshot_of_its_installed_agent(self):
         self.root.mkdir(mode=0o700)
         installed_revision = "a" * 40
@@ -694,6 +698,7 @@ class LocalStandLauncherTests(unittest.TestCase):
         command = run.call_args.args[0]
         self.assertEqual(Path(command[command.index("--file") + 1]).read_text(), f"# {installed_revision}")
 
+    @requires_private_compose_state
     def test_failed_start_preserves_the_previous_active_compose_revision(self):
         import factory_local_stand as factory
 
@@ -777,6 +782,7 @@ class LocalStandLauncherTests(unittest.TestCase):
                     if first_start:
                         self.assertFalse(receipt.exists())
 
+    @requires_private_compose_state
     def test_legacy_compose_recovers_from_running_services_without_agent_configuration(self):
         for agent_config in (None, "invalid = ["):
             with self.subTest(agent_config=agent_config):
@@ -826,6 +832,7 @@ class LocalStandLauncherTests(unittest.TestCase):
                 for cleanup in (files[3:5], files[5:]):
                     self.assertCountEqual(cleanup, [saved / "compose.yaml", other / "compose.yaml"])
 
+    @requires_private_compose_state
     def test_up_replaces_unusable_previous_compose_metadata(self):
         for problem in ("missing-checkout", "invalid-receipt", "factory-update", "factory-bad-yaml", "factory-missing-overlay"):
             with self.subTest(problem=problem):
@@ -897,6 +904,7 @@ class LocalStandLauncherTests(unittest.TestCase):
                     self.assertEqual(stopped, started)
                 self.assertEqual(json.loads(receipt.read_text())["source"], snapshot.revision)
 
+    @requires_private_compose_state
     def test_down_and_reset_clean_unconfirmed_compose_resources_without_activating_them(self):
         for previous_source in ("absent", "unrecorded-snapshot", "previous-revision", "same-revision"):
             with self.subTest(previous_source=previous_source):
@@ -952,6 +960,7 @@ class LocalStandLauncherTests(unittest.TestCase):
                         self.assertIn(([active / "compose.yaml"], True), resource_removals)
                     self.assertFalse(root.exists())
 
+    @requires_private_compose_state
     def test_compose_cleanup_attempts_usable_inputs_even_when_another_selection_is_broken(self):
         for problem in ("active-record", "attempt-record", "attempt-yaml"):
             with self.subTest(problem=problem):
@@ -1004,6 +1013,7 @@ class LocalStandLauncherTests(unittest.TestCase):
                 self.assertEqual(stopped, expected[problem])
                 self.assertEqual({receipt: receipt.read_bytes() for receipt in receipts}, receipts)
 
+    @requires_private_compose_state
     def test_reset_retains_every_start_attempt_including_the_old_record_and_overlay_changes(self):
         parent = self.root / "compose-inputs"
         legacy, active = parent / ("a" * 40), parent / ("d" * 40)
@@ -1091,6 +1101,7 @@ class LocalStandLauncherTests(unittest.TestCase):
         self.assertCountEqual(removed, [(legacy / "compose.yaml",), active_files, *attempted, *labelled])
         self.assertFalse(self.root.exists())
 
+    @requires_private_compose_state
     def test_legacy_compose_uses_a_lone_saved_snapshot_without_containers(self):
         saved = self.root / "compose-inputs" / ("a" * 40)
         for directory in (self.root, saved.parent, saved):
@@ -1111,6 +1122,7 @@ class LocalStandLauncherTests(unittest.TestCase):
         command = run.call_args.args[0]
         self.assertEqual(Path(command[command.index("--file") + 1]), compose)
 
+    @requires_private_compose_state
     def test_up_preserves_the_stopped_legacy_snapshot_for_reset(self):
         cases = ((None, False), ("invalid-json", False), ("empty-json", False), ("missing-overlay", False),
                  ("missing-overlay", True), ("legacy-only-missing-overlay", False),
@@ -1119,6 +1131,7 @@ class LocalStandLauncherTests(unittest.TestCase):
             with self.subTest(damage=damage, labelled=labelled):
                 self._up_from_stopped_snapshot_and_reset(damage, labelled)
 
+    @requires_private_compose_state
     def test_up_preserves_missing_overlay_for_reset_with_mixed_compose_labels(self):
         self._up_from_stopped_snapshot_and_reset("labels-only-missing-overlay", True, mixed_labels=True)
 
@@ -1224,6 +1237,7 @@ class LocalStandLauncherTests(unittest.TestCase):
             self.assertCountEqual(removed, [[legacy / "compose.yaml"], [legacy.parent / revision / "compose.yaml"]])
             self.assertFalse(root.exists())
 
+    @requires_private_compose_state
     def test_legacy_compose_uses_the_original_checkout_for_lifecycle_commands(self):
         original = self.root.parent / "compose-inputs" / "original-checkout"
         current = self.root.parent / "current-checkout"
@@ -1295,6 +1309,7 @@ class LocalStandLauncherTests(unittest.TestCase):
                 self.assertCountEqual(stopped, [expected, previous])
                 self.assertCountEqual(removed, [expected, previous])
 
+    @requires_private_compose_state
     def test_legacy_compose_uses_the_labelled_files_instead_of_current_overlays(self):
         for revision_only in (False, True):
             with self.subTest(revision_only=revision_only):
@@ -1331,6 +1346,7 @@ class LocalStandLauncherTests(unittest.TestCase):
                 self.assertTrue(used)
                 self.assertEqual(used, [[compose]] * len(used))
 
+    @requires_private_compose_state
     def test_legacy_compose_does_not_record_an_invalid_staged_snapshot(self):
         checkout = self.root.parent / "checkout"
         checkout.mkdir()
@@ -1374,6 +1390,7 @@ class LocalStandLauncherTests(unittest.TestCase):
                         self.assertEqual(checks[0][1], bad_yaml)
                 self.assertEqual(receipt.exists(), checkout_service)
 
+    @requires_private_compose_state
     def test_legacy_compose_reports_the_validation_timeout_before_recording_a_snapshot(self):
         saved = self.root / "compose-inputs" / ("a" * 40)
         for directory in (self.root, saved.parent, saved):
@@ -1398,6 +1415,7 @@ class LocalStandLauncherTests(unittest.TestCase):
         self.assertIn(f"Compose command exceeded {invoked[0]} seconds", diagnostic.getvalue())
         self.assertFalse((saved.parent / "active-revision").exists())
 
+    @requires_private_compose_state
     def test_legacy_compose_ignores_containers_outside_the_stand_snapshot(self):
         saved = self.root / "compose-inputs" / ("a" * 40)
         other = saved.with_name("b" * 40)
@@ -1430,6 +1448,7 @@ class LocalStandLauncherTests(unittest.TestCase):
         self.assertEqual(used, [saved / "compose.yaml"] * 2)
         self.assertTrue((saved.parent / "active-revision").is_file())
 
+    @requires_private_compose_state
     def test_bootstrap_compose_uses_the_shared_gateway_port(self):
         import factory_local_stand as factory
 
@@ -1498,6 +1517,7 @@ class LocalStandLauncherTests(unittest.TestCase):
         stage_octa.assert_not_called()
         build_minio.assert_not_called()
 
+    @requires_private_compose_state
     def test_failed_up_stops_both_lifecycle_halves_without_removing_volumes(self):
         self.root.mkdir(mode=0o700)
         owner = FakeOwner(self.root)
@@ -1581,6 +1601,7 @@ class LocalStandLauncherTests(unittest.TestCase):
 
         self.assertIn(diagnostic.strip(), output.getvalue())
 
+    @requires_private_compose_state
     def test_failed_up_attempts_compose_cleanup_when_agent_shutdown_fails(self):
         self.root.mkdir(mode=0o700)
         owner = FakeOwner(self.root)
@@ -1820,6 +1841,7 @@ class LocalStandLauncherTests(unittest.TestCase):
         self.assertEqual(targets["microsandbox_state"], str(microsandbox_state))
         self.assertEqual(targets["named_volumes"], ["legacy-volume"])
 
+    @requires_private_compose_state
     def test_reset_removes_old_project_volumes_after_the_legacy_yaml_changes(self):
         checkout = self.root.parent / "legacy-checkout"
         checkout.mkdir()
@@ -1869,6 +1891,7 @@ class LocalStandLauncherTests(unittest.TestCase):
         self.assertEqual(targets["named_volumes"], ["legacy-custom-name"])
 
     @unittest.skipUnless(shutil.which("docker"), "Docker Compose is not installed")
+    @requires_private_compose_state
     def test_reset_keeps_external_volumes_even_if_an_old_snapshot_managed_them(self):
         legacy = self.root / "compose-inputs" / ("a" * 40)
         current = legacy.with_name("b" * 40)
@@ -1918,6 +1941,7 @@ class LocalStandLauncherTests(unittest.TestCase):
         targets = json.loads(output.getvalue())["destructive_reset_targets"]
         self.assertEqual(targets["named_volumes"], ["orphaned-stand-volume"])
 
+    @requires_private_compose_state
     def test_reset_uses_one_volume_model_when_legacy_yaml_changes(self):
         checkout = self.root.parent / "mutable-checkout"
         checkout.mkdir()
@@ -1963,35 +1987,42 @@ class LocalStandLauncherTests(unittest.TestCase):
         self.assertFalse(self.root.exists())
 
     @unittest.skipUnless(shutil.which("docker"), "Docker Compose is not installed")
+    @requires_private_compose_state
     def test_reset_protects_external_volumes_when_a_superseded_overlay_returns(self):
         self._reset_with_archived_overlays()
 
     @unittest.skipUnless(shutil.which("docker"), "Docker Compose is not installed")
+    @requires_private_compose_state
     def test_reset_preserves_state_when_a_superseded_overlay_is_missing(self):
         self._reset_with_archived_overlays(missing_overlay=launcher.INTEGRATIONS_COMPOSE_PATH)
 
     @unittest.skipUnless(shutil.which("docker"), "Docker Compose is not installed")
+    @requires_private_compose_state
     def test_reset_preserves_volumes_when_a_superseded_selection_is_only_partly_restored(self):
         self._reset_with_archived_overlays(missing_overlay=launcher.FACTORY_COMPOSE_PATH)
 
     @unittest.skipUnless(shutil.which("docker"), "Docker Compose is not installed")
+    @requires_private_compose_state
     def test_shorter_archived_selection_does_not_confirm_a_missing_overlay_in_either_order(self):
         for shorter_first in (True, False):
             with self.subTest(shorter_first=shorter_first):
                 self._reset_with_archived_overlays(missing_overlay=launcher.FACTORY_COMPOSE_PATH,
                                                    shorter_first=shorter_first)
 
+    @requires_private_compose_state
     def test_reset_requires_a_confirmed_file_list_for_a_partial_archive(self):
         for evidence in ("none", "revision-only", "directory-only"):
             with self.subTest(evidence=evidence):
                 self._reset_with_unconfirmed_partial_archive(evidence)
 
+    @requires_private_compose_state
     def test_compose_commands_do_not_confirm_a_partial_archive(self):
         for command in ("status", "logs", "up"):
             for evidence in ("none", "revision-only", "directory-only"):
                 with self.subTest(command=command, evidence=evidence):
                     self._reset_with_unconfirmed_partial_archive(evidence, before_reset=command)
 
+    @requires_private_compose_state
     def test_down_does_not_confirm_a_superseded_archive_when_its_overlay_temporarily_returns(self):
         self._reset_with_unconfirmed_partial_archive("revision-only", before_reset="down")
 
@@ -2142,6 +2173,7 @@ class LocalStandLauncherTests(unittest.TestCase):
         self.assertEqual(root.exists(), not can_reset)
 
     @unittest.skipUnless(shutil.which("docker"), "Docker Compose is not installed")
+    @requires_private_compose_state
     def test_reset_replays_the_model_without_reopening_checkout_inputs(self):
         run = subprocess.run
         for changed in (".env", "labels.env"):
@@ -2237,6 +2269,7 @@ class LocalStandLauncherTests(unittest.TestCase):
         self.assertFalse(microsandbox_state.exists())
         self.assertEqual(receipt["state"], "reset")
 
+    @requires_private_compose_state
     def test_reset_preserves_volumes_if_agent_shutdown_fails(self):
         launcher.state.ensure_private_directory(self.root)
         volumes = {"managed-volume", "orphaned-volume"}

@@ -2169,6 +2169,7 @@ JS
             self.assertIn(old_tool, choices)
             self.assertIn(current_tool, choices)
 
+    @unittest.skipUnless(os.name == "posix", "private runtime evidence requires POSIX ownership")
     def test_legacy_native_only_ui_contract_is_recovered_from_the_exact_archived_compiler(self):
         import tempfile
         import factory_delivery_setup as setup
@@ -2217,6 +2218,7 @@ JS
             self.assertTrue(setup.recover_retained_command_contracts(catalog, project, root))
         self.assertEqual(contracts_without_task_pins(catalog["retained_execution_contracts"]), declarations)
 
+    @unittest.skipUnless(os.name == "posix", "private runtime evidence requires POSIX ownership")
     def test_plain_verifiers_keep_their_published_contracts_after_permission_upgrade(self):
         import tempfile
         import factory_delivery_setup as setup
@@ -2268,6 +2270,7 @@ JS
                 self.assertIn(original, contracts_without_task_pins(repaired["retained_execution_contracts"]))
                 self.assertNotIn(marker, repaired["retained_execution_implementations"])
 
+    @unittest.skipUnless(os.name == "posix", "private runtime evidence requires POSIX ownership")
     def test_restoring_a_verifier_preserves_the_priority_of_already_retained_builds(self):
         import tempfile
         import factory_delivery_setup as setup
@@ -2305,6 +2308,7 @@ JS
             self.assertTrue(setup.recover_retained_command_contracts(catalog, project, root))
         self.assertEqual(contracts_without_task_pins(catalog["retained_execution_contracts"]), [*legacy, *retained])
 
+    @unittest.skipUnless(os.name == "posix", "private runtime evidence requires POSIX ownership")
     def test_restores_verifier_retirement_order_after_reactivating_a_legacy_build(self):
         import tempfile
         from unittest.mock import patch
@@ -2360,6 +2364,7 @@ JS
                         row for row in active["retained_execution_contracts"] if row["identity"] == identity), expected)
                     self.assertFalse(setup.recover_retained_command_contracts(installed, selected_project, root))
 
+    @unittest.skipUnless(os.name == "posix", "private runtime evidence requires POSIX ownership")
     def test_late_legacy_archive_keeps_priority_of_a_verifier_reactivated_after_migration(self):
         import tempfile
         from unittest.mock import patch
@@ -3114,6 +3119,7 @@ test ! -e /tmp/shared.env
         install_test_commands(catalog, project, worker, [pin], capture, pack, author=author_worker)
         self.assertEqual(catalog, installed)
 
+    @unittest.skipUnless(os.name == "posix", "private runtime evidence requires POSIX ownership")
     def test_imported_pack_upgrade_and_archive_restore_keep_every_published_command(self):
         import tempfile
         import factory_delivery_setup as setup

@@ -185,8 +185,9 @@ class LocalStandContextTests(unittest.TestCase):
                 with self.subTest(path=relative):
                     (root / relative).unlink()
                     try:
-                        with self.assertRaisesRegex(VERIFY.ContextError, relative):
+                        with self.assertRaises(VERIFY.ContextError) as failure:
                             VERIFY.validate_repository(root)
+                        self.assertIn(relative, str(failure.exception).replace("\\", "/"))
                     finally:
                         shutil.copyfile(REPOSITORY / relative, root / relative)
 
@@ -228,8 +229,9 @@ class LocalStandContextTests(unittest.TestCase):
             document = json.loads((root / catalog).read_text()) if (root / catalog).exists() else {"manifests": []}
             document["manifests"].append("presets/ticket-delivery/v999.json")
             (root / catalog).write_text(json.dumps(document))
-            with self.assertRaisesRegex(VERIFY.ContextError, "ticket-delivery/v999.json"):
+            with self.assertRaises(VERIFY.ContextError) as failure:
                 VERIFY.validate_repository(root)
+            self.assertIn("ticket-delivery/v999.json", str(failure.exception).replace("\\", "/"))
 
     def test_openapi_wire_examples_are_available_in_the_filtered_build_context(self):
         rules = VERIFY.validate_dockerignore(REPOSITORY / ".dockerignore")

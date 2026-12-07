@@ -10,36 +10,34 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+tools_directory = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(tools_directory.parent), str(tools_directory)]
 from factory_stand_policy import STAND_INPUTS
 from local_stand_build_inputs import BuildSnapshot
-
-
-def git(repository, *args):
-    subprocess.run(["git", "-C", str(repository), *args], check=True, capture_output=True)
-
-
-def ui_build_repository(source, *, pins="{}"):
-    repository = Path(__file__).resolve().parents[2]
-    source.mkdir()
-    for name, content in {".dockerignore": "**\n!ui/\n!ui/**\n!Cargo.toml\n",
-            "Cargo.lock": "", "ui/package.json": '{"packageManager":"pnpm@12.8.1"}',
-            "deployment/local-stand/delivery-octa-sources.json": pins,
-            "ui/.npmrc": "ignore-scripts=true\n", "docs/guide.md": "first guide",
-            **{name: (repository / name).read_text() for name in (
-                "Cargo.toml", "rust-toolchain.toml", "ui/.node-version", ".github/octa-source-revision",
-                "deployment/local-stand/inputs.json")}}.items():
-        target = source / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content)
-    git(source, "init", "-q")
-    git(source, "config", "user.email", "fixture@example.invalid")
-    git(source, "config", "user.name", "Fixture")
-    git(source, "add", ".")
-    git(source, "commit", "-qm", "fixture")
+from tools.tests.stand_git_fixture import git, ui_build_repository
 
 
 class FactoryDeliveryUIBuildTests(unittest.TestCase):
+    def test_ui_fixture_commits_do_not_inherit_host_signing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config = root / "gitconfig"
+            config.write_text(
+                "[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = missing-fixture-signing-program\n",
+                encoding="utf-8",
+            )
+            source = root / "repository"
+            with patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(config)}):
+                ui_build_repository(source)
+                (source / "docs/guide.md").write_text("second guide", encoding="utf-8")
+                git(source, "commit", "-qam", "second revision")
+            log = subprocess.check_output(
+                ["git", "-C", str(source), "log", "--format=%ae %s"], text=True,
+            )
+            self.assertEqual(log.splitlines(), [
+                "fixture@example.invalid second revision", "fixture@example.invalid fixture",
+            ])
+
     @unittest.skipUnless(os.name == "posix", "guest state requires POSIX ownership")
     def test_environment_update_restores_retained_images_for_saved_runs_after_cache_loss(self):
         import factory_triage_setup as triage

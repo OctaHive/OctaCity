@@ -1039,7 +1039,7 @@ cargo test --locked -p octacity-coordinator --test coordinator
 cargo test --locked -p octacity-lifecycle -p octacity-execution
 python3 -m unittest tools.tests.test_local_stand_entrypoint
 python3 -m unittest tools.tests.test_factory_delivery_setup
-python3 -m unittest tools.tests.test_factory_stand_triage.FactoryStandTriageTests.test_guest_image_contains_only_the_public_ca_and_returns_the_verified_msb_identity
+python3 -m unittest tools.tests.test_factory_stand_triage.FactoryStandTriageTests.test_guest_image_contains_only_reviewed_inputs_and_returns_the_verified_msb_identity
 ```
 
 The guest image also qualifies local Git from the pinned Rust image before
@@ -1538,6 +1538,10 @@ The filtered-context regression first rejected the new preparer; the allowlist n
 includes exactly that reviewed file and still excludes arbitrary neighboring
 scripts. Image-builder tests cover the pinned target, image inspection and reuse;
 legacy gateway checks inspect only the gateway stage, not later Dockerfile stages.
+Stand image, Runtime and Compose tests create temporary Git repositories with a
+local fixture identity and commit signing disabled for all fixture revisions.
+The Delivery UI image tests also support direct execution with
+`python3 tools/tests/test_factory_delivery_ui.py` from the repository root.
 
 ```sh
 python3 -m unittest discover -s tools/tests -p test_delivery_ui_environment.py

@@ -183,8 +183,8 @@ class FactoryLocalRuntimeTests(unittest.TestCase):
             self.assertEqual(declaration['ceiling']['model_parameters'],{})
             self.assertEqual(declaration['ceiling']['build_configuration']['id'],'cfg')
             from local_stand_build_inputs import BuildSnapshot
-            from tools.tests.test_factory_delivery_ui import git
-            git(base, "init", "-q")
+            from tools.tests.stand_git_fixture import git, init_git_repository
+            init_git_repository(base)
             git(base, "add", policy_path.name, companion_policy.name)
             git(base, "commit", "-qm", "runtime inputs")
             snapshot = BuildSnapshot.capture(base)
