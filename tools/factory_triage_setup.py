@@ -24,12 +24,12 @@ import configure_local_stand_agent as agent
 import configure_local_stand_server as server
 import factory_local_runtime as runtime
 import factory_stand_flow
+import factory_stand_policy
 import factory_execution_contracts
 import local_stand_state as state
 import local_stand_build_inputs as build_inputs
 from factory_integrations import MANAGEMENT_PRINCIPAL
 
-POLICY = Path(__file__).resolve().parents[1] / "deployment/local-stand/factory-triage.json"
 # Installed identities are retained for compatibility with earlier stand publications.
 _INSTALLED_ADMISSION = "triage-admission"
 _INSTALLED_ACCESS_DEFAULT = "triage-ceiling"
@@ -49,7 +49,7 @@ def prepare_guest_image(root: Path, native: Path, *, delivery: bool = False,
     enter this derivative build context. Model credentials, gateway keys and
     workstation configuration never enter image layers.
     """
-    snapshot = snapshot or build_inputs.BuildSnapshot.capture(POLICY.parents[2])
+    snapshot = snapshot or build_inputs.BuildSnapshot.capture(factory_stand_policy.REPOSITORY)
     repository = snapshot.repository
     policy_dir = repository / "deployment/local-stand"
     inputs = build_inputs.load_build_inputs(policy_dir / "inputs.json", repository, read_text=snapshot.read_text)
@@ -191,8 +191,7 @@ def prepare_guest_image(root: Path, native: Path, *, delivery: bool = False,
 
 def preparation_mapping(project: str) -> dict:
     """Use the released process-completion document, preserving missing ticket details."""
-    repository = POLICY.parents[2]
-    source = json.loads((POLICY.parent / "source-policy.json").read_text())
+    source = json.loads((factory_stand_policy.STAND_INPUTS / "source-policy.json").read_text(encoding="utf-8"))
     mapping = source["reader"]["preparation"]["mapping"]
     completion = factory_stand_flow.completion_document()
     document = {"kind": "draft", "project_id": str(uuid.UUID(project)), **completion}
@@ -217,7 +216,7 @@ def pipeline_selection(client, resources: dict, profiles: dict, context: dict,
     if "none" not in source.get("predicate_label_presence", []) or "open" not in source.get("predicate_states", []):
         raise ValueError("triage Source does not support the reviewed open unlabeled scope")
     repository = client.get(f"/api/v1/repositories/{resources['repository']}/versions/1")
-    policy = json.loads(POLICY.read_text())
+    policy = factory_stand_policy.load_triage_policy()
     budget = policy["flow_budget"]
     permissions = copy.deepcopy(permissions)
     writer = _reference(policy["issue_field_writer"]["identity"])
@@ -256,7 +255,7 @@ def install_issue_classification(catalog: dict, project: str) -> None:
     Only the Project ceiling grants the plugin; individual Flows must opt in.
     The configured writer must already fit the reviewed Project ceiling.
     """
-    selection = json.loads(POLICY.read_text())["issue_field_writer"]
+    selection = factory_stand_policy.load_triage_policy()["issue_field_writer"]
     writer = _reference(selection["identity"])
     owner, = [row for row in catalog["projects"] if row["project_id"] == project]
     ceiling, = [row for row in owner["references"]
@@ -366,7 +365,7 @@ def _name_triage_access(client, base: str, namespace: uuid.UUID, original: dict,
     # Only an exact installer-owned declaration can advance automatically. An
     # operator's reviewed version is never widened or selected as a new default.
     expected = copy.deepcopy(original_permissions)
-    writer = _reference(json.loads(POLICY.read_text())["issue_field_writer"]["identity"])
+    writer = _reference(factory_stand_policy.load_triage_policy()["issue_field_writer"]["identity"])
     if writer not in expected.get("plugins", []):
         expected.setdefault("plugins", []).append(writer)
     desired = expected if installed_permissions is not None and same_permissions(installed_permissions, expected) else original_permissions
@@ -441,7 +440,7 @@ def _job_permissions(permissions: dict, argument_bytes: int) -> dict:
 
 def prepare_runtime(root: Path, native: dict, resources: dict, client) -> dict:
     """Create one reviewed native Runtime and independent Agent/MCP installation."""
-    policy = json.loads(POLICY.read_text())
+    policy = factory_stand_policy.load_triage_policy()
     root = root.expanduser().resolve()
     login = runtime.install_native_login(root)
     readers, mcp_variables = _issue_reader(root, resources["project"], policy["mcp_credential_lifetime_millis"])

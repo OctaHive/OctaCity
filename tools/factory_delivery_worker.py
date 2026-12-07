@@ -10,6 +10,7 @@ import hashlib
 from pathlib import Path
 
 import bootstrap_local_stand as bootstrap
+import factory_stand_policy
 import local_stand_state as state
 import verify_local_stand_integration as integration
 from local_stand_build_inputs import BuildSnapshot
@@ -105,7 +106,7 @@ def prepare(root: Path, client, project: str, repository: str, definition: dict,
     if pool["name"] != request["name"] or pool["definition"] != request["definition"]:
         raise ValueError("Delivery validation Pool differs from the reviewed single-slot policy")
     pool_id, version = pool["id"], pool["version"]
-    policy = json.loads((Path(__file__).resolve().parents[1] / "deployment/local-stand/factory-triage.json").read_text())
+    policy = factory_stand_policy.load_triage_policy()
     replace = lambda value: {"mode": "replace", "value": value}
     seed = {
         "pools": replace(sorted(set(definition["allowed_pools"]) | {pool_id})),

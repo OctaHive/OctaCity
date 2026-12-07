@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bootstrap_local_stand as bootstrap
 import factory_local_runtime as runtime
 import factory_local_stand as stand
+import factory_stand_policy
 import factory_triage_setup as triage
 
 
@@ -161,7 +162,8 @@ class FactoryTriageSetupRestTests(unittest.TestCase):
                     self.assertEqual(client.get(f"/api/v1/projects/{project}/factory-roles/{old_role['reference']['id']}/versions/1"), old_role)
                     context = stand.publish_triage_context(client, project, namespace)
                     repository = client.get(f"/api/v1/repositories/{resources['repository']}/versions/1")
-                    budget = json.loads(triage.POLICY.read_text())["flow_budget"]
+                    policy = factory_stand_policy.load_triage_policy()
+                    budget = policy["flow_budget"]
                     policies = f"/api/v1/projects/{project}/factory-policies"
                     self.assertIsNone(client.get(policies + "/defaults")["defaults"])
                     provisioned = triage.provision_project_policies(client, project, namespace, Path(assets["profiles"]))
@@ -171,7 +173,7 @@ class FactoryTriageSetupRestTests(unittest.TestCase):
                     launch, access = defaults["launch_policy"], defaults["access_profile"]
                     self.assertEqual(len(client.get(policies)["items"]), 2)
                     permissions = copy.deepcopy(settings["permissions"])
-                    permissions["plugins"].append(triage._reference(json.loads(triage.POLICY.read_text())["issue_field_writer"]["identity"]))
+                    permissions["plugins"].append(triage._reference(policy["issue_field_writer"]["identity"]))
                     selected = {"profiles": profiles, "context": {stage: context for stage in profiles},
                         "repository": {"project_id": project, "id": resources["repository"], "version": 1,
                             "definition_digest": repository["definition_digest"]},

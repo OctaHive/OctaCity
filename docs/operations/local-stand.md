@@ -621,6 +621,8 @@ data and does not depend on an agent alias. The example release, initial Project
 fields, completion document and common local writer come from
 `deployment/local-stand/factory-triage.json`. Step assignments live in the release's
 `assignments-v4.json`. These defaults are not prerequisites for **Add pipeline**.
+Triage setup and Delivery validation capacity read these checkout defaults through
+one UTF-8 loader. Guest image build inputs still come from the selected Git snapshot.
 The launcher seeds only an unpublished Project field catalog, calls the shared
 read-only preset resolver, then publishes its ordinary editable Flow and disabled
 Configuration through the same owners as Console. It does not reconstruct result

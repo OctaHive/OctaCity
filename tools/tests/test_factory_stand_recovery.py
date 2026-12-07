@@ -22,6 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import test_configure_local_stand_agent as fixtures
 import factory_local_stand as stand
+import factory_stand_policy
 import factory_integrations as integrations
 import local_stand_installation_update as updates
 import local_stand_lifecycle as lifecycle
@@ -63,7 +64,7 @@ class FactoryStandRecoveryTests(unittest.TestCase):
         }
         self.policy_defaults = {"version": 4, "launch_policy": None, "access_profile": None}
         catalog = json.loads(self.profiles.read_text())
-        writer = json.loads(stand.triage.POLICY.read_text())["issue_field_writer"]
+        writer = factory_stand_policy.load_triage_policy()["issue_field_writer"]
         permissions = {"plugins": [stand.triage._reference(writer["identity"])]}
         digest = hashlib.sha256(json.dumps(permissions, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         catalog["projects"][0]["references"].append({"kind": "permission_ceiling", "alias": "triage-ceiling",

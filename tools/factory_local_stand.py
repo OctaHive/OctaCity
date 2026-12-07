@@ -26,6 +26,7 @@ from factory_local_runtime import install_runtime_executable
 import factory_triage_setup as triage
 import factory_delivery_setup as delivery
 import factory_stand_flow
+import factory_stand_policy
 import factory_model_session as model_session
 
 
@@ -347,7 +348,7 @@ def run_triage_stand(root: Path, source: str | None, revision: str | None, *,
 
 def prepare_triage_resources(client, pool: str, source: str, image: str, namespace: uuid.UUID) -> dict:
     """Publish a dedicated ordinary worker; no Trigger, Build or Work is created."""
-    policy = json.loads((launcher.REPOSITORY / "deployment/local-stand/factory-triage.json").read_text())
+    policy = factory_stand_policy.load_triage_policy()
     limits = policy["resources"]
 
     def create(path, suffix, body):
@@ -475,7 +476,7 @@ class BootstrapTransport:
 def publish_classification_rules(client, project: str, namespace: uuid.UUID) -> dict:
     """Seed editable classification guidance through the ordinary Project document owner."""
     from urllib.parse import urlencode
-    selected = json.loads(factory_stand_flow.POLICY.read_text(encoding="utf-8"))["classification_rules_document"]
+    selected = factory_stand_policy.load_triage_policy()["classification_rules_document"]
     base = f"/api/v1/projects/{project}/input-documents"
     matches, cursor = [], None
     for _ in range(100):
@@ -693,7 +694,7 @@ def main(arguments=None) -> int:
     try:
         installed = args.root / "config/integrations/server.toml"
         if args.github_repository is None and not (installed.exists() or installed.is_symlink()):
-            policy = json.loads(triage.POLICY.read_text())
+            policy = factory_stand_policy.load_triage_policy()
             args.github_repository = policy["github_repository"]
         receipt = run_triage_stand(args.root, args.source_repository,
                             args.source_revision, github_repository=args.github_repository,

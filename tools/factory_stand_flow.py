@@ -4,22 +4,21 @@ from __future__ import annotations
 import copy
 import json
 import math
-from pathlib import Path
 import uuid
 
 from bootstrap_local_stand import HttpStatusError
+import factory_stand_policy
 
-POLICY = Path(__file__).resolve().parents[1] / "deployment/local-stand/factory-triage.json"
-DELIVERY_EXAMPLE = POLICY.with_name("factory-delivery-example.json")
+DELIVERY_EXAMPLE = factory_stand_policy.STAND_INPUTS / "factory-delivery-example.json"
 
 
 def completion_document() -> dict:
     """Read the example's configured process criteria from the reviewed repository assets."""
-    repository = Path(__file__).resolve().parents[1]
-    path = (repository / json.loads(POLICY.read_text())["completion_document"]).resolve()
+    repository = factory_stand_policy.REPOSITORY
+    path = (repository / factory_stand_policy.load_triage_policy()["completion_document"]).resolve()
     if not path.is_relative_to(repository):
         raise ValueError("example completion document must belong to the repository")
-    return json.loads(path.read_text())
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def prepare_project_fields(client, project: str, namespace) -> None:
@@ -28,7 +27,7 @@ def prepare_project_fields(client, project: str, namespace) -> None:
     catalog = client.get(path)
     if catalog["version"] != 0:
         return
-    configured = json.loads(POLICY.read_text())["project_fields"]
+    configured = factory_stand_policy.load_triage_policy()["project_fields"]
     definition = {**catalog["definition"], **configured}
     key = uuid.uuid5(namespace, "example-fields/" + json.dumps(definition, sort_keys=True))
     client.post(path, str(key), {"expected_version": 0, "definition": definition})
@@ -38,7 +37,7 @@ def flow_draft(client, project: str, selection: dict, namespace, criteria: dict)
     """The server derives forms and bindings; installation only reviews the resulting draft."""
     if selection.get("effects"):
         raise ValueError("stand reporting requires separately reviewed ordinary action settings")
-    policy = json.loads(POLICY.read_text())
+    policy = factory_stand_policy.load_triage_policy()
     configured = policy["example_preset"]
     base = f"/api/v1/projects/{project}/factory-presets"
     page = client.get(base)

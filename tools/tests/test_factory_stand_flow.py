@@ -3,8 +3,9 @@ import copy
 import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -13,6 +14,31 @@ import factory_local_stand as stand
 
 
 class FactoryStandFlowTests(unittest.TestCase):
+    def test_project_fields_and_classification_document_read_one_utf8_policy(self):
+        client = Mock()
+        client.get.side_effect = [
+            {"version": 0, "definition": {"priorities": [], "properties": [], "components": []}},
+            {"items": []},
+        ]
+        client.post.return_value = {"artifact": {"artifact_id": "classification"}}
+        fields = {"components": [{"id": "core", "name": "Ядро", "retired": False}]}
+        with tempfile.TemporaryDirectory() as temporary:
+            policy = Path(temporary) / "triage.json"
+            policy.write_text(json.dumps({
+                "project_fields": fields,
+                "classification_rules_document": {
+                    "name": "Критерии классификации",
+                    "path": "deployment/local-stand/issue-classification-rules.ru.md",
+                },
+            }, ensure_ascii=False), encoding="utf-8")
+            with patch("factory_stand_policy.TRIAGE_POLICY", policy):
+                namespace = uuid.uuid4()
+                factory_stand_flow.prepare_project_fields(client, "project", namespace)
+                stand.publish_classification_rules(client, "project", namespace)
+        defaults, document = [call.args[2] for call in client.post.call_args_list]
+        self.assertEqual(defaults["definition"]["components"], fields["components"])
+        self.assertEqual(document["name"], "Критерии классификации")
+
     def test_interrupted_v4_installation_finishes_configuration_with_the_published_flow(self):
         project, namespace = str(uuid.uuid4()), uuid.uuid4()
         flow_id = str(uuid.uuid5(namespace, "flow/triage/manual-v1"))
@@ -70,8 +96,7 @@ class FactoryStandFlowTests(unittest.TestCase):
                 return {"items": [{"reference": {"identity": "triage", "version": "v4", "digest": "a" * 64}}]}
             def post(self, path, key, body):
                 return {"diagnostics": [], "flow": resolved}
-        with patch.object(factory_stand_flow, "POLICY") as policy:
-            policy.read_text.return_value = json.dumps(configured)
+        with patch("factory_stand_policy.load_triage_policy", return_value=configured):
             result = factory_stand_flow.flow_draft(Client(), project, selection, namespace, {})
         self.assertEqual(result["limits"], {"max_depth": 2, "max_expanded_nodes": 7,
             "max_repeat_count": 3, "max_fan_out": 2, "max_wip": 1,

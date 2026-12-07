@@ -26,12 +26,20 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bootstrap_local_stand as bootstrap
 import factory_local_stand as stand
+import factory_stand_policy
 
 
 class FactoryStandTriageTests(unittest.TestCase):
     def test_preparation_uses_the_configured_selected_field_completion_document(self):
         import factory_triage_setup as setup
-        mapping = setup.preparation_mapping(str(uuid.uuid4()))
+
+        read_text = Path.read_text
+
+        def read_with_legacy_default(path, encoding=None, **options):
+            return read_text(path, encoding=encoding or "cp1252", **options)
+
+        with mock.patch.object(Path, "read_text", new=read_with_legacy_default):
+            mapping = setup.preparation_mapping(str(uuid.uuid4()))
         document = mapping["acceptance"]["value"]
         self.assertEqual(document["preset"]["version"], "v3")
         self.assertIn("selected Issue fields", document["content"])
@@ -903,7 +911,7 @@ class FactoryStandTriageTests(unittest.TestCase):
         profiles = {stage: {"role": reference(str(uuid.uuid4())), "profile": reference(str(uuid.uuid4())),
                            "capability": "reviewed-runtime"} for stage in ("eligibility", "classification")}
         permissions = json.loads((stand.launcher.REPOSITORY / "config/factory/presets/triage/v1.json").read_text())["execution"]["permissions"]
-        budget = json.loads(stand.triage.POLICY.read_text())["flow_budget"]
+        budget = factory_stand_policy.load_triage_policy()["flow_budget"]
         input_id = str(uuid.uuid4())
         selected = {"profiles": profiles, "context": {},
             "execution": {"budget": budget, "permissions": permissions, "max_active_nodes": 1},

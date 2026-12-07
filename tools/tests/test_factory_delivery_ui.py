@@ -11,6 +11,8 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from factory_stand_policy import STAND_INPUTS
+from local_stand_build_inputs import BuildSnapshot
 
 
 def git(repository, *args):
@@ -42,7 +44,7 @@ class FactoryDeliveryUIBuildTests(unittest.TestCase):
     def test_environment_update_restores_retained_images_for_saved_runs_after_cache_loss(self):
         import factory_triage_setup as triage
         import factory_delivery_ui as ui
-        sandbox = json.loads((triage.POLICY.parent / "factory-runtime-sandbox.json").read_text())
+        sandbox = json.loads((STAND_INPUTS / "factory-runtime-sandbox.json").read_text(encoding="utf-8"))
         cache, builds = {}, []
         current = {"digest": "a" * 64}
         def extract(_archive, destination, **_options):
@@ -120,7 +122,7 @@ class FactoryDeliveryUIBuildTests(unittest.TestCase):
     def test_delivery_guest_extends_the_verified_ui_image_and_installs_only_public_inputs(self):
         import factory_triage_setup as triage
         recipes = []
-        sandbox = json.loads((triage.POLICY.parent / "factory-runtime-sandbox.json").read_text())
+        sandbox = json.loads((STAND_INPUTS / "factory-runtime-sandbox.json").read_text(encoding="utf-8"))
 
         def extract(archive, destination, **options):
             binary = destination / sandbox["executable"]
@@ -149,7 +151,7 @@ class FactoryDeliveryUIBuildTests(unittest.TestCase):
             ui_build_repository(source)
             policy_dir = source / "deployment/local-stand"
             for name in ("factory-runtime-sandbox.json", "factory-runtime.json", "factory-codex-requirements.toml"):
-                (policy_dir / name).write_bytes((triage.POLICY.parent / name).read_bytes())
+                (policy_dir / name).write_bytes((STAND_INPUTS / name).read_bytes())
             git(source, "add", ".")
             git(source, "commit", "-qm", "guest pins")
             requirements = policy_dir / "factory-codex-requirements.toml"
@@ -160,9 +162,9 @@ class FactoryDeliveryUIBuildTests(unittest.TestCase):
             (root / "pki").mkdir()
             (root / "pki/local-ca.pem").write_bytes(b"public stand CA")
             (root / "pki/local-ca.pem").chmod(0o644)
-            with patch.object(triage, "POLICY", policy_dir / "factory-triage.json"):
-                triage.prepare_guest_image(root, root / "native", delivery=True,
-                                           microsandbox_home=root / "msb", execute=execute)
+            triage.prepare_guest_image(root, root / "native", delivery=True,
+                                       microsandbox_home=root / "msb", execute=execute,
+                                       snapshot=BuildSnapshot.capture(source))
         self.assertEqual(len(recipes), 1)
         self.assertTrue(recipes[0].startswith("FROM local.octacity/ui-verification:content-" + "a" * 64 + "\n"))
         self.assertIn("update-ca-certificates", recipes[0])
@@ -196,7 +198,7 @@ class FactoryDeliveryUIBuildTests(unittest.TestCase):
         import factory_triage_setup as triage
         import init_local_stand
         built = []
-        sandbox = json.loads((triage.POLICY.parent / "factory-runtime-sandbox.json").read_text())
+        sandbox = json.loads((STAND_INPUTS / "factory-runtime-sandbox.json").read_text(encoding="utf-8"))
 
         def extract(_archive, destination, **_options):
             binary = destination / sandbox["executable"]

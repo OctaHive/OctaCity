@@ -9,6 +9,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import local_stand_state as state
+import factory_stand_policy
 from configure_local_stand_server import MAX_FACTORY_PROFILE_BYTES
 
 
@@ -791,13 +792,13 @@ class FactoryDeliverySetupTests(unittest.TestCase):
                 policy_path.write_text(json.dumps(selected_policy))
                 # A newer packaged Triage default cannot change the origin of
                 # the seed retained in this installation's catalog.
-                newer_triage = json.loads(setup.triage.POLICY.read_text())
+                newer_triage = factory_stand_policy.load_triage_policy()
                 newer_triage["resources"]["disk_bytes"] = 2147483648
                 triage_path = selected_root / "triage-policy.json"
                 triage_path.write_text(json.dumps(newer_triage))
                 definitions.clear(); policies.clear()
                 with mock.patch.object(setup, "POLICY", policy_path), \
-                        mock.patch.object(setup.triage, "POLICY", triage_path), \
+                        mock.patch.object(factory_stand_policy, "TRIAGE_POLICY", triage_path), \
                         mock.patch.object(setup.triage, "prepare_guest_image", return_value="qualified-guest"), \
                         mock.patch.object(setup, "install_controller"), \
                         mock.patch.object(setup, "_capture_policy", return_value=capture), \
