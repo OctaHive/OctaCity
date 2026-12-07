@@ -619,7 +619,7 @@ fn confirmed_failed_execution_stops_with_unknown_usage_instead_of_waiting_foreve
     );
     let details = queries
       .handle_query(
-        &crate::factory::admission::tests::factory_admission_tests::context(),
+        &ManagementRequestContext::trusted_network(ManagementRequestId::new(uuid::Uuid::new_v4()).unwrap()),
         crate::GetFactoryRunQuery { run_id: run.id() },
       )
       .await

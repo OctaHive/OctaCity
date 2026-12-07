@@ -12,7 +12,7 @@ struct LegacyDiscovery {
 }
 
 /// Exercises the detail query against the same bounded shape PostgreSQL returns for a waiting Run.
-pub(crate) async fn waiting_run_from_bounded_summary(
+pub async fn waiting_run_from_bounded_summary(
   mut summary: FactoryRunSummary,
   snapshot: FactoryRunSnapshot,
   projection: Arc<octacity_server_store::testing::InMemoryFactoryConfigurationStore>,
@@ -43,7 +43,8 @@ pub(crate) async fn waiting_run_from_bounded_summary(
       FactoryDiscoveryHandlers::new(store.clone()).with_action_projection(projection.clone(), Arc::new(Clock(at))),
     ),
   );
-  let context = crate::factory::admission::tests::factory_admission_tests::context();
+  let context =
+    crate::ManagementRequestContext::trusted_network(crate::ManagementRequestId::new(uuid::Uuid::new_v4()).unwrap());
   let incomplete = handler
     .handle_query(&context, GetFactoryRunQuery { run_id })
     .await
@@ -127,6 +128,7 @@ impl FactoryRunStore for LegacyDiscovery {
   }
 }
 
+#[cfg(test)]
 #[async_trait]
 impl FactoryRunControlStore for LegacyDiscovery {
   async fn apply_factory_run_control(
@@ -145,12 +147,14 @@ impl FactoryRunControlStore for LegacyDiscovery {
   }
 }
 
+#[cfg(test)]
 struct RetainedRunnerFailure {
   job: octacity_server_domain::JobId,
   attempt: octacity_server_domain::AttemptId,
   cause: FactoryRunnerFailure,
 }
 
+#[cfg(test)]
 #[async_trait]
 impl FactoryRunnerFailureReadStore for RetainedRunnerFailure {
   async fn read_terminal_runner_failure(

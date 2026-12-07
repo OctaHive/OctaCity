@@ -1420,11 +1420,9 @@ fn ticket_delivery_protected_validation_wait_shows_retained_preparation_failure(
       .factory_run_summary(snapshot.run.id(), FactoryRunListVisibility::all())
       .await
       .unwrap();
-    let summary = crate::factory::authoring::factory_discovery::execution_tests::waiting_run_from_bounded_summary(
-      bounded, snapshot, store,
-    )
-    .await
-    .diagnostics;
+    let summary = crate::waiting_run_from_bounded_summary(bounded, snapshot, store)
+      .await
+      .diagnostics;
     let candidate = summary
       .candidate
       .as_ref()
@@ -1780,12 +1778,7 @@ fn ticket_delivery_human_review_keeps_specification_references_out_of_the_run_de
     let wire = serde_json::to_string(action).unwrap();
     for field in ["manifest", "bundle"] {
       let artifact = serde_json::from_value(references[field].clone()).unwrap();
-      let approvals = crate::factory::artifacts::factory_review_materials::specification_approvals(
-        &snapshot,
-        std::iter::once(&artifact),
-      )
-      .unwrap();
-      assert_eq!(approvals[&artifact], [approved.digest().unwrap()].into());
+      crate::assert_retained_specification_approval(&snapshot, &artifact, approved.digest().unwrap());
       assert!(
         !wire.contains(references[field]["artifact_id"].as_str().unwrap()),
         "Run details must not disclose artifact references"

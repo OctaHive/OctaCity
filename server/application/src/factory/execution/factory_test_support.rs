@@ -8,6 +8,19 @@ use std::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
   },
 };
+
+/// Checks that an exact specification artifact retains its approved record.
+pub fn assert_retained_specification_approval(
+  snapshot: &octacity_server_store::FactoryRunSnapshot,
+  artifact: &octacity_server_factory::FactoryArtifactReference,
+  approved: octacity_server_factory::FactoryDigest,
+) {
+  let approvals =
+    crate::factory::artifacts::factory_review_materials::specification_approvals(snapshot, std::iter::once(artifact))
+      .unwrap();
+  assert_eq!(approvals[artifact], [approved].into());
+}
+
 #[derive(Default)]
 /// Immutable byte port used by import/retention and public transport conformance tests.
 pub struct InMemoryArtifactBytes(

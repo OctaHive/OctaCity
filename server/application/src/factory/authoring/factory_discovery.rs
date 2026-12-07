@@ -408,6 +408,6 @@ impl<S: FactoryDiscoveryStore> FactoryDiscoveryHandlers<S> {
   }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "discovery_execution_tests.rs"]
 pub(crate) mod execution_tests;
