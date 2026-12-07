@@ -38,6 +38,9 @@ const separator = '|';
 const pack = (values) =>
   values.some((value) => value.includes(separator)) ? values : values.join(separator);
 
+// Fixed-width word indices need no terminator. Words outside the dictionary stay literal.
+const wordIndexWidth = 2;
+
 // Within a section, a suffix can reuse the beginning of its preceding suffix.
 function packKeys(keys) {
   return pack(
@@ -64,7 +67,8 @@ function packTranslations(values) {
   }
   const dictionary = new Map();
   for (const [word, count] of [...words].sort((a, b) => b[1] - a[1])) {
-    const reference = `^${dictionary.size.toString(36)};`;
+    if (dictionary.size === 36 ** wordIndexWidth) break;
+    const reference = `^${dictionary.size.toString(36).padStart(wordIndexWidth, '0')}`;
     const bytes = Buffer.byteLength(word);
     if (count * (bytes - reference.length) > bytes + 1) dictionary.set(word, reference);
   }
@@ -110,7 +114,7 @@ export function unpackMessages([packed,words]){
   for(let i=0;i<values.length;i++){
     const value=values[i];
     if(value[0]==='~'&&value[1]!=='~')values[i]=values[parseInt(value.slice(1),36)];
-    else values[i]=(value.startsWith('~~')?value.slice(1):value).replace(/\\^([a-z0-9]+;|\\^)/g,(_,key)=>key==='^'?'^':dictionary[parseInt(key,36)]);
+    else values[i]=(value.startsWith('~~')?value.slice(1):value).replace(/\\^([a-z0-9]{${wordIndexWidth}}|\\^)/g,(_,key)=>key==='^'?'^':dictionary[parseInt(key,36)]);
   }
   return values;
 }

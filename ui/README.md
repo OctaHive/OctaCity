@@ -83,11 +83,12 @@ deferred page rendering and effect cleanup. The route reader exposes only curren
 location and matches; execution requests and continuation identities stay unchanged.
 The shared public-check diagnostic panel displays the retained command, exit status
 and redacted explanation in Run and human-review views. It adds no runtime dependency.
-The measured bundle is **1,720,288 JavaScript bytes** and **1,809,905 total static
+The measured bundle is **1,710,824 JavaScript bytes** and **1,800,441 total static
 bytes**, with 60 assets. Aggregate ceilings are **1,720,320 JavaScript bytes**
-and **1,809,920 total static bytes**. The localized Codex failure causes add
-1,021 bytes. The production-build test checks
-the actual bundle, and the near-ceiling test rejects an additional unplanned KiB.
+and **1,809,920 total static bytes**. Production message catalogs encode dictionary
+references with two base-36 digits and keep words outside the dictionary as literal
+text. The production-build test checks the actual bundle. The near-ceiling test
+rejects an additional unplanned KiB.
 
 Release packaging consumes this exact `dist/` directory without rebuilding the application:
 

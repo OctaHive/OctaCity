@@ -94,3 +94,24 @@ test('compacts both catalogs while preserving message keys, escapes and Unicode'
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('preserves words and literal reference markers beyond the compact dictionary capacity', async () => {
+  const words = Array.from({ length: 36 ** 2 + 1 }, (_, index) => {
+    const suffix = index.toString(36).replace(/\d/g, (digit) => 'ABCDEFGHIJ'[Number(digit)]);
+    return `retainedWord${suffix}`;
+  });
+  const messages = Object.fromEntries(
+    words.flatMap((word, index) => [
+      [`capacity.word${index * 2}`, `${word} 1 ^00^^`],
+      [`capacity.word${index * 2 + 1}`, `${word} 2 ^zz`],
+    ]),
+  );
+  const result = await compactMessageCatalogs().transform(
+    `export const enMessages = ${JSON.stringify(messages)};`,
+    '/src/app/presentation/messages.en.ts',
+  );
+  const { enMessages } = await import(
+    `data:text/javascript;base64,${Buffer.from(result.code).toString('base64')}`
+  );
+  assert.deepEqual(enMessages, messages);
+});
