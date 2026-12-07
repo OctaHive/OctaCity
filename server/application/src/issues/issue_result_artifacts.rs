@@ -1,7 +1,11 @@
 //! Optional metadata/content composition over the retained Artifact reader, never publication.
 use super::*;
-use crate::factory::artifacts::factory_review_materials::{captured_candidate_patch, specification_approvals};
-use octacity_server_factory::{EvidenceProducer, FactoryArtifactReference, FactoryDigest};
+use crate::factory::artifacts::factory_node_capture::capture_base_revision;
+use crate::factory::artifacts::factory_review_materials::{captured_candidate_materials, specification_approvals};
+use octacity_server_domain::ImmutableRevision;
+use octacity_server_factory::{
+  EvidenceOutputKind, EvidenceProducer, FactoryArtifactReference, FactoryDigest, FlowNodeRecord,
+};
 use serde::Serialize;
 #[path = "issue_artifact_content.rs"]
 mod content;
@@ -86,12 +90,63 @@ pub struct IssueArtifactProjection {
   /// True only for the retained patch from the verified candidate capture.
   #[serde(skip_serializing_if = "std::ops::Not::not")]
   pub candidate_patch: bool,
+  /// Frozen revision the verified patch compares against.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub patch_base_revision: Option<ImmutableRevision>,
+  /// True for the verified archive used to compare against the original revision.
+  #[serde(skip_serializing_if = "std::ops::Not::not")]
+  pub candidate_bundle: bool,
   /// Original candidate when the producing record retains one.
   pub subject: Option<octacity_server_factory::CandidateSubject>,
   /// Safe original metadata when currently readable.
   pub metadata: Option<IssueArtifactMetadata>,
   /// Retained metadata availability independently of selected execution.
   pub availability: IssueArtifactAvailability,
+}
+
+impl IssueArtifactProjection {
+  pub(crate) fn from_build_record(record: &FlowNodeRecord) -> Result<Vec<Self>, ApplicationError> {
+    let Some(provenance) = record.build_provenance() else {
+      return Ok(vec![]);
+    };
+    let digest = record.digest().map_err(|_| ApplicationError::invalid())?;
+    let subject = record
+      .discovery()
+      .and_then(|d| d.candidate_subject())
+      .or_else(|| record.input().context().and_then(|c| c.subject().candidate()));
+    let materials = captured_candidate_materials(record, provenance);
+    let patch = materials.as_ref().and_then(|material| material.patch);
+    let bundle = materials.map(|material| material.bundle);
+    Ok(
+      provenance
+        .outputs()
+        .iter()
+        .map(|output| {
+          let candidate_patch = Some(output) == patch;
+          Self {
+            artifact: output.artifact.clone(),
+            group: if output.output_kind == EvidenceOutputKind::Report {
+              IssueArtifactGroup::Report
+            } else {
+              IssueArtifactGroup::Output
+            },
+            producer: Some(output.producer.clone()),
+            record: Some(digest),
+            specification_approvals: vec![],
+            candidate_patch,
+            patch_base_revision: candidate_patch
+              .then(|| capture_base_revision(record.input()))
+              .flatten()
+              .cloned(),
+            candidate_bundle: Some(output) == bundle,
+            subject: subject.cloned(),
+            metadata: None,
+            availability: IssueArtifactAvailability::Unavailable,
+          }
+        })
+        .collect(),
+    )
+  }
 }
 /// Bounded exact execution inventory; partial pages never establish complete evidence.
 #[derive(Clone, Debug, Serialize)]
@@ -219,37 +274,15 @@ impl<S: IssueExecutionStore + IssueStore, F: FactoryDiscoveryStore + octacity_se
         record: None,
         specification_approvals: vec![],
         candidate_patch: false,
+        patch_base_revision: None,
+        candidate_bundle: false,
         subject: None,
         metadata: None,
         availability: IssueArtifactAvailability::Unavailable,
       });
     }
     for record in &snapshot.flow.data.records {
-      let Some(provenance) = record.build_provenance() else {
-        continue;
-      };
-      let discovery = record.discovery();
-      let patch = captured_candidate_patch(record, provenance);
-      for output in provenance.outputs() {
-        items.push(IssueArtifactProjection {
-          artifact: output.artifact.clone(),
-          group: if output.output_kind == octacity_server_factory::EvidenceOutputKind::Report {
-            IssueArtifactGroup::Report
-          } else {
-            IssueArtifactGroup::Output
-          },
-          producer: Some(output.producer.clone()),
-          record: Some(record.digest().map_err(|_| ApplicationError::invalid())?),
-          specification_approvals: vec![],
-          candidate_patch: Some(output) == patch,
-          subject: discovery
-            .and_then(|d| d.candidate_subject())
-            .or_else(|| record.input().context().and_then(|c| c.subject().candidate()))
-            .cloned(),
-          metadata: None,
-          availability: IssueArtifactAvailability::Unavailable,
-        });
-      }
+      items.extend(IssueArtifactProjection::from_build_record(record)?);
     }
     let mut visible = Vec::new();
     for item in items {

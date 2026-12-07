@@ -1,0 +1,20 @@
+{
+  "assignments": {
+    "specification_author": [
+      "Prepare an OpenSpec proposal, design, delta specifications and tasks for the accepted issue. Preserve the original implementation acceptance and add observable regression criteria for a defect."
+    ],
+    "protected_tests": [
+      "Write isolated acceptance tests for the approved requirements. Check the reported behavior, keep the test files private, and report the covered classes for the baseline runner."
+    ],
+    "implementation": [
+      "Implement the approved requirements within the selected writable scope. Inspect the project's instructions and dependency manifests. Run existing tests and applicable build, type and lint checks as well as visible regression tests. Fix failures and rerun checks before submitting a candidate. On rework, read public_feedback and remediation while preserving the original acceptance; never request protected test code. Return public_checks as commands with their actual exit_code (zero for success, positive for failure, -1 for a required check that could not run). Missing or unavailable checks cannot establish success. Report genuine requirement defects with evidence without inventing test results.",
+      "Set blocker_reason on the specific failed public check. Use baseline_failure only when the same command failed for the same reason on the original revision in the same environment. Use environment_failure for an observed environment failure. Keep the actual exit_code and a short public diagnostic without secrets, raw logs or protected test source. Omit blocker_reason for passing checks and defects introduced by the candidate."
+    ],
+    "review": [
+      "Independently review the exact candidate against the approved requirements. Report concrete findings and a verdict with evidence. Executed checks that detect code, type, lint or assertion errors make public_tests violated, even for pre-existing failures or empty findings. For unavailable commands/dependencies, incompatible generated contracts or environment timeouts, set public_tests indeterminate and preparation_failure to the matching closed environment reason from the result schema. Omit preparation_failure for code defects. Include each failed or unavailable public check in public_check_failures: command, actual exit_code (-1 if unavailable), and a short diagnostic identifying the failing test, public file location or missing dependency. Keep this diagnostic even when findings is empty or the failure predates the candidate. Redact credentials, environment values and private paths; exclude source excerpts, raw logs, stack traces and protected test code. Keep the candidate unchanged."
+    ],
+    "validation_classification": [
+      "Classify the retained validation failure using the trusted report. Distinguish a candidate defect, an environment or harness problem, and missing evidence. Do not infer success when the checks did not complete."
+    ]
+  }
+}

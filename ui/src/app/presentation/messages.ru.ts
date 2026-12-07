@@ -2345,6 +2345,10 @@ export const ruMessages = {
   'factoryActions.checkExplanationMissing':
     'Исполнитель не указал в отчёте объяснение сбоя этой команды.',
   'factoryActions.checkFailures': 'Что не удалось',
+  'factoryActions.checkBlocker.baseline_failure':
+    'Та же проверка завершилась ошибкой на исходной ревизии.',
+  'factoryActions.checkBlocker.environment_failure':
+    'Окружение исполнения не позволило завершить проверку.',
   'factoryActions.checkNotStarted': 'Проверка не смогла выполниться.',
   'factoryActions.checkExitCode': 'Код завершения: {code}',
   'factoryActions.explanation': 'Почему требуется ваше решение',
@@ -2372,6 +2376,15 @@ export const ruMessages = {
   'factoryActions.moreMaterials': 'Ещё материалы',
   'factoryActions.patchMissing': 'Перед одобрением откройте diff.',
   'factoryActions.patchUnavailable': 'Diff недоступен.',
+  'factoryActions.originalPatchBase': 'Патч сравнивает изменения с исходной ревизией {revision}.',
+  'factoryActions.incrementalPatchBase':
+    'Патч показывает только правки после предыдущего кандидата {revision}.',
+  'factoryActions.patchBaseUnavailable': 'Ревизия, от которой построен патч, недоступна.',
+  'factoryActions.comparisonArchive': 'Архив для полного сравнения',
+  'factoryActions.comparisonBase':
+    'Архив позволяет сравнить все изменения с исходной ревизией {revision}.',
+  'factoryActions.emptyIncrementalPatch':
+    'Эта попытка не внесла новых правок. Патч не показывает изменения относительно исходной ревизии.',
   'factoryActions.openSource': 'Открыть шаг с исходным результатом',
   'factoryActions.check.correctness': 'Корректность',
   'factoryActions.check.maintainability': 'Сопровождаемость',

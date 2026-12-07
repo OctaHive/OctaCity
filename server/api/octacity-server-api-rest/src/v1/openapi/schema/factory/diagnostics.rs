@@ -51,6 +51,17 @@ pub(super) fn insert(schemas: &mut Map<String, Value>) {
     ),
   );
   schemas.insert(
+    "FactoryTerminalCheckDiagnostics".to_owned(),
+    object(
+      [
+        ("command_status", run_command_status()),
+        ("preparation_failure", command_preparation_failure()),
+        ("public_check_failures", public_check_failures()),
+      ],
+      &["command_status", "public_check_failures"],
+    ),
+  );
+  schemas.insert(
     "FactoryNodeCompletionDiagnostic".to_owned(),
     object(
       [
@@ -70,9 +81,10 @@ pub(super) fn insert(schemas: &mut Map<String, Value>) {
         ], &["content_digest", "verified_at", "fresh_until"])),
         ("result_provenance", json!({"type":"array","description":"Exact retained executing or explicitly selected producer calls, without Context bytes.","items":schema_ref("FactoryCallDiagnostic")})),
         ("public_result", json!({
-          "description":"Original result value, validated by output_schema, present only for an explicitly public admitted outcome.",
+          "description":"Original result value under output_schema, present for an explicitly public admitted outcome.",
           "x-max-encoded-bytes":octacity_server_application::factory_configuration_document_bounds().value_bytes
         })),
+        ("check_diagnostics", schema_ref("FactoryTerminalCheckDiagnostics")),
         ("usage", schema_ref("FactoryBudgetUsage")),
         ("observed_at", integer()),
       ],

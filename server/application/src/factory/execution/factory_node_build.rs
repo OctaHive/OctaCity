@@ -4,7 +4,7 @@ use crate::{
   ApplicationError, CreateFactoryBuild, FactoryBuildAcceptance, OrdinaryBuildApplication, OrdinaryBuildApplicationError,
 };
 use async_trait::async_trait;
-use octacity_server_artifacts::{ArtifactRecord, ArtifactState, ArtifactType};
+use octacity_server_artifacts::{ArtifactIdentity, ArtifactRecord, ArtifactState, ArtifactType};
 use octacity_server_domain::{AttemptId, BuildId, JobId, Timestamp};
 use octacity_server_factory::*;
 use octacity_server_store::BuildQueryStore;
@@ -776,13 +776,24 @@ fn output_value(
 pub(crate) fn artifact_reference(
   document: &FactoryNodeBuildOutputDocument,
 ) -> Result<FactoryArtifactReference, ApplicationError> {
-  let identity = document.record.identity();
-  FactoryArtifactReference::new(
+  build_output_artifact_reference(document.record.identity()).map_err(invalid)
+}
+
+pub(crate) fn build_output_artifact_reference(
+  identity: &ArtifactIdentity,
+) -> Result<FactoryArtifactReference, FactoryError> {
+  let kind = if identity.artifact_type == ArtifactType::Artifact {
+    EvidenceOutputKind::Artifact
+  } else {
+    EvidenceOutputKind::Report
+  };
+  FactoryArtifactReference::for_build_output(
     identity.artifact_id,
     FactoryDigest::from_bytes(identity.digest.as_bytes()),
     identity.size_bytes,
+    identity.logical_name.as_str(),
+    kind,
   )
-  .map_err(invalid)
 }
 pub(crate) fn document_producer(document: &FactoryNodeBuildOutputDocument) -> EvidenceProducer {
   let identity = document.record.identity();

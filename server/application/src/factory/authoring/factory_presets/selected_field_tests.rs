@@ -449,6 +449,8 @@ fn examples_open_in_the_ordinary_editor_without_execution_selections_or_publicat
     let before = store.mutation_evidence_counts().await;
     for release in release::RELEASES {
       let (_, preset) = release.load().unwrap();
+      let classifies_coder_checks =
+        preset.identity().as_str() == "ticket-delivery" && preset.version().as_str() == "v6";
       let draft = handler
         .handle_query(
           &context,
@@ -487,6 +489,21 @@ fn examples_open_in_the_ordinary_editor_without_execution_selections_or_publicat
           .all(|node| node.task().is_some())
       );
       assert!(!draft.data_schemas.is_empty());
+      if classifies_coder_checks {
+        let task = draft
+          .root
+          .nodes
+          .iter()
+          .find(|node| node.key() == &key("implementation"))
+          .unwrap()
+          .task()
+          .unwrap()
+          .entries()
+          .join(" ");
+        assert!(task.contains("blocker_reason"));
+        assert!(task.contains("baseline_failure"));
+        assert!(task.contains("environment_failure"));
+      }
       let wire = serde_json::to_value(&draft).unwrap();
       for node in draft
         .root

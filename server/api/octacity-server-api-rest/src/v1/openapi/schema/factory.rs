@@ -26,8 +26,34 @@ fn bounded_integer(minimum: u64, maximum: u64) -> Value {
   json!({"type":"integer","minimum":minimum,"maximum":maximum})
 }
 
+pub(super) fn artifact_reference(minimum_size: u64) -> Value {
+  object(
+    [
+      ("artifact_id", non_empty_string()),
+      ("content_digest", schema_ref("FactoryDigest")),
+      ("encoded_size", bounded_integer(minimum_size, 16 * 1024 * 1024)),
+    ],
+    &["artifact_id", "content_digest", "encoded_size"],
+  )
+}
+
 pub(super) fn bounded_array(items: Value, maximum: usize) -> Value {
   json!({"type":"array","items":items,"maxItems":maximum})
+}
+
+fn run_command_status() -> Value {
+  nullable(json!({"type":"string","enum":["environment_unavailable","needs_input"]}))
+}
+
+pub(super) fn command_preparation_failure() -> Value {
+  json!({"type":"string","enum":octacity_server_application::CommandPreparationFailure::ALL})
+}
+
+pub(super) fn public_check_failures() -> Value {
+  bounded_array(
+    schema_ref("FactoryPublicCheckDiagnostic"),
+    usize::from(octacity_server_application::FactoryPublicCheckDiagnostic::max_items()),
+  )
 }
 
 pub(super) fn bounded_map(value: Value, maximum: usize) -> Value {
@@ -169,17 +195,7 @@ pub(super) fn insert_factory_schemas(schemas: &mut Map<String, Value>) {
     "FactoryDeliveryState".to_owned(),
     json!({"type":"string","enum":octacity_server_application::factory_delivery_states().collect::<Vec<_>>()}),
   );
-  schemas.insert(
-    "FactoryArtifactReference".to_owned(),
-    object(
-      [
-        ("artifact_id", non_empty_string()),
-        ("content_digest", schema_ref("FactoryDigest")),
-        ("encoded_size", bounded_integer(1, 16 * 1024 * 1024)),
-      ],
-      &["artifact_id", "content_digest", "encoded_size"],
-    ),
-  );
+  schemas.insert("FactoryArtifactReference".to_owned(), artifact_reference(1));
   schemas.insert(
     "FactoryWorkArtifacts".to_owned(),
     object(
@@ -469,17 +485,10 @@ pub(super) fn insert_factory_schemas(schemas: &mut Map<String, Value>) {
               ("node", key()),
               ("outcome", key()),
               ("kind", json!({"type":"string","enum":["success","failure"]})),
-              (
-                "command_status",
-                nullable(json!({"type":"string","enum":["environment_unavailable","needs_input"]})),
-              ),
-              ("public_check_failures", json!({"type":"array","maxItems":octacity_server_application::FactoryPublicCheckDiagnostic::max_items(),"items":schema_ref("FactoryPublicCheckDiagnostic")})),
+              ("command_status", run_command_status()),
+              ("public_check_failures", public_check_failures()),
               ("triage_review_reason", json!({"type":"string","enum":["search_failed","issue_read_failed","lookup_failed","coverage_unverified","search_skipped","assessment_uncertain","evidence_expired","needs_input"]})),
-              (
-                "preparation_failure",
-                nullable(json!({"type":"string",
-                "enum": octacity_server_application::CommandPreparationFailure::ALL})),
-              ),
+              ("preparation_failure", nullable(command_preparation_failure())),
             ],
             &[
               "terminal",

@@ -244,8 +244,9 @@ class FactoryLocalStandTests(unittest.TestCase):
             retained={"runs":{"manual":"retained-run"}}
             demo._private_json(root/"evidence/factory-demo.json",retained)
             runtime={"bundle":root/"runtime","project":{"references":[],"build_configurations":[],"role_profiles":{"codex":{}}}}
+            native = demo.launcher.NativeInstallation(root / "native", {})
             with patch.object(demo.initializer,"initialize"), \
-                    patch.object(demo.launcher,"_prepare_native_installation",return_value=types.SimpleNamespace(path=root/"native")), \
+                    patch.object(demo.launcher,"_prepare_native_installation",return_value=native), \
                     patch.object(demo.launcher,"_build_images"), patch.object(demo.launcher,"_run_compose"), \
                     patch.object(demo.launcher,"run"), patch.object(demo_support,"bootstrap_server",return_value=nullcontext(object())) as bootstrap, \
                     patch.object(demo_support,"install_runtime",return_value=runtime), \

@@ -250,6 +250,10 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         self.assertIn("Keep baseline results, expected TDD Red failures and superseded attempts in the execution log", instruction)
         self.assertIn("Use -1 only when a required Coder check could not run", instruction)
 
+        self.assertIn("Compare suspected pre-existing failures against the original base", instruction)
+        self.assertIn("Do not claim a baseline failure if the original base is unavailable", instruction)
+        self.assertIn("checks that require the host, a Git checkout or live services", instruction)
+
     def test_coder_public_checks_have_reviewed_resources_without_widening_other_roles(self):
         import factory_delivery_setup as setup
         catalog, project_id, capture, build, _ = model_installation_fixture()

@@ -39,7 +39,7 @@ export function FactoryActionDetails({
     'abort' in binding.outcomes &&
     checks.some((check) => review?.[check] !== undefined);
   const explainedFailure = action.context?.public_check_failures?.some(
-    (failure) => failure.diagnostic,
+    (failure) => failure.diagnostic || failure.blocker_reason,
   );
 
   return (

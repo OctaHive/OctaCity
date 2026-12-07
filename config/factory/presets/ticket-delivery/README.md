@@ -1,8 +1,8 @@
 # Ticket delivery Flow branches
 
-## Current v5 Issue snapshot example
+## Issue snapshot example
 
-`v5.json` is the current Issue-snapshot `ticket-delivery` release. Resolve its exact
+`v6.json` is the current Issue-snapshot `ticket-delivery` release. Resolve its exact
 reference from the Project preset catalog through the resolver API. Select the
 Project's published field-definition version and an explicit admission policy:
 
@@ -71,7 +71,7 @@ selects no comment or document text. Add any required ordinary fields, explicit
 materials/evidence and per-step projections through the generic Flow contract;
 prose grants no evidence or approval authority. The generic Flow editor supports
 Issue field/material selections and explicit admission mappings. Its **Start from
-an example → Ticket delivery · v5** action opens the ordinary Flow editor
+an example → Ticket delivery · v6** action opens the ordinary Flow editor
 immediately. Configure Project fields, admission, executors, commands and the
 publication target in that editor. API resolution/publication remains available; see the
 [operator walkthrough](../../../../docs/operations/factory-pipeline-authoring.md#author-ticket-delivery).
@@ -91,6 +91,10 @@ Release v5 adds closed reasons for missing pinned Octa source and failed API
 export to the candidate verification report. Choose a verifier publishing the
 v5 report contract. The stand retains the original candidate report for v1–v4.
 Both report contracts expose only bounded codes and observations.
+
+Release v6 keeps the v5 verifier. Its implementation assignment defines how to
+classify Coder check failures for any compatible selected profile. Existing
+presets and admitted Runs keep their original rules.
 
 ## Retained v1 producer-result example
 
@@ -341,9 +345,24 @@ a result for each class. The gate requires a complete passing report.
 The Coder result includes `public_checks`: an array of the project's public
 commands and their observed `exit_code`. Zero means success, a positive value
 means failure, and `-1` means the required command could not run. The capture
-gate permits review only for a nonempty array of zero exits. Failed checks return
-to implementation; absent, empty or unavailable checks end at
-`implementation_checks_unavailable` with an unavailable-environment diagnostic.
+gate permits review only for a nonempty array of zero exits. Candidate defects
+return to implementation. In v6 a failed `public_checks` row can carry
+`blocker_reason: baseline_failure` when the same required command fails for the
+same reason on the original base in the same environment, or
+`environment_failure` when an observed environment problem prevents a reliable
+result. Keep that command's actual exit code and a short, redacted diagnostic.
+Only a failed row can block because of its reason. These blockers and absent,
+empty or unavailable checks end at `implementation_checks_unavailable`. Run
+details show the specific cause even when the optional diagnostic text is absent.
+For a confirmed baseline failure, Run details return `baseline_failure` in
+`public_check_failures` with a null `command_status` and no `preparation_failure`.
+If the same result also records a check that could not run reliably, Run details
+retain the environment status alongside both check observations.
+`node-completions` exposes the same explanation in `check_diagnostics` and
+returns the retained `public_result` under its pinned `output_schema`. Both
+diagnostic views use the recorded exit code and blocker reason. A command that
+could not start is an environment failure. The reason remains available even
+when the command text cannot be shown.
 The model must inspect the project's commands, fix failures within its approved
 scope and rerun tests and applicable build/type/lint checks before submitting.
 This report records the developer's checks; independent review and protected
@@ -356,11 +375,17 @@ ordinary result and trusted capture facts, so `exit_code: -1` reaches the blocke
 gate instead of failing with an empty-change capture error. No artificial edit
 is required. Path, byte and secret checks still apply to capture; an unchanged
 snapshot does not establish acceptance or bypass review and protected validation.
+On rework, a verified zero-byte incremental patch can accompany the cumulative
+deliverable from the original base. The Build record retains that patch with its
+exact content digest and size so subsequent gates can inspect the new check result.
+Issue artifacts accept the zero-byte output. The review card explains that there
+were no further edits and offers the candidate bundle for inspection against the
+original base.
 
 Review changes and confirmed implementation defects converge on the same
 rework edge. Its `max_repeats` defaults to four: the initial implementation
 and four replacements allow five complete implementation/review attempts.
-Public-check failures, review changes and protected-validation defects consume
+Candidate public-check failures, review changes and protected-validation defects consume
 the same replacement allowance. The replacement gets the original accepted requirements, public
 coverage scope, exact prior candidate and a bounded list of remediation items.
 For a review failure it contains the review findings and `public_feedback`

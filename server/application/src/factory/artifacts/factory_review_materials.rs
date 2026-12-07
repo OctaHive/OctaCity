@@ -8,12 +8,17 @@ use octacity_server_store::FactoryRunSnapshot;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Identifies the patch output of a verified candidate producer. A consumer's
-/// candidate context or an output MIME type does not establish capture provenance.
-pub(crate) fn captured_candidate_patch<'a>(
+pub(crate) struct CapturedCandidateMaterials<'a> {
+  pub bundle: &'a FlowVerifiedBuildOutput,
+  pub patch: Option<&'a FlowVerifiedBuildOutput>,
+}
+
+/// Identifies outputs of a verified candidate producer. A consumer's candidate
+/// context or an output MIME type does not establish capture provenance.
+pub(crate) fn captured_candidate_materials<'a>(
   record: &FlowNodeRecord,
   provenance: &'a FlowBuildProvenance,
-) -> Option<&'a FlowVerifiedBuildOutput> {
+) -> Option<CapturedCandidateMaterials<'a>> {
   record.discovery()?.published_candidate()?;
   let output = |name: &str| {
     provenance
@@ -21,11 +26,10 @@ pub(crate) fn captured_candidate_patch<'a>(
       .iter()
       .find(|part| part.name.as_str() == name && part.output_kind == EvidenceOutputKind::Artifact)
   };
-  let patch = output(CHANGE_SET_PATCH_OUTPUT)?;
-  [CHANGE_SET_BUNDLE_OUTPUT, CHANGE_SET_MANIFEST_OUTPUT]
-    .iter()
-    .all(|name| output(name).is_some_and(|part| part.producer == patch.producer))
-    .then_some(patch)
+  let manifest = output(CHANGE_SET_MANIFEST_OUTPUT)?;
+  let bundle = output(CHANGE_SET_BUNDLE_OUTPUT).filter(|part| part.producer == manifest.producer)?;
+  let patch = output(CHANGE_SET_PATCH_OUTPUT).filter(|part| part.producer == manifest.producer);
+  Some(CapturedCandidateMaterials { bundle, patch })
 }
 
 #[derive(Deserialize)]

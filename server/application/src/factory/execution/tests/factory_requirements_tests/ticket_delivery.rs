@@ -821,6 +821,18 @@ fn delivery_development_template_with(extra_parts: &[&str]) -> FlowDefinitionTem
 }
 
 fn development_template(extra_parts: &[&str], issue_input: bool) -> FlowDefinitionTemplate {
+  development_template_with_capture_gate(
+    extra_parts,
+    issue_input,
+    "presets/ticket-delivery/implementation-capture-gate-v2.json",
+  )
+}
+
+fn development_template_with_capture_gate(
+  extra_parts: &[&str],
+  issue_input: bool,
+  capture_gate: &str,
+) -> FlowDefinitionTemplate {
   let parts = [
     "flows/base-flow/schemas/candidate_subject.json",
     "flows/base-flow/schemas/review_preparation_failure.json",
@@ -839,7 +851,7 @@ fn development_template(extra_parts: &[&str], issue_input: bool) -> FlowDefiniti
     "flows/base-flow/schemas/validation_diagnostic_input.json",
     "flows/base-flow/schemas/validation_classification.json",
     "flows/base-flow/schemas/validation_classification_input.json",
-    "presets/ticket-delivery/implementation-capture-gate-v2.json",
+    capture_gate,
     "flows/base-flow/nodes/implementation_rework_entry.json",
     "flows/base-flow/nodes/review.json",
     "flows/base-flow/nodes/protected_validation.json",
@@ -1430,6 +1442,180 @@ fn ticket_delivery_protected_validation_wait_shows_retained_preparation_failure(
 }
 
 #[test]
+fn ticket_delivery_retains_the_exact_coder_blocker_in_run_details() {
+  use crate::{
+    AuthorizedQueryHandler, FactoryDiagnosticCollection, FactoryDiagnosticRecord, FactoryDiscoveryHandlers,
+    GetFactoryRunQuery, ListFactoryDiagnosticsQuery, TrustedNetworkManagementPolicy,
+  };
+
+  crate::factory_flow_tests::run_ready(async {
+    let baseline = json!({"command":"project test", "exit_code":1, "blocker_reason":"baseline_failure"});
+    let environment = json!({"command":"project test", "exit_code":127, "blocker_reason":"environment_failure"});
+    let not_started = json!({"command":"project lint", "exit_code":-1, "blocker_reason":"environment_failure"});
+    let unnamed_baseline = json!({"command":"—", "exit_code":1, "blocker_reason":"baseline_failure"});
+    let unnamed_environment = json!({"command":"—", "exit_code":127, "blocker_reason":"environment_failure"});
+    for (state, expected_failures, environment_unavailable) in [
+      ("implementation_baseline_failure", json!([baseline]), false),
+      ("implementation_environment_failure", json!([environment]), true),
+      ("implementation_mixed_failure", json!([baseline, not_started]), true),
+      (
+        "implementation_unnamed_baseline_failure",
+        json!([unnamed_baseline]),
+        false,
+      ),
+      (
+        "implementation_unnamed_environment_failure",
+        json!([baseline, unnamed_environment]),
+        true,
+      ),
+    ] {
+      let (snapshot, terminal, store) = classified_coder_blocked_run(state).await;
+      assert_eq!(terminal, key("implementation_checks_unavailable"));
+      assert!(
+        !snapshot
+          .flow
+          .attempts
+          .iter()
+          .any(|attempt| attempt.node_key() == &key("review"))
+      );
+      let run_id = snapshot.run.id();
+      let read = AuthorizedQueryHandler::new(
+        Arc::new(TrustedNetworkManagementPolicy),
+        Arc::new(FactoryDiscoveryHandlers::new(store)),
+      );
+      let context = delivery_context();
+      let summary = read
+        .handle_query(&context, GetFactoryRunQuery { run_id })
+        .await
+        .unwrap();
+      let completion = summary.diagnostics.completion.unwrap();
+      let page = read
+        .handle_query(
+          &context,
+          ListFactoryDiagnosticsQuery::try_new(run_id, FactoryDiagnosticCollection::NodeCompletions, None, 100)
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+      let step = page
+        .items
+        .iter()
+        .find_map(|row| match row {
+          FactoryDiagnosticRecord::NodeCompletion(row) if row.node_attempt_id == completion.node_attempt_id => {
+            Some(row)
+          }
+          _ => None,
+        })
+        .expect("the terminal gate has a completion");
+      let record = snapshot
+        .flow
+        .data
+        .records
+        .iter()
+        .find(|record| record.node_attempt_id() == step.node_attempt_id)
+        .unwrap();
+      let public_result = step
+        .public_result
+        .as_ref()
+        .expect("the terminal gate has a public result");
+      let schema = snapshot.admitted_flow.data_schema(&step.output_schema).unwrap();
+      assert!(
+        schema.shape().accepts_value(public_result),
+        "{state}: the public result must fit its declared schema"
+      );
+      assert_eq!(public_result, record.payload().value(), "{state}");
+      assert_eq!(step.output_digest, record.digest().unwrap(), "{state}");
+      let wire = serde_json::to_value(step).unwrap();
+      let check_diagnostics = wire
+        .get("check_diagnostics")
+        .expect("classified checks have typed diagnostics");
+      let completion = serde_json::to_value(completion).unwrap();
+      assert_eq!(completion["outcome"], "blocked");
+      assert_eq!(completion["public_check_failures"], expected_failures, "{state}");
+      assert_eq!(check_diagnostics["public_check_failures"], expected_failures, "{state}");
+      assert_eq!(
+        check_diagnostics["command_status"], completion["command_status"],
+        "{state}"
+      );
+      assert_eq!(
+        check_diagnostics.get("preparation_failure"),
+        completion.get("preparation_failure"),
+        "{state}"
+      );
+      if environment_unavailable {
+        assert_eq!(completion["command_status"], "environment_unavailable", "{state}");
+        assert_eq!(completion["preparation_failure"], "check_execution_failed", "{state}");
+      } else {
+        assert_eq!(completion["command_status"], Value::Null, "{state}");
+        assert!(completion.get("preparation_failure").is_none(), "{state}");
+      }
+    }
+  });
+}
+
+#[test]
+fn ticket_delivery_retains_the_original_coder_build_after_a_baseline_blocker() {
+  use crate::{AuthorizedQueryHandler, FactoryDiscoveryHandlers, GetFactoryRunQuery, TrustedNetworkManagementPolicy};
+
+  crate::factory_flow_tests::run_ready(async {
+    let (snapshot, _, store) = classified_coder_blocked_run("implementation_baseline_failure").await;
+    let coder_attempt = snapshot
+      .flow
+      .attempts
+      .iter()
+      .find(|attempt| attempt.node_key() == &key("implementation"))
+      .unwrap();
+    let build = snapshot
+      .flow
+      .data
+      .build_executions
+      .iter()
+      .find(|build| build.node_attempt_id() == coder_attempt.id())
+      .unwrap();
+    let read = AuthorizedQueryHandler::new(
+      Arc::new(TrustedNetworkManagementPolicy),
+      Arc::new(FactoryDiscoveryHandlers::new(store)),
+    );
+    let details = read
+      .handle_query(
+        &delivery_context(),
+        GetFactoryRunQuery {
+          run_id: snapshot.run.id(),
+        },
+      )
+      .await
+      .unwrap();
+    let context = details.diagnostics.failure_context.unwrap();
+    assert_eq!(context.node, key("implementation"));
+    assert_eq!(context.node_attempt_id, coder_attempt.id());
+    assert_eq!(context.build_id, Some(build.build_id()));
+    assert!(!context.limits.is_empty());
+  });
+}
+
+async fn classified_coder_blocked_run(
+  state: &'static str,
+) -> (
+  FactoryRunSnapshot,
+  FactoryKey,
+  Arc<testing::InMemoryFactoryConfigurationStore>,
+) {
+  let template = development_template_with_capture_gate(
+    &["presets/ticket-delivery/issue-summary-check-blocker.json"],
+    true,
+    "presets/ticket-delivery/implementation-capture-gate-v3.json",
+  );
+  let checks = TicketDeliveryChecks {
+    review: [state; 2],
+    repository: ["passed"; 2],
+    candidates: Mutex::default(),
+    review_ttl_millis: None,
+    validation_ttl_millis: None,
+  };
+  run_development(template, checks, None, None, 0, "small", true).await
+}
+
+#[test]
 fn ticket_delivery_issue_snapshot_retains_coder_failure_in_blocked_and_exhausted_runs() {
   crate::factory_flow_tests::run_ready(async {
     for (state, terminal, code, reason) in [
@@ -1877,6 +2063,21 @@ impl FactoryTestOutputBuilder for TicketDeliveryChecks {
       "factory.base.summary" | "factory.ticket-delivery.issue-summary" if c.profile.node == key("implementation") => {
         let mut result = input["accepted"].clone();
         result["public_checks"] = match self.review[0] {
+          "implementation_baseline_failure" => json!([{"command":"project test", "exit_code":1,
+            "blocker_reason":"baseline_failure"}]),
+          "implementation_environment_failure" => json!([{"command":"project test", "exit_code":127,
+            "blocker_reason":"environment_failure"}]),
+          "implementation_mixed_failure" => json!([
+            {"command":"project test", "exit_code":1, "blocker_reason":"baseline_failure"},
+            {"command":"project lint", "exit_code":-1, "blocker_reason":"baseline_failure"}
+          ]),
+          "implementation_unnamed_baseline_failure" => json!([{
+            "command":" ", "exit_code":1, "blocker_reason":"baseline_failure"
+          }]),
+          "implementation_unnamed_environment_failure" => json!([
+            {"command":"project test", "exit_code":1, "blocker_reason":"baseline_failure"},
+            {"command":" ", "exit_code":127, "blocker_reason":"environment_failure"}
+          ]),
           "implementation_unavailable" => json!([{"command":"project test","exit_code":-1,
             "diagnostic":"tool launcher refused the command: EACCES"}]),
           "implementation_failed" => json!([{"command":"project test","exit_code":1,

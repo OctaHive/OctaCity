@@ -252,10 +252,13 @@ pub struct FactoryNodeCompletionProjection {
   /// Exact verified report identity and validity, without the report bytes or artifact handle.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub verified_report: Option<FactoryVerifiedReportProjection>,
-  /// Original schema-checked payload only when the admitted outcome explicitly permits disclosure.
+  /// Original result under `output_schema`, present when the admitted outcome permits disclosure.
   /// Inputs, Context and Build evidence are never expanded by this read.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub public_result: Option<serde_json::Value>,
+  /// Typed explanation of an explicitly public classified check result.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub check_diagnostics: Option<octacity_server_store::FactoryTerminalCheckDiagnostics>,
   /// Exact executing or explicitly selected producer calls for public outcomes, without Context bytes.
   #[serde(default)]
   pub result_provenance: Vec<FactoryCallProjection>,
@@ -330,6 +333,7 @@ impl From<&octacity_server_factory::NodeAttemptCompletion> for FactoryNodeComple
       verified_report: None,
       issue_fields: None,
       public_result: None,
+      check_diagnostics: None,
       result_provenance: vec![],
       usage: row.usage(),
       observed_at: row.observed_at(),
@@ -751,12 +755,9 @@ impl<S: FactoryDiscoveryStore + FactoryRunStore + 'static> crate::ManagementQuer
               verified_at: output.verified_at,
               fresh_until: output.fresh_until,
             });
-          if !node
-            .outcome(record.outcome())
-            .is_some_and(|outcome| outcome.public_result())
-          {
+          let Some(outcome) = node.outcome(record.outcome()).filter(|outcome| outcome.public_result()) else {
             continue;
-          }
+          };
           // Check the repository even for receipts retained before trusted publication facts.
           let publication = node
             .action()
@@ -777,7 +778,14 @@ impl<S: FactoryDiscoveryStore + FactoryRunStore + 'static> crate::ManagementQuer
               continue;
             }
           }
-          projection.public_result = Some(record.payload().value().clone());
+          let payload = record.payload();
+          projection.public_result = Some(payload.value().clone());
+          if outcome.kind() == octacity_server_factory::FlowOutcomeKind::Failure {
+            projection.check_diagnostics = octacity_server_store::FactoryTerminalCheckDiagnostics::from_observation(
+              payload.schema(),
+              payload.value(),
+            );
+          }
           let ids: std::collections::BTreeSet<_> = std::iter::once(record.node_attempt_id())
             .chain(record.input().sources().iter().map(|source| source.node_attempt_id()))
             .collect();

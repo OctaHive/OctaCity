@@ -770,6 +770,45 @@ fn installed_codex_capture_observer_retains_the_verified_candidate_separately_fr
   });
 }
 #[test]
+fn installed_codex_capture_observer_reads_an_empty_incremental_patch() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let policy = capture_policy(true, 2);
+    let mut instruction = policy.instruction().clone();
+    instruction.patch_max_bytes = Some(256);
+    let capture = FactoryCodexCapturePolicy::new(policy.tool().clone(), instruction).unwrap();
+    let tool = capture.tool().clone();
+    let fixture = prepared_source_with_capture(Some(capture)).await;
+    let FactoryNodeBuildOutputObservation::Verified(outputs) = fixture
+      .source(fixture.query.clone())
+      .published_outputs(
+        fixture.query.build.build.id,
+        fixture.query.attempt.id,
+        fixture.intent.budget().max_output_bytes(),
+      )
+      .await
+      .unwrap()
+    else {
+      panic!("a verified empty patch must retain the successful Coder result");
+    };
+    let patch = outputs
+      .documents
+      .iter()
+      .find(|document| document.record.identity().logical_name.as_str() == octacity_protocol::CHANGE_SET_PATCH_OUTPUT)
+      .unwrap();
+    assert!(patch.bytes.is_empty());
+    assert_eq!(patch.tool, tool);
+    let execution = FlowBuildExecution::new(
+      &fixture.intent,
+      fixture.query.build.build.id,
+      fixture.query.attempt.id,
+      vec![fixture.query.attempt.jobs[0].id()],
+    )
+    .unwrap();
+    verify_factory_node_change_set(&fixture.intent, &execution, &outputs, &tool, at(1018)).unwrap();
+  });
+}
+
+#[test]
 fn installed_codex_capture_observer_rejects_empty_changes_when_the_frozen_policy_disallows_them() {
   crate::factory::admission::tests::factory_admission_tests::run_ready(async {
     let fixture = prepared_source_with_capture(Some(capture_policy(false, 2))).await;
@@ -1025,6 +1064,15 @@ async fn build_role_source_fixture(options: PreparedRoleOptions) -> SourceFixtur
       .push(serde_json::json!(output.name));
     grants["outputs"]["max_report_count"] = serde_json::json!(2);
   }
+  if capture
+    .as_ref()
+    .is_some_and(|capture| capture.instruction().patch_max_bytes.is_some())
+  {
+    grants["outputs"]["kinds"]
+      .as_array_mut()
+      .unwrap()
+      .push(serde_json::json!(octacity_protocol::CHANGE_SET_PATCH_OUTPUT));
+  }
   let grants: FactoryPermissionSet = serde_json::from_value(grants).unwrap();
   let instructions = FactoryText::new("Observe only the declared schema.").unwrap();
   let mut binding = fixtures::binding(work.subject().project_id());
@@ -1094,6 +1142,15 @@ async fn build_role_source_fixture(options: PreparedRoleOptions) -> SourceFixtur
       )
     })
     .collect();
+    if capture.instruction().patch_max_bytes.is_some() {
+      binding.evidence.push(EvidenceRequirement::new(
+        fixtures::key(octacity_protocol::CHANGE_SET_PATCH_OUTPUT),
+        EvidenceOutputKind::Artifact,
+        fixtures::reference("capture.artifacts"),
+        capture.tool().clone(),
+        binding.plugin.clone(),
+      ));
+    }
     if let Some(output) = &capture.instruction().observation {
       binding.evidence.push(EvidenceRequirement::new(
         fixtures::key(&output.name),
@@ -1691,7 +1748,8 @@ async fn finish_prepared_source(input: PreparedSourceInput) -> SourceFixture {
   if let Some(capture) = &profile.capture {
     use octacity_protocol::{
       CHANGE_SET_BUNDLE_MEDIA_TYPE, CHANGE_SET_BUNDLE_OUTPUT, CHANGE_SET_MANIFEST_MEDIA_TYPE,
-      CHANGE_SET_MANIFEST_OUTPUT, CapturedChangeSetFileV1, CapturedChangeSetManifestV1, FactoryImmutableReferenceV3,
+      CHANGE_SET_MANIFEST_OUTPUT, CHANGE_SET_PATCH_MEDIA_TYPE, CHANGE_SET_PATCH_OUTPUT, CapturedChangeSetFileV1,
+      CapturedChangeSetManifestV1, FactoryImmutableReferenceV3,
     };
     let bundle = b"\xff\0trusted-capture-binary-canary".to_vec();
     let manifest = CapturedChangeSetManifestV1 {
@@ -1711,11 +1769,23 @@ async fn finish_prepared_source(input: PreparedSourceInput) -> SourceFixture {
         size_bytes: bundle.len() as u64,
         sha256: FactoryDigest::content_sha256(&bundle).to_string(),
       },
-      patch: None,
+      patch: capture.instruction().patch_max_bytes.map(|_| CapturedChangeSetFileV1 {
+        name: CHANGE_SET_PATCH_OUTPUT.to_owned(),
+        size_bytes: 0,
+        sha256: FactoryDigest::content_sha256(&[]).to_string(),
+      }),
     };
     let mut manifest_bytes = serde_json::to_vec(&manifest).unwrap();
     manifest_bytes.push(b'\n');
     CapturedChangeSetManifestV1::decode_canonical(&manifest_bytes).unwrap();
+    if manifest.patch.is_some() {
+      publications.push((
+        CHANGE_SET_PATCH_OUTPUT,
+        vec![],
+        ArtifactType::Artifact,
+        CHANGE_SET_PATCH_MEDIA_TYPE,
+      ));
+    }
     if let Some(output) = &capture.instruction().observation {
       let mut value = serde_json::json!({
         "candidate_revision":manifest.candidate_revision,
@@ -1758,7 +1828,9 @@ async fn finish_prepared_source(input: PreparedSourceInput) -> SourceFixture {
     };
     let captured = matches!(
       name,
-      octacity_protocol::CHANGE_SET_BUNDLE_OUTPUT | octacity_protocol::CHANGE_SET_MANIFEST_OUTPUT
+      octacity_protocol::CHANGE_SET_BUNDLE_OUTPUT
+        | octacity_protocol::CHANGE_SET_MANIFEST_OUTPUT
+        | octacity_protocol::CHANGE_SET_PATCH_OUTPUT
     ) || profile
       .capture
       .as_ref()

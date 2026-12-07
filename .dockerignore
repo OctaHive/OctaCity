@@ -135,10 +135,12 @@ config/factory/presets/triage/*
 config/factory/presets/ticket-delivery/*
 !config/factory/presets/ticket-delivery/agent-result-gates-v1.json
 !config/factory/presets/ticket-delivery/assignments-v1.json
+!config/factory/presets/ticket-delivery/assignments-v2.json
 !config/factory/presets/ticket-delivery/completion-v1.json
 !config/factory/presets/ticket-delivery/development-v1.json
 !config/factory/presets/ticket-delivery/implementation-capture-gate-v1.json
 !config/factory/presets/ticket-delivery/implementation-capture-gate-v2.json
+!config/factory/presets/ticket-delivery/implementation-capture-gate-v3.json
 !config/factory/presets/ticket-delivery/agent-result-gates-v2.json
 !config/factory/presets/ticket-delivery/protected-preparation-v1.json
 !config/factory/presets/ticket-delivery/pull-request-v1.json
@@ -150,8 +152,10 @@ config/factory/presets/ticket-delivery/*
 !config/factory/presets/ticket-delivery/v3.json
 !config/factory/presets/ticket-delivery/v4.json
 !config/factory/presets/ticket-delivery/v5.json
+!config/factory/presets/ticket-delivery/v6.json
 !config/factory/presets/ticket-delivery/issue-summary-v2.json
 !config/factory/presets/ticket-delivery/issue-summary-v4.json
+!config/factory/presets/ticket-delivery/issue-summary-check-blocker.json
 !config/factory/presets/ticket-delivery/requirements-branch-v2.json
 !config/factory/presets/ticket-delivery/specification-accepted-v2.json
 !config/factory/presets/ticket-delivery/specification-accepted-v4.json

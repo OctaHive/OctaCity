@@ -4903,6 +4903,7 @@ name = "octacity-server-factory"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "octacity-protocol",
  "octacity-server-domain",
  "octacity-server-secrets",
  "serde",

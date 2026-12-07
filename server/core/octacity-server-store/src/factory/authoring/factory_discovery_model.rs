@@ -8,7 +8,8 @@ use octacity_server_factory::{
 
 use crate::factory::execution::factory_public_check_diagnostic::{class_preparation_failure, terminal_check_report};
 use crate::{
-  FactoryConfigurationListVisibility, FactoryRunListVisibility, StoreError, StoreInputError, StoreOperation,
+  FactoryConfigurationListVisibility, FactoryRunListVisibility, FactoryTerminalCheckDiagnostics, StoreError,
+  StoreInputError, StoreOperation,
 };
 
 /// Maximum current Factory Configurations returned by one Project page.
@@ -400,35 +401,40 @@ impl FactoryRunCompletionSummary {
     public_result: bool,
     eligibility: Option<&FactoryEligibilityObservation>,
   ) -> Self {
-    let command_status = matches!(
-      schema.identity().as_str(),
-      "factory.command-observation" | "factory.review-environment"
-    )
-    .then(|| payload.get("status").cloned())
-    .flatten()
-    .and_then(|status| serde_json::from_value(status).ok());
-    let preparation_failure = (command_status == Some(FactoryRunCommandStatus::EnvironmentUnavailable))
-      .then(|| payload.get("preparation_failure").cloned())
-      .flatten()
-      .and_then(|reason| serde_json::from_value(reason).ok())
-      .or_else(|| {
-        // Gate mappings preserve this shared, closed class-result contract.
-        // It is presentation evidence only and grants no acceptance authority.
-        if self.kind != octacity_server_factory::FlowOutcomeKind::Failure {
-          return None;
-        }
-        class_preparation_failure(payload.get("classes"))
-      });
-    self.public_check_failures = if public_result
-      && self.kind == octacity_server_factory::FlowOutcomeKind::Failure
-      && terminal_check_report(schema)
-    {
-      crate::FactoryPublicCheckDiagnostic::from_report(payload.get("public_check_failures"))
+    let public_failure = public_result && self.kind == octacity_server_factory::FlowOutcomeKind::Failure;
+    let check_diagnostics = public_failure
+      .then(|| FactoryTerminalCheckDiagnostics::from_observation(schema, payload))
+      .flatten();
+    if let Some(checks) = check_diagnostics {
+      self.command_status = checks.command_status;
+      self.preparation_failure = checks.preparation_failure;
+      self.public_check_failures = checks.public_check_failures;
     } else {
-      vec![]
-    };
-    self.command_status = command_status;
-    self.preparation_failure = preparation_failure;
+      self.command_status = matches!(
+        schema.identity().as_str(),
+        "factory.command-observation" | "factory.review-environment"
+      )
+      .then(|| payload.get("status").cloned())
+      .flatten()
+      .and_then(|status| serde_json::from_value(status).ok());
+      self.preparation_failure = (self.command_status == Some(FactoryRunCommandStatus::EnvironmentUnavailable))
+        .then(|| payload.get("preparation_failure").cloned())
+        .flatten()
+        .and_then(|reason| serde_json::from_value(reason).ok())
+        .or_else(|| {
+          // Gate mappings preserve this shared, closed class-result contract.
+          // It is presentation evidence only and grants no acceptance authority.
+          if self.kind != octacity_server_factory::FlowOutcomeKind::Failure {
+            return None;
+          }
+          class_preparation_failure(payload.get("classes"))
+        });
+      self.public_check_failures = if public_failure && terminal_check_report(schema) {
+        crate::FactoryPublicCheckDiagnostic::from_report(payload.get("public_check_failures"))
+      } else {
+        vec![]
+      };
+    }
     self.triage_review_reason = eligibility
       .filter(|_| public_result && FactoryEligibilityObservation::supports(schema))
       .and_then(|facts| EligibilityReviewReason::from_observation(facts, schema, &self.outcome));
@@ -745,7 +751,7 @@ impl FactoryRunSummaryDiagnostics {
           .map(|execution| execution.build_id()),
         rejection: stop.rejection().cloned(),
       });
-    let completion = snapshot
+    let (completion, reports_blocked_checks) = snapshot
       .resolved_terminal_result()?
       .map(|(terminal, record)| {
         let node = snapshot
@@ -762,27 +768,30 @@ impl FactoryRunSummaryDiagnostics {
               FactoryEligibilityObservation::recorded_deadline_expiry(record, node),
             )
           });
-        Ok(
-          FactoryRunCompletionSummary {
-            terminal,
-            node_attempt_id: record.node_attempt_id(),
-            node: record.input().node().clone(),
-            outcome: record.outcome().clone(),
-            kind: outcome.kind(),
-            command_status: None,
-            preparation_failure: None,
-            triage_review_reason: None,
-            public_check_failures: vec![],
-          }
-          .with_observation(
-            record.payload().schema(),
-            record.payload().value(),
-            outcome.public_result(),
-            eligibility.as_ref(),
-          ),
-        )
+        let completion = FactoryRunCompletionSummary {
+          terminal,
+          node_attempt_id: record.node_attempt_id(),
+          node: record.input().node().clone(),
+          outcome: record.outcome().clone(),
+          kind: outcome.kind(),
+          command_status: None,
+          preparation_failure: None,
+          triage_review_reason: None,
+          public_check_failures: vec![],
+        }
+        .with_observation(
+          record.payload().schema(),
+          record.payload().value(),
+          outcome.public_result(),
+          eligibility.as_ref(),
+        );
+        Ok((
+          completion,
+          outcome.public_result() && terminal_check_report(record.payload().schema()),
+        ))
       })
-      .transpose()?;
+      .transpose()?
+      .unzip();
     let failure_context = execution_failure
       .as_ref()
       .and_then(|failure| crate::FactoryExecutionFailureContext::from_snapshot(snapshot, failure.node_attempt_id))
@@ -791,9 +800,10 @@ impl FactoryRunSummaryDiagnostics {
           .as_ref()
           .filter(|row| row.kind == octacity_server_factory::FlowOutcomeKind::Failure)
           .and_then(|row| {
-            // A gate may reject valid inputs for business reasons. Only a closed
-            // execution-unavailability observation attributes failure upstream.
-            if row.preparation_failure.is_some() || row.command_status.is_some() {
+            // Follow upstream execution for verified check and environment reports.
+            // Source attribution also applies when the checks failed on the base.
+            if reports_blocked_checks == Some(true) || row.preparation_failure.is_some() || row.command_status.is_some()
+            {
               crate::FactoryExecutionFailureContext::from_completion(snapshot, row.node_attempt_id)
             } else {
               crate::FactoryExecutionFailureContext::from_snapshot(snapshot, row.node_attempt_id)

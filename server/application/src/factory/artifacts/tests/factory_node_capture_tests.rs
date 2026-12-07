@@ -555,35 +555,35 @@ fn capture_schema() -> FlowDataSchema {
     ),
     ("sha256", text()),
   ]);
-  FlowDataSchema::new(
-    key("test.capture.manifest"),
-    key("v1"),
-    object(vec![
-      (
-        "format_version",
-        FlowValueSchema::Enum {
-          values: vec![serde_json::json!(1)],
-        },
-      ),
-      ("base_revision", text()),
-      ("candidate_revision", text()),
-      ("node_attempt_id", text()),
-      (
-        "capture_tool",
-        object(vec![("identity", text()), ("version", text()), ("sha256", text())]),
-      ),
-      (
-        "changed_paths",
-        FlowValueSchema::Array {
-          item: Box::new(FlowValueSchema::Boolean),
-          min_items: 0,
-          max_items: 0,
-        },
-      ),
-      ("bundle", file),
-    ]),
-  )
-  .unwrap()
+  let mut shape = object(vec![
+    (
+      "format_version",
+      FlowValueSchema::Enum {
+        values: vec![serde_json::json!(1)],
+      },
+    ),
+    ("base_revision", text()),
+    ("candidate_revision", text()),
+    ("node_attempt_id", text()),
+    (
+      "capture_tool",
+      object(vec![("identity", text()), ("version", text()), ("sha256", text())]),
+    ),
+    (
+      "changed_paths",
+      FlowValueSchema::Array {
+        item: Box::new(FlowValueSchema::Boolean),
+        min_items: 0,
+        max_items: 0,
+      },
+    ),
+    ("bundle", file.clone()),
+  ]);
+  let FlowValueSchema::Object { fields } = &mut shape else {
+    unreachable!()
+  };
+  fields.insert(key("patch"), FlowFieldSchema::optional(file));
+  FlowDataSchema::new(key("test.capture.manifest"), key("v1"), shape).unwrap()
 }
 
 #[test]
@@ -614,6 +614,13 @@ fn configured_capture_executor_returns_the_verified_manifest_through_the_common_
       let template: FlowDefinitionTemplate = crate::factory_node_test_support::fixtures::supplied_base_flow_template();
       let handoff_schema = template.data_schemas().unwrap().remove(&key("spec_handoff")).unwrap();
       if kind == FlowNodeKind::Reasoning {
+        binding.evidence.push(EvidenceRequirement::new(
+          key(CHANGE_SET_PATCH_OUTPUT),
+          EvidenceOutputKind::Artifact,
+          reference("capture.artifacts"),
+          capture_tool.clone(),
+          binding.plugin.clone(),
+        ));
         binding.evidence.push(EvidenceRequirement::new(
           key("specification_handoff"),
           EvidenceOutputKind::Report,
@@ -649,7 +656,9 @@ fn configured_capture_executor_returns_the_verified_manifest_through_the_common_
       )
       .await;
       *builds.state.lock().unwrap() = octacity_server_orchestrator::BuildState::Succeeded;
-      let mut outputs = capture_outputs(&intent, &builds, capture_base);
+      let patch = (kind == FlowNodeKind::Reasoning).then(|| b"diff from research-candidate\n".to_vec());
+      let mut outputs =
+        crate::factory_node_test_support::capture_outputs_with_patch(&intent, &builds, capture_base, patch);
       outputs.documents[1].schema = schema.reference().clone();
       if kind == FlowNodeKind::Reasoning {
         let handoff = serde_json::json!({"work_id":work.id().to_string(), "original_base":input.exact_resource().unwrap().base_revision().as_str(), "predecessor_revision":capture_base, "candidate_revision":"captured-revision", "input_digest":input.digest().unwrap().to_string(), "work_kind":"feature_request", "contract_path":"openspec/specs/example/spec.md", "change_path":"openspec/changes/example/proposal.md", "acceptance_criteria":["new behavior has an exact contract"], "regression_criteria":[],"declared_requirements":[]});
@@ -726,7 +735,7 @@ fn configured_capture_executor_returns_the_verified_manifest_through_the_common_
       );
       assert_eq!(
         record.build_provenance().unwrap().outputs().len(),
-        if kind == FlowNodeKind::Reasoning { 3 } else { 2 }
+        if kind == FlowNodeKind::Reasoning { 4 } else { 2 }
       );
       if kind == FlowNodeKind::Reasoning {
         let handoff = record
@@ -766,6 +775,22 @@ fn configured_capture_executor_returns_the_verified_manifest_through_the_common_
         factory_node_change_set(&restored, &intent, &execution, &reference("git.capture")).unwrap(),
         expected
       );
+      let projected = IssueArtifactProjection::from_build_record(&restored).unwrap();
+      let archive = projected.iter().find(|row| row.candidate_bundle).unwrap();
+      assert_eq!(archive.artifact.artifact_id(), expected.bundle_artifact());
+      assert_eq!(archive.subject.as_ref().unwrap().exact(), work.subject());
+      assert!(!archive.candidate_patch && archive.patch_base_revision.is_none());
+      if kind == FlowNodeKind::Reasoning {
+        let patch = projected.iter().find(|row| row.candidate_patch).unwrap();
+        assert_eq!(
+          patch.patch_base_revision.as_ref().unwrap().as_str(),
+          "research-candidate"
+        );
+        assert!(!patch.candidate_bundle);
+        assert_eq!(patch.subject.as_ref(), Some(expected.subject()));
+      } else {
+        assert!(projected.iter().all(|row| !row.candidate_patch));
+      }
       assert!(factory_node_change_set(&restored, &intent, &execution, &reference("another.capture")).is_err());
       let foreign = FlowBuildExecution::new(
         &intent,

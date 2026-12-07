@@ -10,6 +10,39 @@ import { createManagementApiClient } from '../api/client';
 afterEach(cleanup);
 
 it.each([
+  ['baseline_failure', 'The same check failed on the original revision.', 1],
+  ['environment_failure', 'The execution environment could not complete this check.', 127],
+] as const)(
+  'shows a retained %s without relying on report prose',
+  (blocker_reason, message, exit_code) => {
+    const original = runFixture();
+    const run = {
+      ...original,
+      state: 'completed' as const,
+      diagnostics: {
+        ...original.diagnostics,
+        completion: {
+          terminal: 'implementation_checks_unavailable',
+          node_attempt_id: 'gate-attempt',
+          node: 'implementation_result_gate',
+          outcome: 'blocked',
+          kind: 'failure' as const,
+          command_status: 'environment_unavailable' as const,
+          public_check_failures: [{ command: 'project test', exit_code, blocker_reason }],
+        },
+      },
+    };
+    render(
+      <RouterProvider
+        router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+      />,
+    );
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(screen.getByText(`Exit code: ${exit_code}`)).toBeTruthy();
+  },
+);
+
+it.each([
   ['codex_output_invalid', 'Octa could not read the Codex event stream.'],
   ['codex_output_missing_terminal', 'Codex closed its event stream before reporting the result.'],
   ['codex_output_malformed_json', 'Codex emitted a malformed JSON event.'],
@@ -1108,11 +1141,20 @@ it('shows verified step token consumption and the frozen execution limit from Ru
 });
 
 it.each([
-  ['check_dependency_unavailable', 'Verification reported a missing or unavailable module'],
-  ['check_process_denied', 'The sandbox denied starting a subprocess (EPERM/EACCES)'],
+  [
+    'check_dependency_unavailable',
+    'Verification reported a missing or unavailable module',
+    undefined,
+  ],
+  ['check_process_denied', 'The sandbox denied starting a subprocess (EPERM/EACCES)', undefined],
+  [
+    'check_process_denied',
+    'The sandbox denied starting a subprocess (EPERM/EACCES)',
+    'environment_failure',
+  ],
 ])(
-  'retains the specific Reviewer cause %s after reloading Run details',
-  async (reason, message) => {
+  'retains the specific Reviewer cause %s after reloading Run details (%#)',
+  async (reason, message, blocker) => {
     const original = runFixture();
     const retained = {
       ...original,
@@ -1131,7 +1173,8 @@ it.each([
             {
               command: 'project-check --verify',
               exit_code: -1,
-              diagnostic: 'Tool reported EIO while opening its input',
+              diagnostic: blocker ? undefined : 'Tool reported EIO while opening its input',
+              blocker_reason: blocker,
             },
           ],
         },
@@ -1158,7 +1201,13 @@ it.each([
       expect(alert.textContent).toContain('Run outcome: blocked');
       expect(alert.textContent).toContain(message);
       expect(within(alert).getByText('project-check --verify')).toBeTruthy();
-      expect(within(alert).getByText('Tool reported EIO while opening its input')).toBeTruthy();
+      expect(
+        within(alert).getByText(
+          blocker
+            ? 'The execution environment could not complete this check.'
+            : 'Tool reported EIO while opening its input',
+        ),
+      ).toBeTruthy();
       expect(alert.textContent).not.toContain('Run outcome: completed');
       view.unmount();
     }

@@ -497,12 +497,8 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
         .reader
         .read(ReadFactoryArtifact {
           project_id: build.build.project_id,
-          artifact: FactoryArtifactReference::new(
-            identity.artifact_id,
-            FactoryDigest::from_bytes(identity.digest.as_bytes()),
-            identity.size_bytes,
-          )
-          .map_err(|_| Invalid)?,
+          artifact: crate::factory::execution::factory_node_build::build_output_artifact_reference(identity)
+            .map_err(|_| Invalid)?,
           maximum_bytes: max_bytes,
           observed_at: now,
           required_until: fresh_until.max(observation_until),

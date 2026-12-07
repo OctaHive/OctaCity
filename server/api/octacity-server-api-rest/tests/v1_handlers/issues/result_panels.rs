@@ -38,7 +38,19 @@ impl ManagementQueryUseCase<ListIssueArtifactsQuery> for PanelRead {
       association: serde_json::from_value(association()).unwrap(),
       run_version: serde_json::from_value(serde_json::json!(1)).unwrap(),
       coverage: IssueResultCoverage::Partial,
-      items: vec![],
+      items: vec![IssueArtifactProjection {
+        artifact: issue_test_support::empty_change_set_patch(ARTIFACT.parse().unwrap()),
+        group: IssueArtifactGroup::Output,
+        producer: None,
+        record: None,
+        specification_approvals: vec![],
+        candidate_patch: true,
+        patch_base_revision: Some("previous-candidate".parse().unwrap()),
+        candidate_bundle: false,
+        subject: None,
+        metadata: None,
+        availability: IssueArtifactAvailability::Available,
+      }],
       next_cursor: None,
     })
   }
@@ -98,8 +110,17 @@ async fn issue_result_panels_http_translate_exact_bounded_reads_and_safe_content
     let page = document(response).await;
     assert_eq!(page["association"]["work_id"], WORK);
     assert_eq!(page["coverage"], "partial");
+    if component == "IssueArtifactsPage" {
+      assert_eq!(page["items"][0]["artifact"]["encoded_size"], 0);
+      assert_eq!(page["items"][0]["patch_base_revision"], "previous-candidate");
+    }
     assert_json_matches_component(&openapi_document(), component, &page);
   }
+  assert_eq!(
+    openapi_document()["components"]["schemas"]["FactoryArtifactReference"]["properties"]["encoded_size"]["minimum"],
+    1,
+    "task input references keep their nonempty contract"
+  );
   for (mode, disposition, media) in [
     ("preview", "inline", "text/plain; charset=utf-8"),
     ("download", "attachment", "application/octet-stream"),

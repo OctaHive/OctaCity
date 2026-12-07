@@ -50,6 +50,11 @@ pub enum FactoryChangeSetError {
   Store(#[from] StoreError),
 }
 
+/// Revision the verified capture compares against, frozen in the producing step's input.
+pub(crate) fn capture_base_revision(input: &FlowNodeInput) -> Option<&ImmutableRevision> {
+  input.context()?.subject().execution_revision()
+}
+
 /// Supplies protected candidate inputs selected by a node's immutable context.
 /// The caller reads these records from the Artifact store; the ordinary Job
 /// subsequently verifies downloaded bytes against the signed exact references.
@@ -183,18 +188,7 @@ pub(crate) fn verify_factory_node_change_set_manifest(
   {
     return Err(FactoryChangeSetError::InvalidEvidence);
   }
-  let subject = intent
-    .input()
-    .context()
-    .ok_or(FactoryChangeSetError::InvalidEvidence)?
-    .subject();
-  let base = subject.candidate().map_or(
-    subject
-      .exact()
-      .map_err(|_| FactoryChangeSetError::InvalidEvidence)?
-      .base_revision(),
-    |candidate| candidate.candidate_revision(),
-  );
+  let base = capture_base_revision(intent.input()).ok_or(FactoryChangeSetError::InvalidEvidence)?;
   validate_manifest(&manifest, intent.node().id().to_string(), base.as_str(), &output)?;
   validate_direct_source_scope(intent, &manifest)?;
   verify_deliverables(intent, &manifest)?;
@@ -336,14 +330,7 @@ fn recover_candidate(
   let bundle = output(CHANGE_SET_BUNDLE_OUTPUT)?;
   let manifest: CapturedChangeSetManifestV1 = serde_json::from_slice(bytes).map_err(|_| invalid())?;
   manifest.validate().map_err(|_| invalid())?;
-  let subject = intent.input().context().ok_or_else(invalid)?.subject();
-  let base = subject.candidate().map_or(
-    subject
-      .exact()
-      .map_err(|_| FactoryChangeSetError::InvalidEvidence)?
-      .base_revision(),
-    |candidate| candidate.candidate_revision(),
-  );
+  let base = capture_base_revision(intent.input()).ok_or_else(invalid)?;
   let file_matches = |file: &CapturedChangeSetFileV1| {
     output(&file.name).is_ok_and(|output| {
       file.size_bytes == output.artifact.encoded_size() && file.sha256 == output.artifact.content_digest().to_string()

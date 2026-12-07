@@ -1,0 +1,39 @@
+{
+  "schemas": {
+    "coder_public_check_results": {
+      "identity": "factory.ticket-delivery.coder-public-check-results",
+      "version": "v1",
+      "shape": {
+        "type": "array",
+        "min_items": 0,
+        "max_items": 32,
+        "item": {
+          "type": "object",
+          "fields": {
+            "command": {"required": true, "value": {"type": "reference", "schema": "public_check_text"}},
+            "exit_code": {"required": true, "value": {"type": "reference", "schema": "public_check_exit_code"}},
+            "diagnostic": {"required": false, "value": {"type": "reference", "schema": "public_check_text"}},
+            "blocker_reason": {
+              "required": false,
+              "value": {"type": "enum", "values": ["baseline_failure", "environment_failure"]}
+            }
+          }
+        }
+      }
+    }
+  },
+  "schema_revisions": {
+    "summary": {
+      "version": "v3",
+      "fields": {
+        "public_checks": {"required": false, "value": {"type": "reference", "schema": "coder_public_check_results"}}
+      }
+    },
+    "review_environment_diagnostic": {
+      "version": "v2",
+      "fields": {
+        "public_check_failures": {"required": false, "value": {"type": "reference", "schema": "coder_public_check_results"}}
+      }
+    }
+  }
+}

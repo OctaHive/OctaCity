@@ -12,13 +12,16 @@ from bootstrap_local_stand import HttpStatusError
 
 
 class DeliveryExampleTests(unittest.TestCase):
+    def test_prefers_delivery_with_coder_check_classification_on_a_clean_stand(self):
+        self._check_seed("v6", "delivery-candidate-diagnostics-isolated-v2-tester-assertions", earlier="v5")
+
     def test_installs_the_reviewed_manual_delivery_and_reuses_it_on_resume(self):
         self._check_seed("v5", "delivery-candidate-diagnostics-isolated-v2-tester-assertions")
 
     def test_installs_delivery_with_the_released_v4_verifier(self):
         self._check_seed("v4", "delivery-candidate-isolated-v2-tester-assertions")
 
-    def _check_seed(self, version, candidate_command):
+    def _check_seed(self, version, candidate_command, *, earlier=None):
         expected_profiles = {
             "specification_author": "delivery-coder", "implementation": "delivery-coder",
             "protected_tests": "delivery-tester-prepare", "review": "delivery-reviewer",
@@ -40,7 +43,7 @@ class DeliveryExampleTests(unittest.TestCase):
                     return {"configuration": self.configuration}
                 if path.endswith('/factory-presets'):
                     return {"next_cursor": None, "items": [{
-                        "reference": {"identity": "ticket-delivery", "version": version},
+                        "reference": {"identity": "ticket-delivery", "version": available_version},
                         "editor": {"budget": budget, "max_active_nodes": 1,
                                    "issue_snapshot_fields": {"priority": {"kind": "priority"},
                                                              "risk": {"kind": "property", "id": "risk"}},
@@ -49,7 +52,7 @@ class DeliveryExampleTests(unittest.TestCase):
                                              {"alias": alias, "kind": "build_command", "outcome": "observed"}
                                              for alias in commands] + [
                                              {"alias": "reproduction", "kind": "build_command", "outcome": "observed"}]},
-                    }]}
+                    } for available_version in ([earlier, version] if earlier else [version])]}
                 if path.endswith('/issue-property-definitions'):
                     return {"version": 2, "definition": {"priorities": [{"id": "high"}, {"id": "low"}]}}
                 if path.endswith('/factory-authoring-capabilities'):
@@ -126,6 +129,10 @@ class DeliveryExampleTests(unittest.TestCase):
         implementation = " ".join(flow["root"]["nodes"][0]["task"])
         self.assertIn("один итоговый результат каждой обязательной проверки конечного кандидата", implementation)
         self.assertIn("ожидаемый TDD Red и предыдущие попытки оставляй в журнале выполнения", implementation)
+        if version == "v6":
+            self.assertIn("blocker_reason", implementation)
+            self.assertIn("baseline_failure", implementation)
+            self.assertIn("environment_failure", implementation)
         self.assertEqual(flow["root"]["nodes"][2].get("code"), {"kind": "none"})
         published_outcome, rejected_outcome = flow["root"]["nodes"][1]["outcomes"]
         self.assertEqual(published_outcome["issue_presentation"], {"kind": "publication_v1"})

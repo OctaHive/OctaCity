@@ -1,7 +1,7 @@
 use octacity_server_domain::{ArtifactId, ImmutableRevision, RepositoryId};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 
-use crate::{FactoryDigest, FactoryError, FactorySafeText, RetrievalReceiptId};
+use crate::{EvidenceOutputKind, FactoryDigest, FactoryError, FactorySafeText, RetrievalReceiptId};
 
 /// Schema version shared by the first immutable Factory task contracts.
 pub const FACTORY_TASK_CONTRACT_VERSION: u16 = 1;
@@ -157,6 +157,49 @@ impl FactoryArtifactReference {
       content_digest,
       encoded_size,
     })
+  }
+
+  /// Constructs a Build output reference. Only an incremental patch can be empty.
+  pub fn for_build_output(
+    artifact_id: ArtifactId,
+    content_digest: FactoryDigest,
+    encoded_size: u64,
+    name: &str,
+    kind: EvidenceOutputKind,
+  ) -> Result<Self, FactoryError> {
+    if encoded_size == 0 && Self::permits_empty_build_output(name, kind) {
+      Self::empty_patch(artifact_id, content_digest)
+    } else {
+      Self::new(artifact_id, content_digest, encoded_size)
+    }
+  }
+
+  pub(crate) fn permits_empty_build_output(name: &str, kind: EvidenceOutputKind) -> bool {
+    name == octacity_protocol::CHANGE_SET_PATCH_OUTPUT && kind == EvidenceOutputKind::Artifact
+  }
+
+  fn empty_patch(artifact_id: ArtifactId, content_digest: FactoryDigest) -> Result<Self, FactoryError> {
+    if content_digest != FactoryDigest::content_sha256(&[]) {
+      return Err(invalid("empty patch content digest"));
+    }
+    Ok(Self {
+      artifact_id,
+      content_digest,
+      encoded_size: 0,
+    })
+  }
+
+  pub(crate) fn deserialize_build_output<'de, D>(deserializer: D) -> Result<Self, D::Error>
+  where
+    D: Deserializer<'de>,
+  {
+    let wire = FactoryArtifactReferenceWire::deserialize(deserializer)?;
+    if wire.encoded_size == 0 {
+      Self::empty_patch(wire.artifact_id, wire.content_digest)
+    } else {
+      Self::new(wire.artifact_id, wire.content_digest, wire.encoded_size)
+    }
+    .map_err(D::Error::custom)
   }
 
   /// Returns the logical Artifact identity.

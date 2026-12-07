@@ -895,9 +895,11 @@ Decision Signals. Delivery filters refer to the current exact candidate. The
 `diagnostics` object includes exact base/candidate, bounded active node/attempt
 identities, `active_node_count`, current budget `usage/limit`, candidate-bound
 `latest_decision` and `delivery`, and escalation identity. Optional facts are null
-until a verified owner result retains them; arbitrary payloads and node labels
-never populate these fields. No task text, commands, prompts, findings, connector
-targets or private provider links are embedded in summaries.
+until a verified owner result retains them. For a failed outcome that explicitly
+permits public disclosure and uses a recognized report contract,
+`diagnostics.completion.public_check_failures[].command` can include a check
+command redacted by its producer. Run summaries omit task text, worker invocation
+commands, prompts, findings, connector targets and private provider links.
 
 Discovery collection limits are `1..200`. `total` counts visible matching items before
 continuation. Run cursors encode exclusive admission-time/ID positions in newest-first
@@ -920,8 +922,13 @@ Calls describe external node invocations. Build-backed invocations also expose
 frozen task, context, permission and binding digests; other invocations have a null
 profile. Nested call relationships appear in Flow Run parent identities. Node
 completions describe verified declared outcomes; stop receipts describe confirmed
-execution failure or cancellation. Neither exposes worker ownership, result bytes
-or commands. A HumanGate cancelled without an external process has no stop receipt.
+execution failure or cancellation. Worker ownership remains private. An explicitly
+public admitted outcome can expose the original `public_result` under
+`output_schema`. The `output_digest` identifies the retained record. For public
+classified Delivery results, `node-completions` also returns `check_diagnostics`
+with the same typed status, preparation failure and check rows as the Run
+summary. Use that field to explain why the checks blocked the Run. A HumanGate
+cancelled without an external process has no stop receipt.
 
 A confirmed execution failure puts the Run in `stopped`, rather than `waiting`.
 `waiting` means an operation or configured choice is still pending. `stopped`

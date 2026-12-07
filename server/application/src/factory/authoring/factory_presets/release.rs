@@ -58,8 +58,10 @@ bundled_parts!(
   "flows/base-flow/nodes/specification_author.json",
   "flows/base-flow/nodes/specification_gate.json",
   "presets/ticket-delivery/assignments-v1.json",
+  "presets/ticket-delivery/assignments-v2.json",
   "presets/ticket-delivery/issue-summary-v2.json",
   "presets/ticket-delivery/issue-summary-v4.json",
+  "presets/ticket-delivery/issue-summary-check-blocker.json",
   "presets/ticket-delivery/requirements-branch-v2.json",
   "presets/ticket-delivery/specification-accepted-v2.json",
   "presets/ticket-delivery/specification-accepted-v4.json",
@@ -107,6 +109,7 @@ bundled_parts!(
   "presets/ticket-delivery/protected-preparation-v1.json",
   "presets/ticket-delivery/implementation-capture-gate-v1.json",
   "presets/ticket-delivery/implementation-capture-gate-v2.json",
+  "presets/ticket-delivery/implementation-capture-gate-v3.json",
   "presets/ticket-delivery/agent-result-gates-v1.json",
   "presets/ticket-delivery/agent-result-gates-v2.json",
   "presets/ticket-delivery/development-v1.json",
@@ -165,6 +168,12 @@ const ISSUE_DELIVERY_VALIDATION_DIAGNOSTICS: Release = Release {
   ..ISSUE_DELIVERY_DIAGNOSTICS
 };
 
+const ISSUE_DELIVERY_CHECK_BLOCKERS: Release = Release {
+  version: "v6",
+  manifest: manifest!("presets/ticket-delivery/v6.json"),
+  ..ISSUE_DELIVERY_VALIDATION_DIAGNOSTICS
+};
+
 #[derive(Clone, Copy)]
 pub(super) struct Release {
   identity: &'static str,
@@ -202,12 +211,13 @@ pub(super) struct Incoming {
 }
 
 // Two explicit consumer input modes and one selected-field producer example.
-pub(super) const RELEASES: [Release; 7] = [
+pub(super) const RELEASES: [Release; 8] = [
   TICKET_DELIVERY,
   ISSUE_DELIVERY,
   PREDECESSOR_DELIVERY_DIAGNOSTICS,
   ISSUE_DELIVERY_DIAGNOSTICS,
   ISSUE_DELIVERY_VALIDATION_DIAGNOSTICS,
+  ISSUE_DELIVERY_CHECK_BLOCKERS,
   TRIAGE,
   TRIAGE_RETRY_SEARCH,
 ];

@@ -149,6 +149,29 @@ fn effect_delivery_contract_exposes_only_safe_receipts_in_the_existing_diagnosti
 }
 
 #[test]
+fn node_completion_declares_typed_check_diagnostics_separately_from_the_public_result() {
+  let document = openapi_document();
+  let completion = &document["components"]["schemas"]["FactoryNodeCompletionDiagnostic"];
+  assert_eq!(
+    completion["properties"]["check_diagnostics"]["$ref"],
+    "#/components/schemas/FactoryTerminalCheckDiagnostics"
+  );
+  assert_json_matches_component(
+    &document,
+    "FactoryTerminalCheckDiagnostics",
+    &serde_json::json!({"command_status":null,"public_check_failures":[{
+      "command":"project test","exit_code":1,"blocker_reason":"baseline_failure"
+    }]}),
+  );
+  assert_json_matches_component(
+    &document,
+    "FactoryTerminalCheckDiagnostics",
+    &serde_json::json!({"command_status":"environment_unavailable","preparation_failure":"check_process_denied",
+      "public_check_failures":[{"command":"project test","exit_code":-1,"blocker_reason":"environment_failure"}]}),
+  );
+}
+
+#[test]
 fn triage_document_alias_contract_leaves_room_for_its_context_namespace() {
   let document = openapi_document();
   assert_eq!(

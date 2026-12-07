@@ -24,7 +24,12 @@ export function FactoryPublicCheckDiagnostics({
                 ? t('factoryActions.checkNotStarted')
                 : t('factoryActions.checkExitCode', { code: failure.exit_code })}
             </p>
-            <p>{failure.diagnostic ?? t('factoryActions.checkExplanationMissing')}</p>
+            {failure.blocker_reason ? (
+              <p>{t(`factoryActions.checkBlocker.${failure.blocker_reason}`)}</p>
+            ) : null}
+            {failure.diagnostic || !failure.blocker_reason ? (
+              <p>{failure.diagnostic ?? t('factoryActions.checkExplanationMissing')}</p>
+            ) : null}
           </li>
         ))}
       </ul>

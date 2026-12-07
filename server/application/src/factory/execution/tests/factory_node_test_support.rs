@@ -773,6 +773,15 @@ pub(crate) fn input_with_candidate_context(
 }
 
 pub(crate) fn capture_outputs(intent: &FlowBuildIntent, builds: &Builds, base: &str) -> FactoryNodeBuildOutputs {
+  capture_outputs_with_patch(intent, builds, base, None)
+}
+
+pub(crate) fn capture_outputs_with_patch(
+  intent: &FlowBuildIntent,
+  builds: &Builds,
+  base: &str,
+  patch: Option<Vec<u8>>,
+) -> FactoryNodeBuildOutputs {
   let tool = reference("git.capture");
   let bundle = b"trusted fixture bundle\n".to_vec();
   let manifest = CapturedChangeSetManifestV1 {
@@ -792,7 +801,11 @@ pub(crate) fn capture_outputs(intent: &FlowBuildIntent, builds: &Builds, base: &
       size_bytes: bundle.len() as u64,
       sha256: FactoryDigest::content_sha256(&bundle).to_string(),
     },
-    patch: None,
+    patch: patch.as_ref().map(|bytes| CapturedChangeSetFileV1 {
+      name: CHANGE_SET_PATCH_OUTPUT.to_owned(),
+      size_bytes: bytes.len() as u64,
+      sha256: FactoryDigest::content_sha256(bytes).to_string(),
+    }),
   };
   let mut manifest = serde_json::to_vec(&manifest).unwrap();
   manifest.push(b'\n');
@@ -803,6 +816,7 @@ pub(crate) fn capture_outputs(intent: &FlowBuildIntent, builds: &Builds, base: &
     (CHANGE_SET_MANIFEST_OUTPUT, CHANGE_SET_MANIFEST_MEDIA_TYPE, manifest),
   ]
   .into_iter()
+  .chain(patch.map(|bytes| (CHANGE_SET_PATCH_OUTPUT, CHANGE_SET_PATCH_MEDIA_TYPE, bytes)))
   .map(|(name, media, bytes)| {
     let mut doc = crate::factory_node_test_support::document_kind(
       builds,

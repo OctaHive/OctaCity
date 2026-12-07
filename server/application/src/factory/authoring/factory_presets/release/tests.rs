@@ -182,6 +182,78 @@ fn current_delivery_preset_accepts_precise_candidate_preparation_without_changin
 }
 
 #[test]
+fn delivery_routes_unresolved_baseline_and_environment_checks_to_blocked() {
+  use crate::factory_node_test_support::fixtures::key;
+  use octacity_server_domain::Timestamp;
+  use serde_json::json;
+
+  let release = RELEASES
+    .into_iter()
+    .find(|release| release.identity == "ticket-delivery" && release.version == "v6")
+    .expect("Delivery publishes the public-check classification contract");
+  let (template, _) = release.load().unwrap();
+  let schemas = template.data_schemas().unwrap();
+  let result_schema = &schemas[&key("summary")];
+  let input_schema = &schemas[&key("implementation_capture_gate_input")];
+  let node = template
+    .nodes
+    .iter()
+    .find(|node| node.key == key("implementation_result_gate"))
+    .unwrap();
+  let gate = node.gate.as_ref().unwrap();
+  let binding = serde_json::to_value(&node.input_binding).unwrap();
+  let mapping: FlowDataMapping = serde_json::from_value(binding["mapping"].clone()).unwrap();
+  let accepted = json!({
+    "work_kind":"defect", "size":"small", "risk":"low", "recommended_route":"requirements",
+    "component":"api", "severity":"low", "priority":"low", "reproducibility":"unknown", "dependencies":[]
+  });
+  let at = Timestamp::from_unix_millis(50).unwrap();
+  for (blocker, code, expected) in [
+    (Some("baseline_failure"), 1, "blocked"),
+    (Some("environment_failure"), 127, "blocked"),
+    (Some("baseline_failure"), 0, "continue"),
+    (None, 1, "changes_required"),
+    (None, -1, "blocked"),
+    (None, 0, "continue"),
+  ] {
+    let mut check = json!({"command":"project test", "exit_code":code});
+    if let Some(blocker) = blocker {
+      check["blocker_reason"] = json!(blocker);
+    }
+    let checks = json!([check]);
+    let mut report = accepted.clone();
+    report["public_checks"] = checks.clone();
+    let report = FlowPayload::new(result_schema, report).unwrap();
+    let input_digest = "a".repeat(64);
+    let capture = json!({
+      "candidate_revision":"new-revision", "candidate_digest":"b".repeat(64),
+      "input_digest":input_digest, "fresh_until":100
+    });
+    let input = mapping
+      .project_value(
+        &json!({
+          "result":report.value(), "accepted":accepted,
+          "metadata":{"input_digest":input_digest, "build":{
+            "profile":{"result_output":"codex-run-result"}, "primary_fresh_until":100,
+            "outputs":{"candidate_facts":{"data":{"payload":{"value":capture}}}}
+          }}
+        }),
+        input_schema,
+      )
+      .unwrap();
+    assert_eq!(gate.select_at(&input, at).unwrap(), key(expected));
+    if expected == "blocked" {
+      let policy = serde_json::to_value(gate).unwrap();
+      let output: FlowDataMapping = serde_json::from_value(policy["outputs"]["blocked"].clone()).unwrap();
+      let diagnostic = output
+        .project(&input, &schemas[&key("review_environment_diagnostic")])
+        .unwrap();
+      assert_eq!(diagnostic.value()["public_check_failures"], checks);
+    }
+  }
+}
+
+#[test]
 fn ticket_delivery_retains_preupgrade_release_pins() {
   for (release, digest) in [
     (

@@ -2950,13 +2950,22 @@ logical name, media type, publication and exclusive retention deadline; immutabl
 references carry size/digest. Expired or unretained bytes remain expired/unavailable
 references. Opening an item cannot recreate them.
 
+Verified candidate captures identify the patch with `candidate_patch` and the
+archive with `candidate_bundle`. `patch_base_revision` names the exact revision
+from the producing step's frozen input. After rework it can differ from
+`subject.exact.base_revision`, the original revision for a full comparison with
+the bundle. These fields are optional and follow the same visibility rules as the
+artifact reference. A no-edit attempt can retain a zero-byte patch. Task input
+references still require a nonempty document.
+
 Content is read only on explicit expansion through the existing bounded,
 Project/content/retention-verified reader. Downloads are attachments with the
-existing 64 MiB ceiling. Preview accepts valid UTF-8 plaintext/JSON/Markdown
-rendered as plaintext, or PNG/JPEG/WebP that is fully decoded and normalized to PNG.
-Preview has a 64 KiB encoded/output ceiling, 4096-pixel dimension ceiling and
-64 MiB decoder allocation budget. HTML, SVG, scripts, other media and disguised
-rasters are unsupported. Responses use `no-store`, `nosniff` and
+existing 64 MiB ceiling. Preview renders up to 4 MiB of valid UTF-8 plaintext,
+JSON, Markdown or `text/x-diff` as plain text. PNG, JPEG and WebP previews are
+fully decoded and normalized to PNG, with a 64 KiB encoded/output ceiling,
+4096-pixel dimension ceiling and 64 MiB decoder allocation budget.
+HTML, SVG, scripts, other media and disguised rasters are unsupported.
+Responses use `no-store`, `nosniff` and
 `Content-Security-Policy: default-src 'none'; sandbox`; preview/download does not
 return provider hotlinks or storage capabilities. Unsupported media types and
 references exceeding the selected read ceiling return the documented

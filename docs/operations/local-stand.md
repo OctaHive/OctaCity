@@ -1012,11 +1012,27 @@ Baseline runs, expected TDD Red failures and superseded attempts remain in the
 execution log. Rerun the same check after a fix before reporting its new outcome.
 Only a nonempty all-zero array permits independent review. A required check that
 could not run uses `-1`. A missing or empty array also blocks the branch.
-Positive exits return the candidate to implementation with its retained public report.
+Delivery v6 returns candidate defects to implementation. A required check with
+the same failure on the original base, or a confirmed environment failure, ends
+at `implementation_checks_unavailable`. The unsuccessful check retains its typed
+`blocker_reason`, actual exit status and any public diagnostic in the Run summary.
+The v6 implementation assignment defines this reporting for the selected Coder
+profile. Compare the same command under
+equivalent conditions before reporting a baseline failure. Run host-only stand,
+image and live-service tests in the environment they exercise. A guest source
+projection may lack Git metadata, and the guest's disk quota and tool search
+path differ from those of a developer checkout. UI preparation invokes the
+installed Cargo by its absolute path under `/opt/octacity/ui-verification/rust/bin`.
+Checks that call Cargo themselves must select that installed toolchain explicitly
+when it is absent from `PATH`.
 The Coder captures unchanged snapshots as well, allowing an unavailable check
 to be reported before any edit. Empty source changes no longer mask `-1` behind
-a capture error. This does not bypass path/byte/secret policy, public-check
-gates, review or protected validation. Startup detects older Coder capture
+a capture error. Rework can retain a verified empty incremental patch alongside
+the cumulative changes from the original base. The Build record preserves the
+empty patch's exact size and digest. The review card explains that the attempt
+made no further edits and offers the candidate bundle. Path, byte and secret
+policy, public checks, review and protected validation still apply.
+Startup detects older Coder capture
 policies and installs an updated compiler capability; published historical
 bindings remain intact and a second startup is a no-op.
 Review rework receives both the public Reviewer result and previous Coder result
@@ -1301,11 +1317,13 @@ precise code. Previously installed commands and their report versions remain val
 Version-1/2 toolchain manifests require a rebuilt image for API regeneration.
 Rebuilding the stand supplies these tools for newly resolved Delivery presets.
 Use **Update dependencies** to adopt revisions of the existing logical verifier.
-The v5 candidate verifier has a separate logical identity. For precise
-candidate diagnostics, open **Ticket delivery · v5**, apply the
-reviewed settings, and select the candidate verifier with the v5 report contract.
-Publish the reviewed Flow and Configuration versions. Existing Configurations
-and Run history keep their original report contract.
+The v5 candidate verifier has a separate logical identity shared by Delivery v5
+and v6. A clean stand selects **Ticket delivery · v6** when that verifier is
+available. To adopt Coder check classification on a configured stand, update
+the installation, open **Ticket delivery · v6**, apply the reviewed settings,
+and select the compatible Coder profile and the v5 candidate verifier. Publish
+the Flow and the Configuration that references it. Startup preserves existing
+Configurations and Run history, including their original result contracts.
 
 Reviewer reports may include the optional closed `preparation_failure` field.
 Examples admitted by the review schema are
@@ -1760,8 +1778,8 @@ the shared **Standard** launch policy; each step requests its own narrower scope
    priority/type choices and supported custom fields. Retain stable IDs and the
    catalog version. Configure **Sizes** in increasing order (initially
    `small`, `medium`, `large`) and review the Delivery specification threshold. For the complete
-   `ticket-delivery/v5` example, also publish its required semantic fields from
-   the [resolver prerequisites](../../config/factory/presets/ticket-delivery/README.md#current-v5-issue-snapshot-example).
+   `ticket-delivery/v6` example, also publish its required semantic fields from
+   the [resolver prerequisites](../../config/factory/presets/ticket-delivery/README.md#issue-snapshot-example).
 2. Prepare requirements/acceptance and classification in Issue **Properties**,
    or explicitly configure
    [Apply classification to Issue](factory.md#explicit-local-issue-classification-actions)
@@ -1776,7 +1794,7 @@ the shared **Standard** launch policy; each step requests its own narrower scope
    [operator walkthrough](factory-pipeline-authoring.md#author-ticket-delivery)
    and [headless sequence](../reference/issues.md#headless-issue-snapshot-sequence).
    The generic editor includes admission controls; **Start from an example →
-   Ticket delivery · v5** collects the same selections and opens an editable Flow. Keep automatic Source input and
+   Ticket delivery · v6** collects the same selections and opens an editable Flow. Keep automatic Source input and
    Reporter effects disabled for this manual trial.
 4. In **Documents**, create an Issue-owned publication and a new immutable
    version. Verify they are absent from Project documents/step selectors and

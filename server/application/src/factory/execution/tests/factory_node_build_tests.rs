@@ -641,6 +641,85 @@ fn independently_verified_evidence_is_required_by_configuration_and_retained_wit
 }
 
 #[test]
+fn a_rechecked_candidate_retains_a_verified_empty_patch() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let requirement = EvidenceRequirement::new(
+      key(octacity_protocol::CHANGE_SET_PATCH_OUTPUT),
+      EvidenceOutputKind::Artifact,
+      reference("capture.artifacts"),
+      reference("git.capture"),
+      reference("verifier.plugin"),
+    );
+    let (_, admitted, schema, input, node) =
+      execution_fixture_with_evidence(FlowNodeKind::Reasoning, vec![requirement.clone()]);
+    let intent = FlowBuildIntent::new(input, &admitted, node, BudgetUsage::default(), 7).unwrap();
+    let builds = Arc::new(Builds::new());
+    admit_pending_build(&builds, &intent, &admitted, &schema).await;
+    *builds.state.lock().unwrap() = octacity_server_orchestrator::BuildState::Succeeded;
+    let mut report = crate::factory_node_test_support::document(
+      &builds,
+      &intent.profile().result_output,
+      schema.reference(),
+      br#"{"count":9}"#.to_vec(),
+      intent.profile().tool.clone(),
+    );
+    report.plugin = intent.profile().plugin.clone();
+    let mut patch = crate::factory_node_test_support::document_kind(
+      &builds,
+      requirement.kind(),
+      requirement.schema(),
+      vec![],
+      requirement.tool().clone(),
+      EvidenceOutputKind::Artifact,
+    );
+    patch.plugin = requirement.plugin().clone();
+    let outputs = FactoryNodeBuildOutputs {
+      execution: FactoryNodeBuildExecutionFacts {
+        profile: intent.profile().clone(),
+        input_digest: intent.input().digest().unwrap(),
+        permissions: intent.permissions().clone(),
+        budget: intent.budget(),
+        deadline: intent.node().deadline(),
+      },
+      usage: BudgetUsage {
+        attempts: 1,
+        output_bytes: report.bytes.len() as u64,
+        ..BudgetUsage::default()
+      },
+      documents: vec![report, patch],
+      verified_at: time(30),
+      fresh_until: time(1000),
+    };
+    let adapter = FactoryNodeBuildAdapter::new(builds, Arc::new(Outputs(Some(outputs))));
+    let FactoryNodeBuildStep::Completed(done) = adapter
+      .observe_or_dispatch(&intent, &admitted, &schema, ownership(&intent), time(31))
+      .await
+      .unwrap()
+    else {
+      panic!("a verified empty patch must allow recording the check result")
+    };
+    let restored = FlowNodeRecord::restore(
+      &serde_json::to_vec(&done.record).unwrap(),
+      intent.input(),
+      intent.node(),
+      &admitted,
+      &schema,
+      &done.completion,
+    )
+    .unwrap();
+    let patch = restored
+      .build_provenance()
+      .unwrap()
+      .outputs()
+      .iter()
+      .find(|output| &output.name == requirement.kind())
+      .unwrap();
+    assert_eq!(patch.artifact.encoded_size(), 0);
+    assert_eq!(patch.artifact.content_digest(), FactoryDigest::content_sha256(&[]));
+  });
+}
+
+#[test]
 fn admission_time_advancing_during_create_returns_waiting_with_the_accepted_execution() {
   use octacity_server_domain::{AttemptId, BuildId, JobId, Timestamp};
   use octacity_server_store::{AttemptRecord, BuildQueryStore, BuildRecord, JobRecord, StoreError};

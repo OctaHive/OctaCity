@@ -20,6 +20,7 @@ pub struct FlowVerifiedBuildOutput {
   /// Exact schema checked by the selected trusted verifier.
   pub schema: ImmutableReference,
   /// Retained exact bytes, including digest and size.
+  #[serde(deserialize_with = "FactoryArtifactReference::deserialize_build_output")]
   pub artifact: FactoryArtifactReference,
   /// Actual immutable Build, Attempt, Job, tool and plugin.
   pub producer: EvidenceProducer,
@@ -96,6 +97,8 @@ impl FlowBuildProvenance {
       || outputs.iter().any(|output| {
         !artifacts.insert(output.artifact.artifact_id())
           || output.verified_at >= output.fresh_until
+          || (output.artifact.encoded_size() == 0
+            && !FactoryArtifactReference::permits_empty_build_output(output.name.as_str(), output.output_kind))
           || output.data.as_ref().is_some_and(|data| {
             data.payload().schema() != &output.schema || output.output_kind != EvidenceOutputKind::Report
           })

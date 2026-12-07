@@ -53,12 +53,13 @@ pub(super) fn insert(schemas: &mut Map<String, Value>) {
     ("command", json!({"type":"string","minLength":1,"maxLength":octacity_server_application::FactoryPublicCheckDiagnostic::max_text_bytes()})),
     ("exit_code", json!({"type":"integer","minimum":exit_minimum,"maximum":exit_maximum})),
     ("diagnostic", json!({"type":"string","minLength":1,"maxLength":octacity_server_application::FactoryPublicCheckDiagnostic::max_text_bytes()})),
+    ("blocker_reason", json!({"type":"string","enum":octacity_server_application::FactoryPublicCheckDiagnostic::blocker_reasons()})),
   ], &["command", "exit_code"]));
   schemas.insert("FactoryActionContext".into(), object([
     ("instructions", json!({"type":"array","items":{"type":"string"}})),
     ("review_checks", json!({"type":"object","additionalProperties":{"type":"string","enum":["satisfied","violated","indeterminate"]}})),
-    ("preparation_failure", json!({"type":"string","enum":octacity_server_application::CommandPreparationFailure::ALL})),
-    ("public_check_failures", json!({"type":"array","maxItems":octacity_server_application::FactoryPublicCheckDiagnostic::max_items(),"items":schema_ref("FactoryPublicCheckDiagnostic")})),
+    ("preparation_failure", super::factory::command_preparation_failure()),
+    ("public_check_failures", super::factory::public_check_failures()),
     ("sources", json!({"type":"array","items": object([
       ("record_digest", schema_ref("FactoryDigest")), ("node_attempt_id", id()), ("node", non_empty_string()),
     ], &["record_digest", "node_attempt_id", "node"])})),

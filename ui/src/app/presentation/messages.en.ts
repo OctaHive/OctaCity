@@ -2330,6 +2330,9 @@ export const enMessages = {
   'factoryActions.checkExplanationMissing':
     'The executor did not include an explanation for this failed command in its report.',
   'factoryActions.checkFailures': 'What failed',
+  'factoryActions.checkBlocker.baseline_failure': 'The same check failed on the original revision.',
+  'factoryActions.checkBlocker.environment_failure':
+    'The execution environment could not complete this check.',
   'factoryActions.checkNotStarted': 'The check could not run.',
   'factoryActions.checkExitCode': 'Exit code: {code}',
   'factoryActions.explanation': 'Why your input is needed',
@@ -2357,6 +2360,14 @@ export const enMessages = {
   'factoryActions.moreMaterials': 'More materials',
   'factoryActions.patchMissing': 'Inspect the diff before approval.',
   'factoryActions.patchUnavailable': 'Diff unavailable.',
+  'factoryActions.originalPatchBase': 'Patch compares against the original revision {revision}.',
+  'factoryActions.incrementalPatchBase':
+    'This patch shows only the changes made since the previous candidate {revision}.',
+  'factoryActions.patchBaseUnavailable': 'The base revision for this patch is unavailable.',
+  'factoryActions.comparisonArchive': 'Full comparison archive',
+  'factoryActions.comparisonBase': 'Use this archive to compare all changes against {revision}.',
+  'factoryActions.emptyIncrementalPatch':
+    'This attempt made no further edits. This patch cannot show the changes from the original revision.',
   'factoryActions.openSource': 'Open producing step',
   'factoryActions.check.correctness': 'Correctness',
   'factoryActions.check.maintainability': 'Maintainability',

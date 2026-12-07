@@ -4,6 +4,8 @@ pub(super) fn insert(schemas: &mut Map<String, Value>) {
   let id = || json!({"type":"string","format":"uuid"});
   let text =
     || json!({"type":"string","minLength":1,"maxLength":octacity_server_application::MAX_FACTORY_SAFE_TEXT_BYTES});
+  let revision =
+    || json!({"type":"string","minLength":1,"maxLength":octacity_server_application::MAX_IMMUTABLE_REVISION_BYTES});
   let digest = || schema_ref("FactoryDigest");
   let cursor = || {
     nullable(
@@ -81,11 +83,12 @@ pub(super) fn insert(schemas: &mut Map<String, Value>) {
       ],
     ),
   );
+  schemas.insert("IssueArtifactReference".into(), super::factory::artifact_reference(0));
   schemas.insert(
     "IssueArtifactProjection".into(),
     object(
       [
-        ("artifact", schema_ref("FactoryArtifactReference")),
+        ("artifact", schema_ref("IssueArtifactReference")),
         (
           "group",
           string_enum(&["original_input", "output", "report", "screenshot"]),
@@ -95,6 +98,8 @@ pub(super) fn insert(schemas: &mut Map<String, Value>) {
         ("subject", nullable(schema_ref("FactoryCandidateSubject"))),
         ("specification_approvals", json!({"type":"array","items":digest()})),
         ("candidate_patch", json!({"type":"boolean"})),
+        ("patch_base_revision", revision()),
+        ("candidate_bundle", json!({"type":"boolean"})),
         ("metadata", nullable(schema_ref("IssueArtifactMetadata"))),
         ("availability", schema_ref("IssueArtifactAvailability")),
       ],
@@ -123,8 +128,6 @@ pub(super) fn insert(schemas: &mut Map<String, Value>) {
       &["id", "name", "producer", "state", "required"],
     ),
   );
-  let revision =
-    || json!({"type":"string","minLength":1,"maxLength":octacity_server_application::MAX_IMMUTABLE_REVISION_BYTES});
   schemas.insert("IssueExternalChecks".into(),object([("source",string_enum(&["external_ci"])),("head",revision()),("observed_at",non_negative_integer()),("has_more",boolean()),("items",json!({"type":"array","maxItems":octacity_server_application::MAX_FACTORY_DIAGNOSTIC_PAGE_SIZE,"items":schema_ref("IssueExternalCheck")}))],&["source","head","observed_at","has_more","items"]));
   schemas["IssueCodeReviewObservation"]["properties"]["check_details"] = schema_ref("IssueExternalChecks");
   schemas.insert(

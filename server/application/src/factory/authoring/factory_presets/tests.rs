@@ -1280,7 +1280,7 @@ fn preset_discovery_retains_versions_with_lossless_pagination() {
       .collect::<Vec<_>>();
     assert_eq!(
       versions,
-      ["v1", "v2", "v3", "v4", "v5"],
+      ["v1", "v2", "v3", "v4", "v5", "v6"],
       "the usable Console release must remain discoverable alongside the Issue example"
     );
     let expected = [
@@ -1289,6 +1289,7 @@ fn preset_discovery_retains_versions_with_lossless_pagination() {
       ("ticket-delivery", "v3"),
       ("ticket-delivery", "v4"),
       ("ticket-delivery", "v5"),
+      ("ticket-delivery", "v6"),
       ("triage", "v4"),
       ("triage", "v5"),
     ];

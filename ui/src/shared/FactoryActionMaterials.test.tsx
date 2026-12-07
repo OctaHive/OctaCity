@@ -12,7 +12,7 @@ import { FactoryActionMaterials } from './FactoryActionMaterials';
 
 afterEach(cleanup);
 
-it('offers a download for the candidate bundle and a preview for its patch', async () => {
+it('distinguishes a rework patch from the archive for comparison against the original revision', async () => {
   const page = artifactsPage();
   const patch = page.items[0]!;
   patch.group = 'output';
@@ -23,6 +23,7 @@ it('offers a download for the candidate bundle and a preview for its patch', asy
   const bundle = {
     ...patch,
     candidate_patch: false,
+    candidate_bundle: true,
     artifact: { ...patch.artifact, artifact_id: 'candidate-bundle' },
     metadata: {
       ...patch.metadata,
@@ -30,7 +31,7 @@ it('offers a download for the candidate bundle and a preview for its patch', asy
       media_type: 'application/vnd.octacity.changeset-git-bundle.v1',
     },
   };
-  page.items = [bundle, patch];
+  page.items = [bundle, { ...patch, patch_base_revision: 'previous-candidate' }];
   const content = vi
     .fn()
     .mockResolvedValue(new BinaryBlob(['candidate diff'], { type: 'text/plain' }));
@@ -47,12 +48,20 @@ it('offers a download for the candidate bundle and a preview for its patch', asy
       />
     </QueryClientProvider>,
   );
-  await screen.findByText('change-set.bundle');
+  const archive = await screen.findByRole('group', { name: 'Full comparison archive' });
+  expect(within(archive).getByText('change-set.bundle')).toBeTruthy();
+  expect(within(archive).getByText(/compare all changes against original-base/i)).toBeTruthy();
+  expect(within(archive).getByRole('button', { name: 'Download' })).toBeTruthy();
+  expect(within(archive).queryByRole('button', { name: 'Preview' })).toBeNull();
+  const patchBase =
+    'This patch shows only the changes made since the previous candidate previous-candidate.';
+  expect(screen.getByText(patchBase)).toBeTruthy();
   expect(screen.getAllByRole('button', { name: 'Download' })).toHaveLength(2);
   expect(screen.getAllByRole('button', { name: 'Preview' })).toHaveLength(1);
   expect(content).not.toHaveBeenCalled();
   await userEvent.click(screen.getByRole('button', { name: 'Preview' }));
   expect(await screen.findByText('candidate diff')).toBeTruthy();
+  expect(screen.getByText(patchBase)).toBeTruthy();
   expect(content).toHaveBeenCalledWith(
     'delivery',
     'original-issue',
@@ -92,6 +101,46 @@ it('keeps the warning after previewing a different diff from the same candidate'
   await userEvent.click(await screen.findByRole('button', { name: 'Preview' }));
   await screen.findByText('other diff');
   expect(screen.getByText(/Inspect the diff before approval/)).toBeTruthy();
+});
+
+it('explains why an empty incremental patch cannot show the candidate changes', async () => {
+  const page = artifactsPage();
+  const patch = page.items[0]!;
+  patch.group = 'output';
+  patch.record = record;
+  patch.subject = subject;
+  patch.candidate_patch = true;
+  patch.artifact.encoded_size = 0;
+  patch.metadata = { ...patch.metadata!, name: 'change-set.patch', media_type: 'text/x-diff' };
+  const bundle = {
+    ...patch,
+    candidate_patch: false,
+    artifact: { ...patch.artifact, artifact_id: 'candidate-bundle', encoded_size: 128 },
+    metadata: {
+      ...patch.metadata,
+      name: 'change-set.bundle',
+      media_type: 'application/vnd.octacity.changeset-git-bundle.v1',
+    },
+  };
+  page.items = [bundle, patch];
+  const content = vi.fn();
+  render(
+    <QueryClientProvider client={createConsoleQueryClient()}>
+      <FactoryActionMaterials
+        api={{ artifacts: vi.fn().mockResolvedValue(page), content }}
+        projectId="delivery"
+        issueId="original-issue"
+        workId="original-work"
+        records={[record]}
+        candidate={subject}
+        codeReview
+      />
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByText(/This attempt made no further edits/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Download' })).toBeTruthy();
+  expect(content).not.toHaveBeenCalled();
 });
 
 it('warns when the initial inventory request fails', async () => {
@@ -178,6 +227,17 @@ it('shows the exact approved specification without treating expired or unbound p
   specification.specification_approvals = [approval];
   specification.metadata!.name = 'Approved specification';
   specification.metadata!.media_type = 'application/json';
+  const specificationBundle = {
+    ...specification,
+    artifact: { ...specification.artifact, artifact_id: 'approved-specification-bundle' },
+    candidate_patch: false,
+    candidate_bundle: true,
+    metadata: {
+      ...specification.metadata!,
+      name: 'Approved specification archive',
+      media_type: 'application/vnd.octacity.changeset-git-bundle.v1',
+    },
+  };
   const other = structuredClone(specification);
   other.artifact.artifact_id = 'other-output';
   other.metadata!.name = 'Unselected specification output';
@@ -189,7 +249,7 @@ it('shows the exact approved specification without treating expired or unbound p
   originalPatch.subject = null;
   originalPatch.availability = 'available';
   originalPatch.metadata!.name = 'Unbound original patch';
-  page.items = [patch, specification, other, originalPatch];
+  page.items = [patch, specification, specificationBundle, other, originalPatch];
   render(
     <QueryClientProvider client={createConsoleQueryClient()}>
       <FactoryActionMaterials
@@ -204,6 +264,8 @@ it('shows the exact approved specification without treating expired or unbound p
     </QueryClientProvider>,
   );
   await screen.findByText('Approved specification');
+  expect(screen.getByText('Approved specification archive')).toBeTruthy();
+  expect(screen.queryByRole('group', { name: 'Full comparison archive' })).toBeNull();
   expect(screen.getByText(/Inspect the diff before approval/)).toBeTruthy();
   expect(screen.queryByText('Unselected specification output')).toBeNull();
   expect(screen.queryByText('Unbound original patch')).toBeNull();
