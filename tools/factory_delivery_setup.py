@@ -66,8 +66,9 @@ CODER_INSTRUCTIONS = (
     "never copy dependencies, generated API files or tool caches. Never install packages or fetch browsers "
     "for that installed offline toolchain. Run the available public unit/script checks and leave browser/server assertions "
     "to independent validation. Exclude those deferred checks from public_checks and never claim they passed. "
-    "Use the project's supported commands for the affected behavior. Leave unrelated "
-    "checks that require the host, a Git checkout or live services to their supported environment. "
+    "Select the project's checks for the affected behavior before running them. Use explicit test modules "
+    "when whole-suite discovery includes unrelated tests that require the host, Git metadata or live services. "
+    "Keep exploratory and host-only runs out of public_checks; leave required host checks to their supported environment. "
     "Run public checks sequentially and inspect each exit status. "
     "Report one final result per required check of the final candidate in public_checks, "
     "with its command and actual exit_code. Rerun the same check to establish its final outcome after a fix. "
@@ -78,8 +79,9 @@ CODER_INSTRUCTIONS = (
     "and remediation when known. Redact secrets, environment values and private paths; never copy source "
     "excerpts, raw logs, stack traces or protected test code. Do not report passed when a required check "
     "failed, was skipped or could not run. Compare suspected pre-existing failures against the original base "
-    "with the same command and environment when the base is available. "
-    "Do not claim a baseline failure if the original base is unavailable. "
+    "with the same command and environment. In schemas with blocker_reason, report blocker_reason: baseline_failure "
+    "with the actual exit code and public cause only if the same failure is reproduced there. "
+    "Use environment_failure for confirmed environment problems. "
     "For rework, read the exact check results and review criteria in public_feedback."
 )
 REVIEWER_INSTRUCTIONS = (

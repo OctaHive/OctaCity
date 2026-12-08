@@ -2275,6 +2275,7 @@ export const enMessages = {
   'factory.failureOpenStep': 'Open failed step',
   'factory.executionFailed': 'Execution stopped',
   'factory.runOutcome': 'Run outcome: {outcome}',
+  'factory.baselineCheckFailed': 'A check failed on the original revision',
   'factory.preparationDependencyMismatch':
     'Dependencies differ. Update the verification environment for this lockfile.',
   'factory.preparationContractMismatch':

@@ -72,6 +72,9 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
     (flowFailure || inputRejection || failure?.access_conflict || preparationFailure);
   const completion = state === 'completed' ? diagnostics.completion : null;
   const completionFailed = completion?.kind === 'failure';
+  const baselineCheckFailed =
+    completionFailed &&
+    completion.public_check_failures?.some((check) => check.blocker_reason === 'baseline_failure');
   const hasCompletionCause =
     completionFailed &&
     (completion.preparation_failure ||
@@ -121,7 +124,11 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
       {completion ? (
         <div role={completionFailed ? 'alert' : 'status'} className={notice.notice}>
           <div className={notice.content}>
-            <strong>{t('factory.runOutcome', { outcome: completion.outcome })}</strong>
+            <strong>
+              {baselineCheckFailed
+                ? t('factory.baselineCheckFailed')
+                : t('factory.runOutcome', { outcome: completion.outcome })}
+            </strong>
             <p>
               {completionFailed
                 ? t('factory.failureStep', { node: execution?.node ?? completion.node })

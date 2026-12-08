@@ -9,6 +9,49 @@ import { createManagementApiClient } from '../api/client';
 
 afterEach(cleanup);
 
+it('leads with the baseline check failure and shows the exact evidence in the Run summary', () => {
+  const original = runFixture();
+  const run = {
+    ...original,
+    state: 'completed' as const,
+    diagnostics: {
+      ...original.diagnostics,
+      completion: {
+        terminal: 'implementation_checks_unavailable',
+        node_attempt_id: 'gate-attempt',
+        node: 'implementation_result_gate',
+        outcome: 'blocked',
+        kind: 'failure' as const,
+        command_status: null,
+        public_check_failures: [
+          {
+            command: 'python3 -m unittest tools.tests.test_factory_model_session',
+            exit_code: 1,
+            blocker_reason: 'baseline_failure' as const,
+            diagnostic: 'The login fixture failed on both revisions in the same environment.',
+          },
+        ],
+      },
+    },
+  };
+  render(
+    <RouterProvider
+      router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+    />,
+  );
+  const alert = screen.getByRole('alert');
+  expect(alert.querySelector('strong')?.textContent).toBe(
+    'A check failed on the original revision',
+  );
+  expect(
+    within(alert).getByText('python3 -m unittest tools.tests.test_factory_model_session'),
+  ).toBeTruthy();
+  expect(within(alert).getByText('Exit code: 1')).toBeTruthy();
+  expect(
+    within(alert).getByText('The login fixture failed on both revisions in the same environment.'),
+  ).toBeTruthy();
+});
+
 it.each([
   ['baseline_failure', 'The same check failed on the original revision.', 1],
   ['environment_failure', 'The execution environment could not complete this check.', 127],

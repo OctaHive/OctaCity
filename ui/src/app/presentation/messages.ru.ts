@@ -2290,6 +2290,7 @@ export const ruMessages = {
   'factory.failureOpenStep': 'Открыть шаг с ошибкой',
   'factory.executionFailed': 'Выполнение остановлено',
   'factory.runOutcome': 'Итог запуска: {outcome}',
+  'factory.baselineCheckFailed': 'Проверка не прошла на исходной ревизии',
   'factory.preparationDependencyMismatch':
     'Зависимости отличаются. Обновите окружение проверки для этого lockfile.',
   'factory.preparationContractMismatch':

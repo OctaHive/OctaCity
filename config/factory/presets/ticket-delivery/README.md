@@ -390,18 +390,19 @@ classes in the installed test policy. Have the installed validation
 command run the selected repository checks against the candidate and report
 a result for each class. The gate requires a complete passing report.
 
-Through v6 the Coder result includes `public_checks`: an array of the project's public
+The Coder result includes `public_checks`, an array of the project's public
 commands and their observed `exit_code`. Zero means success, a positive value
 means failure, and `-1` means the required command could not run. The capture
 gate permits review only for a nonempty array of zero exits. Candidate defects
-return to implementation. In v6 a failed `public_checks` row can carry
+return to implementation. In v6 and v7 a failed `public_checks` row can carry
 `blocker_reason: baseline_failure` when the same required command fails for the
 same reason on the original base in the same environment, or
 `environment_failure` when an observed environment problem prevents a reliable
 result. Keep that command's actual exit code and a short, redacted diagnostic.
 Only a failed row can block because of its reason. These blockers and absent,
-empty or unavailable checks end at `implementation_checks_unavailable`. Run
-details show the specific cause even when the optional diagnostic text is absent.
+empty or unavailable checks end at `implementation_checks_unavailable` before
+review or rework. The Run summary highlights a confirmed baseline failure and
+shows its command, exit code and any public diagnostic.
 For a confirmed baseline failure, Run details return `baseline_failure` in
 `public_check_failures` with a null `command_status` and no `preparation_failure`.
 If the same result also records a check that could not run reliably, Run details

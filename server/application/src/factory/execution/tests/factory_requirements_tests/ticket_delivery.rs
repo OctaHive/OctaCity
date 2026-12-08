@@ -2015,6 +2015,66 @@ fn ticket_delivery_reviews_each_candidate_before_protected_validation() {
 }
 
 #[test]
+fn ticket_delivery_v7_reports_a_baseline_failure_without_reworking_the_candidate() {
+  use crate::{AuthorizedQueryHandler, FactoryDiscoveryHandlers, GetFactoryRunQuery, TrustedNetworkManagementPolicy};
+
+  crate::factory_flow_tests::run_ready(async {
+    let (mut template, _, _) = publication_permissions(crate::delivery_v7_template_fixture());
+    bind_baseline_observation_schema(&mut template);
+    let checks = TicketDeliveryChecks {
+      review: ["implementation_public_module_baseline_failure"; 2],
+      repository: ["passed"; 2],
+      candidates: Mutex::default(),
+      review_ttl_millis: None,
+      validation_ttl_millis: None,
+    };
+    let (snapshot, terminal, store) = run_development(template, checks, None, None, 0, "small", true).await;
+    assert_eq!(terminal, key("implementation_checks_unavailable"));
+    let attempts = &snapshot.flow.attempts;
+    assert_eq!(
+      attempts
+        .iter()
+        .filter(|attempt| attempt.node_key() == &key("implementation"))
+        .count(),
+      1
+    );
+    for node in [
+      "implementation_rework_entry",
+      "review",
+      "protected_validation",
+      "publish_pull_request",
+    ] {
+      assert!(
+        !attempts.iter().any(|attempt| attempt.node_key() == &key(node)),
+        "unexpected {node}"
+      );
+    }
+    let read = AuthorizedQueryHandler::new(
+      Arc::new(TrustedNetworkManagementPolicy),
+      Arc::new(FactoryDiscoveryHandlers::new(store)),
+    );
+    let run_id = snapshot.run.id();
+    let summary = read
+      .handle_query(&delivery_context(), GetFactoryRunQuery { run_id })
+      .await
+      .unwrap();
+    let completion = serde_json::to_value(summary.diagnostics.completion.unwrap()).unwrap();
+    assert_eq!(completion["outcome"], "blocked");
+    assert_eq!(completion["command_status"], Value::Null);
+    assert_eq!(completion.get("preparation_failure"), None);
+    assert_eq!(
+      completion["public_check_failures"],
+      json!([{
+        "command": "python3 -m unittest tools.tests.test_factory_model_session",
+        "exit_code": 1,
+        "blocker_reason": "baseline_failure",
+        "diagnostic": "The login fixture failed on both revisions in the same environment."
+      }])
+    );
+  });
+}
+
+#[test]
 fn ticket_delivery_v7_publishes_only_the_verified_candidate() {
   crate::factory_flow_tests::run_ready(assert_v7_repository_check_journey(
     ["passed"; 2],
@@ -2262,6 +2322,12 @@ impl FactoryTestOutputBuilder for TicketDeliveryChecks {
         result["public_checks"] = match self.review[0] {
           "implementation_baseline_failure" => json!([{"command":"project test", "exit_code":1,
             "blocker_reason":"baseline_failure"}]),
+          "implementation_public_module_baseline_failure" => json!([
+            {"command":"python3 -m unittest tools.tests.test_factory_model_session", "exit_code":1,
+              "blocker_reason":"baseline_failure",
+              "diagnostic":"The login fixture failed on both revisions in the same environment."},
+            {"command":"python3 -m unittest tools.tests.test_factory_stand_flow", "exit_code":0}
+          ]),
           "implementation_environment_failure" => json!([{"command":"project test", "exit_code":127,
             "blocker_reason":"environment_failure"}]),
           "implementation_mixed_failure" => json!([

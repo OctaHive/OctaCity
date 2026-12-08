@@ -177,4 +177,8 @@ RUN --mount=type=bind,target=/workspace/octacity \
 
 FROM ui-verification-runtime AS ui-verification
 COPY --from=ui-verification-content /opt/octacity/ui-verification/ /opt/octacity/ui-verification/
+RUN set -eu; \
+    ln -s /opt/octacity/ui-verification/rust/bin/cargo /usr/local/bin/cargo; \
+    ln -s /opt/octacity/ui-verification/rust/bin/rustc /usr/local/bin/rustc; \
+    cargo --version; rustc --version
 WORKDIR /

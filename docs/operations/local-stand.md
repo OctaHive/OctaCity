@@ -1014,19 +1014,26 @@ Baseline runs, expected TDD Red failures and superseded attempts remain in the
 execution log. Rerun the same check after a fix before reporting its new outcome.
 Only a nonempty all-zero array permits independent review. A required check that
 could not run uses `-1`. A missing or empty array also blocks the branch.
-Delivery v6 returns candidate defects to implementation. A required check with
+Delivery v6 and v7 return candidate defects to implementation. A required check with
 the same failure on the original base, or a confirmed environment failure, ends
-at `implementation_checks_unavailable`. The unsuccessful check retains its typed
-`blocker_reason`, actual exit status and any public diagnostic in the Run summary.
-The v6 implementation assignment defines this reporting for the selected Coder
-profile. Compare the same command under
-equivalent conditions before reporting a baseline failure. Run host-only stand,
-image and live-service tests in the environment they exercise. A guest source
-projection may lack Git metadata, and the guest's disk quota and tool search
-path differ from those of a developer checkout. UI preparation invokes the
-installed Cargo by its absolute path under `/opt/octacity/ui-verification/rust/bin`.
-Checks that call Cargo themselves must select that installed toolchain explicitly
-when it is absent from `PATH`.
+at `implementation_checks_unavailable` before rework or review. A confirmed
+baseline failure appears in the Run summary with the command, exit code and
+public diagnostic. Compare the same required command on both revisions in the
+same environment before reporting `baseline_failure`.
+
+Select the tests for the changed behavior before running them. Use explicit test
+modules when discovery would also run unrelated host, full-checkout or live-service
+tests. Keep those runs in the journal and execute required host checks in their
+supported environment. The guest source projection can lack Git metadata and has
+its own disk and process limits.
+
+The rebuilt Delivery guest exposes its pinned Cargo and rustc on the default
+`PATH` from the first Coder command. Both resolve to the installed toolchain
+under `/opt/octacity/ui-verification/rust/bin`. UI preparation still uses that
+toolchain for its offline API export. For an existing Configuration, publish a
+version whose root Flow uses the typed blocker contract from Delivery v6 or v7
+and whose Coder profile uses the rebuilt guest. Start a fresh Run from that
+version. Legacy Flow versions keep their original result contract.
 The Coder captures unchanged snapshots as well, allowing an unavailable check
 to be reported before any edit. Empty source changes no longer mask `-1` behind
 a capture error. Rework can retain a verified empty incremental patch alongside
