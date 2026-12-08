@@ -304,9 +304,7 @@ fn verified_records(
   let result: CodexResultRecord<serde_json::Value> =
     serde_json::from_slice(&result_document.bytes).map_err(|_| invalid())?;
   let provenance: CodexProvenanceRecord = serde_json::from_slice(&provenance_document.bytes).map_err(|_| invalid())?;
-  if !valid_trace(&trace_document.bytes, &provenance) {
-    return Err(ApplicationError::FactoryExecutionTraceInvalid);
-  }
+  validate_trace(&trace_document.bytes, &provenance).map_err(ApplicationError::FactoryExecutionTraceInvalid)?;
   if !valid_provenance_window(&provenance, &expected.execution_window) {
     return Err(invalid());
   }

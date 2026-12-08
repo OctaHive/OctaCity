@@ -10,7 +10,7 @@ use octacity_server_domain::{AttemptId, BuildId, JobId};
 
 use super::{
   FactoryCodexOutputDocument, FactoryCodexProvenanceContract, FactoryNativeCaptureStatus,
-  evidence::{document_map, output_map, valid_provenance_identity, valid_provenance_window, valid_trace},
+  evidence::{document_map, output_map, valid_provenance_identity, valid_provenance_window, validate_trace},
   records::CodexProvenanceRecord,
 };
 use crate::{
@@ -137,9 +137,7 @@ pub fn verify_codex_native_capture(
   {
     return Err(invalid());
   }
-  if !valid_trace(&trace.bytes, &record) {
-    return Err(ApplicationError::FactoryExecutionTraceInvalid);
-  }
+  validate_trace(&trace.bytes, &record).map_err(ApplicationError::FactoryExecutionTraceInvalid)?;
   Ok(FactoryCodexNativeCapture {
     toolchain,
     prompt_digest,

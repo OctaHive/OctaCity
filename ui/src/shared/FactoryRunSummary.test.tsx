@@ -1283,7 +1283,13 @@ it.each([
   },
 );
 
-it('keeps a specific execution journal refusal visible after loading Run details', async () => {
+it.each([
+  [undefined, 'The execution journal failed verification. The step result was not accepted.'],
+  ['sensitive_material', 'The execution journal contains data that was not safely redacted.'],
+  ['invalid_format', 'The execution journal contains an invalid or oversized record.'],
+  ['invalid_sequence', 'The execution journal has an invalid event order or timestamp.'],
+  ['integrity_mismatch', 'The execution journal does not match its provenance.'],
+])('shows execution journal refusal %s after loading Run details', async (detail, message) => {
   const original = runFixture();
   const retained = {
     ...original,
@@ -1295,7 +1301,7 @@ it('keeps a specific execution journal refusal visible after loading Run details
         cycle_id: 'cycle-instance',
         node: 'implementation',
         phase: 'node_execution',
-        reason: { kind: 'execution_trace_invalid' },
+        reason: { kind: 'execution_trace_invalid', detail },
       },
     },
   };
@@ -1316,9 +1322,7 @@ it('keeps a specific execution journal refusal visible after loading Run details
     />,
   );
   const alert = screen.getByRole('alert');
-  expect(alert.textContent).toContain(
-    'The execution journal failed verification. The step result was not accepted.',
-  );
+  expect(alert.textContent).toContain(message);
   expect(alert.textContent).toContain('implementation');
   expect(within(alert).getByText('Execution blocked')).toBeTruthy();
 });

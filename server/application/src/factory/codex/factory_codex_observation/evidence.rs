@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use octacity_protocol::RunnerEventPayload;
 use octacity_server_artifacts::{ArtifactIdentity, ArtifactType};
 use octacity_server_factory::{FactoryArtifactReference, FactoryDigest, FactoryTaskEnvelope};
+use octacity_server_store::FactoryExecutionTraceFailure;
 use serde::Deserialize;
 
 use super::{
@@ -228,9 +229,13 @@ fn control_free(value: &str) -> bool {
   value.chars().all(|character| !character.is_control())
 }
 
-pub(super) fn valid_trace(bytes: &[u8], provenance: &CodexProvenanceRecord) -> bool {
+pub(super) fn validate_trace(
+  bytes: &[u8],
+  provenance: &CodexProvenanceRecord,
+) -> Result<(), FactoryExecutionTraceFailure> {
+  use FactoryExecutionTraceFailure::{IntegrityMismatch, InvalidFormat, InvalidSequence};
   if !bytes.is_empty() && !bytes.ends_with(b"\n") {
-    return false;
+    return Err(InvalidFormat);
   }
   let mut expected_sequence = 0_u64;
   let mut last_observed = provenance.timing.started_unix_millis;
@@ -241,26 +246,23 @@ pub(super) fn valid_trace(bytes: &[u8], provenance: &CodexProvenanceRecord) -> b
     .enumerate()
   {
     if index >= MAX_TRACE_RECORDS {
-      return false;
+      return Err(InvalidFormat);
     }
-    let Ok(record) = serde_json::from_slice::<CodexTraceRecord>(line) else {
-      return false;
-    };
-    if record.format_version == 2 && terminal_observed {
-      return false;
+    let record: CodexTraceRecord = serde_json::from_slice(line).map_err(|_| InvalidFormat)?;
+    if record.format_version != provenance.trace_format_version {
+      return Err(InvalidFormat);
     }
-    if record.format_version != provenance.trace_format_version
-      || record.sequence != expected_sequence
-      || !valid_trace_event(&record.event)
-    {
-      return false;
+    if (record.format_version == 2 && terminal_observed) || record.sequence != expected_sequence {
+      return Err(InvalidSequence);
     }
+    validate_trace_event(&record.event)?;
     match (record.format_version, record.observed_at_unix_millis) {
       (1, None) => {}
       (2, Some(observed)) if observed >= last_observed && observed <= provenance.timing.finished_unix_millis => {
         last_observed = observed
       }
-      _ => return false,
+      (1 | 2, _) => return Err(InvalidSequence),
+      _ => return Err(InvalidFormat),
     }
     terminal_observed |= matches!(
       record.event.get("type").and_then(serde_json::Value::as_str),
@@ -273,32 +275,32 @@ pub(super) fn valid_trace(bytes: &[u8], provenance: &CodexProvenanceRecord) -> b
     provenance.trace_format_version,
     &provenance.capture,
   ) {
-    (1, 1, None) => expected_sequence > 0,
-    (2, 2, Some(capture)) => {
-      (capture.status != FactoryNativeCaptureStatus::Complete || terminal_observed)
+    (1, 1, None) if expected_sequence > 0 => Ok(()),
+    (2, 2, Some(capture))
+      if (capture.status != FactoryNativeCaptureStatus::Complete || terminal_observed)
         && capture.coverage == "emitted_native_events"
         && capture.record_count == expected_sequence
         && capture.terminal_observed == terminal_observed
         && capture.trace_digest.algorithm == "blake3"
-        && capture.trace_digest.value == FactoryDigest::content_blake3(bytes).to_string()
+        && capture.trace_digest.value == FactoryDigest::content_blake3(bytes).to_string() =>
+    {
+      Ok(())
     }
-    _ => false,
+    (2, 2, _) => Err(IntegrityMismatch),
+    _ => Err(InvalidFormat),
   }
 }
 
-fn valid_trace_event(event: &serde_json::Value) -> bool {
-  let Some(object) = event.as_object() else {
-    return false;
-  };
-  if !object
+fn validate_trace_event(event: &serde_json::Value) -> Result<(), FactoryExecutionTraceFailure> {
+  if !event
     .get("type")
     .and_then(serde_json::Value::as_str)
     .is_some_and(valid_trace_discriminator)
   {
-    return false;
+    return Err(FactoryExecutionTraceFailure::InvalidFormat);
   }
   let mut remaining = MAX_TRACE_NODES;
-  valid_trace_value(event, 0, &mut remaining)
+  validate_trace_value(event, 0, &mut remaining)
 }
 
 fn valid_trace_discriminator(value: &str) -> bool {
@@ -309,37 +311,44 @@ fn valid_trace_discriminator(value: &str) -> bool {
       .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'.' | b'-'))
 }
 
-fn valid_trace_value(value: &serde_json::Value, depth: usize, remaining: &mut usize) -> bool {
+fn validate_trace_value(
+  value: &serde_json::Value,
+  depth: usize,
+  remaining: &mut usize,
+) -> Result<(), FactoryExecutionTraceFailure> {
+  use FactoryExecutionTraceFailure::{InvalidFormat, SensitiveMaterial};
   if depth > MAX_TRACE_DEPTH || *remaining == 0 {
-    return false;
+    return Err(InvalidFormat);
   }
   *remaining -= 1;
   match value {
-    serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => true,
-    serde_json::Value::String(value) => {
-      // Tool output is data: JSON-escaped NULs and terminal sequences are valid.
-      // The caller bounds and verifies the complete Artifact against the frozen
-      // result byte budget. A separate per-string UI bound must not reject a
-      // valid native command/MCP result in the retained execution journal.
-      // Discriminators, keys, structure, framing and integrity stay validated.
-      !octacity_server_factory::contains_sensitive_material(value)
+    // Tool output may contain JSON-escaped control bytes. The caller bounds
+    // the complete Artifact instead of imposing the UI's per-string limit.
+    serde_json::Value::String(value) if octacity_server_factory::contains_sensitive_material(value) => {
+      Err(SensitiveMaterial)
     }
     serde_json::Value::Array(values) => values
       .iter()
-      .all(|value| valid_trace_value(value, depth + 1, remaining)),
-    serde_json::Value::Object(values) => values
-      .iter()
-      .all(|(key, value)| valid_trace_key(key) && valid_trace_value(value, depth + 1, remaining)),
+      .try_for_each(|value| validate_trace_value(value, depth + 1, remaining)),
+    serde_json::Value::Object(values) => values.iter().try_for_each(|(key, value)| {
+      validate_trace_key(key)?;
+      validate_trace_value(value, depth + 1, remaining)
+    }),
+    _ => Ok(()),
   }
 }
 
-fn valid_trace_key(value: &str) -> bool {
-  value.len() <= 64
-    && control_free(value)
-    && !matches!(
-      value.to_ascii_lowercase().as_str(),
-      "authorization" | "credential" | "password" | "private_key" | "secret" | "signature" | "token"
-    )
+fn validate_trace_key(value: &str) -> Result<(), FactoryExecutionTraceFailure> {
+  if value.len() > 64 || !control_free(value) {
+    return Err(FactoryExecutionTraceFailure::InvalidFormat);
+  }
+  if matches!(
+    value.to_ascii_lowercase().as_str(),
+    "authorization" | "credential" | "password" | "private_key" | "secret" | "signature" | "token"
+  ) {
+    return Err(FactoryExecutionTraceFailure::SensitiveMaterial);
+  }
+  Ok(())
 }
 
 pub(super) fn valid_runner_events(events: &[RunnerEventPayload]) -> bool {

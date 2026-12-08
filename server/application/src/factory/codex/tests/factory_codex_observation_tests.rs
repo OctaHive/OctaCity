@@ -1689,30 +1689,57 @@ fn manual_model_cannot_reuse_another_models_exact_token_prices() {
 #[test]
 fn invalid_native_trace_keeps_a_safe_specific_failure_class() {
   let (_, profile, schema) = node_observation_fixture();
-  let mut fixture = native_capture_fixture("facts");
-  fixture.replace_document_bytes("codex-run-trace", b"{invalid trace}\n".to_vec());
-  let error = crate::verify_codex_node_run(
-    crate::FactoryCodexNodeRunContract {
-      model_identifier: None,
-      usage_policy: &crate::FactoryCodexUsagePolicy::ReportedCost,
-      profile: &profile,
-      schema: &schema,
-      prompt_digest: fixture.envelope.digests().prompt_provenance,
-      source_revision: Some(fixture.envelope.subject().exact().unwrap().base_revision()),
-      budget: fixture.envelope.budget(),
-      execution_window: Timestamp::from_unix_millis(1000).unwrap()..=Timestamp::from_unix_millis(1010).unwrap(),
-    },
-    &fixture.documents,
-  )
-  .err()
-  .expect("invalid trace cannot authorize a result");
-  assert_eq!(error.to_string(), "Factory execution journal failed verification");
-  let native_error =
-    crate::verify_codex_native_capture(native_capture_contract(&fixture, &profile), &fixture.documents)
-      .err()
-      .expect("invalid native capture cannot be accepted");
-  assert_eq!(
-    native_error.to_string(),
-    "Factory execution journal failed verification"
-  );
+  let mut malformed = native_capture_fixture("facts");
+  malformed.replace_document_bytes("codex-run-trace", b"{invalid trace}\n".to_vec());
+  let sensitive = native_capture_fixture("docker run -e MINIO_ROOT_PASSWORD=synthetic-fixture");
+  let mut sequence = native_capture_fixture("facts");
+  let trace = sequence
+    .documents
+    .iter()
+    .find(|doc| doc.identity.logical_name.as_str() == "codex-run-trace")
+    .unwrap();
+  let trace = std::str::from_utf8(&trace.bytes).unwrap();
+  let trace = trace.replacen("\"sequence\":1", "\"sequence\":5", 1);
+  sequence.replace_document_bytes("codex-run-trace", trace.into_bytes());
+  let mut mismatch = native_capture_fixture("facts");
+  let trace = mismatch
+    .documents
+    .iter()
+    .find(|doc| doc.identity.logical_name.as_str() == "codex-run-trace")
+    .unwrap();
+  let trace = std::str::from_utf8(&trace.bytes).unwrap();
+  let trace = trace.replacen("facts", "other facts", 1);
+  mismatch.replace_document_bytes("codex-run-trace", trace.into_bytes());
+  for (fixture, reason) in [
+    (malformed, "InvalidFormat"),
+    (sensitive, "SensitiveMaterial"),
+    (sequence, "InvalidSequence"),
+    (mismatch, "IntegrityMismatch"),
+  ] {
+    let node_error = crate::verify_codex_node_run(
+      crate::FactoryCodexNodeRunContract {
+        model_identifier: None,
+        usage_policy: &crate::FactoryCodexUsagePolicy::ReportedCost,
+        profile: &profile,
+        schema: &schema,
+        prompt_digest: fixture.envelope.digests().prompt_provenance,
+        source_revision: Some(fixture.envelope.subject().exact().unwrap().base_revision()),
+        budget: fixture.envelope.budget(),
+        execution_window: Timestamp::from_unix_millis(1000).unwrap()..=Timestamp::from_unix_millis(1010).unwrap(),
+      },
+      &fixture.documents,
+    )
+    .err()
+    .expect("invalid trace cannot authorize a result");
+    let native_error =
+      crate::verify_codex_native_capture(native_capture_contract(&fixture, &profile), &fixture.documents)
+        .err()
+        .expect("invalid native capture cannot be accepted");
+    for error in [node_error, native_error] {
+      assert_eq!(
+        error.to_string(),
+        format!("Factory execution journal failed verification ({reason})")
+      );
+    }
+  }
 }

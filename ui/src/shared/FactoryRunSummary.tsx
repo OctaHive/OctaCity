@@ -21,6 +21,13 @@ const budgetResourceMessages = {
   output_bytes: 'factory.budgetOutput',
 } as const;
 
+const executionTraceMessages = {
+  sensitive_material: 'factory.flowExecutionTraceSensitive',
+  invalid_format: 'factory.flowExecutionTraceFormat',
+  invalid_sequence: 'factory.flowExecutionTraceSequence',
+  integrity_mismatch: 'factory.flowExecutionTraceIntegrity',
+} as const;
+
 const metrics = [
   ['attempts', 'max_attempts', 'factory.budgetAttempts'],
   ['tokens', 'max_tokens', 'factory.budgetTokens'],
@@ -48,6 +55,12 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
   );
   const inputRejection = diagnostics.input_rejection;
   const flowFailure = diagnostics.flow_failure;
+  const traceFailure =
+    flowFailure?.reason?.kind === 'execution_trace_invalid' ? flowFailure.reason.detail : undefined;
+  const traceFailureMessage =
+    traceFailure && Object.hasOwn(executionTraceMessages, traceFailure)
+      ? executionTraceMessages[traceFailure]
+      : 'factory.flowExecutionTraceInvalid';
   const flowFailureMessages = {
     control: 'factory.flowControlInvalid',
     input_preparation: 'factory.flowInputInvalid',
@@ -154,7 +167,7 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
                 : flowFailure.reason?.kind === 'profile_selection_timed_out'
                   ? t('factory.flowProfileSelectionTimedOut')
                   : flowFailure.reason?.kind === 'execution_trace_invalid'
-                    ? t('factory.flowExecutionTraceInvalid')
+                    ? t(traceFailureMessage)
                     : t(flowFailureMessages[flowFailure.phase])}
             </p>
             <Link

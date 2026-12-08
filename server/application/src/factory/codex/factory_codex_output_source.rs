@@ -565,7 +565,9 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
       verify_codex_node_run(contract, &documents)
     }
     .map_err(|error| match error {
-      ApplicationError::FactoryExecutionTraceInvalid => OrdinaryBuildApplicationError::ExecutionTraceInvalid,
+      ApplicationError::FactoryExecutionTraceInvalid(detail) => {
+        OrdinaryBuildApplicationError::ExecutionTraceInvalid(detail)
+      }
       ApplicationError::Store(StoreError::Unavailable) => Unavailable,
       ApplicationError::CapabilityUnavailable => Unavailable,
       _ => Invalid,

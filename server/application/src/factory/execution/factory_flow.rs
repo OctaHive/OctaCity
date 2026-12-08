@@ -527,7 +527,9 @@ impl<S: FactoryRunStore + FactoryPhasePoolStore, E: FactoryNodeExecutor, I: Fact
               node: Some(target.node),
               phase,
               reason: match error {
-                ApplicationError::FactoryExecutionTraceInvalid => Some(FactoryFlowFailureReason::ExecutionTraceInvalid),
+                ApplicationError::FactoryExecutionTraceInvalid(detail) => {
+                  Some(FactoryFlowFailureReason::ExecutionTraceInvalid { detail: Some(detail) })
+                }
                 ApplicationError::FactoryProfileSelectionTimedOut => {
                   Some(FactoryFlowFailureReason::ProfileSelectionTimedOut)
                 }

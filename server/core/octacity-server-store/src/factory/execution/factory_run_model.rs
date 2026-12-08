@@ -129,12 +129,40 @@ pub enum FactoryFlowFailurePhase {
   NodeExecution,
 }
 
+/// Safe reason a retained execution journal could not be accepted.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FactoryExecutionTraceFailure {
+  /// Unredacted credential markers or credential fields in a record.
+  SensitiveMaterial,
+  /// Invalid encoding, event shape, format version or structural bound.
+  InvalidFormat,
+  /// A gap, inconsistent timestamp or event after the terminal record.
+  InvalidSequence,
+  /// Retained provenance does not match the journal.
+  IntegrityMismatch,
+}
+
+impl FactoryExecutionTraceFailure {
+  /// Complete vocabulary for the management API schema.
+  pub const ALL: [Self; 4] = [
+    Self::SensitiveMaterial,
+    Self::InvalidFormat,
+    Self::InvalidSequence,
+    Self::IntegrityMismatch,
+  ];
+}
+
 /// Specific, closed explanation containing only owner-verified public identifiers.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FactoryFlowFailureReason {
   /// Native execution evidence was rejected; private trace bytes are never persisted here.
-  ExecutionTraceInvalid,
+  ExecutionTraceInvalid {
+    /// Omitted by historical checkpoints that saved only the refusal class.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    detail: Option<FactoryExecutionTraceFailure>,
+  },
   /// The frozen profile-selection/dispatch window has expired.
   ProfileSelectionTimedOut,
   /// A declared Context input failed validation; its logical name is safe to display.

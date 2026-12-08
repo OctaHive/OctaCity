@@ -649,6 +649,7 @@ pub use factory::commands::factory_command_observation::{
   FactoryCommandObservationReportVersion, verify_factory_command_observation,
 };
 pub use factory::commands::factory_command_output_source::FactoryCommandBuildOutputSource;
+pub use octacity_server_store::FactoryExecutionTraceFailure;
 
 pub use factory::commands::factory_command::{
   CompiledFactoryCommandTask, FactoryCommandBuildProfile, FactoryCommandOctafile, FactoryCommandProgram,

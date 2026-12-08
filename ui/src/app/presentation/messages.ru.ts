@@ -2954,6 +2954,13 @@ export const ruMessages = {
     'Не удалось подготовить контекст для выбранного исходника. Проверьте привязки контекста и ревизии исходников.',
   'factory.flowExecutionTraceInvalid':
     'Журнал выполнения не прошёл проверку. Результат шага не принят. Проверьте артефакты Build: codex-run-trace и codex-run-provenance.',
+  'factory.flowExecutionTraceSensitive': 'В журнале найдены признаки незамаскированных секретов.',
+  'factory.flowExecutionTraceFormat':
+    'В журнале выполнения есть запись неверного формата или размера.',
+  'factory.flowExecutionTraceSequence':
+    'В журнале выполнения нарушен порядок событий или их временных меток.',
+  'factory.flowExecutionTraceIntegrity':
+    'Журнал выполнения не совпадает с данными о его происхождении.',
   'factory.flowExecutionInvalid':
     'Не удалось продолжить шаг из сохранённого состояния исполнения. Проверьте выбор профиля и диагностику Flow.',
   'factory.openFlowDiagnostics': 'Открыть диагностику Flow',

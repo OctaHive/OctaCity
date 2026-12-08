@@ -1382,6 +1382,15 @@ stand, update the installation, open the v7 example, select the OctaCity
 repository and the new verifier, and publish the Flow and its Configuration.
 Startup retains existing Configuration and verifier pins for saved Runs.
 
+When Server stops a Run because it rejected the Codex execution journal, Run
+details shows the reason saved with the failed step. It distinguishes missing
+redaction, invalid record format, incorrect event order or timestamps, and a
+mismatch with captured provenance. Older Runs without a saved detail show the
+general journal rejection. The reason contains no journal text. A compatible
+Octa Codex plugin masks fields containing credential markers before writing
+and hashing the trace, including markers in command output copied from source
+files and documentation. Server still verifies the resulting journal.
+
 Reviewer reports may include the optional closed `preparation_failure` field.
 Examples admitted by the review schema are
 `toolchain_unavailable`, `check_dependency_unavailable`,

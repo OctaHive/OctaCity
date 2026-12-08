@@ -12,7 +12,7 @@ use super::{
   CodexHarnessOutcome, FactoryCodexObservationStatus, FactoryCodexOutputDocument,
   evidence::{
     artifact_reference, document_map, output_map, record_output_types, valid_provenance,
-    valid_provider_unavailable_events, valid_runner_events, valid_trace,
+    valid_provider_unavailable_events, valid_runner_events, validate_trace,
   },
   records::{CodexProvenanceRecord, CodexResultRecord},
 };
@@ -82,7 +82,7 @@ pub(super) fn validate_codex_run<T: DeserializeOwned>(
   }
   let result: CodexResultRecord<T> = parse_record(&result_document.bytes, base_usage)?;
   let provenance: CodexProvenanceRecord = parse_record(&provenance_document.bytes, base_usage)?;
-  if !valid_provenance(envelope, &result, &provenance) || !valid_trace(&trace_document.bytes, &provenance) {
+  if !valid_provenance(envelope, &result, &provenance) || validate_trace(&trace_document.bytes, &provenance).is_err() {
     return Err(failure(FactoryCodexObservationStatus::InvalidSchema, base_usage));
   }
   let tokens = result

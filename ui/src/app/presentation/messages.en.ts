@@ -2934,6 +2934,13 @@ export const enMessages = {
     'The configured context could not be prepared for the selected code resource. Review the context and source revision bindings.',
   'factory.flowExecutionTraceInvalid':
     'The execution journal failed verification. The step result was not accepted. Open the Build artifacts codex-run-trace and codex-run-provenance.',
+  'factory.flowExecutionTraceSensitive':
+    'The execution journal contains data that was not safely redacted.',
+  'factory.flowExecutionTraceFormat':
+    'The execution journal contains an invalid or oversized record.',
+  'factory.flowExecutionTraceSequence':
+    'The execution journal has an invalid event order or timestamp.',
+  'factory.flowExecutionTraceIntegrity': 'The execution journal does not match its provenance.',
   'factory.flowExecutionInvalid':
     'The step could not continue from its saved execution state. Review its profile selection and Flow diagnostics.',
   'factory.openFlowDiagnostics': 'Open Flow diagnostics',

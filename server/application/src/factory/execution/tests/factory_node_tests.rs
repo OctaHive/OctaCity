@@ -313,7 +313,7 @@ fn execution_trace_refusal_survives_owner_recovery_and_run_details() {
   impl FactoryNodeExecutor for RejectedTrace {
     async fn observe(&self, _: FactoryNodeExecutionRequest<'_>) -> Result<FactoryNodeExecutionStep, ApplicationError> {
       Err(crate::factory::execution::factory_node_build::build_error(
-        OrdinaryBuildApplicationError::ExecutionTraceInvalid,
+        OrdinaryBuildApplicationError::ExecutionTraceInvalid(crate::FactoryExecutionTraceFailure::SensitiveMaterial),
       ))
     }
     async fn cancel(
@@ -362,7 +362,7 @@ fn execution_trace_refusal_survives_owner_recovery_and_run_details() {
     assert_eq!(&restored, failure);
     assert_eq!(
       serde_json::to_value(&restored).unwrap()["reason"],
-      serde_json::json!({"kind":"execution_trace_invalid"})
+      serde_json::json!({"kind":"execution_trace_invalid","detail":"sensitive_material"})
     );
     let queries = crate::AuthorizedQueryHandler::new(
       Arc::new(crate::TrustedNetworkManagementPolicy),
@@ -377,7 +377,7 @@ fn execution_trace_refusal_survives_owner_recovery_and_run_details() {
       .unwrap();
     assert_eq!(
       serde_json::to_value(details.diagnostics).unwrap()["flow_failure"]["reason"],
-      serde_json::json!({"kind":"execution_trace_invalid"})
+      serde_json::json!({"kind":"execution_trace_invalid","detail":"sensitive_material"})
     );
     assert_eq!(
       runner().reconcile_flow(run, claim.id, at(13)).await.unwrap(),
