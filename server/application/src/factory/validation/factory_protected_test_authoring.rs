@@ -85,6 +85,7 @@ where
         intent,
         verify: |execution: &octacity_server_factory::FlowBuildExecution, outputs: &FactoryNodeBuildOutputs| {
           verify_protected_test_handoff(intent, execution, outputs, &plan, &self.manifest, schema, observed_at)
+            .map(|()| None)
         },
       },
     );

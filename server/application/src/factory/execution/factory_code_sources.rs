@@ -1,8 +1,13 @@
 //! Code availability is an authorized projection of existing Repository definitions.
 use crate::{ApplicationError, FactoryValidationDiagnostics, ManagementAuthorizationPolicy, ManagementRequestContext};
 use octacity_server_domain::ProjectId;
-use octacity_server_factory::{FactoryDigest, FactoryFlowConfiguration, FactoryRepositoryRef};
+use octacity_server_factory::{
+  FactoryDigest, FactoryFlowConfiguration, FactoryKey, FactoryRepositoryRef, FlowCodeBinding, FlowCodeRevision,
+  FlowCodeScope, FlowInputBinding, FlowNodeKind, FlowValueMapping, ImmutableReference, MountMode,
+};
 use octacity_server_store::{ConfigurationStore, PublishedRepository};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// Shared exact reference over the Repository owner's immutable definition.
 pub(crate) fn repository_reference(repository: &PublishedRepository) -> Result<FactoryRepositoryRef, ApplicationError> {
@@ -14,6 +19,127 @@ pub(crate) fn repository_reference(repository: &PublishedRepository) -> Result<F
       &serde_json::to_vec(&repository.definition).map_err(|_| ApplicationError::invalid())?,
     ),
   })
+}
+
+/// Compare GitHub repository identities, accepting the provider's HTTPS clone form.
+pub(crate) fn same_check_repository(locator: &str, required: &str) -> bool {
+  fn github_path(locator: &str) -> Option<(&str, &str)> {
+    let (scheme, address) = locator.split_once("://")?;
+    let (authority, path) = address.split_once('/')?;
+    if !scheme.eq_ignore_ascii_case("https") || !authority.eq_ignore_ascii_case("github.com") {
+      return None;
+    }
+    let mut parts = path.split('/').filter(|part| !part.is_empty());
+    let owner = parts.next()?;
+    let repository = parts.next()?;
+    let repository = repository.strip_suffix(".git").unwrap_or(repository);
+    let valid = |part: &str| {
+      !matches!(part, "" | "." | "..")
+        && part
+          .bytes()
+          .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    };
+    (parts.next().is_none() && valid(owner) && valid(repository)).then_some((owner, repository))
+  }
+  locator == required
+    || github_path(locator).zip(github_path(required)).is_some_and(
+      |((owner, repo), (expected_owner, expected_repo))| {
+        owner.eq_ignore_ascii_case(expected_owner) && repo.eq_ignore_ascii_case(expected_repo)
+      },
+    )
+}
+
+/// Only this versioned input contract reserves the public check plan fields.
+pub(crate) fn uses_repository_check_plan(schema: &ImmutableReference) -> bool {
+  schema.identity().as_str() == "factory.base.protected_validation_input"
+    && matches!(schema.version().as_str(), "v2" | "v3")
+}
+
+pub(crate) fn requires_repository_targets(schema: &ImmutableReference) -> bool {
+  uses_repository_check_plan(schema) && schema.version().as_str() == "v3"
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RepositoryCheck {
+  pub(crate) class: FactoryKey,
+  pub(crate) argv: Vec<String>,
+}
+
+fn unittest_target(target: &str) -> bool {
+  target.split('.').all(|part| {
+    let mut bytes = part.bytes();
+    bytes
+      .next()
+      .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+      && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+  })
+}
+
+/// Use the same plan decoder during authoring and when materializing the frozen input.
+pub(crate) fn parse_repository_checks(
+  value: &serde_json::Value,
+  require_targets: bool,
+) -> Option<Vec<RepositoryCheck>> {
+  let checks = Vec::<RepositoryCheck>::deserialize(value).ok()?;
+  if checks.is_empty() || checks.len() > 8 {
+    return None;
+  }
+  let mut classes = BTreeSet::new();
+  for check in &checks {
+    if check.argv.is_empty()
+      || check.argv.len() > 32
+      || check
+        .argv
+        .iter()
+        .any(|arg| arg.is_empty() || arg.len() > 512 || arg.contains('\0'))
+    {
+      return None;
+    }
+    if require_targets {
+      let [program, flag, module, targets @ ..] = check.argv.as_slice() else {
+        return None;
+      };
+      if program != "python3"
+        || flag != "-m"
+        || module != "unittest"
+        || targets.is_empty()
+        || !targets.iter().all(|target| unittest_target(target))
+        || !classes.insert(&check.class)
+      {
+        return None;
+      }
+    }
+  }
+  Some(checks)
+}
+
+/// Reads the literal repository requirement of a configured verification step.
+pub(crate) fn required_check_source<'a>(
+  binding: Option<&'a FlowInputBinding>,
+  schema: Option<&ImmutableReference>,
+) -> Result<Option<&'a str>, ApplicationError> {
+  let Some(schema) = schema.filter(|schema| uses_repository_check_plan(schema)) else {
+    return Ok(None);
+  };
+  let constant = |name| match binding.map(|binding| binding.mapping().value()) {
+    Some(FlowValueMapping::Object { fields }) => fields.iter().find_map(|(key, mapping)| match mapping {
+      FlowValueMapping::Constant { value } if key.as_str() == name => Some(value),
+      _ => None,
+    }),
+    _ => None,
+  };
+  if requires_repository_targets(schema)
+    && constant("repository_checks")
+      .and_then(|value| parse_repository_checks(value, true))
+      .is_none()
+  {
+    return Err(FactoryValidationDiagnostics::invalid("/inputs/repository_checks"));
+  }
+  constant("repository_check_source")
+    .and_then(serde_json::Value::as_str)
+    .map(Some)
+    .ok_or_else(ApplicationError::invalid)
 }
 
 /// Metadata validation performs no VCS resolution, credential read or permission mutation.
@@ -28,6 +154,23 @@ pub(crate) async fn validate_sources(
     .map_err(|_| ApplicationError::invalid())?;
   for definition in closure.definitions() {
     for node in definition.nodes() {
+      if node.kind() == FlowNodeKind::BuildCommand
+        && required_check_source(node.input_binding(), node.input_schema())?.is_some()
+      {
+        match node.code() {
+          Some(FlowCodeBinding::Source {
+            revision: FlowCodeRevision::AcceptedCandidate { .. },
+            scope,
+            access,
+            ..
+          }) => {
+            if *scope != FlowCodeScope::Repository || *access != MountMode::ReadOnly {
+              return Err(invalid_binding(node.key(), "/code/scope"));
+            }
+          }
+          _ => return Err(invalid_binding(node.key(), "/code/revision")),
+        }
+      }
       for mount in node
         .permissions()
         .mounts()
@@ -72,6 +215,14 @@ pub(crate) async fn validate_sources(
       crate::triggers::manual_trigger::select_source(&source.selection, &repository)
         .map_err(|_| FactoryValidationDiagnostics::invalid(format!("/code_sources/{alias}/selection")))?;
       for node in definition.nodes() {
+        if let Some(FlowCodeBinding::Source { source: selected, .. }) = node.code()
+          && selected == alias
+          && node.kind() == FlowNodeKind::BuildCommand
+          && let Some(required) = required_check_source(node.input_binding(), node.input_schema())?
+          && !same_check_repository(repository.definition.repository_locator.as_str(), required)
+        {
+          return Err(invalid_binding(node.key(), &field));
+        }
         if let Some(octacity_server_factory::FlowCodeBinding::Source {
           source: selected,
           revision: octacity_server_factory::FlowCodeRevision::ExactRevision { revision },

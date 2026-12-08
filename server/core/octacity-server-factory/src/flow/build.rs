@@ -32,13 +32,15 @@ pub enum CommandPreparationFailure {
   CheckDependencyUnavailable,
   /// The UI check reported an unavailable browser executable.
   CheckBrowserUnavailable,
+  /// The installed verifier does not implement the frozen public check plan.
+  RepositoryCheckPlanMismatch,
   /// Exit 1 lacks the assertion marker or required safe failure observations.
   AssertionResultMissing,
 }
 
 impl CommandPreparationFailure {
   /// The finite report vocabulary, reused by schema publishers.
-  pub const ALL: [Self; 14] = [
+  pub const ALL: [Self; 15] = [
     Self::DependencyMismatch,
     Self::GeneratedContractMismatch,
     Self::ToolchainUnavailable,
@@ -52,6 +54,7 @@ impl CommandPreparationFailure {
     Self::CheckOutputLimitExceeded,
     Self::CheckDependencyUnavailable,
     Self::CheckBrowserUnavailable,
+    Self::RepositoryCheckPlanMismatch,
     Self::AssertionResultMissing,
   ];
 }
@@ -71,6 +74,52 @@ pub struct CommandClassResult {
   /// Public acceptance coordinates and numeric observations, never test text.
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub assertions: Vec<AssertionFailure>,
+  /// Failure of a required public suite, with the exact command from the Flow plan.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub repository_failure: Option<RepositoryCheckFailure>,
+  /// Results for the frozen repository targets, including results before an interruption.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub repository_targets: Vec<RepositoryTargetResult>,
+}
+
+/// A bounded observation for one public module or test from the installed plan.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepositoryTargetResult {
+  /// Exact target name from the declared command.
+  pub target: String,
+  /// Verifier observation for this target alone.
+  pub outcome: crate::DeterministicGateOutcome,
+  /// Candidate-side failure, present only for a failed target.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub failure: Option<RepositoryCheckFailureReason>,
+  /// Execution failure, present only for an indeterminate target.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub preparation_failure: Option<CommandPreparationFailure>,
+}
+
+/// Closed suite result without output, paths from a traceback or code snippets.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepositoryCheckFailure {
+  /// The installed command as declared by the frozen plan.
+  pub argv: Vec<String>,
+  /// Why the suite did not produce a passing result.
+  pub reason: RepositoryCheckFailureReason,
+}
+
+/// Actionable public-suite outcomes produced by the installed test driver.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RepositoryCheckFailureReason {
+  /// A test reported a failure or error.
+  TestsFailed,
+  /// At least one requested suite could not be loaded from the candidate.
+  TestLoadFailed,
+  /// The suite was empty or all collected tests were skipped.
+  NoTestsExecuted,
+  /// Candidate execution ended before the suite returned a result.
+  TestExecutionIncomplete,
 }
 
 /// Maximum independent failed observations retained for one test class.
@@ -108,6 +157,8 @@ impl CommandClassResult {
   /// Rejects contradictory outcomes, unbounded feedback and nonfailed comparisons.
   pub fn diagnostics_are_valid(&self) -> bool {
     (self.preparation_failure.is_none() || self.outcome == crate::DeterministicGateOutcome::Indeterminate)
+      && (self.repository_failure.is_none()
+        || (self.outcome == crate::DeterministicGateOutcome::Failed && self.assertions.is_empty()))
       && self.assertions.len() <= MAX_ASSERTIONS_PER_CLASS
       && (self.assertions.is_empty() || self.outcome == crate::DeterministicGateOutcome::Failed)
       && self.assertions.iter().all(|item| {

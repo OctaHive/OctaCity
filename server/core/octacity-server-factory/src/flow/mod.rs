@@ -68,7 +68,8 @@ mod record;
 pub use action::{FlowActionBinding, MAX_FLOW_ACTION_PARAMETER_BYTES, PUBLISH_CANDIDATE_ACTION};
 pub use build::{
   AssertionComparison, AssertionFailure, CommandClassResult, CommandPreparationFailure, FlowBuildBinding,
-  FlowBuildProfile, MAX_ASSERTION_INTEGER, MAX_ASSERTIONS_PER_CLASS,
+  FlowBuildProfile, MAX_ASSERTION_INTEGER, MAX_ASSERTIONS_PER_CLASS, RepositoryCheckFailure,
+  RepositoryCheckFailureReason, RepositoryTargetResult,
 };
 pub use data::{
   FlowDataSchema, FlowFieldSchema, FlowPayload, FlowValueSchema, MAX_FLOW_DATA_BYTES, MAX_FLOW_SCHEMA_BYTES,

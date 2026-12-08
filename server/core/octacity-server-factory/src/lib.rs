@@ -238,8 +238,9 @@ pub use flow::{
   MAX_FLOW_INPUT_BINDING_BYTES, MAX_FLOW_MAPPING_BYTES, MAX_FLOW_NESTING_DEPTH, MAX_FLOW_POINTER_BYTES,
   MAX_FLOW_REPEAT_COUNT, MAX_FLOW_SCHEMA_BYTES, MAX_FLOW_SCHEMA_DEPTH, MAX_FLOW_SCHEMA_ENTRIES, MAX_FLOW_SCHEMA_ITEMS,
   MAX_FLOW_VARIANT_NAME_BYTES, NodeAttempt, NodeAttemptCompletion, NodeAttemptCompletionInput, NodeAttemptInput,
-  NodeExecutionIdentity, PinnedFlowDefinitionClosure, PublishedFlowTemplate, ValidatedFlowDefinitionClosure,
-  WorkflowCycle, validate_flow_runtime_history,
+  NodeExecutionIdentity, PinnedFlowDefinitionClosure, PublishedFlowTemplate, RepositoryCheckFailure,
+  RepositoryCheckFailureReason, RepositoryTargetResult, ValidatedFlowDefinitionClosure, WorkflowCycle,
+  validate_flow_runtime_history,
 };
 pub(crate) use flow_graph::{FactoryFlowEdge, analyze_factory_flow_graph};
 pub use identity::{

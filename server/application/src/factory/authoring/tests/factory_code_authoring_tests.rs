@@ -2,6 +2,73 @@
 use super::*;
 
 #[test]
+fn legacy_flow_preserves_custom_fields_named_like_repository_checks() {
+  run_ready(async {
+    let project = ProjectId::generate();
+    let (repositories, _) = code_inventory(project).await;
+    let mut draft = layout_draft();
+    let text = || {
+      FlowFieldSchema::required(FlowValueSchema::String {
+        min_bytes: 1,
+        max_bytes: 256,
+      })
+    };
+    let schema = FlowDataSchema::new(
+      key("layout.legacy-input"),
+      key("v1"),
+      FlowValueSchema::Object {
+        fields: [
+          (key("repository_check_source"), text()),
+          (key("repository_checks"), text()),
+        ]
+        .into(),
+      },
+    )
+    .unwrap();
+    let reference = schema.reference().clone();
+    draft.data_schemas.push(schema);
+    let mut node = serde_json::to_value(&draft.root.nodes[1]).unwrap();
+    node["input_schema"] = serde_json::json!(reference);
+    node["input_binding"]["mapping"]["value"] = serde_json::json!({"mapping":"object","fields":{
+      "repository_check_source":{"mapping":"pointer","path":"/selected"},
+      "repository_checks":{"mapping":"constant","value":"legacy metadata"}
+    }});
+    node["gate"] = serde_json::to_value(
+      FlowGateProgram::new(vec![], key("proofed"))
+        .unwrap()
+        .with_default_output_mapping(
+          FlowDataMapping::new(FlowValueMapping::Pointer {
+            path: "/repository_check_source".into(),
+          })
+          .unwrap(),
+        )
+        .unwrap()
+        .binding()
+        .unwrap(),
+    )
+    .unwrap();
+    draft.root.nodes[1] = serde_json::from_value(node).unwrap();
+    let flow = code_queries(repositories)
+      .handle_query(
+        &context(),
+        crate::ValidateFactoryFlowDefinitionQuery {
+          expected_current_version: None,
+          id: FlowDefinitionId::generate(),
+          project_id: project,
+          draft,
+        },
+      )
+      .await
+      .unwrap();
+    let retained = flow.closure.definition(flow.closure.root()).unwrap();
+    assert_eq!(
+      retained.node(&key("proof_caption")).unwrap().input_schema(),
+      Some(&reference)
+    );
+  });
+}
+
+#[test]
 fn readonly_step_code_rejects_a_writable_source_mount_before_publication() {
   run_ready(async {
     let project = ProjectId::generate();

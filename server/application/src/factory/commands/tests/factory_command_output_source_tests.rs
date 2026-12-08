@@ -591,7 +591,7 @@ impl Fixture {
       source
     };
     let source = if let Some(validation) = &self.validation_source {
-      source.with_protected_validation_input_source(validation.clone())
+      source.with_protected_validation_input_source(validation.clone(), self.profile.outputs[0].clone())
     } else {
       source
     };

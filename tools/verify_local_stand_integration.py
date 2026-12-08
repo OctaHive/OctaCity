@@ -43,7 +43,6 @@ POLL_INTERVAL_SECONDS = 0.5
 RECEIPT_MAX_BYTES = 64 * 1024
 RECEIPT_SCHEMA_VERSION = 3
 GIT_REVISION = re.compile(r"[0-9a-f]{40}")
-GITHUB_COMPONENT = re.compile(r"[A-Za-z0-9_.-]+")
 
 
 class IntegrationError(RuntimeError):
@@ -102,31 +101,10 @@ def _resource_id(response: dict[str, object], description: str) -> str:
 
 
 def _validated_source_repository(value: str) -> str:
-    parsed = parse.urlsplit(value)
-    components = [component for component in parsed.path.split("/") if component]
-    if (
-        parsed.scheme != "https"
-        or parsed.hostname != "github.com"
-        or parsed.port is not None
-        or parsed.username is not None
-        or parsed.password is not None
-        or parsed.query
-        or parsed.fragment
-        or len(components) != 2
-    ):
-        raise IntegrationError(
-            "source repository must be an HTTPS GitHub owner/repository URL"
-        )
-    repository = components[1].removesuffix(".git")
-    if (
-        not repository
-        or GITHUB_COMPONENT.fullmatch(components[0]) is None
-        or GITHUB_COMPONENT.fullmatch(repository) is None
-        or components[0] in {".", ".."}
-        or repository in {".", ".."}
-    ):
-        raise IntegrationError("source repository path is invalid")
-    return f"https://github.com/{components[0]}/{repository}.git"
+    try:
+        return inputs.github_clone_url(value)
+    except ValueError as cause:
+        raise IntegrationError(str(cause)) from cause
 
 
 def _validated_revision(value: str) -> str:

@@ -205,6 +205,26 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
                   {t('factory.reviewAccessProfile')}
                 </Link>
               </>
+            ) : rejection?.kind === 'repository_check_targets' ? (
+              <p>{t('factory.repositoryCheckTargetsMismatch')}</p>
+            ) : rejection?.kind === 'repository_checks' ? (
+              <>
+                {rejection.missing.length ? (
+                  <p>
+                    {t('factory.repositoryChecksMissing', { checks: rejection.missing.join(', ') })}
+                  </p>
+                ) : null}
+                {rejection.duplicated.length ? (
+                  <p>
+                    {t('factory.repositoryChecksDuplicate', {
+                      checks: rejection.duplicated.join(', '),
+                    })}
+                  </p>
+                ) : null}
+                {rejection.unexpected ? (
+                  <p>{t('factory.repositoryChecksUnexpected', { count: rejection.unexpected })}</p>
+                ) : null}
+              </>
             ) : (
               <p className={notice.requestIdentity}>
                 {budgetExceeded

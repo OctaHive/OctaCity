@@ -308,6 +308,32 @@ async fn delivery_fixture() -> DeliveryFixture {
 }
 
 #[test]
+fn octacity_delivery_rejects_an_unrelated_repository_before_resolving_the_graph() {
+  run_ready(async {
+    let fixture = delivery_fixture().await;
+    let mut selection = fixture.selection;
+    selection.preset = release::ISSUE_DELIVERY_CHECK_PLAN.load().unwrap().1;
+    selection.accepted_predecessor = None;
+    let resolver = AuthorizedQueryHandler::new(
+      fixture.policy.clone(),
+      Arc::new(FactoryPresetHandlers::new(fixture.store, fixture.policy).with_repositories(fixture.reader)),
+    );
+    let result = resolver
+      .handle_query(
+        &fixture.context,
+        ResolveFactoryPresetQuery {
+          project_id: fixture.project,
+          selection,
+        },
+      )
+      .await
+      .unwrap();
+    assert!(result.flow.is_none());
+    assert_eq!(result.diagnostics[0].path, "/repository");
+  });
+}
+
+#[test]
 fn resolved_delivery_is_an_editable_ordinary_flow_with_no_implicit_activation() {
   run_ready(async {
     let DeliveryFixture {
@@ -997,7 +1023,8 @@ fn native_observation_command_is_selectable_with_its_exact_report_and_evidence()
     let policy = Arc::new(TrustedNetworkManagementPolicy);
     let choices = FactoryConfigurationChoices::try_new(FactoryConfigurationChoiceEntries {
       references: [
-        ("tool", command.executor.clone()),
+        ("a-operator-label", command.executor.clone()),
+        (command.executor.identity().as_str(), command.executor.clone()),
         ("plugin", command.plugin.clone()),
         ("command", command.identity.clone()),
       ]
@@ -1013,7 +1040,17 @@ fn native_observation_command_is_selectable_with_its_exact_report_and_evidence()
     .unwrap()
     .with_choice_metadata(
       FactoryChoiceKind::NodeCapability,
-      key("tool"),
+      key("a-operator-label"),
+      FactoryChoiceMetadata {
+        node_kinds: vec![FlowNodeKind::BuildCommand],
+        command_output: Some(audit_schema.clone()),
+        ..Default::default()
+      },
+    )
+    .unwrap()
+    .with_choice_metadata(
+      FactoryChoiceKind::NodeCapability,
+      command.executor.identity().clone(),
       FactoryChoiceMetadata {
         node_kinds: vec![FlowNodeKind::BuildCommand],
         ..Default::default()
@@ -1280,7 +1317,7 @@ fn preset_discovery_retains_versions_with_lossless_pagination() {
       .collect::<Vec<_>>();
     assert_eq!(
       versions,
-      ["v1", "v2", "v3", "v4", "v5", "v6"],
+      ["v1", "v2", "v3", "v4", "v5", "v6", "v7"],
       "the usable Console release must remain discoverable alongside the Issue example"
     );
     let expected = [
@@ -1290,6 +1327,7 @@ fn preset_discovery_retains_versions_with_lossless_pagination() {
       ("ticket-delivery", "v4"),
       ("ticket-delivery", "v5"),
       ("ticket-delivery", "v6"),
+      ("ticket-delivery", "v7"),
       ("triage", "v4"),
       ("triage", "v5"),
     ];

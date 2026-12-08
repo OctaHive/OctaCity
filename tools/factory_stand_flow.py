@@ -8,9 +8,8 @@ import uuid
 
 from bootstrap_local_stand import HttpStatusError
 import factory_stand_policy
-
-DELIVERY_EXAMPLE = factory_stand_policy.STAND_INPUTS / "factory-delivery-example.json"
-
+from local_stand_build_inputs import BuildSnapshot
+from verify_local_stand_inputs import read_utf8
 
 def completion_document() -> dict:
     """Read the example's configured process criteria from the reviewed repository assets."""
@@ -78,8 +77,19 @@ def _delivery_profile(base, client, profiles, runtime, outcome, namespace, alias
     return {"role": profile["role"], "profile": profile["reference"], "build": reviewed["build"]}
 
 
-def _delivery_command(commands, step, identity):
-    choices = [item for item in commands if item["execution"].get("execution_contract", {}).get("identity") == identity]
+def _delivery_command(commands, step, identity, *, required_version=None):
+    if required_version is None:
+        choices = [item for item in commands
+                   if (item["execution"].get("execution_contract") or {}).get("identity") == identity]
+    else:
+        expected = (step.get("result") or {}).get("reference")
+        # A logical command identity can retain programs with older report schemas.
+        choices = factory_stand_policy.matching_repository_verifiers(commands, identity, expected)
+        if not choices:
+            report = (f" с отчётом {expected['identity']} {expected['version']} ({expected['digest']})"
+                      if expected else " с отчётом из пресета")
+            raise ValueError(f"Delivery {required_version} требует verifier {identity}{report}. "
+                             "Проверьте установку профилей Delivery")
     if len(choices) != 1:
         raise ValueError(f"Не найдена однозначная команда Delivery для шага {step['alias']}")
     command = choices[0]
@@ -119,16 +129,18 @@ def _include_step_budgets(request, profiles):
     request["execution"]["budget"] = budget
 
 
-def _configure_delivery_flow(flow, repository, write_paths, example, criteria):
+def _configure_delivery_flow(flow, repository, write_paths, example, criteria, version):
     root = flow["root"]
     root["name"] = "Delivery"
     root["code_sources"] = {"code": {"repository": repository, "selection": {"kind": "default_reference"},
                                      "access": "read_write", "scope": {"kind": "repository"}}}
+    instructions = example["instructions"] | example.get("versioned_instructions", {}).get(version, {})
     recipients = []
     for node in root["nodes"]:
         key = node["key"]
-        if key in example["instructions"]:
-            node["task"] = example["instructions"][key]
+        if key in instructions:
+            if instructions[key] is not None:
+                node["task"] = instructions[key]
             recipients.append(key)
         if key == "publish_pull_request":
             published, = (outcome for outcome in node["outcomes"] if outcome["key"] == "published")
@@ -160,7 +172,8 @@ def _configure_delivery_flow(flow, repository, write_paths, example, criteria):
     root["execution"]["budget"] = flow["limits"]["budget"] = budget
 
 
-def publish_delivery(client, project: str, repository_id: str, namespace, profiles: dict, write_paths: list[str]) -> dict:
+def publish_delivery(client, project: str, repository_id: str, namespace, profiles: dict, write_paths: list[str], *,
+                     snapshot: BuildSnapshot | None = None) -> dict:
     """Publish the stand's manual Delivery through the ordinary authoring owner."""
     import factory_triage_setup as triage
 
@@ -175,7 +188,8 @@ def publish_delivery(client, project: str, repository_id: str, namespace, profil
             raise ValueError("Сохранённая конфигурация Delivery принадлежит другой установке")
         return existing["reference"]
 
-    example = json.loads(DELIVERY_EXAMPLE.read_text(encoding="utf-8"))
+    read_text = snapshot.read_text if snapshot else read_utf8
+    example = factory_stand_policy.load_delivery_example(snapshot)
     base = f"/api/v1/projects/{project}"
     flow_id = str(uuid.uuid5(namespace, "flow/delivery/stand-v1"))
     capabilities = client.get(base + "/factory-authoring-capabilities")
@@ -183,18 +197,33 @@ def publish_delivery(client, project: str, repository_id: str, namespace, profil
     repository_record = client.get(f"/api/v1/repositories/{repository_id}/versions/1")
     repository = {"project_id": project, "id": repository_id, "version": 1,
                   "definition_digest": repository_record["definition_digest"]}
-    selected_suite = ("ui-tester-assertions" if repository_record["definition"]["repository_locator"] == example["ui_repository"]
-                      else "tester-assertions")
+    specific_versions = example.get("octacity_presets", [])
+    source = (factory_stand_policy.delivery_check_source(factory_stand_policy.load_delivery_check_plan(snapshot))
+              if specific_versions else example["ui_repository"])
+    is_octacity = factory_stand_policy.same_github_repository(repository_record["definition"]["repository_locator"], source)
     presets = {item["reference"]["version"]: item for item in client.get(base + "/factory-presets")["items"]
                if item["reference"]["identity"] == example["preset"]}
-    available = {item["execution"].get("execution_contract", {}).get("identity") for item in capabilities["commands"]}
-    version = next((version for version, identity in example["candidate_commands"].items()
-                    if version in presets and identity + "-" + selected_suite in available), None)
+    candidate_commands = example["candidate_commands"]
+    required_version = next((version for version in specific_versions if is_octacity and version in presets), None)
+    version = required_version
     if version is None:
-        raise ValueError("Не найден выпущенный шаблон Delivery с совместимой командой проверки кандидата")
+        available = {item["execution"].get("execution_contract", {}).get("identity") for item in capabilities["commands"]}
+        version = next((version for version, identity in candidate_commands.items()
+                        if version not in specific_versions and version in presets
+                        and factory_stand_policy.delivery_command_identity(identity, is_octacity) in available), None)
+        if version is None:
+            raise ValueError("Не найден выпущенный шаблон Delivery с совместимой командой проверки кандидата")
     preset = presets[version]
     editor = preset["editor"]
-    commands = {"tests_on_base": example["baseline_command"], "protected.validation": example["candidate_commands"][version]}
+    verifier_step = "protected.validation"
+    commands = {"tests_on_base": example["baseline_command"], verifier_step: candidate_commands[version]}
+    selected_commands = {
+        step["alias"]: _delivery_command(
+            capabilities["commands"], step, factory_stand_policy.delivery_command_identity(commands[step["alias"]], is_octacity),
+            required_version=required_version if step["alias"] == verifier_step else None,
+        )
+        for step in editor["steps"] if step["kind"] == "build_command" and step["alias"] in commands
+    }
     policies = base + "/factory-policies"
     launch = client.get(policies + "/defaults")["defaults"]["launch_policy"]
     access, = (row["reference"]["reference"] for row in triage.project_policies(client, policies)
@@ -207,26 +236,27 @@ def publish_delivery(client, project: str, repository_id: str, namespace, profil
         "profiles": {step["alias"]: _delivery_profile(base, client, profiles, example["profiles"][step["alias"]],
                                                         step["outcome"], namespace, step["alias"])
                      for step in editor["steps"] if step["kind"] == "reasoning"},
-        "commands": {step["alias"]: _delivery_command(capabilities["commands"], step,
-                                                        commands[step["alias"]] + "-" + selected_suite)
-                     for step in editor["steps"] if step["kind"] == "build_command" and step["alias"] in commands},
+        "commands": selected_commands,
         "publication": {field: publication[field] for field in ("plugin", "target", "permissions")},
         "execution": {"budget": editor["budget"], "permissions": permissions, "max_active_nodes": editor["max_active_nodes"]},
         "issue_snapshot": _delivery_snapshot(catalog, editor["issue_snapshot_fields"], example),
     }
+    if version in specific_versions:
+        request["repository"] = repository
     _include_step_budgets(request, profiles)
     resolved = client.post(base + "/factory-presets/resolve", f"{namespace}-delivery-template", request)
     if resolved["diagnostics"] or not resolved.get("flow") or resolved.get("dependencies"):
         raise ValueError(f"Не удалось согласовать шаблон Delivery: {resolved['diagnostics']}")
     criteria = client.post(base + "/input-documents", f"{namespace}-delivery-criteria", {
-        "name": "Критерии завершения Delivery", "content": DELIVERY_EXAMPLE.with_suffix(".ru.md").read_text(encoding="utf-8"),
+        "name": "Критерии завершения Delivery",
+        "content": read_text(factory_stand_policy.DELIVERY_EXAMPLE.with_suffix(".ru.md")),
     })["artifact"]
     flow = resolved["flow"]
     scope = []
     for path in sorted(set(write_paths)):
         if not any(path.startswith(parent + "/") for parent in scope):
             scope.append(path)
-    _configure_delivery_flow(flow, repository, scope, example, criteria)
+    _configure_delivery_flow(flow, repository, scope, example, criteria, version)
     body = {"id": flow_id, "project_id": project, "definition": flow}
     preview = client.post("/api/v1/flow-definitions/validate", f"{namespace}-delivery-flow-review", body)
     if preview.get("diagnostics", {}).get("errors"):

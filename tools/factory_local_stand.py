@@ -210,7 +210,7 @@ def run_triage_stand(root: Path, source: str | None, revision: str | None, *,
             installed = installation_update.installed_factory_inputs(root, directory)
             selected = delivery.stage(root, directory, installed, project, repository_id, namespace, native.path,
                 client, packs, delivery_write_directories or [], publication=publication, source_free_image=image,
-                snapshot=native.snapshot)
+                snapshot=native.snapshot, repository_locator=source)
             if selected:
                 arguments = ["up", "--root", str(root), "--update-factory-installation"]
                 for name, path in selected.items():
@@ -222,7 +222,7 @@ def run_triage_stand(root: Path, source: str | None, revision: str | None, *,
                 root / "evidence" / "factory-delivery-access" / project)
             if seed_delivery and has_triage_example:
                 return factory_stand_flow.publish_delivery(client, project, repository_id, namespace,
-                    delivery_profiles, delivery_write_directories)
+                    delivery_profiles, delivery_write_directories, snapshot=native.snapshot)
         return None
 
     if receipt_file.exists():

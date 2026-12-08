@@ -76,6 +76,57 @@ pub struct FactoryCommandProgram {
   pub credential_profile: Option<FactoryKey>,
 }
 
+/// Settings recovered from the exact installed repository verifier invocation.
+#[derive(Serialize)]
+pub struct FactoryRepositoryVerifierProgram {
+  /// Digest of the runner body pinned by the command.
+  pub runner_digest: FactoryDigest,
+  /// JSON policy supplied to that runner.
+  pub policy: serde_json::Value,
+}
+
+impl FactoryCommandProgram {
+  /// Qualifies the installed standalone candidate verifier with isolation enabled.
+  /// Stand preflight and dispatch read the same legacy invocation format.
+  pub fn repository_verifier(&self) -> Option<FactoryRepositoryVerifierProgram> {
+    let [task] = self.tasks.as_slice() else {
+      return None;
+    };
+    let octafile: serde_json::Value = serde_json::from_str(self.octafile.as_str()).ok()?;
+    let shell = octafile["tasks"][task]["shell"].as_str()?;
+    let (invocation, runner) = shell.split_once("<<'DELIVERY_COMMAND'\n")?;
+    let runner = runner.strip_suffix("\nDELIVERY_COMMAND")?;
+    if invocation.bytes().any(|byte| byte.is_ascii_control() && byte != b'\t') {
+      return None;
+    }
+    let (command, argument) = invocation.split_once('\'')?;
+    let (quoted, paths) = argument.rsplit_once('\'')?;
+    if !command.ends_with([' ', '\t'])
+      || !paths.starts_with([' ', '\t'])
+      || !command
+        .split_ascii_whitespace()
+        .eq(["/usr/local/bin/node", "--input-type=module", "-", "candidate"])
+      || !paths.split_ascii_whitespace().eq([
+        octacity_protocol::PROTECTED_INPUT_ROOT,
+        octacity_protocol::FACTORY_SOURCE_ROOT,
+        octacity_protocol::FACTORY_OUTPUT_ROOT,
+      ])
+    {
+      return None;
+    }
+    const ESCAPED_QUOTE: &str = "'\"'\"'";
+    let declaration = quoted.replace(ESCAPED_QUOTE, "'");
+    if declaration.replace('\'', ESCAPED_QUOTE) != quoted {
+      return None;
+    }
+    let policy: serde_json::Value = serde_json::from_str(&declaration).ok()?;
+    (policy["isolate_checks"] == true).then(|| FactoryRepositoryVerifierProgram {
+      runner_digest: FactoryDigest::content_sha256(runner.as_bytes()),
+      policy,
+    })
+  }
+}
+
 /// Exact command installation and independent permission ceilings.
 #[derive(Clone)]
 pub struct FactoryCommandBuildProfile {

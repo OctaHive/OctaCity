@@ -145,6 +145,13 @@ impl<C: BuildExecutionContextSource, S: FactoryExecutionInputStore, B: ArtifactB
       return Err(Invalid);
     }
     let profile = self.catalog.retained_profile(intent, admitted)?;
+    if crate::factory::execution::factory_code_sources::uses_repository_check_plan(intent.input().payload().schema())
+      && profile.program.repository_verifier().is_none()
+    {
+      return Err(OrdinaryBuildApplicationError::PreparationRejected(
+        FlowPreparationFailure::RepositoryVerifierIsolationRequired,
+      ));
+    }
     if profile.requires_protected_tests() != self.test_observation.is_some() {
       return Err(Invalid);
     }

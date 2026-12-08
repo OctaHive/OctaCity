@@ -1,4 +1,7 @@
 //! Trusted deterministic validation over two explicitly selected immutable inputs.
+use crate::factory::execution::factory_code_sources::{
+  RepositoryCheck, parse_repository_checks, requires_repository_targets, uses_repository_check_plan,
+};
 use crate::{
   ApplicationError, FactoryCandidateMaterialization, factory_node_candidate_materialization,
   factory_protected_test_materialization,
@@ -8,7 +11,8 @@ use octacity_server_artifacts::ArtifactRecord;
 use octacity_server_domain::Timestamp;
 use octacity_server_factory::{
   CandidateSubject, ChangeSet, ChangeSetId, DeterministicGateOutcome, FactoryArtifactReference, FactoryDigest,
-  FactoryKey, FlowBuildIntent, FlowNodeInput, FlowNodeKind, FlowNodeRecord, MountMode, ProtectedTestBundle,
+  FactoryKey, FlowBuildIntent, FlowDataSchema, FlowNodeInput, FlowNodeKind, FlowNodeRecord, FlowResultRejection,
+  MountMode, ProtectedTestBundle,
 };
 use serde::{Deserialize, Serialize};
 
@@ -44,6 +48,102 @@ pub struct FactoryProtectedValidationMaterialization {
   tests_retained_until: Option<Timestamp>,
   inputs: Vec<ProtectedInputV3>,
   deliverable_contract: Option<FactoryDigest>,
+  repository_checks: Vec<RepositoryCheck>,
+}
+fn repository_checks(input: &FlowNodeInput) -> Result<Vec<RepositoryCheck>, ApplicationError> {
+  let schema = input.payload().schema();
+  if !uses_repository_check_plan(schema) {
+    return Ok(Vec::new());
+  }
+  input
+    .payload()
+    .value()
+    .get("repository_checks")
+    .and_then(|value| parse_repository_checks(value, requires_repository_targets(schema)))
+    .ok_or_else(ApplicationError::invalid)
+}
+
+fn expected_classes(
+  protected: &[FactoryKey],
+  repository: &[RepositoryCheck],
+) -> Result<Vec<FactoryKey>, ApplicationError> {
+  let mut classes = protected.to_vec();
+  classes.extend(repository.iter().map(|check| check.class.clone()));
+  classes.sort();
+  if classes.len() > octacity_server_factory::MAX_TASK_ARTIFACTS || classes.windows(2).any(|p| p[0] == p[1]) {
+    return Err(ApplicationError::invalid());
+  }
+  Ok(classes)
+}
+
+fn report_has_expected_classes(
+  report: &FactoryProtectedValidationReport,
+  protected: &[FactoryKey],
+  repository: &[RepositoryCheck],
+  require_targets: bool,
+) -> bool {
+  expected_classes(protected, repository).is_ok_and(|expected| {
+    report.classes.iter().map(|item| &item.class).eq(&expected)
+      && report.classes.iter().all(|item| {
+        item.diagnostics_are_valid()
+          && match repository.iter().find(|check| check.class == item.class) {
+            Some(check) => {
+              item.assertions.is_empty()
+                && (item.outcome != DeterministicGateOutcome::Failed
+                  || item
+                    .repository_failure
+                    .as_ref()
+                    .is_some_and(|failure| failure.argv == check.argv))
+                && if require_targets {
+                  report_matches_repository_targets(item, check)
+                } else {
+                  item.repository_targets.is_empty()
+                }
+            }
+            None => item.repository_failure.is_none() && item.repository_targets.is_empty(),
+          }
+      })
+  })
+}
+
+fn repository_target_names_match(item: &FactoryProtectedValidationClassResult, check: &RepositoryCheck) -> bool {
+  item
+    .repository_targets
+    .iter()
+    .map(|row| row.target.as_str())
+    .eq(check.argv.iter().skip(3).map(String::as_str))
+}
+
+fn report_matches_repository_targets(item: &FactoryProtectedValidationClassResult, check: &RepositoryCheck) -> bool {
+  use DeterministicGateOutcome::{Failed, Indeterminate, Passed};
+  if !repository_target_names_match(item, check) {
+    return false;
+  }
+  // An unavailable target takes precedence, but the remaining observations
+  // still describe what ran against this exact candidate.
+  let mut first_failure = None;
+  let mut last_unavailable = None;
+  for row in &item.repository_targets {
+    match (row.outcome, row.failure, row.preparation_failure) {
+      (Passed, None, None) => (),
+      (Failed, Some(reason), None) => {
+        first_failure.get_or_insert(reason);
+      }
+      (Indeterminate, None, Some(reason)) => last_unavailable = Some(reason),
+      _ => return false,
+    }
+  }
+  if let Some(reason) = last_unavailable {
+    item.outcome == Indeterminate && item.preparation_failure == Some(reason)
+  } else if let Some(reason) = first_failure {
+    item.outcome == Failed
+      && item
+        .repository_failure
+        .as_ref()
+        .is_some_and(|failure| failure.reason == reason)
+  } else {
+    item.outcome == Passed
+  }
 }
 pub use octacity_server_factory::CommandClassResult as FactoryProtectedValidationClassResult;
 /// Closed aggregate report emitted by the selected trusted validation command.
@@ -98,6 +198,7 @@ impl ValidationFacts {
     report: &FactoryProtectedValidationReport,
     report_digest: FactoryDigest,
     input_digest: FactoryDigest,
+    protected_classes: &[FactoryKey],
   ) -> bool {
     self.accepted
       && self.input_digest == input_digest
@@ -105,10 +206,7 @@ impl ValidationFacts {
       && self.candidate_revision == *report.candidate.candidate_revision()
       && self.candidate_digest == report.candidate.changeset_digest()
       && self.protected_inventory == report.tests
-      && self
-        .covered_classes
-        .iter()
-        .eq(report.classes.iter().map(|item| &item.class))
+      && self.covered_classes == protected_classes
   }
 }
 
@@ -133,16 +231,29 @@ pub(crate) fn protected_validation_passed(
   }) else {
     return false;
   };
+  let Ok(repository) = repository_checks(record.input()) else {
+    return false;
+  };
   report.candidate == *candidate
     && !report.classes.is_empty()
+    && report_has_expected_classes(
+      &report,
+      &facts.covered_classes,
+      &repository,
+      requires_repository_targets(record.input().payload().schema()),
+    )
     && report
       .classes
       .iter()
       .all(|item| item.outcome == DeterministicGateOutcome::Passed)
-    && record
-      .input()
-      .digest()
-      .is_ok_and(|digest| facts.matches_report(&report, primary.artifact.content_digest(), digest))
+    && record.input().digest().is_ok_and(|digest| {
+      facts.matches_report(
+        &report,
+        primary.artifact.content_digest(),
+        digest,
+        &facts.covered_classes,
+      )
+    })
 }
 
 pub(super) fn readonly_test_mounts(intent: &FlowBuildIntent) -> bool {
@@ -203,6 +314,8 @@ pub fn factory_protected_validation_materialization(
   ProtectedInputManifestV3 { inputs: inputs.clone() }
     .validate()
     .map_err(|_| invalid())?;
+  let repository_checks = repository_checks(request.intent.input())?;
+  expected_classes(request.tests.plan().classes(), &repository_checks)?;
   let materialized = FactoryProtectedValidationMaterialization {
     input: request.intent.input().clone(),
     candidate: request.candidate.clone(),
@@ -214,20 +327,103 @@ pub fn factory_protected_validation_materialization(
     ),
     inputs,
     deliverable_contract,
+    repository_checks,
   };
   materialized.wire_inputs(&[])?;
   Ok(materialized)
 }
 impl FactoryProtectedValidationMaterialization {
+  fn report_subject_matches(&self, report: &FactoryProtectedValidationReport) -> bool {
+    report.changeset_id == self.candidate.id()
+      && report.candidate == *self.candidate.subject()
+      && report.tests == *self.tests.artifact()
+      && self.input_digest().is_ok_and(|digest| digest == report.input_digest)
+  }
+
+  pub(super) fn repository_check_rejection(
+    &self,
+    report: &FactoryProtectedValidationReport,
+  ) -> Option<FlowResultRejection> {
+    if self.repository_checks.is_empty()
+      || report.classes.len() > octacity_server_factory::MAX_TASK_ARTIFACTS
+      || !self.report_subject_matches(report)
+    {
+      return None;
+    }
+    let protected = self.tests.plan().classes();
+    let mut missing = vec![];
+    let mut duplicated = vec![];
+    for check in &self.repository_checks {
+      match report.classes.iter().filter(|row| row.class == check.class).count() {
+        0 => missing.push(check.class.clone()),
+        1 => (),
+        _ => duplicated.push(check.class.clone()),
+      }
+    }
+    let unexpected = report
+      .classes
+      .iter()
+      .filter(|row| {
+        !protected.contains(&row.class) && !self.repository_checks.iter().any(|check| check.class == row.class)
+      })
+      .count();
+    if !missing.is_empty() || !duplicated.is_empty() || unexpected != 0 {
+      return Some(FlowResultRejection::RepositoryChecks {
+        missing,
+        duplicated,
+        unexpected,
+      });
+    }
+    (requires_repository_targets(self.input.payload().schema())
+      && self.repository_checks.iter().any(|check| {
+        !report
+          .classes
+          .iter()
+          .any(|row| row.class == check.class && repository_target_names_match(row, check))
+      }))
+    .then_some(FlowResultRejection::RepositoryCheckTargets)
+  }
+
+  /// Diagnose an empty per-target report that the pinned schema rejects before validation.
+  /// Only the diagnostic is returned. The original bytes remain ineligible as Build output.
+  pub(crate) fn empty_repository_targets_rejection(
+    &self,
+    schema: &FlowDataSchema,
+    value: &serde_json::Value,
+  ) -> Option<FlowResultRejection> {
+    let has_empty_targets = |row: &serde_json::Value| row["repository_targets"].as_array().is_some_and(Vec::is_empty);
+    if !requires_repository_targets(self.input.payload().schema())
+      || !value["classes"].as_array()?.iter().any(has_empty_targets)
+    {
+      return None;
+    }
+    // Validate the rest of the report using the existing schema and the same proof as for omitted targets.
+    let mut diagnostic = value.clone();
+    for row in diagnostic["classes"].as_array_mut()? {
+      if has_empty_targets(row) {
+        row.as_object_mut()?.remove("repository_targets");
+      }
+    }
+    if schema.rejection(&diagnostic).is_some() {
+      return None;
+    }
+    let report = serde_json::from_value(diagnostic).ok()?;
+    self.repository_check_rejection(&report)
+  }
+
   pub(crate) fn command_invocation_bytes(&self) -> Result<Vec<u8>, ApplicationError> {
-    serde_json::to_vec(&serde_json::json!({
+    let mut invocation = serde_json::json!({
       "changeset_id": self.candidate.id(),
       "candidate": self.candidate.subject(),
       "tests": self.tests.artifact(),
       "input_digest": self.input_digest()?,
       "classes": self.tests.plan().classes(),
-    }))
-    .map_err(|_| ApplicationError::invalid())
+    });
+    if !self.repository_checks.is_empty() {
+      invocation["repository_checks"] =
+        serde_json::to_value(&self.repository_checks).map_err(|_| ApplicationError::invalid())?;
+    }
+    serde_json::to_vec(&invocation).map_err(|_| ApplicationError::invalid())
   }
   /// Assembles candidate/test inputs with the compiler's actual managed documents.
   /// All non-source inputs must fit the pinned plan's reserved slots before signing;
@@ -250,7 +446,11 @@ impl FactoryProtectedValidationMaterialization {
   /// Binds the candidate, complete immutable test plan and every downloaded file.
   /// Excludes transport capabilities, Job identities and observation clocks.
   pub fn input_digest(&self) -> Result<FactoryDigest, ApplicationError> {
-    let value = serde_json::json!({"candidate":self.candidate,"tests":self.tests.digest().map_err(|_|ApplicationError::invalid())?,"inputs":self.inputs,"deliverable_contract":self.deliverable_contract});
+    let mut value = serde_json::json!({"candidate":self.candidate,"tests":self.tests.digest().map_err(|_|ApplicationError::invalid())?,"inputs":self.inputs,"deliverable_contract":self.deliverable_contract});
+    if !self.repository_checks.is_empty() {
+      value["repository_checks"] =
+        serde_json::to_value(&self.repository_checks).map_err(|_| ApplicationError::invalid())?;
+    }
     Ok(FactoryDigest::content_sha256(
       &serde_json::to_vec(&value).map_err(|_| ApplicationError::invalid())?,
     ))
@@ -260,16 +460,13 @@ impl FactoryProtectedValidationMaterialization {
     &self,
     report: &FactoryProtectedValidationReport,
   ) -> Result<DeterministicGateOutcome, ApplicationError> {
-    if report.classes.iter().any(|item| !item.diagnostics_are_valid())
-      || report.changeset_id != self.candidate.id()
-      || report.candidate != *self.candidate.subject()
-      || report.tests != *self.tests.artifact()
-      || report.input_digest != self.input_digest()?
-      || !report
-        .classes
-        .iter()
-        .map(|item| &item.class)
-        .eq(self.tests.plan().classes())
+    if !self.report_subject_matches(report)
+      || !report_has_expected_classes(
+        report,
+        self.tests.plan().classes(),
+        &self.repository_checks,
+        requires_repository_targets(self.input.payload().schema()),
+      )
     {
       return Err(ApplicationError::invalid());
     }
@@ -288,6 +485,7 @@ impl FactoryProtectedValidationMaterialization {
       report,
       report_digest,
       self.input.digest().map_err(|_| ApplicationError::invalid())?,
+      self.tests.plan().classes(),
     ) || facts.fresh_until <= at
       || facts.fresh_until > fresh_until
       || self.retained_until().is_some_and(|until| facts.fresh_until > until)

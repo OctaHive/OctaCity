@@ -1,0 +1,22 @@
+{
+  "assignments": {
+    "specification_author": [
+      "Prepare an OpenSpec proposal, design, delta specifications and tasks for the accepted issue. Preserve the original implementation acceptance and add observable regression criteria for a defect."
+    ],
+    "protected_tests": [
+      "Write isolated acceptance tests for the approved requirements. Check the reported behavior, keep the test files private, and report the covered classes for the baseline runner."
+    ],
+    "implementation": [
+      "Внеси изменения в разрешённых каталогах, сохрани принятые критерии. Запусти открытые тесты затронутого поведения и применимые проверки изменённого кода в окружении Coder.",
+      "В public_checks передай итог каждой выполненной проверки конечного кандидата с точной командой и exit_code. При ошибке кандидата исправь её и повтори затронутые проверки. Ожидаемый TDD Red и результаты на базе оставляй в журнале.",
+      "При сбое укажи короткую публичную причину и подтверждённый blocker_reason, baseline_failure или environment_failure. Используй -1 при невозможности запуска. При доработке используй public_feedback, remediation и validation_feedback. Поле repository_failure содержит команду из плана и причину провала на предыдущем кандидате. После ревью независимый verifier выполнит обязательные команды на сохранённом кандидате."
+    ],
+    "review": [
+      "Проверь сохранённый кандидат по принятым требованиям без правок. Запускай применимые публичные проверки, доступные в окружении Reviewer. После принятия ревью независимый verifier выполнит обязательные команды Flow и исходный набор защищённых тестов.",
+      "При подтверждённой ошибке кода установи public_tests в violated. Если обязательная проверка не запустилась, установи indeterminate и подходящий preparation_failure. Сохрани в public_check_failures команду, фактический код выхода и короткую публичную причину. Исключи секреты, личные пути, необработанные логи и код защищённых тестов."
+    ],
+    "validation_classification": [
+      "Разбери сохранённый результат verifier. Поле repository_failure содержит команду из плана Flow и причину сбоя на кандидате, включая ошибку загрузки тестов или отсутствие выполненных тестов. Сбой окружения приходит с preparation_failure. В remediation укажи конкретное публичное исправление по подтверждённому результату."
+    ]
+  }
+}

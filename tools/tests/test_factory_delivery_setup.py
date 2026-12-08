@@ -41,6 +41,58 @@ def fixture_command_selections(subcommand, payload):
             for profile in json.loads(payload)]
 
 
+def fixture_delivery_schemas():
+    from factory_triage_setup import _reference
+
+    report = "factory.base.protected_validation_report"
+    schemas = {name: {"reference": _reference(identity, version, digest), "shape": {"type": "object", "fields": {}}}
+            for name, identity, version, digest in (
+                ("candidate_capture_facts", "factory.base.candidate_capture_facts", "v1",
+                 "6195ec1ac14725e493ba936e79de04d476ecb0713b009116e936b220b40ab552"),
+                ("protected_test_handoff", "factory.base.protected_test_handoff", "v1",
+                 "9bfbf661ab315809ad236beffbb82961e70bc4868ce2046b52cbf585c5cded52"),
+                ("protected_validation_facts", "factory.base.protected_validation_facts", "v1",
+                 "674afd0cd1bbefb7d6cb628b62aa61b4358096164b735b7678c9a49e5043a684"),
+                ("protected_validation_report", report, "v1",
+                 "b0d3472fa27abac58913091b854bc6fa7723b09f27b51a338980267996fa013a"),
+                ("protected_validation_diagnostics", report, "v1",
+                 "5020c3222d16244e37a239a804faaa3fea4a7ad5d9e07cdd2ae792cb43fe972e"),
+                ("repository_check_report", report, "v3",
+                 "3ccc4595c80796accaf490a8439b08141be86ea4c20b1956f0a2b8eb76a38629"),
+                ("pull_request_receipt", "factory.ticket-delivery.pull-request-receipt", "v1",
+                 "a885b63cd4cd64186c464073e95ced23477cfa15d2e614edccdc7cafa8d11976"),
+                ("test_observation", "delivery-test-observation", "v1",
+                 "e23bd61261c59632158cc6f6f7feb1da56a21b7d4e9ed5ae6b5be0e0fa232e05"),
+                ("command_parameters", "factory.command.parameters", "v1",
+                 "f71783404ff637ef791647e030a85298e1173ab85109ffb33a9f7d65fb52b8ab"),
+            )}
+    schemas["test_observation"]["shape"]["fields"]["failed"] = {"required": True, "value": {"type": "boolean"}}
+    return schemas
+
+
+def fixture_packaged_server(subcommand, payload):
+    if subcommand == "factory-delivery-schemas":
+        return fixture_delivery_schemas()
+    if subcommand == "factory-repository-verifiers":
+        import hashlib
+        import shlex
+
+        def qualify(program):
+            task, = program["tasks"]
+            shell = json.loads(program["octafile"])["tasks"][task]["shell"]
+            invocation, _, body = shell.partition(" <<'DELIVERY_COMMAND'\n")
+            executable, mode, source, role, declaration, *paths = shlex.split(invocation)
+            policy = json.loads(declaration)
+            if (role != "candidate" or paths != ["/octacity/protected", "/workspace/source", "/workspace/output"]
+                    or policy.get("isolate_checks") is not True):
+                return None
+            return {"runner_digest": hashlib.sha256(body.removesuffix("\nDELIVERY_COMMAND").encode()).hexdigest(),
+                    "policy": policy}
+
+        return [qualify(program) for program in json.loads(payload)]
+    return fixture_command_selections(subcommand, payload)
+
+
 def contracts_without_task_pins(rows):
     return [{key: value for key, value in row.items() if key != "task_digest"} for row in rows]
 
@@ -74,11 +126,82 @@ def model_installation_fixture():
     return catalog, project, capture, build, toolchain
 
 
+def repository_verifier_installation():
+    import factory_delivery_setup as setup
+
+    catalog, project_id, capture, build, toolchain = model_installation_fixture()
+    worker = copy.deepcopy(catalog["codex"][0])
+    catalog = setup.delivery_models(catalog, project_id, capture, ["tools"],
+        code_build={**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"})
+    project = catalog["projects"][0]
+    author = next(row for row in catalog["codex"] if row.get("protected_tests"))
+    plugins = [toolchain["plugin"], setup.triage._reference("shell")]
+
+    def install(plan=None, *, verification=None):
+        if plan is not None:
+            verification = setup.resolve_repository_verification(plan)
+        setup.install_test_commands(catalog, project, worker, plugins, capture, None, author=author,
+                                    ui_environment=True, precise_candidate=True, repository_verification=verification)
+
+    return catalog, project, install
+
+
 def verifier_build_fixture():
     return {"definition": {"runtime": {"memory_bytes": 4294967296,
         "writable_disk_bytes": 4294967296, "timeout_seconds": 300},
         "artifacts": {"artifact_count": 4096, "artifact_bytes": 33554432,
                       "report_count": 4096, "report_bytes": 33554432}}}
+
+
+def verifier_authoring_fixture(catalog, verification):
+    return {"commands": [
+        {"execution": {**row, "execution_contract": {"identity": row["identity"], "major": row["major"]}},
+         "output_definition": verification.report, "permissions": {"mounts": []}}
+        for row in catalog["execution_contracts"] if row["identity"] == verification.identity
+    ]}
+
+
+def repository_verifier_with_prior_owner(plan, *, historical, same_major=False):
+    catalog, project, install = repository_verifier_installation()
+    install(plan)
+    original, = catalog["protected_validation"][-1]["profiles"]
+    prior, = (row for row in catalog["execution_contracts"] if row["tool"] == original["executor"])
+    if same_major:
+        prior["capabilities"][0]["digest"] = "d" * 64
+    else:
+        prior["major"] = 2
+    if historical:
+        catalog["execution_contracts"].remove(prior)
+        catalog["retained_execution_contracts"] = [prior]
+    return catalog, project, install, prior
+
+
+def add_second_repository_verifier(catalog):
+    additional = copy.deepcopy(catalog["protected_validation"][-1])
+    profile, = additional["profiles"]
+    original_tool = profile["executor"]
+    other_tool = {**original_tool, "identity": "operator-verifier"}
+    contract = next(row for row in catalog["execution_contracts"] if row["tool"] == original_tool)
+    references = catalog["projects"][0]["references"]
+    metadata = next(row for row in references if row["reference"] == original_tool)
+    profile["executor"] = other_tool
+    for output in [*profile["outputs"], additional["report"], additional["facts"]]:
+        output["tool"] = other_tool
+    catalog["protected_validation"].append(additional)
+    other = {**contract, "tool": other_tool}
+    catalog["execution_contracts"].append(other)
+    references.append({**metadata, "reference": other_tool, "alias": other_tool["identity"]})
+    return original_tool, other
+
+
+def occupy_repository_verifier_alias(catalog, project, field):
+    profile, = catalog["protected_validation"][-1]["profiles"]
+    prior, = (row for row in catalog["execution_contracts"] if row["tool"] == profile["executor"])
+    choice, = (row for row in project["references"] if row["reference"] == prior[field])
+    reserved = {"kind": "node_capability", "alias": choice["alias"], "reference": profile["plugin"]}
+    choice["alias"] = "operator-verifier-label"
+    project["references"].append(reserved)
+    return prior, reserved
 
 
 class FactoryDeliverySetupTests(unittest.TestCase):
@@ -247,7 +370,7 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         self.assertIn("Never install packages or fetch browsers", instruction)
         self.assertIn("leave browser/server assertions to independent validation", instruction)
         self.assertIn("Exclude those deferred checks from public_checks", instruction)
-        self.assertIn("Report one final result per required check of the final candidate in public_checks", instruction)
+        self.assertIn("Report one final result per required check of the final candidate", instruction)
         self.assertIn("Keep baseline results, expected TDD Red failures and superseded attempts in the execution log", instruction)
         self.assertIn("Use -1 only when a required Coder check could not run", instruction)
 
@@ -531,10 +654,13 @@ class FactoryDeliverySetupTests(unittest.TestCase):
                     mock.patch("configure_local_stand_agent.read_factory_agent_profile", return_value=agent_policy):
                 result = setup.stage(root, output, {"factory_profiles": path,
                     "factory_agent_profile": root / "agent.toml"}, project_id, "repository", namespace,
-                    native, Client(), [], ["ui"])
+                    native, Client(), [], ["ui"], repository_locator="https://github.com/example/other.git")
             installed = json.loads(result["factory_profiles"].read_text())
             self.assertEqual(original["runtime"]["timeout_seconds"], 1)
             import shlex
+            self.assertFalse(any("delivery-candidate-repository-checks" in row["identity"]
+                                for row in installed["execution_contracts"]),
+                "a stand for another repository must not register the OctaCity verifier")
             candidate_reports = {}
             for record in installed["protected_validation"]:
                 profile, = record["profiles"]
@@ -767,8 +893,11 @@ class FactoryDeliverySetupTests(unittest.TestCase):
                                         self.assertEqual(capacity["writable_disk_bytes"], 8589934592)
                                 self.assertGreater(len(restored["protected_validation"]), len(stale["protected_validation"]))
                                 before = copy.deepcopy(definitions)
-                                self.assertEqual(setup.stage(selected_root, repaired_directory, repaired, project_id,
-                                    "repository", namespace, native, Client(), [], []), {})
+                                with mock.patch.object(setup, "resolve_delivery_schemas",
+                                        wraps=setup.resolve_delivery_schemas) as schema_export:
+                                    self.assertEqual(setup.stage(selected_root, repaired_directory, repaired, project_id,
+                                        "repository", namespace, native, Client(), [], []), {})
+                                schema_export.assert_not_called()
                                 self.assertEqual(definitions, before, "a repeat startup must not publish more Builds")
                             self.assertEqual(definitions[reference["id"]], definition)
                             self.assertEqual(json.loads(saved.read_text()), stale)
@@ -942,6 +1071,233 @@ class FactoryDeliverySetupTests(unittest.TestCase):
                     author=author, ui_environment=True, precise_candidate=True)
                 self.assertEqual(installed, before)
 
+    def test_repository_verifier_is_current_only_with_its_required_target_results_policy(self):
+        from dataclasses import replace
+        from unittest import mock
+        import factory_delivery_setup as setup
+
+        catalog, project_id, capture, build, toolchain = model_installation_fixture()
+        worker = copy.deepcopy(catalog["codex"][0])
+        worker["project_permissions"]["resources"]["elapsed_millis"] = 300000
+        catalog = setup.delivery_models(catalog, project_id, capture, [], code_build={**build, "id": "delivery-worker"})
+        author = next(row for row in catalog["codex"] if row.get("protected_tests"))
+        plugins = [toolchain["plugin"], setup.triage._reference("shell")]
+        expected = setup.resolve_repository_verification(factory_stand_policy.load_delivery_check_plan())
+        setup.install_test_commands(catalog, catalog["projects"][0], worker, plugins, capture, None,
+                                    author=author, precise_candidate=True)
+        client = mock.Mock()
+        client.get.return_value = verifier_build_fixture()
+        for target_results in (False, True):
+            with self.subTest(target_results=target_results):
+                installed = copy.deepcopy(catalog)
+                setup.install_test_commands(installed, installed["projects"][0], worker, plugins, capture, None,
+                    author=author, ui_environment=True, precise_candidate=True,
+                    repository_verification=replace(expected, target_results=target_results))
+                client.get.side_effect = lambda path: (verifier_authoring_fixture(installed, expected)
+                    if path.endswith("/factory-authoring-capabilities") else verifier_build_fixture())
+                self.assertEqual(setup._standard_verifiers_current(installed, project_id,
+                    author["toolchain"]["model"], client, precise_candidate=True, repository_verification=expected),
+                    target_results)
+                previous = copy.deepcopy(installed["protected_validation"])
+                setup.install_test_commands(installed, installed["projects"][0], worker, plugins, capture, None,
+                    author=author, ui_environment=True, precise_candidate=True, repository_verification=expected)
+                self.assertEqual(installed["protected_validation"][:len(previous)], previous)
+                self.assertEqual(len(installed["protected_validation"]), len(previous) + (not target_results))
+                self.assertTrue(setup._standard_verifiers_current(installed, project_id,
+                    author["toolchain"]["model"], client, precise_candidate=True, repository_verification=expected))
+
+    def test_repository_verifier_reuse_checks_the_invocation_and_published_identity(self):
+        import shlex
+        from unittest import mock
+        import factory_delivery_setup as setup
+
+        seed, project_id, capture, build, toolchain = model_installation_fixture()
+        worker = copy.deepcopy(seed["codex"][0])
+        worker["project_permissions"]["resources"]["elapsed_millis"] = 300000
+        catalog = setup.delivery_models(seed, project_id, capture, [], code_build={**build, "id": "delivery-worker"})
+        author = next(row for row in catalog["codex"] if row.get("protected_tests"))
+        plugins = [toolchain["plugin"], setup.triage._reference("shell")]
+        verification = setup.resolve_repository_verification(factory_stand_policy.load_delivery_check_plan())
+        setup.install_test_commands(catalog, catalog["projects"][0], worker, plugins, capture, None,
+                                    author=author, precise_candidate=True)
+
+        def install(installation):
+            setup.install_test_commands(installation, installation["projects"][0], worker, plugins, capture, None,
+                author=author, ui_environment=True, precise_candidate=True, repository_verification=verification)
+
+        client = mock.Mock()
+        client.get.return_value = verifier_build_fixture()
+
+        def current(installation, *, advertised=None):
+            capabilities = verifier_authoring_fixture(installation, verification) if advertised is None else advertised
+            client.get.side_effect = lambda path: (capabilities
+                if path.endswith("/factory-authoring-capabilities") else verifier_build_fixture())
+            return setup._standard_verifiers_current(installation, project_id, author["toolchain"]["model"], client,
+                precise_candidate=True, repository_verification=verification)
+
+        install(catalog)
+        self.assertTrue(current(catalog))
+        with_additional_alias = copy.deepcopy(catalog)
+        profile, = with_additional_alias["protected_validation"][-1]["profiles"]
+        references = with_additional_alias["projects"][0]["references"]
+        alias = copy.deepcopy(next(row for row in references if row["reference"] == profile["executor"]))
+        alias["alias"] = "a-operator-label"
+        del alias["metadata"]["command_output"]
+        references.insert(0, alias)
+        self.assertTrue(current(with_additional_alias))
+        for defect in ("mode", "path", "isolation", "identity", "major", "metadata", "node_kind", "report_path", "entrypoints"):
+            with self.subTest(defect=defect):
+                installed = copy.deepcopy(catalog)
+                profile, = installed["protected_validation"][-1]["profiles"]
+                contract, = (row for row in installed["execution_contracts"] if row["tool"] == profile["executor"])
+                if defect == "identity":
+                    contract["identity"] = "other-project-verifier"
+                elif defect == "major":
+                    contract["major"] = 2
+                elif defect in ("metadata", "node_kind"):
+                    choice, = (row for row in installed["projects"][0]["references"]
+                               if row["reference"] == profile["executor"])
+                    if defect == "metadata":
+                        del choice["metadata"]["command_output"]
+                    else:
+                        choice["metadata"]["node_kinds"] = ["reasoning"]
+                else:
+                    program = json.loads(profile["program"]["octafile"])
+                    task = program["tasks"]["test"]
+                    line, delimiter, script = task["shell"].partition(" <<")
+                    argv = shlex.split(line)
+                    if defect == "mode":
+                        argv[3] = "baseline"
+                    elif defect == "path":
+                        argv[7] = "/workspace/scratch"
+                    elif defect == "report_path":
+                        task["reports"][0]["path"] = "output/obsolete.json"
+                    else:
+                        parameters = json.loads(argv[4])
+                        if defect == "entrypoints":
+                            parameters["entrypoints"] = ["obsolete.sh"]
+                        else:
+                            parameters["isolate_checks"] = False
+                        argv[4] = json.dumps(parameters)
+                    task["shell"] = shlex.join(argv) + delimiter + script
+                    profile["program"]["octafile"] = json.dumps(program)
+
+                self.assertFalse(current(installed))
+                previous = copy.deepcopy(contract)
+                retained = copy.deepcopy(installed["protected_validation"])
+                install(installed)
+                self.assertTrue(current(installed))
+                self.assertEqual(installed["protected_validation"][:len(retained)], retained)
+                if defect in ("identity", "major"):
+                    self.assertIn(previous, installed["execution_contracts"])
+                    replacement, = (row for row in installed["execution_contracts"]
+                                    if row["identity"] == verification.identity and row["major"] == 1)
+                    self.assertNotEqual(replacement["tool"], previous["tool"])
+                    published = copy.deepcopy(installed)
+                    install(installed)
+                    self.assertEqual(installed, published)
+
+        import factory_stand_flow
+        duplicate = copy.deepcopy(catalog)
+        original_tool, other = add_second_repository_verifier(duplicate)
+
+        def publish_selection(installation):
+            return factory_stand_flow._delivery_command(
+                verifier_authoring_fixture(installation, verification)["commands"],
+                {"alias": "protected.validation", "outcome": "validated", "result": verification.report},
+                verification.identity, required_version="v7")
+
+        with self.assertRaisesRegex(ValueError, "однозначная команда"):
+            publish_selection(duplicate)
+        self.assertFalse(current(duplicate))
+        # A compatible profile in the file cannot qualify a different command advertised by Server.
+        incompatible = copy.deepcopy(duplicate)
+        profile, = incompatible["protected_validation"][-1]["profiles"]
+        program = json.loads(profile["program"]["octafile"])
+        task = program["tasks"]["test"]
+        line, delimiter, script = task["shell"].partition(" <<")
+        argv = shlex.split(line)
+        parameters = json.loads(argv[4])
+        del parameters["ui_environment"]
+        argv[4] = json.dumps(parameters)
+        task["shell"] = shlex.join(argv) + delimiter + script
+        profile["program"]["octafile"] = json.dumps(program)
+        advertised = verifier_authoring_fixture(incompatible, verification)
+        advertised["commands"] = [row for row in advertised["commands"] if row["execution"]["tool"] == other["tool"]]
+        self.assertFalse(current(incompatible, advertised=advertised))
+
+        install(duplicate)
+        self.assertTrue(current(duplicate))
+        self.assertEqual(publish_selection(duplicate)["build"]["tool"], original_tool)
+        self.assertIn(other, duplicate["retained_execution_contracts"])
+
+    def test_repository_verifier_upgrade_preserves_active_and_historical_owners(self):
+        from unittest.mock import patch
+        import factory_delivery_setup as setup
+
+        plan = factory_stand_policy.load_delivery_check_plan()
+        for historical in (False, True):
+            with self.subTest(historical=historical):
+                catalog, project, install, prior = repository_verifier_with_prior_owner(plan, historical=historical)
+                if historical:
+                    install(plan)
+                    self.assertIn(prior, catalog["retained_execution_contracts"])
+                else:
+                    install(plan)
+                    runner = setup._verification_runner_source() + "\n// Revised runner fixture"
+                    with patch.object(setup, "_verification_runner_source", return_value=runner):
+                        install(plan)
+                        self.assertIn(prior, catalog["execution_contracts"])
+                        self.assertTrue(any(row["reference"] == prior["tool"] for row in project["references"]))
+                        published = copy.deepcopy(catalog)
+                        install(plan)
+                        self.assertEqual(catalog, published)
+
+    def test_repository_verifier_reinstallation_preserves_a_different_contract_in_the_same_major(self):
+        plan = factory_stand_policy.load_delivery_check_plan()
+        for historical in (False, True):
+            with self.subTest(historical=historical):
+                catalog, _, install, prior = repository_verifier_with_prior_owner(
+                    plan, historical=historical, same_major=True)
+                install(plan)
+                self.assertIn(prior, catalog["retained_execution_contracts"])
+                current, = (row for row in catalog["execution_contracts"] if row["identity"] == prior["identity"])
+                self.assertEqual(current["major"], prior["major"])
+                self.assertNotEqual(current["tool"], prior["tool"])
+                installed = copy.deepcopy(catalog)
+                install(plan)
+                self.assertEqual(catalog, installed)
+
+    def test_repository_verifier_keeps_manual_project_aliases(self):
+        plan = factory_stand_policy.load_delivery_check_plan()
+        for field in ("tool", "model_or_tool"):
+            with self.subTest(field=field):
+                catalog, project, install = repository_verifier_installation()
+                install(plan)
+                prior, reserved = occupy_repository_verifier_alias(catalog, project, field)
+                install(plan)
+                self.assertIn(reserved, project["references"])
+                self.assertIn(prior, catalog["retained_execution_contracts"])
+                installed = copy.deepcopy(catalog)
+                install(plan)
+                self.assertEqual(catalog, installed)
+
+    def test_repository_verifier_reuses_policy_alias_with_null_metadata(self):
+        catalog, project, install = repository_verifier_installation()
+        plan = factory_stand_policy.load_delivery_check_plan()
+        install(plan)
+        profile, = catalog["protected_validation"][-1]["profiles"]
+        binding, = (row for row in catalog["execution_contracts"] if row["tool"] == profile["executor"])
+        policy, = (row for row in project["references"] if row["reference"] == binding["model_or_tool"])
+        policy["metadata"] = None
+        installed = copy.deepcopy(catalog)
+
+        install(plan)
+
+        current, = (row for row in catalog["execution_contracts"] if row["identity"] == binding["identity"])
+        self.assertEqual(current["tool"], binding["tool"])
+        self.assertEqual(catalog, installed)
+
     def test_baseline_verifier_omitted_and_null_binding_fields_are_equivalent(self):
         from unittest import mock
         import factory_delivery_setup as setup
@@ -953,10 +1309,11 @@ class FactoryDeliverySetupTests(unittest.TestCase):
             code_build={**build, "id": "delivery-worker"})
         author = next(row for row in catalog["codex"] if row.get("protected_tests"))
         plugins = [toolchain["plugin"], setup.triage._reference("shell")]
+        flow_schemas = setup.resolve_delivery_schemas()
 
         def install(installation, *, ui):
             setup.install_test_commands(installation, installation["projects"][0], worker, plugins, capture,
-                None, author=author, ui_environment=ui, precise_candidate=True)
+                None, author=author, ui_environment=ui, precise_candidate=True, flow_schemas=flow_schemas)
 
         for ui in (False, True):
             install(catalog, ui=ui)
@@ -1172,7 +1529,7 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         resolver.start()
         self.addCleanup(resolver.stop)
         self.archive_validator = mock_archive_records(self)
-        selections = mock.patch("factory_execution_contracts.packaged_server_json", side_effect=fixture_command_selections)
+        selections = mock.patch("factory_execution_contracts.packaged_server_json", side_effect=fixture_packaged_server)
         selections.start()
         self.addCleanup(selections.stop)
 
@@ -2102,6 +2459,76 @@ JS
         self.assertEqual([(row["identity"], row["capabilities"]) for row in current["execution_contracts"]],
                          [(row["identity"], row["capabilities"]) for row in declarations])
 
+    def test_installing_delivery_v7_keeps_old_verifiers_and_pins_the_manifest_checks(self):
+        import shlex
+        import factory_delivery_setup as setup
+        from factory_stand_policy import load_delivery_check_plan
+
+        catalog, project, install = repository_verifier_installation()
+        install()
+        retained = copy.deepcopy(catalog["protected_validation"])
+        plan = load_delivery_check_plan()
+        prior = setup.RepositoryVerification(
+            plan["node_input_constants"]["protected_validation"]["repository_checks"],
+            {"reference": setup.triage._reference("factory.base.protected_validation_report", "v2",
+                "b2b5984b576af4ff3fb9ce640a44c62a38d16d929e831ad820f23eb24ea1f6af"),
+             "shape": {"type": "object", "fields": {}}}, False,
+            "delivery-candidate-repository-checks-isolated-v2-ui-tester-assertions")
+        install(verification=prior)
+
+        *previous, verifier = catalog["protected_validation"]
+        self.assertEqual(previous, retained)
+        self.assertEqual(verifier["report"]["schema"]["digest"],
+                         "b2b5984b576af4ff3fb9ce640a44c62a38d16d929e831ad820f23eb24ea1f6af")
+        command = json.loads(verifier["profiles"][0]["program"]["octafile"])["tasks"]["test"]["shell"]
+        policy = json.loads(shlex.split(command.partition(" <<")[0])[4])
+        self.assertEqual(policy["repository_checks"], [{
+            "class": "repository.octacity",
+            "argv": ["python3", "-m", "unittest", "tools.tests.test_factory_model_session",
+                     "tools.tests.test_factory_stand_flow"],
+        }])
+        expected = copy.deepcopy(catalog)
+        install(verification=prior)
+        self.assertEqual(catalog, expected)
+
+        install(plan)
+        current, = (row for row in catalog["execution_contracts"]
+                    if row["identity"] == "delivery-candidate-repository-checks-isolated-v2-ui-tester-assertions")
+        choices = {row["reference"]["identity"]: row["metadata"]["command_output"]["reference"]
+                   for row in project["references"] if "candidate-repository-checks" in row["alias"]
+                   and row.get("metadata")}
+        self.assertEqual(choices[verifier["profiles"][0]["executor"]["identity"]]["version"], "v2")
+        self.assertEqual(choices[current["tool"]["identity"]]["version"], "v3")
+        self.assertEqual(choices[current["tool"]["identity"]]["digest"],
+                         "3ccc4595c80796accaf490a8439b08141be86ea4c20b1956f0a2b8eb76a38629")
+        self.assertIn(expected["protected_validation"][-1], catalog["protected_validation"])
+        upgraded = copy.deepcopy(catalog)
+        install(plan)
+        self.assertEqual(catalog, upgraded)
+
+    def test_delivery_uses_the_packaged_report_schema_and_digest_without_reencoding_numbers(self):
+        from unittest import mock
+        import factory_delivery_setup as setup
+
+        catalog, project, install = repository_verifier_installation()
+        plan = factory_stand_policy.load_delivery_check_plan()
+        report = {"reference": setup.triage._reference("factory.base.protected_validation_report", "v3", "7" * 64),
+                  "shape": {"type": "enum", "values": [1e-7]}}
+
+        def packaged(subcommand, payload):
+            if subcommand == "factory-delivery-schemas":
+                self.assertEqual(payload, b"")
+                return {**fixture_delivery_schemas(), "repository_check_report": report}
+            return fixture_command_selections(subcommand, payload)
+
+        with mock.patch.object(setup.execution_contracts, "packaged_server_json", side_effect=packaged) as process:
+            install(plan)
+        process.assert_any_call("factory-delivery-schemas", b"")
+        verifier = catalog["protected_validation"][-1]
+        self.assertEqual(verifier["report"]["schema"], report["reference"])
+        choice, = (row for row in project["references"] if row["reference"] == verifier["profiles"][0]["executor"])
+        self.assertEqual(choice["metadata"]["command_output"], report)
+
     def test_command_policy_revision_keeps_one_current_logical_identity_and_retains_native_programs(self):
         import factory_delivery_setup as setup
         from factory_triage_setup import _reference
@@ -2800,6 +3227,187 @@ JS
                 report.unlink()
                 (source / marker).unlink()
 
+    @unittest.skipUnless(shutil.which("node"), "requires Node")
+    def test_candidate_rejects_incompatible_verifier_before_reading_inventory(self):
+        import subprocess
+        import tempfile
+
+        runner = Path(__file__).resolve().parents[2] / "deployment/local-stand/delivery-test-command.mjs"
+        checks = [{"class": "repository.unit", "argv": ["python3", "-m", "unittest", "sample_tests"]}]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            protected, source, output = (root / name for name in ("protected", "source", "output"))
+            for path in (protected, source, output):
+                path.mkdir()
+            (protected / "command-input.json").write_text(json.dumps({
+                "node": {"input_digest": "a" * 64},
+                "input": {"payload": {"schema": {"identity": "factory.base.protected_validation_input", "version": "v3"}}},
+            }))
+            (protected / "validation-input.json").write_text(json.dumps({
+                "changeset_id": "59dfa3c9-e809-4d81-9da3-f6d7c5a46b84", "input_digest": "d" * 64,
+                "candidate": {"candidate_revision": "candidate"}, "tests": {},
+                "classes": ["acceptance"], "repository_checks": checks,
+            }))
+            for settings in ({"repository_target_results": True},
+                             {"repository_target_results": True, "isolate_checks": False},
+                             {"isolate_checks": True}, {"isolate_checks": True, "repository_target_results": False}):
+                with self.subTest(settings=settings):
+                    policy = {"entrypoints": ["unavailable.sh"], "repository_checks": checks, **settings}
+                    result = subprocess.run(["node", str(runner), "candidate", json.dumps(policy),
+                        str(protected), str(source), str(output)], capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    report = output / "validation.json"
+                    self.assertEqual(json.loads(report.read_text())["classes"], [
+                        {"class": "acceptance", "outcome": "indeterminate"},
+                        {"class": "repository.unit", "outcome": "indeterminate",
+                         "preparation_failure": "repository_check_plan_mismatch",
+                         "repository_targets": [{"target": "sample_tests", "outcome": "indeterminate",
+                                                 "preparation_failure": "repository_check_plan_mismatch"}]},
+                    ])
+                    report.unlink()
+                    (output / "validation-facts.json").unlink()
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("node") and shutil.which("python3"),
+                         "requires Node, Python and POSIX shell")
+    def test_candidate_runs_the_required_repository_check_in_its_materialized_source(self):
+        import hashlib
+        import shlex
+        import subprocess
+        import tempfile
+        import time
+        from factory_stand_policy import load_delivery_check_plan
+
+        check = {"class": "repository.unit", "argv": ["python3", "-m", "unittest", "test_first", "test_candidate"]}
+        plan = load_delivery_check_plan()
+        plan["node_input_constants"]["protected_validation"]["repository_checks"] = [check]
+        catalog, _, install = repository_verifier_installation()
+        install(plan)
+        profile, = catalog["protected_validation"][-1]["profiles"]
+        shell = json.loads(profile["program"]["octafile"])["tasks"]["test"]["shell"]
+        invocation, separator, runner = shell.partition(" <<'DELIVERY_COMMAND'\n")
+        self.assertTrue(separator)
+        policy = json.loads(shlex.split(invocation)[4])
+        runner = runner.removesuffix("\nDELIVERY_COMMAND")
+        # The portable fixture replaces only the OS namespace command. The separate
+        # MicroSandbox qualification exercises the real mounts and process isolation.
+        del policy["ui_environment"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            namespace = root / "namespace.cjs"
+            namespace.write_text("""\
+const child = require('node:child_process');
+const spawn = child.spawnSync;
+child.spawnSync = (command, args, options) => {
+    if (command !== '/usr/bin/unshare') throw Error('verifier skipped the namespace');
+    const [, , , cwd, , , , repository, waiter, program, ...argv] =
+        args.slice(args.indexOf('check-namespace') + 1);
+    if (repository === 'true') {
+        return spawn(program, ['-I', '-B', '-c', waiter, program, ...argv], { ...options, cwd });
+    }
+    const result = spawn(program, argv, { ...options, cwd });
+    if (result.status === 1) result.status = 10;
+    return result;
+};
+require('node:module').syncBuiltinESMExports();
+""", encoding="utf-8")
+            protected, source, output = (root / name for name in ("protected", "source", "output"))
+            for path in (protected / "tests", source, output, root / "scratch"):
+                path.mkdir(parents=True)
+            body = b"if [ \"$OCTACITY_TEST_PHASE\" = preflight ]; then echo octacity:preflight:ready; fi\nexit 0\n"
+            entrypoint, = policy["entrypoints"]
+            (protected / "tests" / entrypoint).write_bytes(body)
+            (protected / "test-inventory.json").write_text(json.dumps({"files": [{
+                "class": "acceptance", "path": entrypoint,
+                "artifact": {"encoded_size": len(body), "content_digest": hashlib.sha256(body).hexdigest()},
+            }]}))
+            (protected / "command-input.json").write_text(json.dumps({
+                "node": {"input_digest": "a" * 64, "deadline": time.time_ns() // 1_000_000 + 60_000},
+                "permissions": {"resources": {"elapsed_millis": 60_000}},
+            }))
+            (protected / "validation-input.json").write_text(json.dumps({
+                "changeset_id": "59dfa3c9-e809-4d81-9da3-f6d7c5a46b84", "input_digest": "d" * 64,
+                "candidate": {"candidate_revision": "candidate", "changeset_digest": "b" * 64},
+                "classes": ["acceptance"], "tests": {"content_digest": "c" * 64},
+                "repository_checks": [check],
+            }))
+            def run():
+                return subprocess.run(["node", "--require", str(namespace), "--input-type=module", "-", "candidate", json.dumps(policy),
+                    str(protected), str(source), str(output)], input=runner, text=True, capture_output=True, check=False)
+
+            test_case = "from unittest import TestCase\nclass CandidateTest(TestCase):\n"
+            (source / "candidate_module.py").write_text("replacement = True\n")
+            (source / "test_first.py").write_text(test_case + "    def test_completed(self): pass\n")
+            for body, reason in [
+                (test_case + "    def test_value(self): self.fail('private trace')\n", "tests_failed"),
+                (test_case + "    def test_value(self): pass\n", None),
+                ("# No tests collected\n", "no_tests_executed"),
+                (test_case + "    def test_value(self): self.skipTest('skipped')\n", "no_tests_executed"),
+                (test_case + "    def test_subtests(self):\n"
+                 "        with self.subTest(case='skipped'): self.skipTest('skipped')\n"
+                 "        with self.subTest(case='executed'): self.assertTrue(True)\n", None),
+                ("from candidate_module import removed_symbol\n", "test_load_failed"),
+                ("raise SystemExit(0)\n", "test_execution_incomplete"),
+                ("raise SystemExit(2)\n", "test_execution_incomplete"),
+                ("raise SystemExit(127)\n", "test_execution_incomplete"),
+                ("import atexit\natexit.register(print, 'temporary resources removed')\n"
+                 + test_case + "    def test_value(self): pass\n", None),
+            ]:
+                (source / "test_candidate.py").write_text(body)
+                result = run()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report_path = output / "validation.json"
+                report = json.loads(report_path.read_text())
+                report_path.unlink()
+                with self.subTest(candidate=body):
+                    expected = {"class": "repository.unit", "outcome": "failed" if reason else "passed"}
+                    if reason:
+                        expected["repository_failure"] = {"reason": reason, "argv": check["argv"]}
+                    expected["repository_targets"] = [
+                        {"target": "test_first", "outcome": "passed"},
+                        {"target": "test_candidate", "outcome": expected["outcome"],
+                         **({"failure": reason} if reason else {})},
+                    ]
+                    self.assertEqual(report["classes"], [
+                        {"class": "acceptance", "outcome": "passed"},
+                        expected,
+                    ])
+                # The public command must not widen the retained protected inventory.
+                facts_path = output / "validation-facts.json"
+                self.assertEqual(json.loads(facts_path.read_text())["covered_classes"], ["acceptance"])
+                facts_path.unlink()
+
+            (source / "test_first.py").write_text(test_case + "    def test_completed(self): self.fail()\n")
+            for body, reason in [("import time\ntime.sleep(10)\n", "check_timed_out"),
+                                 ("import os, signal\nos.kill(os.getpid(), signal.SIGTERM)\n", "check_execution_failed")]:
+                with self.subTest(interruption=reason):
+                    policy["timeout"] = 2000
+                    (source / "test_candidate.py").write_text(body)
+                    result = run()
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    report_path = output / "validation.json"
+                    report = json.loads(report_path.read_text())
+                    report_path.unlink()
+                    (output / "validation-facts.json").unlink()
+                    self.assertEqual(report["classes"][1], {
+                        "class": "repository.unit", "outcome": "indeterminate", "preparation_failure": reason,
+                        "repository_targets": [
+                            {"target": "test_first", "outcome": "failed", "failure": "tests_failed"},
+                            {"target": "test_candidate", "outcome": "indeterminate", "preparation_failure": reason},
+                        ],
+                    })
+
+            policy["repository_checks"] = [{**check, "argv": ["python3", "-m", "unittest", "obsolete_suite"]}]
+            policy["entrypoints"] = ["obsolete-check.sh"]
+            result = run()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads((output / "validation.json").read_text())["classes"], [
+                {"class": "acceptance", "outcome": "indeterminate"},
+                {"class": "repository.unit", "outcome": "indeterminate",
+                 "preparation_failure": "repository_check_plan_mismatch", "repository_targets": [
+                     {"target": target, "outcome": "indeterminate", "preparation_failure": "repository_check_plan_mismatch"}
+                     for target in check["argv"][3:]]},
+            ])
+
     @unittest.skipUnless(os.name == "posix" and shutil.which("node"), "requires Node and POSIX shell")
     def test_baseline_and_candidate_run_every_retained_check_and_reject_changed_bytes(self):
         import hashlib
@@ -3016,6 +3624,19 @@ process.exit(status === 'succeeded' ? 0 : 1);
             # POSIX acceptance checks can compare exact bytes without a model
             # runtime or an interpreter beyond the installed shell tools.
             (root / "source/expected.txt").write_bytes(b"expected\n")
+            (root / "source/test_public.py").write_text(
+                "from pathlib import Path\nfrom unittest import TestCase\n"
+                "class PublicCheck(TestCase):\n"
+                "    def test_only_candidate_is_visible(self):\n"
+                "        self.assertEqual(Path('expected.txt').read_text(), 'expected\\n')\n"
+                "        with self.assertRaises((PermissionError, FileNotFoundError)):\n"
+                "            Path('/octacity/protected/tests/checks.sh').read_bytes()\n"
+            )
+            (root / "source/test_public_exit.py").write_text("import os\nos._exit(143)\n")
+            (root / "source/test_public_signal.py").write_text(
+                "import os, signal\nos.kill(os.getpid(), signal.SIGTERM)\n")
+            public_checks = [{"class": "repository.unit", "argv": ["python3", "-m", "unittest",
+                "test_public", "test_public_exit", "test_public_signal"]}]
             generated = b'printf "expected\\n" | cmp - "$1/expected.txt"\n'
             (root / "protected/tests/checks.sh").write_bytes(generated)
             check = b'''setsid /bin/sh -c 'sleep 0.05; touch /workspace/scratch/escaped' </dev/null >/dev/null 2>&1 &
@@ -3039,7 +3660,8 @@ test ! -e /tmp/shared.env
             digest = "a" * 64
             for name, content in [
                 ("command-input", {"node": {"input_digest": digest}}),
-                ("validation-input", {"input_digest": digest, "classes": ["acceptance"], "candidate": {}}),
+                ("validation-input", {"input_digest": digest, "classes": ["acceptance"], "candidate": {},
+                                      "repository_checks": public_checks}),
                 ("test-inventory", {"files": [{"path": "checks.sh", "class": "acceptance",
                     "artifact": {"encoded_size": len(generated), "content_digest": sha(generated)}}],
                     "supplement": {"files": files, "entries": [
@@ -3060,12 +3682,23 @@ test ! -e /tmp/shared.env
                 "--mount-dir", f"{root / 'protected'}:/octacity/protected:ro,{owner}",
                 "--mount-file", f"{verifier}:/verifier.mjs:ro,{owner}",
                 os.environ["OCTACITY_DELIVERY_TEST_IMAGE"], "--", "/usr/local/bin/node", "/verifier.mjs",
-                "candidate", json.dumps({"entrypoints": ["checks.sh"], "isolate_checks": True}),
+                "candidate", json.dumps({"entrypoints": ["checks.sh"], "isolate_checks": True,
+                                         "repository_checks": public_checks, "repository_target_results": True}),
                 "/octacity/protected", "/workspace/source", "/workspace/output"],
                 capture_output=True, text=True, timeout=30, check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
             report = json.loads((root / "output/validation.json").read_text())
-            self.assertEqual(report["classes"], [{"class": "acceptance", "outcome": "passed"}])
+            self.maxDiff = None
+            self.assertEqual(report["classes"], [
+                {"class": "acceptance", "outcome": "passed"},
+                {"class": "repository.unit", "outcome": "indeterminate", "preparation_failure": "check_execution_failed",
+                 "repository_targets": [
+                     {"target": "test_public", "outcome": "passed"},
+                     {"target": "test_public_exit", "outcome": "failed", "failure": "test_execution_incomplete"},
+                     {"target": "test_public_signal", "outcome": "indeterminate",
+                      "preparation_failure": "check_execution_failed"},
+                 ]},
+            ])
             self.assertFalse((root / "output/untrusted").exists())
             self.assertFalse((root / "scratch/escaped").exists())
 
@@ -3318,6 +3951,40 @@ test ! -e /tmp/shared.env
             path, = list((adapter / "github/credentials").iterdir())
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             self.assertEqual(json.loads(path.read_text())["token"], token)
+
+    @unittest.skipUnless(os.name == "posix", "private publication requires POSIX ownership")
+    def test_delivery_installs_the_packaged_capture_handoff_and_receipt_contracts(self):
+        import tempfile
+        from unittest import mock
+        import factory_delivery_setup as setup
+
+        bundle = fixture_delivery_schemas()
+        receipt = bundle["pull_request_receipt"]
+        receipt["shape"]["fields"]["fraction"] = {"required": False, "value": {"type": "enum", "values": [1e-7]}}
+        receipt["reference"]["digest"] = "1" * 64
+        seed, project_id, capture, build, _ = model_installation_fixture()
+        repository = {"id": "c52aa123-b92c-4134-855a-728bf7696c25", "definition": {
+            "repository_locator": "https://github.com/example/sample"}}
+        with mock.patch.object(setup.execution_contracts, "packaged_server_json", return_value=bundle) as server:
+            schemas = setup.resolve_delivery_schemas()
+        server.assert_called_once_with("factory-delivery-schemas", b"")
+        with tempfile.TemporaryDirectory() as directory:
+            installed = setup.delivery_models(seed, project_id, capture, ["tools"], code_build=build,
+                scoped_build={**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"}, flow_schemas=schemas)
+            setup.stage_publication(Path(directory), installed, installed["projects"][0], repository,
+                                    "trial", "synthetic-token", b"fixture", "d" * 64, None, flow_schemas=schemas)
+
+        coder, = (row for row in installed["codex"] if "capture" in row)
+        capture_reference = bundle["candidate_capture_facts"]["reference"]
+        self.assertEqual(coder["capture"]["instruction"]["observation"]["schema"], {
+            "identity": capture_reference["identity"], "version": capture_reference["version"],
+            "sha256": capture_reference["digest"]})
+        for identity in (setup.TEST_AUTHOR_RUNTIME, setup.TESTER_PREPARE_MODE):
+            author, = (row for row in installed["execution_contracts"] if row["identity"] == identity)
+            self.assertEqual(author["primary_schema"], bundle["protected_test_handoff"]["reference"])
+        publication, = installed["delivery"]
+        self.assertEqual(publication["receipt_schema"], receipt)
+        self.assertEqual(publication["outcome"]["schema"], receipt["reference"])
 
     @unittest.skipUnless(os.name == "posix", "private publication requires POSIX ownership")
     def test_publication_upgrade_retains_original_provider_and_adds_the_new_exact_version(self):

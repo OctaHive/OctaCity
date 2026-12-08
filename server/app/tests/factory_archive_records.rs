@@ -27,8 +27,7 @@ permissions = json.loads(permissions)
 project = {'project_id': '11111111-1111-4111-8111-111111111111'}
 build = dict(project, id='22222222-2222-4222-8222-222222222222', version=1, definition_digest='b' * 64)
 ref = {'identity': 'shell', 'version': 'v1', 'digest': 'a' * 64}
-shape = {'type': 'object', 'fields': {}}
-input_schema = {'reference': delivery._schema_pin('factory.command.parameters', 'v1', shape), 'shape': shape}
+input_schema = packaged_server_json('factory-delivery-schemas', b'', [binary, 'factory-delivery-schemas'])['command_parameters']
 marker = dict(build_configuration=build, tool=ref, plugin=ref, model_or_tool=ref)
 row = dict(marker, identity='delivery-check', major=1, input=input_schema)
 if scenario == 'too_many_capabilities':

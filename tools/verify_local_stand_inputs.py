@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import tomllib
 from typing import Any
+from urllib.parse import urlsplit
 
 
 EXPECTED_IMAGE_ROLES = frozenset(
@@ -27,6 +28,7 @@ EXPECTED_SOURCE_REPOSITORIES = {
 }
 SHA256 = re.compile(r"[0-9a-f]{64}")
 GIT_SHA1 = re.compile(r"[0-9a-f]{40}")
+GITHUB_COMPONENT = re.compile(r"[A-Za-z0-9_.-]+")
 SEMVER = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?")
 MINIO_RELEASE_TAG = re.compile(r"RELEASE\.[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}Z")
 MAX_PINNED_INPUT_BYTES = 2 * 1024 * 1024 * 1024
@@ -38,6 +40,20 @@ EXPECTED_OCTA_RUNTIME_PLATFORM = "linux-aarch64"
 
 class InputError(ValueError):
     """The local-stand input manifest is incomplete, mutable, or inconsistent."""
+
+
+def github_clone_url(value: str) -> str:
+    """Canonical HTTPS clone locator shared by stand verification and preset selection."""
+    parsed = urlsplit(value)
+    components = [component for component in parsed.path.split("/") if component]
+    if (parsed.scheme != "https" or parsed.netloc.lower() != "github.com"
+            or parsed.query or parsed.fragment or len(components) != 2):
+        raise InputError("source repository must be an HTTPS GitHub owner/repository URL")
+    owner, repository = components
+    repository = repository.removesuffix(".git")
+    if any(not GITHUB_COMPONENT.fullmatch(part) or part in {".", ".."} for part in (owner, repository)):
+        raise InputError("source repository path is invalid")
+    return f"https://github.com/{owner}/{repository}.git"
 
 
 def require_object(value: object, label: str) -> dict[str, Any]:

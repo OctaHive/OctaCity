@@ -33,6 +33,52 @@ async fn issue_selection(fixture: &DeliveryFixture) -> FactoryPresetResolutionRe
 }
 
 #[test]
+fn delivery_v7_resolves_the_same_github_repository_in_clone_form() {
+  run_ready(async {
+    let fixture = delivery_fixture().await;
+    let mut selection = issue_selection(&fixture).await;
+    selection.preset = release::ISSUE_DELIVERY_CHECK_PLAN.load().unwrap().1;
+    for (locator, expected) in [
+      ("https://github.com/octahive/octacity.git", "/issue_snapshot"),
+      ("https://github.com/octahive/other.git", "/repository"),
+    ] {
+      let mut repository = fixture.repository.clone();
+      repository.definition.repository_locator = locator.parse().unwrap();
+      selection.repository =
+        Some(crate::factory::execution::factory_code_sources::repository_reference(&repository).unwrap());
+      let resolver = AuthorizedQueryHandler::new(
+        fixture.policy.clone(),
+        Arc::new(
+          FactoryPresetHandlers::new(fixture.store.clone(), fixture.policy.clone()).with_repositories(Arc::new(
+            AuthorizedQueryHandler::new(
+              fixture.policy.clone(),
+              Arc::new(Prerequisites {
+                repository,
+                flow: fixture.predecessor.clone(),
+              }),
+            ),
+          )),
+        ),
+      );
+      let result = resolver
+        .handle_query(
+          &fixture.context,
+          ResolveFactoryPresetQuery {
+            project_id: fixture.project,
+            selection: selection.clone(),
+          },
+        )
+        .await
+        .unwrap();
+      assert_eq!(
+        result.diagnostics.iter().map(|d| d.path.as_str()).collect::<Vec<_>>(),
+        [expected]
+      );
+    }
+  });
+}
+
+#[test]
 fn issue_delivery_requires_project_input_contract_instead_of_a_producer() {
   run_ready(async {
     let fixture = delivery_fixture().await;

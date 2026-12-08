@@ -5,7 +5,7 @@ use crate::{
 };
 use async_trait::async_trait;
 use octacity_server_domain::{AttemptId, BuildId};
-use octacity_server_factory::{BudgetUsage, FlowBuildExecution, FlowBuildIntent};
+use octacity_server_factory::{BudgetUsage, FlowBuildExecution, FlowBuildIntent, FlowResultRejection};
 use octacity_server_orchestrator::AttemptState;
 use octacity_server_store::{BuildQueryStore, StoreError};
 
@@ -20,7 +20,9 @@ impl<B, O, F> FactoryNodeBuildOutputSource for VerifiedNodeBuildOutputs<'_, B, O
 where
   B: BuildQueryStore,
   O: FactoryNodeBuildOutputSource,
-  F: Fn(&FlowBuildExecution, &FactoryNodeBuildOutputs) -> Result<(), ApplicationError> + Send + Sync,
+  F: Fn(&FlowBuildExecution, &FactoryNodeBuildOutputs) -> Result<Option<FlowResultRejection>, ApplicationError>
+    + Send
+    + Sync,
 {
   async fn terminal_usage(
     &self,
@@ -50,8 +52,18 @@ where
       attempt.jobs.iter().map(|job| job.id()).collect(),
     )
     .map_err(|_| OrdinaryBuildApplicationError::Invalid)?;
-    if let FactoryNodeBuildOutputObservation::Verified(verified) = &outputs {
-      (self.verify)(&execution, verified).map_err(|_| OrdinaryBuildApplicationError::Invalid)?;
+    if let FactoryNodeBuildOutputObservation::Verified(verified) = &outputs
+      && let Some(rejection) =
+        (self.verify)(&execution, verified).map_err(|_| OrdinaryBuildApplicationError::Invalid)?
+    {
+      return Ok(FactoryNodeBuildOutputObservation::ExecutionStopped {
+        // The attempt was charged at admission, even though its result was rejected.
+        usage: BudgetUsage {
+          attempts: 0,
+          ..verified.usage
+        },
+        rejection: Some(rejection),
+      });
     }
     Ok(outputs)
   }

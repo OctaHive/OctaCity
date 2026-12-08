@@ -1,6 +1,6 @@
 {
   "preset": "ticket-delivery",
-  "ui_repository": "https://github.com/OctaHive/OctaCity",
+  "octacity_presets": ["v7"],
   "profiles": {
     "specification_author": "delivery-coder",
     "protected_tests": "delivery-tester-prepare",
@@ -11,6 +11,7 @@
   },
   "baseline_command": "delivery-baseline-isolated-v2",
   "candidate_commands": {
+    "v7": "delivery-candidate-repository-checks-isolated-v2",
     "v6": "delivery-candidate-diagnostics-isolated-v2",
     "v5": "delivery-candidate-diagnostics-isolated-v2",
     "v4": "delivery-candidate-isolated-v2"
@@ -30,6 +31,9 @@
     "protected_validation": "candidate",
     "validation_classification": "candidate",
     "publish_pull_request": "candidate"
+  },
+  "versioned_instructions": {
+    "v7": {"implementation": null, "review": null, "validation_classification": null}
   },
   "instructions": {
     "specification_author": ["Подготовь предложение, дизайн, изменения требований и задачи OpenSpec по принятому Issue. Сохрани исходные критерии приёмки. Для дефекта добавь наблюдаемый критерий регрессии."],

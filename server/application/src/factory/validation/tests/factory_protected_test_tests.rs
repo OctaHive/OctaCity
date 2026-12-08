@@ -878,8 +878,91 @@ fn candidate_assertion_feedback_is_numeric_closed_bounded_and_only_describes_fai
 }
 
 #[test]
+fn protected_class_cannot_supply_repository_target_evidence() {
+  let fixture = verify_validation_materialization(false);
+  let mut report: serde_json::Value = serde_json::from_slice(&fixture.document.bytes).unwrap();
+  report["classes"][0]["repository_targets"] = serde_json::json!([{"target":"private_canary","outcome":"passed"}]);
+  let report = serde_json::from_value(report).unwrap();
+  assert!(fixture.materialized.verify_report(&report).is_err());
+}
+
+#[test]
 fn validation_requires_captured_public_deliverables_and_rejects_protected_file_copying() {
   verify_validation_materialization(true);
+}
+
+#[test]
+fn legacy_verifier_without_target_results_retains_the_exact_stop_reason() {
+  let published = crate::delivery_v7_template_fixture().data_schemas().unwrap();
+  let FlowValueSchema::Object { fields } = published[&key("protected_validation_input")].shape() else {
+    panic!("expected the published validation input object");
+  };
+  let checks = key("repository_checks");
+  let schema = FlowDataSchema::new(
+    key("factory.base.protected_validation_input"),
+    key("v3"),
+    FlowValueSchema::Object {
+      fields: std::collections::BTreeMap::from([(checks.clone(), fields[&checks].clone())]),
+    },
+  )
+  .unwrap();
+  let fixture = validation_fixture_with_input(
+    false,
+    Some((
+      schema,
+      serde_json::json!({
+        "repository_checks":[{"class":"repository.unit","argv":["python3","-m","unittest","test_project"]}]
+      }),
+    )),
+    |_, admitted, input, node| (admitted, input, node),
+  );
+  let report_schema = fixture.admitted.data_schema(fixture.requirement.schema()).unwrap();
+  let mut report: serde_json::Value = serde_json::from_slice(&fixture.document.bytes).unwrap();
+  assert!(FlowVerifiedBuildData::new(report_schema.clone(), report.clone()).is_ok());
+  report["classes"][1]["repository_targets"] = serde_json::json!([]);
+  assert!(FlowVerifiedBuildData::new(report_schema.clone(), report.clone()).is_err());
+  assert_ne!(fixture.requirement.kind(), &fixture.intent.profile().result_output);
+  use crate::factory::commands::factory_command_output_source::protected_validation_output_rejection;
+  assert_eq!(
+    protected_validation_output_rejection(
+      &fixture.requirement,
+      &fixture.requirement,
+      &fixture.materialized,
+      report_schema,
+      &report,
+    ),
+    Some(FlowResultRejection::RepositoryCheckTargets)
+  );
+  assert_eq!(
+    protected_validation_output_rejection(
+      &fixture.requirement,
+      &fixture.facts_requirement,
+      &fixture.materialized,
+      report_schema,
+      &report,
+    ),
+    None
+  );
+  let mut duplicated = report.clone();
+  let repeated = duplicated["classes"][1].clone();
+  duplicated["classes"].as_array_mut().unwrap().push(repeated);
+  assert_eq!(
+    fixture
+      .materialized
+      .empty_repository_targets_rejection(report_schema, &duplicated),
+    Some(FlowResultRejection::RepositoryChecks {
+      missing: vec![],
+      duplicated: vec![key("repository.unit")],
+      unexpected: 0,
+    })
+  );
+  report["input_digest"] = serde_json::json!("a".repeat(64));
+  assert_eq!(
+    fixture
+      .materialized
+      .empty_repository_targets_rejection(report_schema, &report),
+    None
+  );
 }
 pub(crate) struct ValidationFixture {
   pub(crate) work: WorkEnvelope,
@@ -901,7 +984,19 @@ pub(crate) fn validation_fixture_with_flow(
   require_deliverables: bool,
   extend: impl FnOnce(&WorkEnvelope, AdmittedFlow, FlowNodeInput, NodeAttempt) -> (AdmittedFlow, FlowNodeInput, NodeAttempt),
 ) -> ValidationFixture {
-  let template: FlowDefinitionTemplate = crate::factory_node_test_support::fixtures::supplied_base_flow_template();
+  validation_fixture_with_input(require_deliverables, None, extend)
+}
+
+fn validation_fixture_with_input(
+  require_deliverables: bool,
+  check_input: Option<(FlowDataSchema, serde_json::Value)>,
+  extend: impl FnOnce(&WorkEnvelope, AdmittedFlow, FlowNodeInput, NodeAttempt) -> (AdmittedFlow, FlowNodeInput, NodeAttempt),
+) -> ValidationFixture {
+  let template = if check_input.is_some() {
+    crate::delivery_v7_template_fixture()
+  } else {
+    crate::factory_node_test_support::fixtures::supplied_base_flow_template()
+  };
   let report_schema = template
     .data_schemas()
     .unwrap()
@@ -933,11 +1028,17 @@ pub(crate) fn validation_fixture_with_flow(
   );
   binding.evidence.push(requirement.clone());
   binding.evidence.push(facts_requirement.clone());
-  let (_, admitted, schema, input, node) =
-    execution_fixture_for_work_with_binding(FlowNodeKind::BuildCommand, work.clone(), binding.clone(), None, None);
-  let admitted = admitted
-    .with_data_schemas(vec![schema.clone(), report_schema, facts_schema])
-    .unwrap();
+  let input_schema = check_input.as_ref().map(|(schema, _)| schema.clone());
+  let (_, admitted, schema, input, node) = match check_input {
+    Some((schema, value)) => command_fixture_with_input(work.clone(), binding.clone(), schema, value),
+    None => {
+      execution_fixture_for_work_with_binding(FlowNodeKind::BuildCommand, work.clone(), binding.clone(), None, None)
+    }
+  };
+  let repository_targets_required = input.payload().schema().version() == &key("v3");
+  let mut schemas = vec![schema.clone(), report_schema, facts_schema];
+  schemas.extend(input_schema);
+  let admitted = admitted.with_data_schemas(schemas).unwrap();
   let (admitted, input, node) = extend(&work, admitted, input, node);
   let capture_intent = FlowBuildIntent::new(
     input.clone(),
@@ -1190,7 +1291,7 @@ pub(crate) fn validation_fixture_with_flow(
     repeated.wire_inputs(&[]).unwrap()
   );
   assert_eq!(materialized.input_digest().unwrap(), repeated.input_digest().unwrap());
-  let report = FactoryProtectedValidationReport {
+  let mut report = FactoryProtectedValidationReport {
     changeset_id: candidate.id(),
     candidate: candidate.subject().clone(),
     tests: bundle.artifact().clone(),
@@ -1198,10 +1299,21 @@ pub(crate) fn validation_fixture_with_flow(
     classes: vec![FactoryProtectedValidationClassResult {
       preparation_failure: None,
       assertions: vec![],
+      repository_failure: None,
+      repository_targets: vec![],
       class: key("project.custom"),
       outcome: DeterministicGateOutcome::Passed,
     }],
   };
+  if repository_targets_required {
+    report.classes.push(
+      serde_json::from_value(serde_json::json!({
+        "class":"repository.unit","outcome":"passed",
+        "repository_targets":[{"target":"test_project","outcome":"passed"}]
+      }))
+      .unwrap(),
+    );
+  }
   materialized.verify_report(&report).unwrap();
   assert_eq!(
     repeated.verify_report(&report).unwrap(),
@@ -1437,9 +1549,7 @@ pub(crate) fn validation_fixture_with_flow(
     );
     assert_eq!(
       serde_json::to_value(scoped.scoped_verdict(request()).await.unwrap()).unwrap(),
-      serde_json::json!({"status":"verified","outcome":"passed", "classes":[{
-        "class":"project.custom", "outcome":"passed"
-      }]}),
+      serde_json::json!({"status":"verified","outcome":"passed", "classes":report.classes}),
       "the Tester receives bounded class results without private inputs or artifact references"
     );
     assert_eq!(validator.requests.lock().unwrap().len(), 1);
@@ -1474,6 +1584,58 @@ pub(crate) fn validation_fixture_with_flow(
     )
     .with_scoped_launch();
     assert!(scoped.scoped_verdict(request()).await.is_err());
+    if repository_targets_required {
+      let mut legacy = report.clone();
+      legacy.classes[1].repository_targets.clear();
+      let mut legacy_outputs = outputs.clone();
+      legacy_outputs.documents[1] = document_kind(
+        &validator,
+        requirement.kind(),
+        requirement.schema(),
+        serde_json::to_vec(&legacy).unwrap(),
+        requirement.tool().clone(),
+        EvidenceOutputKind::Report,
+      );
+      let retained = FactoryProtectedValidationAdapter::new(
+        validator.clone(),
+        std::sync::Arc::new(crate::factory_node_test_support::Outputs(Some(legacy_outputs))),
+        std::sync::Arc::new(Selected(materialized.clone(), None)),
+        requirement.clone(),
+        facts_requirement.clone(),
+      );
+      let step = retained.observe(request()).await;
+      let Ok(FactoryNodeExecutionStep::ExecutionStopped {
+        rejection: Some(rejection),
+        execution,
+        usage,
+        ..
+      }) = step
+      else {
+        panic!("missing target results must stop with a saved reason");
+      };
+      let stop = FlowNodeStop::new(
+        intent.node(),
+        request().ownership,
+        FlowNodeStopReason::ExecutionFailed,
+        time(31),
+        usage,
+        execution.as_deref(),
+      )
+      .unwrap()
+      .with_rejection(Some(rejection))
+      .unwrap();
+      let restored = FlowNodeStop::restore(
+        &serde_json::to_vec(&stop).unwrap(),
+        intent.node(),
+        execution.as_deref(),
+        stop.digest().unwrap(),
+      )
+      .unwrap();
+      assert_eq!(
+        serde_json::to_value(restored.rejection()).unwrap(),
+        serde_json::json!({"kind":"repository_check_targets"})
+      );
+    }
     let adapter = FactoryNodeBuildAdapter::new(
       validator.clone(),
       std::sync::Arc::new(crate::factory_node_test_support::Outputs(Some(outputs))),

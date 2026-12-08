@@ -170,9 +170,16 @@ it('links the original producing attempt through a supported diagnostic collecti
     '/factory/run-b?diagnostic=node-attempts&diagnostic_id=original-review&node_attempt_id=original-review',
   );
 });
-it.each([true, false])(
+it.each([
+  ['check_dependency_unavailable', /Verification reported a missing or unavailable module/],
+  [
+    'repository_check_plan_mismatch',
+    /Close this Run, publish a corrected Flow, and start a new Run/,
+  ],
+  [null, /spawnSync python3 EPERM/],
+] as const)(
   'explains a retained abort-only review (specific cause: %s)',
-  async (hasCause) => {
+  async (cause, explanation) => {
     setup((api) => {
       const action = item('run-b', 9).action;
       const description = {
@@ -198,7 +205,7 @@ it.each([true, false])(
               diagnostic: '<script>failure()</script>',
             },
           ],
-          ...(hasCause ? { preparation_failure: 'check_dependency_unavailable' as const } : {}),
+          ...(cause ? { preparation_failure: cause } : {}),
           sources: [],
         },
         kind: {
@@ -234,13 +241,7 @@ it.each([true, false])(
       ),
     );
     expect(await screen.findByText('Public tests: could not establish a result')).toBeTruthy();
-    expect(
-      screen.getByText(
-        hasCause
-          ? /Verification reported a missing or unavailable module/
-          : /spawnSync python3 EPERM/,
-      ),
-    ).toBeTruthy();
+    expect(screen.getByText(explanation)).toBeTruthy();
     expect(screen.getByText('spawnSync python3 EPERM')).toBeTruthy();
     expect(screen.queryByText(/could not confidently assess this candidate/)).toBeNull();
     expect(screen.getByText('python3 -m unittest')).toBeTruthy();

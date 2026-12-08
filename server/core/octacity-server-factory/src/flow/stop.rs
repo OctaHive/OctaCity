@@ -78,14 +78,17 @@ pub enum FlowPreparationFailure {
   PermissionsMismatch,
   /// The original node deadline expired before any ordinary Build was accepted.
   DispatchDeadlineExceeded,
+  /// The pinned repository verifier cannot run with the required isolation.
+  RepositoryVerifierIsolationRequired,
 }
 impl FlowPreparationFailure {
   /// Complete public vocabulary shared by discovery and the management API.
-  pub const ALL: [Self; 4] = [
+  pub const ALL: [Self; 5] = [
     Self::BuildRequestInvalid,
     Self::BuildConfigurationInvalid,
     Self::PermissionsMismatch,
     Self::DispatchDeadlineExceeded,
+    Self::RepositoryVerifierIsolationRequired,
   ];
 }
 

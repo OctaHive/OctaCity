@@ -133,6 +133,47 @@ The pipeline SHALL execute implementation or defect correction, capture its exac
 - **AND** the downstream validation gate uses the runner's verified verdict for the exact candidate, regardless of a positive AI conclusion
 - **AND** failed, missing, timed-out or skipped required checks cannot authorize delivery
 
+#### Scenario: Repository test suite reports no executable tests or cannot load candidate modules
+- **WHEN** any required repository test target collects no tests, skips all its tests, cannot load from the candidate, or exits after startup without completing its test run
+- **THEN** the verifier records a failed check and retains the declared command and a bounded reason for rework
+- **AND** it receives the installed test driver's execution status separately from test output and keeps logs and tracebacks out of the rework inputs
+
+#### Scenario: A required repository target times out or exits on a signal
+- **WHEN** a required repository target times out or its process ends on a signal
+- **THEN** the verifier records the target as indeterminate and prevents publication
+- **AND** it retains each declared target and its individual observation, including results recorded before the interruption
+
+#### Scenario: Installed verifier does not match the repository check plan
+- **WHEN** the installed verifier cannot implement the required plan frozen by the Flow
+- **THEN** the candidate is ineligible for publication and the Run retains the configuration mismatch for the operator even if the installed verifier expects different protected entrypoints
+- **AND** the close-only decision explains that a corrected Flow is used by a new Run
+
+#### Scenario: Repository checks lack isolation or required target reporting
+- **WHEN** the verifier configuration omits isolation or cannot report every required repository target
+- **THEN** Server refuses to prepare a new Build for a repository check plan with a pinned command that omits isolation, and Run details explains the refusal
+- **AND** the verifier rejects an incompatible invocation before reading the protected inventory or executing checks
+- **AND** a retained report with missing or empty required target results stops the Run with a specific safe diagnostic and cannot satisfy the pinned report contract
+- **AND** the same diagnostic applies to a report selected as evidence, including when other expected check classes are missing or repeated
+
+#### Scenario: An advertised repository-specific preset lacks its installed verifier
+- **WHEN** a clean OctaCity installation finds the repository-specific Delivery release in Server's preset catalog but lacks a verifier matching the command identity, managed major version and exact report schema reference, including its digest
+- **THEN** setup reports the required verifier and report before publishing the Flow or Configuration
+- **AND** the packaged Server supplies the expanded installation schemas and canonical digests from its build revision, including candidate capture, protected test handoff and PR receipts
+
+#### Scenario: An installed repository verifier omits required target results
+- **WHEN** an installed verifier advertises the expected report schema but its selected command omits per-target results required by the repository check plan
+- **THEN** setup registers a compatible verifier and retains the original command for pinned Flows and Runs
+- **AND** setup qualifies the same logical command identity and major used by Flow publication
+- **AND** readiness verifies the selected output metadata, report paths and protected entrypoints of the installed command
+- **AND** readiness and publication use the managed tool alias, and dispatch and readiness qualify the installed verifier through the same invocation reader
+- **AND** setup reserves aliases owned by a different logical declaration across Build and runner revisions, including historical declarations and changes within the same major
+- **AND** setup preserves an existing Project capability when either the command alias or its policy alias is already in use for that capability
+
+#### Scenario: Several commands advertise the managed verifier contract
+- **WHEN** Server advertises more than one command matching the managed identity, major and exact report schema
+- **THEN** readiness and publication both require an unambiguous selection from that Server projection
+- **AND** reinstallation retains the previous exact bindings and advertises one current command for the managed contract
+
 #### Scenario: Review requests a fix or a prepared test fails
 - **WHEN** review or validation identifies a change within the remaining rework budget
 - **THEN** implementation receives bounded findings, and the replacement candidate repeats review and validation before delivery

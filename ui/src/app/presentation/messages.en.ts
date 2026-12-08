@@ -2297,6 +2297,13 @@ export const enMessages = {
     'Verification reported a missing browser executable. Reinstall the UI verification environment.',
   'factory.assertionResultMissing':
     'Verification exited without a confirmed assertion result or usable failure data. Check the scenario and its structured feedback.',
+  'factory.repositoryChecksMissing': 'Missing required repository checks: {checks}.',
+  'factory.repositoryCheckTargetsMismatch':
+    'The pinned verifier did not report matching results for every required repository target. Cancel this Run and start a new Run with a Flow that uses a compatible verifier.',
+  'factory.repositoryCheckPlanMismatch':
+    'The installed verifier does not match the repository check plan. Close this Run, publish a corrected Flow, and start a new Run from a configuration that uses it.',
+  'factory.repositoryChecksDuplicate': 'Duplicate required repository checks: {checks}.',
+  'factory.repositoryChecksUnexpected': 'Unexpected repository check results: {count}.',
   'factory.preparationWorkspaceExhausted':
     'The verification workspace ran out of disk space. Increase the workspace disk limit.',
   'factory.preparationTimedOut':
@@ -3700,6 +3707,8 @@ export const enMessages = {
     'Insufficient permissions. Check profile/access.',
   'factory.buildPreparation.dispatch_deadline_exceeded':
     'Step deadline expired before Build creation.',
+  'factory.buildPreparation.repository_verifier_isolation_required':
+    'The pinned verifier requires isolation before it can run repository checks.',
   'agentActivity.awaitingBuild': 'Waiting for execution details.',
   'factory.resourceArtifactCount': 'Artifact count',
   'factory.resourceArtifactBytes': 'Artifact bytes',

@@ -13,5 +13,6 @@ export const preparationFailureMessages = {
   check_output_limit_exceeded: 'factory.checkOutputLimitExceeded',
   check_dependency_unavailable: 'factory.checkDependencyUnavailable',
   check_browser_unavailable: 'factory.checkBrowserUnavailable',
+  repository_check_plan_mismatch: 'factory.repositoryCheckPlanMismatch',
   assertion_result_missing: 'factory.assertionResultMissing',
 } as const;

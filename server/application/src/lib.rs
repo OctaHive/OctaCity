@@ -652,7 +652,8 @@ pub use factory::commands::factory_command_output_source::FactoryCommandBuildOut
 
 pub use factory::commands::factory_command::{
   CompiledFactoryCommandTask, FactoryCommandBuildProfile, FactoryCommandOctafile, FactoryCommandProgram,
-  FactoryManagedCommandProof, MAX_FACTORY_COMMAND_OCTAFILE_BYTES, compile_factory_command_task,
+  FactoryManagedCommandProof, FactoryRepositoryVerifierProgram, MAX_FACTORY_COMMAND_OCTAFILE_BYTES,
+  compile_factory_command_task,
 };
 pub use factory::commands::factory_command_materializer::FactoryCommandBuildMaterializer;
 pub use factory::commands::factory_deployment_command::{

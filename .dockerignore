@@ -136,6 +136,7 @@ config/factory/presets/ticket-delivery/*
 !config/factory/presets/ticket-delivery/agent-result-gates-v1.json
 !config/factory/presets/ticket-delivery/assignments-v1.json
 !config/factory/presets/ticket-delivery/assignments-v2.json
+!config/factory/presets/ticket-delivery/assignments-v3.json
 !config/factory/presets/ticket-delivery/completion-v1.json
 !config/factory/presets/ticket-delivery/development-v1.json
 !config/factory/presets/ticket-delivery/implementation-capture-gate-v1.json
@@ -153,9 +154,11 @@ config/factory/presets/ticket-delivery/*
 !config/factory/presets/ticket-delivery/v4.json
 !config/factory/presets/ticket-delivery/v5.json
 !config/factory/presets/ticket-delivery/v6.json
+!config/factory/presets/ticket-delivery/v7.json
 !config/factory/presets/ticket-delivery/issue-summary-v2.json
 !config/factory/presets/ticket-delivery/issue-summary-v4.json
 !config/factory/presets/ticket-delivery/issue-summary-check-blocker.json
+!config/factory/presets/ticket-delivery/public-check-plan-v1.json
 !config/factory/presets/ticket-delivery/requirements-branch-v2.json
 !config/factory/presets/ticket-delivery/specification-accepted-v2.json
 !config/factory/presets/ticket-delivery/specification-accepted-v4.json
@@ -211,6 +214,7 @@ config/factory/flows/base-flow/policies/*
 !config/factory/flows/base-flow/schemas/protected_validation_gate_input.json
 !config/factory/flows/base-flow/schemas/protected_validation_input.json
 !config/factory/flows/base-flow/schemas/protected_validation_report.json
+!config/factory/flows/base-flow/schemas/repository_target_result.json
 !config/factory/flows/base-flow/schemas/assertion_failure.json
 !config/factory/flows/base-flow/schemas/validation_class_result.json
 !config/factory/flows/base-flow/schemas/validation_class_result_v2.json

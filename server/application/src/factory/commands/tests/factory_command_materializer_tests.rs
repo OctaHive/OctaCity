@@ -113,6 +113,83 @@ fn command_compilation_uses_the_admitted_rebuild_without_republishing_the_flow()
 }
 
 #[test]
+fn repository_verifier_qualification_accepts_insignificant_shell_spacing() {
+  let (_, _, mut profile) = super::factory_command_tests::command_fixture();
+  let runner = "console.log('verification fixture')";
+  profile.program.octafile = FactoryCommandOctafile::new(
+    serde_json::json!({"version":1,"tasks":{"check":{"shell":format!(
+      "/usr/local/bin/node  --input-type=module -  candidate '{{\"isolate_checks\":true}}' /octacity/protected /workspace/source /workspace/output <<'DELIVERY_COMMAND'\n{runner}\nDELIVERY_COMMAND"
+    )}}}).to_string()
+  ).unwrap();
+  profile.program.tasks = vec!["check".into()];
+  let settings = profile.program.repository_verifier().expect("installed verifier");
+  assert_eq!(settings.runner_digest, FactoryDigest::content_sha256(runner.as_bytes()));
+  assert_eq!(settings.policy, serde_json::json!({"isolate_checks":true}));
+}
+
+#[test]
+fn retained_repository_verifier_without_isolation_never_publishes_inputs() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let (_, _, mut profile) = super::factory_command_tests::command_fixture();
+    let work = crate::factory_node_test_support::fixtures::work();
+    crate::factory::commands::tests::factory_command_output_source_tests::configure_profile(&mut profile, &work);
+    profile.program.octafile = FactoryCommandOctafile::new(
+      serde_json::json!({"version":1,"tasks":{"check":{"shell":
+        "/usr/local/bin/node --input-type=module - candidate '{\"isolate_checks\":false}' /octacity/protected /workspace/source /workspace/output <<'DELIVERY_COMMAND'\nprocess.exit(0)\nDELIVERY_COMMAND"
+      }}}).to_string()
+    ).unwrap();
+    profile.program.tasks = vec!["check".into()];
+    let mut binding = crate::factory_node_test_support::fixtures::binding(work.subject().project_id());
+    binding.build_configuration = profile.build_configuration.clone();
+    binding.task_digest = profile.task_digest();
+    let schema = FlowDataSchema::new(
+      "factory.base.protected_validation_input".parse().unwrap(),
+      "v3".parse().unwrap(),
+      FlowValueSchema::Object {
+        fields: BTreeMap::new(),
+      },
+    )
+    .unwrap();
+    let (_, admitted, _, input, attempt) = crate::factory_node_test_support::fixtures::command_fixture_with_input(
+      work,
+      binding,
+      schema,
+      serde_json::json!({}),
+    );
+    let intent = FlowBuildIntent::new(input, &admitted, attempt, Default::default(), 0).unwrap();
+    let inputs = Arc::new(Inputs::default());
+    let compiler = FactoryCommandBuildMaterializer::new(
+      Arc::new(Context(context(&profile, &intent))),
+      Arc::new(FactoryExecutionInputPublisher::new(
+        inputs.clone(),
+        Arc::new(Bytes),
+        Arc::new(Clock),
+      )),
+      vec![profile],
+      Arc::new(Clock),
+    )
+    .unwrap();
+    let error = compiler
+      .materialize(
+        &intent,
+        &admitted,
+        FactoryClaimOwnership::new(intent.node().owner().clone(), intent.node().claim()),
+        at(41),
+      )
+      .await
+      .unwrap_err();
+    let OrdinaryBuildApplicationError::PreparationRejected(reason) = error else {
+      panic!("expected the verifier isolation diagnostic, got {error:?}");
+    };
+    assert_eq!(
+      serde_json::to_value(reason).unwrap(),
+      "repository_verifier_isolation_required"
+    );
+    assert!(inputs.0.lock().unwrap().is_empty());
+  });
+}
+
+#[test]
 fn missing_retained_command_implementation_has_a_bounded_blocker_and_never_publishes_inputs() {
   crate::factory::admission::tests::factory_admission_tests::run_ready(async {
     let (intent, admitted, original) = retained_command_fixture(true);

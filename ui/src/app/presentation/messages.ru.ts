@@ -2312,6 +2312,13 @@ export const ruMessages = {
     'Проверка сообщила об отсутствии исполняемого файла браузера. Переустановите окружение проверки UI.',
   'factory.assertionResultMissing':
     'Нет подтверждённого результата утверждения или пригодных данных о провале. Проверьте сценарий и его структурированную обратную связь.',
+  'factory.repositoryChecksMissing': 'Нет результатов обязательных проверок {checks}.',
+  'factory.repositoryCheckTargetsMismatch':
+    'Закреплённый verifier не предоставил результаты по всем модулям, указанным в плане проверок. Отмените этот Run и начните новый с Flow, в котором выбран совместимый verifier.',
+  'factory.repositoryCheckPlanMismatch':
+    'Установленный verifier не соответствует плану проверок репозитория. Закройте этот Run, опубликуйте Flow с совместимым verifier, выберите его в конфигурации Delivery и запустите новый Run.',
+  'factory.repositoryChecksDuplicate': 'Повторяются результаты обязательных проверок {checks}.',
+  'factory.repositoryChecksUnexpected': 'Результаты проверок вне плана ({count}).',
   'factory.preparationWorkspaceExhausted':
     'В окружении проверки закончилось место. Увеличьте лимит рабочего диска.',
   'factory.preparationTimedOut':
@@ -3715,6 +3722,8 @@ export const ruMessages = {
     'Не подходят Build/исходники. Обновите зависимости.',
   'factory.buildPreparation.permissions_mismatch': 'Не хватает разрешений. Проверьте профиль.',
   'factory.buildPreparation.dispatch_deadline_exceeded': 'Срок шага истёк до создания Build.',
+  'factory.buildPreparation.repository_verifier_isolation_required':
+    'Закреплённому verifier нужна изоляция для выполнения проверок репозитория.',
   'agentActivity.awaitingBuild': 'Ожидаются сведения о выполнении.',
   'factory.resourceArtifactCount': 'Количество артефактов',
   'factory.resourceArtifactBytes': 'Объём артефактов, байт',

@@ -1,6 +1,67 @@
 use super::*;
 
 #[test]
+fn delivery_v7_manifest_freezes_the_plan_for_the_candidate_verifier() {
+  let release = ISSUE_DELIVERY_CHECK_PLAN;
+  let direct = FlowDefinitionTemplate::from_manifest(release.manifest.1, |path| {
+    Ok(bundled_part(path.as_str()).unwrap().to_vec())
+  })
+  .unwrap();
+  let (resolved, _) = release.load().unwrap();
+  assert_eq!(direct, resolved);
+  let validator = direct
+    .nodes
+    .iter()
+    .find(|node| node.key.as_str() == "protected_validation")
+    .unwrap();
+  assert!(
+    matches!(validator.input_binding.mapping().value(), FlowValueMapping::Object { fields } if
+    fields.contains_key(&"repository_checks".parse::<FactoryKey>().unwrap()))
+  );
+  let schemas = direct.data_schemas().unwrap();
+  let report = schemas[&"protected_validation_report".parse::<FactoryKey>().unwrap()].reference();
+  assert_eq!(report.version().as_str(), "v3");
+  assert_eq!(
+    report.digest().to_string(),
+    "3ccc4595c80796accaf490a8439b08141be86ea4c20b1956f0a2b8eb76a38629",
+    "the released schema and the installer must pin the same expanded evidence fields"
+  );
+}
+
+#[test]
+fn delivery_rejects_duplicate_classes_and_unsupported_commands_during_resolution() {
+  use crate::factory_node_test_support::fixtures::key;
+  let release = ISSUE_DELIVERY_CHECK_PLAN;
+  for plan in [
+    serde_json::json!([{"class":"public.unit","argv":["python3","-m","unittest","test_one"]},
+      {"class":"public.unit","argv":["python3","-m","unittest","test_two"]}]),
+    serde_json::json!([{"class":"public.unit","argv":["node","test.mjs"]}]),
+  ] {
+    let template = FlowDefinitionTemplate::from_manifest(release.manifest.1, |path| {
+      let bytes = bundled_part(path.as_str()).unwrap();
+      if path.as_str() != "presets/ticket-delivery/public-check-plan-v1.json" {
+        return Ok(bytes.to_vec());
+      }
+      let mut part: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+      part["node_input_constants"]["protected_validation"]["repository_checks"] = plan.clone();
+      Ok(serde_json::to_vec(&part).unwrap())
+    })
+    .unwrap();
+    let node = template
+      .nodes
+      .iter()
+      .find(|node| node.key == key("protected_validation"))
+      .unwrap();
+    let schemas = template.data_schemas().unwrap();
+    let result = crate::factory::execution::factory_code_sources::required_check_source(
+      Some(&node.input_binding),
+      Some(schemas[&node.input_schema].reference()),
+    );
+    assert!(matches!(result, Err(crate::ApplicationError::FactoryValidation(_))));
+  }
+}
+
+#[test]
 fn factory_context_catalog_covers_every_bundled_release() {
   let catalog: serde_json::Value = serde_json::from_slice(asset!("presets/releases.json")).unwrap();
   let mut listed: Vec<String> = serde_json::from_value(catalog["manifests"].clone()).unwrap();
@@ -111,12 +172,15 @@ fn delivery_public_check_contract_shares_text_bounds_and_retains_reviewer_requir
 #[test]
 fn delivery_diagnostics_releases_keep_the_published_review_preparation_reasons() {
   use crate::factory_node_test_support::fixtures::key;
-  use CommandPreparationFailure::{ApiExportFailed, OctaSourceUnavailable};
-  let (baseline_only, review): (Vec<_>, Vec<_>) = CommandPreparationFailure::ALL
-    .into_iter()
-    .partition(|reason| matches!(reason, ApiExportFailed | OctaSourceUnavailable));
+  use CommandPreparationFailure::{ApiExportFailed, OctaSourceUnavailable, RepositoryCheckPlanMismatch};
+  let (outside_review, review): (Vec<_>, Vec<_>) = CommandPreparationFailure::ALL.into_iter().partition(|reason| {
+    matches!(
+      reason,
+      ApiExportFailed | OctaSourceUnavailable | RepositoryCheckPlanMismatch
+    )
+  });
   let reasons = serde_json::to_value(review).unwrap();
-  let baseline_only = serde_json::to_value(baseline_only).unwrap();
+  let outside_review = serde_json::to_value(outside_review).unwrap();
   for release in [PREDECESSOR_DELIVERY_DIAGNOSTICS, ISSUE_DELIVERY_DIAGNOSTICS] {
     let template = release.load().unwrap().0;
     let schemas = template.data_schemas().unwrap();
@@ -135,7 +199,7 @@ fn delivery_diagnostics_releases_keep_the_published_review_preparation_reasons()
       assert_eq!(values.len(), reasons.as_array().unwrap().len());
       assert!(reasons.as_array().unwrap().iter().all(|reason| values.contains(reason)));
       assert!(
-        baseline_only
+        outside_review
           .as_array()
           .unwrap()
           .iter()

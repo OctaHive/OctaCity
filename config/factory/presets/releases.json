@@ -7,6 +7,7 @@
     "presets/ticket-delivery/v3.json",
     "presets/ticket-delivery/v4.json",
     "presets/ticket-delivery/v5.json",
-    "presets/ticket-delivery/v6.json"
+    "presets/ticket-delivery/v6.json",
+    "presets/ticket-delivery/v7.json"
   ]
 }

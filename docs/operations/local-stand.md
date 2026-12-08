@@ -1319,13 +1319,68 @@ precise code. Previously installed commands and their report versions remain val
 Version-1/2 toolchain manifests require a rebuilt image for API regeneration.
 Rebuilding the stand supplies these tools for newly resolved Delivery presets.
 Use **Update dependencies** to adopt revisions of the existing logical verifier.
-The v5 candidate verifier has a separate logical identity shared by Delivery v5
-and v6. A clean stand selects **Ticket delivery · v6** when that verifier is
-available. To adopt Coder check classification on a configured stand, update
-the installation, open **Ticket delivery · v6**, apply the reviewed settings,
-and select the compatible Coder profile and the v5 candidate verifier. Publish
-the Flow and the Configuration that references it. Startup preserves existing
-Configurations and Run history, including their original result contracts.
+Delivery v5 and v6 share the verifier with precise environment diagnostics. A
+clean OctaCity stand selects **Ticket delivery · OctaCity (v7)** with the
+`delivery-candidate-repository-checks-isolated-v2-ui-tester-assertions` verifier.
+Other repositories use the compatible repository-neutral preset. Stand setup
+registers the extra v7 verifier only for the OctaCity repository. When Server
+offers v7 for that repository, setup matches the command identity, its managed
+major version and the exact report reference advertised by the preset,
+including its digest.
+If the compatible verifier is missing, setup reports the required command
+and report before publishing the example. Older Server presets remain available
+for legacy installations.
+
+The Delivery plan, verifier program, example, completion criteria and
+installation schemas come from the Git snapshot used to build Server. The
+packaged Server exports the expanded schemas and their canonical digests with
+`factory-delivery-schemas` without starting services. This includes candidate
+capture, protected test handoff, test observation and command parameters,
+validation facts and reports, and PR receipts. Older verifier report versions
+keep their original references. Before reusing a repository verifier, setup
+checks the same command identity and major used by Flow publication. It also
+checks the selected output metadata, runner mode and paths, protected
+entrypoints, isolation, the ordered plan, the exact report reference and the
+`repository_target_results` setting. The packaged Server's offline
+`factory-repository-verifiers` command reads the same invocation format used
+at dispatch. Setup checks the runner digest against the build's Git snapshot.
+Server prefers the metadata on the alias named for the exact tool. Other
+aliases can still label the tool. Setup repairs stale metadata on the managed
+alias. Setup reserves aliases owned by a different logical declaration across
+Builds and runner revisions, including declarations with the same identity
+and major but different contract terms. It also checks the Project's existing
+command and policy aliases. If either alias belongs to a different capability,
+setup allocates a separate pair and preserves the existing references. A policy
+alias with `metadata: null` is reused just as when metadata is omitted. Before
+reusing v7, setup queries the same Server authoring capabilities
+used to publish the Flow and requires one exact compatible command. If the
+managed logical contract has competing current commands, reinstalling it
+retains the older exact bindings and advertises one command. Saved Runs keep
+their pinned commands. An unchanged installation without a repository-specific
+check plan skips the schema export.
+The verifier runs the mandatory commands on the materialized candidate after review and
+then checks the retained protected inventory. Repository commands require a
+separate namespace that hides the protected inputs and output directory.
+Before preparing a new Build for a repository check plan, Server verifies that
+the pinned command opts into isolation. This also applies to a retained
+command. The verifier rejects an incompatible plan before reading the inventory
+or executing any check. The OctaCity repository can be
+registered with its HTTPS clone URL ending in `.git`. The verifier needs a
+read-only view of the full candidate tree. The verifier runs each declared test
+module separately. An empty or entirely skipped module blocks publication.
+Timeouts and signal termination make the class indeterminate. The v3 verifier
+report retains the individual results, including results before the interruption.
+If a pinned verifier is incompatible, Run details shows why it was stopped,
+including missing isolation or a missing or empty list of target results from
+an older verifier. This also applies when the verifier report is attached as
+evidence. The pinned schema still rejects empty target lists and the diagnostic
+preserves any more specific error about missing or repeated checks.
+Close that Run and publish a corrected Flow and Configuration before starting
+a new Run.
+To adopt v7 on a configured OctaCity
+stand, update the installation, open the v7 example, select the OctaCity
+repository and the new verifier, and publish the Flow and its Configuration.
+Startup retains existing Configuration and verifier pins for saved Runs.
 
 Reviewer reports may include the optional closed `preparation_failure` field.
 Examples admitted by the review schema are
@@ -1780,7 +1835,7 @@ the shared **Standard** launch policy; each step requests its own narrower scope
    priority/type choices and supported custom fields. Retain stable IDs and the
    catalog version. Configure **Sizes** in increasing order (initially
    `small`, `medium`, `large`) and review the Delivery specification threshold. For the complete
-   `ticket-delivery/v6` example, also publish its required semantic fields from
+   `ticket-delivery/v7` example, also publish its required semantic fields from
    the [resolver prerequisites](../../config/factory/presets/ticket-delivery/README.md#issue-snapshot-example).
 2. Prepare requirements/acceptance and classification in Issue **Properties**,
    or explicitly configure
@@ -1796,7 +1851,7 @@ the shared **Standard** launch policy; each step requests its own narrower scope
    [operator walkthrough](factory-pipeline-authoring.md#author-ticket-delivery)
    and [headless sequence](../reference/issues.md#headless-issue-snapshot-sequence).
    The generic editor includes admission controls; **Start from an example →
-   Ticket delivery · v6** collects the same selections and opens an editable Flow. Keep automatic Source input and
+   Ticket delivery · OctaCity (v7)** collects the same selections and opens an editable Flow. Keep automatic Source input and
    Reporter effects disabled for this manual trial.
 4. In **Documents**, create an Issue-owned publication and a new immutable
    version. Verify they are absent from Project documents/step selectors and

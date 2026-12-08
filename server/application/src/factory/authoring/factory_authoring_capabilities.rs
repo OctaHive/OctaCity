@@ -458,15 +458,24 @@ fn command_contracts(choices: &FactoryConfigurationChoices) -> Vec<FactoryComman
     .unambiguous_build_pipeline_contracts()
     .filter(|installed| !choices.execution_is_retained(installed))
     .filter_map(|installed| {
+      let command_metadata = |metadata: &&octacity_server_factory::FactoryChoiceMetadata| {
+        metadata.node_kinds.contains(&FlowNodeKind::BuildCommand)
+          || metadata.node_kinds.contains(&FlowNodeKind::Reasoning)
+      };
+      let metadata_for = |alias: &FactoryKey| choices.choice_metadata(FactoryChoiceKind::NodeCapability, alias);
+      // Managed commands publish metadata under their exact tool identity.
+      // An operator's additional alias can label the same tool independently.
       let metadata = entries
         .references
         .iter()
         .filter(|entry| entry.kind == FactoryChoiceKind::NodeCapability && entry.reference == installed.tool)
-        .filter_map(|entry| choices.choice_metadata(entry.kind, &entry.alias))
-        .find(|metadata| {
-          metadata.node_kinds.contains(&FlowNodeKind::BuildCommand)
-            || metadata.node_kinds.contains(&FlowNodeKind::Reasoning)
-        })?;
+        .filter_map(|entry| {
+          metadata_for(&entry.alias)
+            .filter(command_metadata)
+            .map(|metadata| (entry, metadata))
+        })
+        .min_by_key(|(entry, _)| entry.alias != *installed.tool.identity())
+        .map(|(_, metadata)| metadata)?;
       let node_kind = (!metadata.node_kinds.contains(&FlowNodeKind::BuildCommand)).then_some(FlowNodeKind::Reasoning);
       let alias = entries
         .build_configurations

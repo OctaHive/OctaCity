@@ -1,0 +1,109 @@
+{
+  "node_input_constants": {
+    "protected_validation": {
+      "repository_check_source": "https://github.com/OctaHive/OctaCity",
+      "repository_checks": [
+        {
+          "class": "repository.octacity",
+          "argv": ["python3", "-m", "unittest", "tools.tests.test_factory_model_session", "tools.tests.test_factory_stand_flow"]
+        }
+      ]
+    }
+  },
+  "gate_priority_rules": {
+    "validation_classification_gate": [
+      {
+        "outcome": "implementation_rework",
+        "when": {
+          "operation": "all",
+          "predicates": [
+            {"operation": "compare", "left": {"source": "path", "path": "/classification/classification"}, "comparison": "equal", "right": {"source": "literal", "value": "implementation_defect"}},
+            {
+              "operation": "for_each",
+              "collection": {"source": "path", "path": "/request/classes"},
+              "quantifier": "any",
+              "predicate": {
+                "operation": "compare", "left": {"source": "item", "path": ""}, "comparison": "has_key", "right": {"source": "literal", "value": "repository_failure"}
+              }
+            },
+            {
+              "operation": "for_each",
+              "collection": {"source": "path", "path": "/request/classes"},
+              "quantifier": "every",
+              "predicate": {
+                "operation": "any",
+                "predicates": [
+                  {"operation": "compare", "left": {"source": "item", "path": "/outcome"}, "comparison": "equal", "right": {"source": "literal", "value": "passed"}},
+                  {"operation": "compare", "left": {"source": "item", "path": ""}, "comparison": "has_key", "right": {"source": "literal", "value": "repository_failure"}},
+                  {"operation": "compare", "left": {"source": "item", "path": ""}, "comparison": "has_key", "right": {"source": "literal", "value": "assertions"}}
+                ]
+              }
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "schema_revisions": {
+    "protected_validation_input": {
+      "version": "v3",
+      "fields": {
+        "repository_check_source": {
+          "required": true,
+          "value": {"type": "string", "min_bytes": 1, "max_bytes": 512}
+        },
+        "repository_checks": {
+          "required": true,
+          "value": {
+            "type": "array", "min_items": 1, "max_items": 8,
+            "item": {
+              "type": "object",
+              "fields": {
+                "class": {"required": true, "value": {"type": "string", "min_bytes": 1, "max_bytes": 96}},
+                "argv": {
+                  "required": true,
+                  "value": {
+                    "type": "array", "min_items": 1, "max_items": 32,
+                    "item": {"type": "string", "min_bytes": 1, "max_bytes": 512}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "protected_validation_report": {"version": "v3"},
+    "validation_class_result": {
+      "version": "v4",
+      "fields": {
+        "preparation_failure": {
+          "required": false,
+          "value": {"type": "enum", "values": [
+            "workspace_exhausted", "dependency_mismatch", "generated_contract_mismatch", "toolchain_unavailable",
+            "preparation_timed_out", "check_execution_failed", "check_timed_out", "check_output_limit_exceeded",
+            "check_dependency_unavailable", "check_browser_unavailable", "assertion_result_missing",
+            "octa_source_unavailable", "api_export_failed", "repository_check_plan_mismatch"
+          ]}
+        },
+        "repository_targets": {
+          "required": false,
+          "value": {"type": "array", "min_items": 1, "max_items": 29,
+            "item": {"type": "reference", "schema": "repository_target_result"}}
+        },
+        "repository_failure": {
+          "required": false,
+          "value": {"type": "object", "fields": {
+            "argv": {"required": true, "value": {
+              "type": "array", "min_items": 1, "max_items": 32,
+              "item": {"type": "string", "min_bytes": 1, "max_bytes": 512}
+            }},
+            "reason": {"required": true, "value": {"type": "enum", "values": [
+              "tests_failed", "test_load_failed", "no_tests_executed", "test_execution_incomplete"
+            ]}}
+          }}
+        }
+      }
+    }
+  }
+}

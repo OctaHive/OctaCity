@@ -1,0 +1,19 @@
+{
+  "schemas": {
+    "repository_target_result": {
+      "identity": "factory.base.repository_target_result",
+      "version": "v1",
+      "shape": {"type": "object", "fields": {
+        "target": {"required": true, "value": {"type": "string", "min_bytes": 1, "max_bytes": 512}},
+        "outcome": {"required": true, "value": {"type": "enum", "values": ["passed", "failed", "indeterminate"]}},
+        "failure": {"required": false, "value": {"type": "enum", "values": [
+          "tests_failed", "test_load_failed", "no_tests_executed", "test_execution_incomplete"
+        ]}},
+        "preparation_failure": {"required": false, "value": {"type": "enum", "values": [
+          "toolchain_unavailable", "check_execution_failed", "check_timed_out", "check_output_limit_exceeded",
+          "repository_check_plan_mismatch"
+        ]}}
+      }}
+    }
+  }
+}

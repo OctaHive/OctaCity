@@ -1,6 +1,7 @@
 //! Immutable bundled release assets; no caller-supplied path or new registry.
 use crate::*;
 use octacity_server_factory::*;
+use std::collections::BTreeMap;
 
 macro_rules! asset {
   ($path:literal) => {
@@ -59,6 +60,8 @@ bundled_parts!(
   "flows/base-flow/nodes/specification_gate.json",
   "presets/ticket-delivery/assignments-v1.json",
   "presets/ticket-delivery/assignments-v2.json",
+  "presets/ticket-delivery/assignments-v3.json",
+  "presets/ticket-delivery/public-check-plan-v1.json",
   "presets/ticket-delivery/issue-summary-v2.json",
   "presets/ticket-delivery/issue-summary-v4.json",
   "presets/ticket-delivery/issue-summary-check-blocker.json",
@@ -85,6 +88,7 @@ bundled_parts!(
   "flows/base-flow/schemas/assertion_failure.json",
   "flows/base-flow/schemas/validation_class_result.json",
   "flows/base-flow/schemas/validation_class_result_v2.json",
+  "flows/base-flow/schemas/repository_target_result.json",
   "flows/base-flow/schemas/validation_class_results.json",
   "flows/base-flow/schemas/validation_feedback.json",
   "flows/base-flow/schemas/protected_validation_report.json",
@@ -174,6 +178,13 @@ const ISSUE_DELIVERY_CHECK_BLOCKERS: Release = Release {
   ..ISSUE_DELIVERY_VALIDATION_DIAGNOSTICS
 };
 
+pub(super) const ISSUE_DELIVERY_CHECK_PLAN: Release = Release {
+  version: "v7",
+  manifest: manifest!("presets/ticket-delivery/v7.json"),
+  name: Some("Ticket delivery · OctaCity"),
+  ..ISSUE_DELIVERY_CHECK_BLOCKERS
+};
+
 #[derive(Clone, Copy)]
 pub(super) struct Release {
   identity: &'static str,
@@ -211,16 +222,66 @@ pub(super) struct Incoming {
 }
 
 // Two explicit consumer input modes and one selected-field producer example.
-pub(super) const RELEASES: [Release; 8] = [
+pub(super) const RELEASES: [Release; 9] = [
   TICKET_DELIVERY,
   ISSUE_DELIVERY,
   PREDECESSOR_DELIVERY_DIAGNOSTICS,
   ISSUE_DELIVERY_DIAGNOSTICS,
   ISSUE_DELIVERY_VALIDATION_DIAGNOSTICS,
   ISSUE_DELIVERY_CHECK_BLOCKERS,
+  ISSUE_DELIVERY_CHECK_PLAN,
   TRIAGE,
   TRIAGE_RETRY_SEARCH,
 ];
+
+/// Resolves installation contracts with the same manifest expansion and digest as preset authoring.
+/// The three report shapes are kept separate for legacy, diagnostic and repository-check commands.
+pub fn delivery_installation_schemas() -> Result<BTreeMap<&'static str, FlowDataSchema>, ApplicationError> {
+  let load = |release: Release| {
+    let (template, _) = release.load()?;
+    template.data_schemas().map_err(|_| ApplicationError::invalid())
+  };
+  let legacy = load(TICKET_DELIVERY)?;
+  let diagnostics = load(ISSUE_DELIVERY_VALIDATION_DIAGNOSTICS)?;
+  let current = load(ISSUE_DELIVERY_CHECK_PLAN)?;
+  let key = |value| FactoryKey::new(value).map_err(|_| ApplicationError::invalid());
+  let mut schemas = [
+    ("candidate_capture_facts", "candidate_capture_facts", &current),
+    ("protected_test_handoff", "protected_test_handoff", &current),
+    ("protected_validation_facts", "protected_validation_facts", &current),
+    ("protected_validation_report", "protected_validation_report", &legacy),
+    (
+      "protected_validation_diagnostics",
+      "protected_validation_report",
+      &diagnostics,
+    ),
+    ("repository_check_report", "protected_validation_report", &current),
+    ("pull_request_receipt", "pull_request_receipt", &current),
+  ]
+  .into_iter()
+  .map(|(name, alias, schemas)| {
+    let schema = schemas
+      .get(&key(alias)?)
+      .cloned()
+      .ok_or_else(ApplicationError::invalid)?;
+    Ok((name, schema))
+  })
+  .collect::<Result<BTreeMap<_, _>, ApplicationError>>()?;
+  // Local verifier bindings shared by the default checks and operator-reviewed packs.
+  for (name, identity, fields) in [
+    (
+      "test_observation",
+      "delivery-test-observation",
+      BTreeMap::from([(key("failed")?, FlowFieldSchema::required(FlowValueSchema::Boolean))]),
+    ),
+    ("command_parameters", "factory.command.parameters", BTreeMap::new()),
+  ] {
+    let schema = FlowDataSchema::new(key(identity)?, key("v1")?, FlowValueSchema::Object { fields })
+      .map_err(|_| ApplicationError::invalid())?;
+    schemas.insert(name, schema);
+  }
+  Ok(schemas)
+}
 
 impl Release {
   pub(super) fn cursor(self) -> FactoryKey {

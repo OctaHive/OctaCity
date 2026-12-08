@@ -669,6 +669,207 @@ async fn file_installs_a_protected_observation_on_the_work_base() {
   );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn repository_verifier_reinstallation_preserves_owners_and_resolves_authoring() {
+  use octacity_server_application::{
+    AuthorizedQueryHandler, FactoryRoleProfileHandlers, GetFactoryAuthoringCapabilitiesQuery, ManagementRequestContext,
+    ManagementRequestId, TrustedNetworkManagementPolicy,
+  };
+  use octacity_server_store::{FactoryConfigurationAvailability, testing::InMemoryFactoryConfigurationStore};
+  use std::{
+    collections::BTreeMap,
+    io::Write,
+    process::{Command, Stdio},
+  };
+  let tools = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools");
+  let mut child = Command::new("python3")
+    .arg("-B")
+    .arg("-c")
+    .arg(
+      r#"
+import json, sys
+from pathlib import Path
+from unittest.mock import patch
+
+tools = Path(sys.argv[1])
+sys.path[:0] = [str(tools), str(tools / "tests")]
+from test_factory_delivery_setup import (
+    FactoryDeliverySetupTests, add_second_repository_verifier, occupy_repository_verifier_alias,
+    repository_verifier_installation, repository_verifier_with_prior_owner,
+)
+from factory_stand_policy import load_delivery_check_plan
+import factory_delivery_setup as delivery
+
+schemas = json.load(sys.stdin)
+plan = load_delivery_check_plan()
+
+def server_document(catalog, identity):
+    profile, = catalog["protected_validation"][-1]["profiles"]
+    plugins = profile["project_permissions"]["plugins"]
+    catalog = delivery.current_runtime_catalog(catalog, plugins)
+    declarations = {key: [{**row, "input": schemas["command_parameters"]} for row in catalog.get(key, [])
+                         if row["identity"] == identity]
+                    for key in ("execution_contracts", "retained_execution_contracts")}
+    matching = declarations["execution_contracts"] + declarations["retained_execution_contracts"]
+    tools = [row["tool"] for row in matching]
+    commands = [profile for group in catalog["protected_validation"] for profile in group["profiles"]
+                if profile["executor"] in tools]
+    project, = catalog["projects"]
+    required = plugins + [row[key] for row in matching for key in ("tool", "plugin", "model_or_tool")]
+    references = [row for row in project["references"] if row["reference"] in required]
+    for row in references:
+        if (row.get("metadata") or {}).get("command_output"):
+            row["metadata"]["command_output"] = schemas["repository_check_report"]
+    project = {"project_id": project["project_id"], "references": references,
+               "build_configurations": [{"alias": "verifier", "reference": profile["build_configuration"]}]}
+    return {"version": 1, "projects": [project], "codex": [], "commands": commands, **declarations}
+
+fixtures = FactoryDeliverySetupTests()
+fixtures.setUp()
+try:
+    active, _, install, prior = repository_verifier_with_prior_owner(plan, historical=False)
+    install(plan)
+    runner = delivery._verification_runner_source() + "\n// Revised runner fixture"
+    with patch.object(delivery, "_verification_runner_source", return_value=runner):
+        install(plan)
+    upgraded = server_document(active, prior["identity"])
+
+    historical, _, install, prior = repository_verifier_with_prior_owner(plan, historical=True)
+    install(plan)
+    restored = server_document(historical, prior["identity"])
+
+    competing, _, install = repository_verifier_installation()
+    install(plan)
+    _, other = add_second_repository_verifier(competing)
+    ambiguous = server_document(competing, other["identity"])
+    install(plan)
+    reconciled = server_document(competing, other["identity"])
+
+    documents = {"upgrade": upgraded, "history": restored, "ambiguous": ambiguous, "reconciled": reconciled}
+    for location, historical in (("current", False), ("historical", True)):
+        changed, _, install, prior = repository_verifier_with_prior_owner(plan, historical=historical, same_major=True)
+        if not historical:
+            documents["prior-policy"] = server_document(changed, prior["identity"])
+        install(plan)
+        documents[location + "-policy"] = server_document(changed, prior["identity"])
+
+    manual, project, install = repository_verifier_installation()
+    install(plan)
+    prior, _ = occupy_repository_verifier_alias(manual, project, "tool")
+    install(plan)
+    documents["manual"] = server_document(manual, prior["identity"])
+    json.dump(documents, sys.stdout)
+finally:
+    fixtures.doCleanups()
+"#,
+    )
+    .arg(tools)
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .spawn()
+    .unwrap();
+  let schemas = octacity_server_application::delivery_installation_schemas().unwrap();
+  child
+    .stdin
+    .take()
+    .unwrap()
+    .write_all(&serde_json::to_vec(&schemas).unwrap())
+    .unwrap();
+  let result = child.wait_with_output().unwrap();
+  assert!(result.status.success());
+  let documents: BTreeMap<String, serde_json::Value> = serde_json::from_slice(&result.stdout).unwrap();
+  async fn load_choices(
+    scenario: &str,
+    document: &serde_json::Value,
+  ) -> (
+    octacity_server_domain::ProjectId,
+    octacity_server_factory::FactoryConfigurationChoices,
+  ) {
+    let installer = crate::runtime::factory::factory_profile_file::FileProfileInstaller::parse_json(
+      &serde_json::to_vec(document).unwrap(),
+      &[],
+    )
+    .unwrap_or_else(|error| panic!("{scenario}: Server rejected catalog: {error:?}"));
+    let mut resources = crate::runtime::factory::factory_tests::resources();
+    resources.toolchain.octa.plugin_digests = document["commands"][0]["project_permissions"]["plugins"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .map(|plugin| {
+        (
+          plugin["identity"].as_str().unwrap().to_owned(),
+          plugin["digest"].as_str().unwrap().to_owned(),
+        )
+      })
+      .collect();
+    let loaded = installer.install(resources).await.unwrap();
+    let project = serde_json::from_value(document["projects"][0]["project_id"].clone()).unwrap();
+    let FactoryConfigurationAvailability::Available(choices) = loaded.capabilities.availability(project).await.unwrap()
+    else {
+      panic!("{scenario}: missing installed Project choices");
+    };
+    (project, choices)
+  }
+  let (_, before) = load_choices("prior-policy", &documents["prior-policy"]).await;
+  let original = &before.build_pipeline_contracts()[0];
+  let prior_contract = original.execution_contract.as_ref().unwrap().reference();
+  for (scenario, expected_current, expected_retained) in [
+    ("upgrade", vec![1, 2], vec![None]),
+    ("history", vec![1], vec![Some(2)]),
+    ("ambiguous", vec![1, 1], vec![]),
+    ("reconciled", vec![1], vec![Some(1)]),
+    ("current-policy", vec![1], vec![Some(1)]),
+    ("historical-policy", vec![1], vec![Some(1)]),
+    ("manual", vec![1], vec![Some(1)]),
+  ] {
+    let (project, choices) = load_choices(scenario, &documents[scenario]).await;
+    if matches!(scenario, "current-policy" | "historical-policy") {
+      let restored = choices
+        .execution_implementations(prior_contract)
+        .next()
+        .expect("Flow's exact logical pin");
+      assert_eq!(restored.selection(), original.selection(), "{scenario}");
+      assert!(choices.execution_is_retained(restored), "{scenario}");
+    }
+    let mut retained: Vec<_> = choices
+      .build_pipeline_contracts()
+      .iter()
+      .filter(|native| choices.execution_is_retained(native))
+      .map(|native| {
+        native
+          .execution_contract
+          .as_ref()
+          .map(|contract| contract.reference().major.get())
+      })
+      .collect();
+    retained.sort_unstable();
+    // A compatible rebuild can keep the same logical digest on its new command.
+    // The old exact implementation then remains installed without another declaration.
+    assert_eq!(retained, expected_retained, "{scenario}: retained contracts");
+    let store = Arc::new(InMemoryFactoryConfigurationStore::new());
+    store.seed_project(project).unwrap();
+    store.enable_project(project, choices).unwrap();
+    let policy = Arc::new(TrustedNetworkManagementPolicy);
+    let context = ManagementRequestContext::trusted_network(ManagementRequestId::new(uuid::Uuid::new_v4()).unwrap());
+    let capabilities = AuthorizedQueryHandler::new(
+      policy.clone(),
+      Arc::new(FactoryRoleProfileHandlers::with_policy(store, policy)),
+    )
+    .handle_query(&context, GetFactoryAuthoringCapabilitiesQuery { project_id: project })
+    .await
+    .unwrap();
+    let mut current: Vec<_> = capabilities
+      .commands
+      .iter()
+      .filter_map(|command| command.execution.execution_contract.as_ref())
+      .map(|contract| contract.major.get())
+      .collect();
+    current.sort_unstable();
+    assert_eq!(current, expected_current, "{scenario}: choices for publication");
+  }
+}
+
 #[tokio::test]
 async fn file_installation_advertises_one_current_contract_and_retains_both_native_builds() {
   use octacity_server_factory::*;
@@ -1357,13 +1558,32 @@ fn standard_installer_catalog(
       serde_json::json!({"alias":"code","reference":code}),
       serde_json::json!({"alias":"scoped","reference":scoped}),
     ]);
-  let request =
-    serde_json::json!({"catalog":catalog,"code":code,"scoped":scoped,"observation_schema":observation_schema});
+  let request = serde_json::json!({
+    "catalog":catalog,"code":code,"scoped":scoped,"observation_schema":observation_schema,
+    "delivery_schemas":octacity_server_application::delivery_installation_schemas().unwrap()
+  });
   let mut child = Command::new(if cfg!(windows) { "python" } else { "python3" })
-    .arg("-c").arg("import sys,json,copy;sys.path.insert(0,sys.argv[1]);import factory_delivery_setup as setup;from factory_triage_setup import _reference;r=json.load(sys.stdin);c=setup.delivery_models(r['catalog'],r['catalog']['projects'][0]['project_id'],_reference('git'),['public'],code_build=r['code'],scoped_build=r['scoped']);exec(sys.argv[2])")
+    .arg("-c")
+    .arg(
+      r#"
+import sys, json, copy
+sys.path.insert(0, sys.argv[1])
+import factory_delivery_setup as setup
+from factory_triage_setup import _reference
+r = json.load(sys.stdin)
+setup.resolve_delivery_schemas = lambda: r['delivery_schemas']
+c = setup.delivery_models(r['catalog'], r['catalog']['projects'][0]['project_id'], _reference('git'),
+                          ['public'], code_build=r['code'], scoped_build=r['scoped'])
+exec(sys.argv[2])
+"#,
+    )
     .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools"))
     .arg(program)
-    .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
   child
     .stdin
     .take()

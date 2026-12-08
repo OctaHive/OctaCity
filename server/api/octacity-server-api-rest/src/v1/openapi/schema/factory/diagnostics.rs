@@ -139,6 +139,12 @@ pub(super) fn insert(schemas: &mut Map<String, Value>) {
     "FactoryFlowResultRejection".to_owned(),
     json!({"oneOf": [
       tagged("kind", "schema", [], &[]),
+      tagged("kind", "repository_check_targets", [], &[]),
+      tagged("kind", "repository_checks", [
+        ("missing", json!({"type":"array","maxItems":64,"items":{"type":"string","maxLength":96}})),
+        ("duplicated", json!({"type":"array","maxItems":64,"items":{"type":"string","maxLength":96}})),
+        ("unexpected", non_negative_integer()),
+      ], &["missing", "duplicated", "unexpected"]),
       tagged("kind", "string_bytes", [
         ("path", json!({"type":"string","maxLength":2048})),
         ("minimum", non_negative_integer()), ("maximum", non_negative_integer()), ("actual", non_negative_integer())

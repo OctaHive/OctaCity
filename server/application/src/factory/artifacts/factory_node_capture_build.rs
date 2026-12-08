@@ -76,7 +76,7 @@ impl<B: OrdinaryBuildCancellationApplication + BuildQueryStore, O: FactoryNodeBu
           let verified = verify_factory_node_change_set(intent, execution, outputs, &self.capture_tool, observed_at)
             .map_err(|_| ApplicationError::invalid())?;
           *candidate.lock().map_err(|_| ApplicationError::invalid())? = Some(verified.subject().clone());
-          Ok(())
+          Ok(None)
         },
       },
     );

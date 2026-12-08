@@ -30,8 +30,12 @@ enum Command {
   FactoryArchiveRecords,
   /// Resolve exact Factory command selectors from JSON on stdin, without runtime services.
   FactoryCommandSelections,
+  /// Qualify installed repository verifier programs from JSON on stdin, without runtime services.
+  FactoryRepositoryVerifiers,
   /// Resolve canonical command-observation report references from a JSON array on stdin, without runtime services.
   FactoryObservationSchemas,
+  /// Export the bundled Delivery installation schemas, without runtime services.
+  FactoryDeliverySchemas,
   /// Validate configuration without binding a socket.
   Validate {
     /// Path to the server TOML configuration.
@@ -76,7 +80,11 @@ fn main() -> ExitCode {
   let cli = Cli::parse();
   let offline = matches!(
     cli.command,
-    Command::FactoryArchiveRecords | Command::FactoryCommandSelections | Command::FactoryObservationSchemas
+    Command::FactoryArchiveRecords
+      | Command::FactoryCommandSelections
+      | Command::FactoryRepositoryVerifiers
+      | Command::FactoryObservationSchemas
+      | Command::FactoryDeliverySchemas
   );
   if !offline && let Err(error) = init_tracing(cli.log_filter.as_deref(), cli.log_format) {
     eprintln!("octacity-server: failed to initialize tracing: {error}");
@@ -89,9 +97,13 @@ fn main() -> ExitCode {
     Command::FactoryCommandSelections => {
       factory_archive_records::command_selections(std::io::stdin().lock(), std::io::stdout().lock())
     }
+    Command::FactoryRepositoryVerifiers => {
+      factory_archive_records::repository_verifiers(std::io::stdin().lock(), std::io::stdout().lock())
+    }
     Command::FactoryObservationSchemas => {
       factory_observation_schemas::resolve(std::io::stdin().lock(), std::io::stdout().lock())
     }
+    Command::FactoryDeliverySchemas => factory_observation_schemas::delivery(std::io::stdout().lock()),
     Command::Validate {
       config,
       syntax_only,

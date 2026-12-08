@@ -639,6 +639,11 @@ fn preparation_template(extra_parts: &[&str], issue_input: bool) -> FlowDefiniti
     }
   }
   template.terminals.remove(&key("ready"));
+  bind_baseline_observation_schema(&mut template);
+  template
+}
+
+fn bind_baseline_observation_schema(template: &mut FlowDefinitionTemplate) {
   let mut observation = crate::factory_node_test_support::probe_observation_contract();
   observation.report_version = crate::FactoryCommandObservationReportVersion::V4;
   let schema = observation.report_schema().unwrap();
@@ -650,7 +655,6 @@ fn preparation_template(extra_parts: &[&str], issue_input: bool) -> FlowDefiniti
       shape: schema.shape().clone(),
     },
   );
-  template
 }
 
 // Execution cases here exercise the standalone variant without a queue scheduler.
@@ -2011,6 +2015,206 @@ fn ticket_delivery_reviews_each_candidate_before_protected_validation() {
 }
 
 #[test]
+fn ticket_delivery_v7_publishes_only_the_verified_candidate() {
+  crate::factory_flow_tests::run_ready(assert_v7_repository_check_journey(
+    ["passed"; 2],
+    "delivered_for_review",
+    &["passed"],
+    false,
+  ));
+}
+
+#[test]
+fn ticket_delivery_v7_rechecks_the_replacement_candidate_before_publication() {
+  crate::factory_flow_tests::run_ready(assert_v7_repository_check_journey(
+    ["failed", "passed"],
+    "delivered_for_review",
+    &["failed", "passed"],
+    true,
+  ));
+}
+
+#[test]
+fn ticket_delivery_v7_holds_publication_when_a_required_check_is_unavailable() {
+  crate::factory_flow_tests::run_ready(assert_v7_repository_check_journey(
+    ["check_timed_out"; 2],
+    "validation_needs_human_input",
+    &["indeterminate"],
+    false,
+  ));
+}
+
+#[test]
+fn ticket_delivery_v7_exposes_an_installed_plan_mismatch_on_the_waiting_run() {
+  crate::factory_flow_tests::run_ready(assert_v7_repository_check_journey(
+    ["repository_check_plan_mismatch"; 2],
+    "validation_needs_human_input",
+    &["indeterminate"],
+    false,
+  ));
+}
+
+async fn assert_v7_repository_check_journey(
+  repository: [&'static str; 2],
+  expected: &str,
+  expected_checks: &[&str],
+  extra_suite: bool,
+) {
+  let (mut template, _, _) = publication_permissions(crate::delivery_v7_template_fixture());
+  let mut declared = vec![json!({
+    "class":"repository.octacity",
+    "argv":["python3","-m","unittest","tools.tests.test_factory_model_session","tools.tests.test_factory_stand_flow"]
+  })];
+  if extra_suite {
+    declared.push(json!({"class":"repository.smoke", "argv":["python3","-m","unittest","tools.tests.test_smoke"]}));
+    let node = template
+      .nodes
+      .iter_mut()
+      .find(|node| node.key == key("protected_validation"))
+      .unwrap();
+    let mut binding = serde_json::to_value(&node.input_binding).unwrap();
+    binding["mapping"]["value"]["fields"]["repository_checks"]["value"] = json!(declared);
+    node.input_binding = serde_json::from_value(binding).unwrap();
+  }
+  bind_baseline_observation_schema(&mut template);
+  let checks = TicketDeliveryChecks {
+    review: ["satisfied"; 2],
+    repository,
+    candidates: Mutex::default(),
+    review_ttl_millis: None,
+    validation_ttl_millis: None,
+  };
+  let publisher = Arc::new(Publisher {
+    behavior: PublicationCase::Normal,
+    lost: AtomicBool::new(false),
+    lose_first_recovery_probe: AtomicBool::new(false),
+    writes: Mutex::default(),
+    requests: Mutex::default(),
+  });
+  let (snapshot, terminal, _) =
+    run_development(template, checks, Some(publisher.clone()), None, 0, "small", true).await;
+  assert_eq!(terminal, key(expected));
+  let intents = |stage: &str| {
+    let mut selected: Vec<_> = snapshot
+      .flow
+      .data
+      .build_intents
+      .iter()
+      .filter(|row| row.input().node() == &key(stage))
+      .collect();
+    selected.sort_by_key(|row| row.node().number());
+    selected
+  };
+  let [base] = intents("tests_on_base").try_into().unwrap();
+  let baseline = base.input().payload().value();
+  let inventory = baseline["artifact_id"].as_str().unwrap();
+  let prepared = snapshot
+    .flow
+    .data
+    .records
+    .iter()
+    .find(|row| row.input().node() == &key("protected_tests"))
+    .unwrap();
+
+  let coders = intents("implementation");
+  let reviews = intents("review");
+  let validations = intents("protected_validation");
+  assert_eq!(coders.len(), expected_checks.len());
+  assert_eq!(reviews.len(), expected_checks.len());
+  assert_eq!(validations.len(), expected_checks.len());
+  for (((coder, review), validation), &outcome) in
+    coders.into_iter().zip(reviews).zip(&validations).zip(expected_checks)
+  {
+    assert!(base.node().number() < coder.node().number());
+    assert!(coder.node().number() < review.node().number());
+    assert!(review.node().number() < validation.node().number());
+    let candidate = validation.input().payload().value();
+    let reviewed = review.input().payload().value();
+    assert_eq!(candidate["candidate_revision"], reviewed["candidate_revision"]);
+    assert_eq!(candidate["candidate_digest"], reviewed["candidate_digest"]);
+    assert_eq!(candidate["candidate_bundle"], reviewed["bundle"]);
+    assert_eq!(candidate["protected_inventory"], *baseline);
+    assert_eq!(
+      candidate["accepted_contract"],
+      prepared.payload().value()["accepted_contract"]
+    );
+    assert_eq!(candidate["repository_checks"], json!(declared));
+    let record = snapshot
+      .flow
+      .data
+      .records
+      .iter()
+      .find(|row| row.node_attempt_id() == validation.node().id())
+      .unwrap();
+    let repository_result = record.payload().value()["classes"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .find(|row| row["class"] == declared.last().unwrap()["class"])
+      .unwrap();
+    assert_eq!(repository_result["outcome"], outcome);
+    if repository[0] == "check_timed_out" {
+      assert_eq!(
+        repository_result["repository_targets"],
+        json!([
+          {"target":"tools.tests.test_factory_model_session","outcome":"failed","failure":"tests_failed"},
+          {"target":"tools.tests.test_factory_stand_flow","outcome":"indeterminate","preparation_failure":"check_timed_out"}
+        ])
+      );
+    }
+    for input in [coder.input(), review.input()] {
+      assert!(!serde_json::to_string(input).unwrap().contains(inventory));
+    }
+  }
+  if extra_suite {
+    let feedback = &intents("implementation")[1].input().payload().value()["validation_feedback"];
+    assert_eq!(
+      feedback[3],
+      json!({
+        "class":"repository.smoke", "outcome":"failed",
+        "repository_failure":{"reason":"tests_failed", "argv":["python3","-m","unittest","tools.tests.test_smoke"]},
+        "repository_targets":[{"target":"tools.tests.test_smoke","outcome":"failed","failure":"tests_failed"}]
+      })
+    );
+  }
+
+  let writes = publisher.writes.lock().unwrap();
+  let requests = publisher.requests.lock().unwrap();
+  if expected == "delivered_for_review" {
+    assert_eq!(writes.len(), 1);
+    let [request] = requests.as_slice() else {
+      panic!("expected one publication request")
+    };
+    let checked = validations.last().unwrap().input().payload().value();
+    assert_eq!(
+      request.candidate.candidate_revision().as_str(),
+      checked["candidate_revision"]
+    );
+    assert_eq!(
+      request.candidate.changeset_digest().to_string(),
+      checked["candidate_digest"]
+    );
+  } else {
+    assert!(writes.is_empty());
+    assert!(requests.is_empty());
+    let gate = snapshot
+      .flow
+      .attempts
+      .iter()
+      .find(|attempt| attempt.node_key() == &terminal)
+      .unwrap();
+    let action = octacity_server_store::FactoryNodeActionDescription::from_snapshot(&snapshot, gate.id(), at(200))
+      .unwrap()
+      .context
+      .unwrap();
+    assert_eq!(
+      action.preparation_failure,
+      Some(serde_json::from_value(json!(repository[0])).unwrap())
+    );
+  }
+}
+
+#[test]
 fn ticket_delivery_rejects_stale_review_before_routing_environment_failure() {
   crate::factory_flow_tests::run_ready(async {
     let checks = TicketDeliveryChecks {
@@ -2160,7 +2364,7 @@ impl FactoryTestOutputBuilder for TicketDeliveryChecks {
           .position(|candidate| candidate == &input["candidate_revision"])
           .expect("a candidate must be reviewed before validation");
         let repository = match self.repository[index.min(self.repository.len() - 1)] {
-          reason @ "octa_source_unavailable" => {
+          reason @ ("octa_source_unavailable" | "repository_check_plan_mismatch" | "check_timed_out") => {
             json!({"class":"repository.checks","outcome":"indeterminate","preparation_failure":reason})
           }
           "failed" => {
@@ -2168,12 +2372,52 @@ impl FactoryTestOutputBuilder for TicketDeliveryChecks {
           }
           outcome => json!({"class":"repository.checks","outcome":outcome}),
         };
+        let classes = if let Some(checks) = input["repository_checks"].as_array() {
+          let mut classes = vec![
+            json!({"class":"project.custom","outcome":"passed"}),
+            json!({"class":"repository.checks","outcome":"passed"}),
+          ];
+          for (index, check) in checks.iter().enumerate() {
+            let mut required = json!({"class":check["class"],"outcome":"passed"});
+            if index + 1 == checks.len() {
+              required["outcome"] = repository["outcome"].clone();
+              if required["outcome"] == "failed" {
+                required["repository_failure"] = json!({"reason":"tests_failed", "argv":check["argv"]});
+              }
+              if let Some(cause) = repository.get("preparation_failure") {
+                required["preparation_failure"] = cause.clone();
+              }
+            }
+            if schema.version().as_str() == "v3" {
+              let targets = check["argv"].as_array().unwrap();
+              required["repository_targets"] = json!(
+                targets[3..]
+                  .iter()
+                  .enumerate()
+                  .map(|(index, target)| {
+                    if required["preparation_failure"] == "check_timed_out" && index == 0 {
+                      return json!({"target":target,"outcome":"failed","failure":"tests_failed"});
+                    }
+                    let mut row = json!({"target":target,"outcome":required["outcome"]});
+                    if let Some(cause) = required.get("preparation_failure") {
+                      row["preparation_failure"] = cause.clone();
+                    } else if required["outcome"] == "failed" {
+                      row["failure"] = json!("tests_failed");
+                    }
+                    row
+                  })
+                  .collect::<Vec<_>>()
+              );
+            }
+            classes.push(required);
+          }
+          json!(classes)
+        } else {
+          json!([{"class":"project.custom","outcome":"passed"}, repository])
+        };
         Some(
           json!({"changeset_id":ChangeSetId::generate(),"candidate":c.context.subject().candidate().unwrap(),
-          "tests":input["protected_inventory"],"input_digest":c.input_digest,"classes":[
-            {"class":"project.custom","outcome":"passed"},
-            repository
-          ]}),
+          "tests":input["protected_inventory"],"input_digest":c.input_digest,"classes":classes}),
         )
       }
       "factory.base.validation_classification" => Some(json!({
@@ -2281,7 +2525,7 @@ async fn ticket_delivery_development_after_wait(
 }
 
 async fn run_development(
-  template: FlowDefinitionTemplate,
+  mut template: FlowDefinitionTemplate,
   outputs: impl FactoryTestOutputBuilder + 'static,
   publisher: Option<Arc<Publisher>>,
   mut human_response: Option<&str>,
@@ -2295,7 +2539,23 @@ async fn run_development(
 ) {
   let mut summary = json!({"work_kind":"defect","size":size,"risk":"low",
     "recommended_route":"requirements","component":"api","severity":"low","dependencies":[]});
-  let input = if template.schemas[&key("summary")].identity == key("factory.ticket-delivery.issue-summary") {
+  let input = if template.entry == key("reproduction-needed") {
+    summary["work_kind"] = json!("feature_request");
+    summary["priority"] = json!("low");
+    summary["reproducibility"] = json!("unknown");
+    // The test Work fixture supplies the reviewed Issue snapshot directly.
+    template
+      .nodes
+      .iter_mut()
+      .find(|node| node.key == key("requirements_needed"))
+      .unwrap()
+      .input_binding = FlowInputBinding::new(
+      BTreeMap::new(),
+      FlowDataMapping::new(FlowValueMapping::Constant { value: summary }).unwrap(),
+    )
+    .unwrap();
+    json!({"work_kind":"feature_request","reproducibility":"unknown"})
+  } else if template.schemas[&key("summary")].identity == key("factory.ticket-delivery.issue-summary") {
     summary["priority"] = json!("low");
     summary["reproducibility"] = json!("unknown");
     summary
@@ -2379,14 +2639,15 @@ async fn run_development(
       .with_run_store(store.clone()),
     ));
     let adapter = Arc::new(FactoryNodeBuildAdapter::new(execution.clone(), execution.clone()));
+    let reasoning: Arc<dyn crate::FactoryNodeExecutor> = if verified_capture {
+      Arc::new(CaptureObservationFixture(adapter.clone()))
+    } else {
+      adapter.clone()
+    };
     let tool = NodeExecutionIdentity::External(fixtures_build_tool(&admission));
     Arc::new(
       FactoryNodeExecutorRegistry::new(vec![
-        (
-          FlowNodeKind::Reasoning,
-          tool.clone(),
-          adapter.clone() as Arc<dyn crate::FactoryNodeExecutor>,
-        ),
+        (FlowNodeKind::Reasoning, tool.clone(), reasoning),
         (FlowNodeKind::BuildCommand, tool, adapter),
         (
           FlowNodeKind::TrustedAction,
@@ -2934,6 +3195,12 @@ fn pull_request_template() -> (FlowDefinitionTemplate, FactoryKey, octacity_serv
     |edge| !matches!(edge.target(), FlowTransitionTarget::Terminal(terminal) if terminal == &key("verified_candidate")),
   );
   template.terminals.remove(&key("verified_candidate"));
+  publication_permissions(template)
+}
+
+fn publication_permissions(
+  mut template: FlowDefinitionTemplate,
+) -> (FlowDefinitionTemplate, FactoryKey, octacity_server_factory::NetworkHost) {
   let publication = template
     .nodes
     .iter_mut()
@@ -3053,12 +3320,35 @@ async fn publish_manual_delivery_configuration(
       .unwrap();
   }
   let policy = Arc::new(TrustedNetworkManagementPolicy);
+  let repository_store = Arc::new(testing::InMemoryConfigurationStore::new());
+  if let Some(repository) =
+    crate::factory_flow_tests::check_repository_fixture(root, admission.work.subject().repository().unwrap())
+  {
+    repository_store.seed_project(project).unwrap();
+    repository_store
+      .create_repository(testing::management_mutation_with_request(
+        CreateRepository {
+          id: repository.id,
+          project_id: project,
+          name: repository.name,
+          definition: repository.definition,
+          idempotency_key: "delivery-check-repository".parse().unwrap(),
+          published_at: at(1),
+        },
+        "delivery-check-repository",
+      ))
+      .await
+      .unwrap();
+  }
   let authoring = AuthorizedCommandHandler::new(
     policy.clone(),
-    Arc::new(FactoryFlowDefinitionHandlers::new(
-      Arc::new(PublicationChoices::for_publication(choices.clone())),
-      policy.clone(),
-    )),
+    Arc::new(
+      FactoryFlowDefinitionHandlers::new(
+        Arc::new(PublicationChoices::for_publication(choices.clone())),
+        policy.clone(),
+      )
+      .with_repositories(repository_store.clone()),
+    ),
   );
   let mut wire = serde_json::to_value(root).unwrap();
   wire.as_object_mut().unwrap().remove("reference");
@@ -3089,7 +3379,9 @@ async fn publish_manual_delivery_configuration(
   store.enable_project(project, choices).unwrap();
   let configurations = AuthorizedCommandHandler::new(
     policy.clone(),
-    Arc::new(FactoryConfigurationHandlers::with_policy(store.clone(), policy.clone())),
+    Arc::new(
+      FactoryConfigurationHandlers::with_policy(store.clone(), policy.clone()).with_repositories(repository_store),
+    ),
   );
   let saved = configurations
     .handle_command(
@@ -3128,12 +3420,15 @@ async fn publish_manual_delivery_configuration(
     ),
   );
   let candidate_repository = admission.work.subject().repository().unwrap().repository_id();
+  // With explicit code, publication uses the pinned source independently of the Issue's Work repository.
+  let different_repository = if root.code_sources().is_some() {
+    crate::FactoryReadinessState::Ready
+  } else {
+    crate::FactoryReadinessState::Blocked
+  };
   for (id, expected) in [
     (candidate_repository, crate::FactoryReadinessState::Ready),
-    (
-      octacity_server_domain::RepositoryId::generate(),
-      crate::FactoryReadinessState::Blocked,
-    ),
+    (octacity_server_domain::RepositoryId::generate(), different_repository),
   ] {
     let report = readiness
       .handle_query(

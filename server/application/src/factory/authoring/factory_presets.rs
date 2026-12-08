@@ -16,7 +16,17 @@ use octacity_server_factory::*;
 use octacity_server_store::FactoryConfigurationStore;
 pub use octacity_server_store::MAX_SOURCE_BODY_BYTES;
 use release::RELEASES;
+pub use release::delivery_installation_schemas;
 use std::sync::Arc;
+
+/// Resolves the released v7 template with the same optional branch selection as an ordinary launch.
+#[cfg(any(test, feature = "test-support"))]
+pub fn delivery_v7_template_fixture() -> FlowDefinitionTemplate {
+  let release = release::ISSUE_DELIVERY_CHECK_PLAN;
+  let (mut template, _) = release.load().unwrap();
+  delivery::without_command(&mut template, &release.parameters().unwrap().optional_command.unwrap());
+  template
+}
 
 /// Shared read-only setup owner; publication remains in the ordinary versioned handlers.
 pub struct FactoryPresetHandlers<S> {
@@ -73,6 +83,48 @@ impl<S> FactoryPresetHandlers<S> {
   ) -> Self {
     self.repositories = Some(repositories);
     self
+  }
+  async fn repository_for_selection(
+    &self,
+    context: &ManagementRequestContext,
+    project: ProjectId,
+    reference: &FactoryRepositoryRef,
+  ) -> Result<Option<RepositoryProjection>, ApplicationError> {
+    if reference.project_id != project {
+      return Err(FactoryValidationDiagnostics::invalid("/repository"));
+    }
+    if crate::factory::authoring::factory_configuration_choices::require_visible_reference(
+      self.policy.as_ref(),
+      context,
+      ManagementResourceKind::Repository,
+      reference.id,
+    )
+    .await
+    .is_err()
+    {
+      return Ok(None);
+    }
+    let Some(reader) = &self.repositories else {
+      return Ok(None);
+    };
+    Ok(
+      reader
+        .handle_authorized_query(
+          context,
+          GetRepositoryQuery {
+            repository_id: reference.id,
+            version: reference.version,
+          },
+        )
+        .await
+        .ok()
+        .filter(|repository| {
+          repository.project_id == project
+            && repository.id == reference.id
+            && repository.version == reference.version
+            && repository.definition_digest().ok() == Some(reference.definition_digest)
+        }),
+    )
   }
   /// Reuses exact, authorized Flow metadata to resolve a published predecessor.
   pub fn with_flows(
@@ -309,6 +361,38 @@ impl<S: FactoryConfigurationStore + octacity_server_store::FactoryRoleProfileSto
       dependencies: vec![],
     };
     let p = query.selection;
+    let schemas = template.data_schemas().map_err(|_| ApplicationError::invalid())?;
+    let required_repository = template
+      .nodes
+      .iter()
+      .filter(|node| node.kind == FlowNodeKind::BuildCommand)
+      .find_map(|node| {
+        crate::factory::execution::factory_code_sources::required_check_source(
+          Some(&node.input_binding),
+          schemas.get(&node.input_schema).map(FlowDataSchema::reference),
+        )
+        .transpose()
+      })
+      .transpose()?
+      .map(str::to_owned);
+    if let Some(locator) = &required_repository {
+      let Some(reference) = &p.repository else {
+        result.diagnostics.push(required("/repository".into()));
+        return Ok(result);
+      };
+      if !self
+        .repository_for_selection(context, query.project_id, reference)
+        .await?
+        .is_some_and(|repository| {
+          crate::factory::execution::factory_code_sources::same_check_repository(
+            repository.repository_locator.as_str(),
+            locator,
+          )
+        })
+      {
+        return Ok(result.unavailable("/repository"));
+      }
+    }
     let setup = release.parameters()?;
     let delivery = setup.publication.is_some();
     if release.issue_snapshot && p.accepted_predecessor.is_some() {
@@ -376,46 +460,14 @@ impl<S: FactoryConfigurationStore + octacity_server_store::FactoryRoleProfileSto
     if !result.diagnostics.is_empty() {
       return Ok(result);
     }
-    if let Some(repository) = &p.repository {
-      if repository.project_id != query.project_id {
-        return Err(FactoryValidationDiagnostics::invalid("/repository"));
-      }
-      if crate::factory::authoring::factory_configuration_choices::require_visible_reference(
-        self.policy.as_ref(),
-        context,
-        ManagementResourceKind::Repository,
-        repository.id,
-      )
-      .await
-      .is_err()
-      {
-        return Ok(result.unavailable("/repository"));
-      }
-      let selected_repository = match &self.repositories {
-        Some(reader) => reader
-          .handle_authorized_query(
-            context,
-            GetRepositoryQuery {
-              repository_id: repository.id,
-              version: repository.version,
-            },
-          )
-          .await
-          .ok(),
-        None => None,
-      };
-      if !selected_repository.as_ref().is_some_and(|r| {
-        r.project_id == query.project_id
-          && r.id == repository.id
-          && r.version == repository.version
-          && r.definition_digest().ok().as_ref() == Some(&repository.definition_digest)
-      }) {
-        result.diagnostics.push(FactoryPresetDependencyProblem {
-          path: "/repository".into(),
-          reason: FactoryPresetDependencyReason::Unavailable,
-        });
-        return Ok(result);
-      }
+    if required_repository.is_none()
+      && let Some(reference) = &p.repository
+      && self
+        .repository_for_selection(context, query.project_id, reference)
+        .await?
+        .is_none()
+    {
+      return Ok(result.unavailable("/repository"));
     }
     let now = SystemFactoryExecutionClock.now()?;
     for alias in aliases.iter().filter(|alias| p.context.contains_key(*alias)) {

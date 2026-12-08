@@ -253,6 +253,8 @@ fn validation_command_documents_include_the_independently_derived_report_contrac
         .map(|class| FactoryProtectedValidationClassResult {
           preparation_failure: None,
           assertions: vec![],
+          repository_failure: None,
+          repository_targets: vec![],
           class,
           outcome: DeterministicGateOutcome::Passed,
         })

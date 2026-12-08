@@ -25,6 +25,14 @@ pub(super) fn command_selections(input: impl Read, output: impl Write) -> Result
   Ok(())
 }
 
+pub(super) fn repository_verifiers(input: impl Read, output: impl Write) -> Result<(), Box<dyn std::error::Error>> {
+  let bytes = read_bounded(input)?;
+  let programs: Vec<octacity_server_application::FactoryCommandProgram> = serde_json::from_slice(&bytes)?;
+  let verifiers: Vec<_> = programs.iter().map(|program| program.repository_verifier()).collect();
+  serde_json::to_writer(output, &verifiers)?;
+  Ok(())
+}
+
 fn read_bounded(input: impl Read) -> io::Result<Vec<u8>> {
   let max = FactoryRuntimeProfileCatalog::MAX_ARCHIVE_BYTES;
   let mut bytes = Vec::new();

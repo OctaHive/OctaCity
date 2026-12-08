@@ -217,6 +217,16 @@ impl FlowGateProgram {
   pub fn rules(&self) -> &[FlowGateRule] {
     &self.rules
   }
+  /// Adds higher-priority rules while retaining every mapped outcome of the shared program.
+  pub(super) fn with_priority_rules(mut self, mut rules: Vec<FlowGateRule>) -> Result<Self, FactoryError> {
+    if rules.len().saturating_add(self.rules.len()) > MAX_RULES {
+      return Err(invalid());
+    }
+    rules.append(&mut self.rules);
+    self.rules = rules;
+    self.validate_bytes()?;
+    Ok(self)
+  }
   pub(super) fn has_precondition(&self) -> bool {
     self.precondition.is_some() || self.precondition_failure_output.is_some()
   }

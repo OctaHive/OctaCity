@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { constants, cpSync, fstatSync, openSync, readSync, closeSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { isDeepStrictEqual } from 'node:util';
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const portablePath = (path) => typeof path === 'string' && path.length <= 512 &&
@@ -122,7 +123,9 @@ workdir=$4
 prepared=$5
 source=$6
 hidden=$7
-shift 7
+repository=$8
+supervisor=$9
+shift 9
 if [ "$prepared" != - ]; then
   mount --bind "$prepared" "$source" || exit 2
   mount -o remount,bind,ro "$source" || exit 2
@@ -136,6 +139,10 @@ for directory in /tmp /var/tmp /dev/shm; do
   mount -t tmpfs -o nodev,nosuid,mode=1777 tmpfs "$directory" || exit 2
 done
 cd "$workdir" || exit 2
+if [ "$repository" = true ]; then
+  command -v "$1" >/dev/null 2>&1 || exit 127
+  exec /usr/bin/unshare --map-root-user -- "$1" -I -B -c "$supervisor" "$@"
+fi
 exec /usr/bin/unshare --map-root-user -- /bin/sh -c '
   "$@"
   case $? in
@@ -151,7 +158,7 @@ exec /usr/bin/unshare --map-root-user -- /bin/sh -c '
 function checkFailure(result, requireSignal = false) {
   if (!result || result.error?.code === 'ETIMEDOUT') return 'check_timed_out';
   if (result.error?.code === 'ENOBUFS') return 'check_output_limit_exceeded';
-  if (result.error || result.signal) return 'check_execution_failed';
+  if (result.error || result.signal || result.interrupted) return 'check_execution_failed';
   if (/\b(?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|ERR_PACKAGE_PATH_NOT_EXPORTED)\b/.test(result.stderr))
     return 'check_dependency_unavailable';
   if (/browserType\.launch: Executable (?:doesn't|does not) exist/.test(result.stderr))
@@ -185,19 +192,86 @@ function assertionFeedback(stdout) {
   } catch { return null; }
 }
 
+// The verifier reads a bounded protocol separately from stdout and stderr.
+// Do not give commands launched by the tests an inheritable control descriptor.
+const REPOSITORY_CONTROL_FD = 3;
+// Keep a waiter as PID 1 and preserve whether the child exited or was signalled.
+// A child exit code, including 11 or 127, cannot be mistaken for a waiter status.
+const REPOSITORY_SIGNALLED = 11;
+const WATCH_REPOSITORY_CHECK = `
+import subprocess
+import sys
+
+try:
+    status = subprocess.call(sys.argv[1:], pass_fds=(${REPOSITORY_CONTROL_FD},))
+except FileNotFoundError:
+    sys.exit(127)
+sys.exit(${REPOSITORY_SIGNALLED} if status < 0 else int(status != 0))
+`;
+const RUN_UNITTEST = `
+import os
+import sys
+
+os.set_inheritable(${REPOSITORY_CONTROL_FD}, False)
+control = os.fdopen(${REPOSITORY_CONTROL_FD}, 'w', buffering=1)
+try:
+    import unittest
+except ImportError:
+    control.write('toolchain_unavailable\\n')
+    sys.exit(2)
+
+class SuiteResult(unittest.TextTestResult):
+    executed = False
+
+    def addSuccess(self, test):
+        self.executed = True
+        super().addSuccess(test)
+
+    def addExpectedFailure(self, test, err):
+        self.executed = True
+        super().addExpectedFailure(test, err)
+
+    def addSubTest(self, test, subtest, err):
+        if err is None:
+            self.executed = True
+        super().addSubTest(test, subtest, err)
+
+sys.path.insert(0, '.')
+control.write('ready\\n')
+runner = unittest.TextTestRunner(resultclass=SuiteResult)
+run = unittest.main(module=None, exit=False, testRunner=runner, argv=['unittest', sys.argv[1]])
+result = run.result
+verdict = ('test_load_failed' if run.testLoader.errors else
+           'tests_failed' if not result.wasSuccessful() else
+           'no_tests_executed' if not result.executed else 'passed')
+control.write(verdict + '\\n')
+control.close()
+sys.exit(0 if verdict == 'passed' else 1)
+`;
+
+const REPOSITORY_FAILURES = new Set(['test_load_failed', 'tests_failed', 'no_tests_executed']);
+const supportedRepositoryCheck = ({ argv }) => Array.isArray(argv) && argv.length > 3 &&
+  argv[0] === 'python3' && argv[1] === '-m' && argv[2] === 'unittest' &&
+  argv.slice(3).every((target) => /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/.test(target));
+
 function verifyGroups(groups, source, deadline, testsRoot, output, octaRunner, policy, protectedRoot) {
   const env = { PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C', HOME: '/workspace/scratch',
     ...(policy.ui_environment ? { PLAYWRIGHT_BROWSERS_PATH: join(policy.ui_environment, 'browsers') } : {}) };
   const scratchRoot = policy.isolate_checks ? join(dirname(output), 'scratch') : output;
-  const execute = (program, args, options, scratch, prepared, hidden) => {
+  const execute = (program, args, options, scratch, prepared, hidden, repository = false) => {
     if (!policy.isolate_checks) return spawnSync(program, args, options);
     const result = spawnSync('/usr/bin/unshare', [
       '--map-root-user', '--pid', '--mount-proc', '--kill-child',
       '--', '/bin/sh', '-c', CHECK_NAMESPACE, 'check-namespace', output,
-      scratchRoot, scratch, options.cwd, prepared ?? '-', source, hidden ?? '-', program, ...args,
+      scratchRoot, scratch, options.cwd, prepared ?? '-', source, hidden ?? '-', String(repository),
+      repository ? WATCH_REPOSITORY_CHECK : '', program, ...args,
     ], { ...options, cwd: source, killSignal: 'SIGKILL' });
     // A namespace or mount failure cannot be mistaken for an assertion.
-    result.status = result.status === 10 ? 1 : result.status === 0 ? 0 : null;
+    if (repository) {
+      result.interrupted = result.status === REPOSITORY_SIGNALLED;
+    } else {
+      result.status = result.status === 10 ? 1 : result.status === 0 ? 0 : null;
+    }
     return result;
   };
   const preparation = policy.ui_environment ? mkdtempSync(join(scratchRoot, '.verification-source-')) : null;
@@ -225,22 +299,23 @@ function verifyGroups(groups, source, deadline, testsRoot, output, octaRunner, p
         }));
       }
     }
-    const execution = { source, deadline, testsRoot, octaRunner, policy, env, scratchRoot, execute, prepared };
+    const execution = { source, deadline, testsRoot, octaRunner, policy, env, scratchRoot, execute, prepared, protectedRoot };
     return groups.map((checks) => runChecks(checks, execution));
   } finally {
     if (preparation) rmSync(preparation, { recursive: true, force: true });
   }
 }
 
-function runChecks(checks, { source, deadline, testsRoot, octaRunner, policy, env, scratchRoot, execute, prepared }) {
+function runChecks(checks, { source, deadline, testsRoot, octaRunner, policy, env, scratchRoot, execute, prepared, protectedRoot }) {
   const outcomes = new Map();
   let preparationFailure = null;
-  for (const { testClass, program, script, octafile, task, files } of checks) {
+  for (const { testClass, program, script, octafile, task, files, argv, target } of checks) {
     const scratch = policy.isolate_checks || files || policy.ui_environment
       ? mkdtempSync(join(scratchRoot, '.verification-')) : null;
     const fixtureRoot = files ? (policy.isolate_checks ? scratchRoot : scratch) : null;
     let status = null;
     let classFailure = null;
+    let repositoryFailure = null;
     let assertions = [];
     try {
       let checkedSource = source;
@@ -254,7 +329,28 @@ function runChecks(checks, { source, deadline, testsRoot, octaRunner, policy, en
       if (remaining > 0) {
         const options = { cwd: fixtureRoot ?? checkedSource, stdio: ['pipe', 'pipe', 'pipe'],
           encoding: 'utf8', maxBuffer: 64 * 1024, env, timeout: remaining };
-        if (octafile) {
+        if (argv) {
+          // Public repository code gets the captured source and its own scratch.
+          // The supervisor hides the entire protected input mount.
+          const result = execute(argv[0], ['-I', '-B', '-c', RUN_UNITTEST, target],
+            { ...options, stdio: [...options.stdio, 'pipe'] }, scratch, prepared, protectedRoot, true);
+          const control = result.output?.[REPOSITORY_CONTROL_FD] ?? '';
+          const [startup, verdict, end, extra] = control.split('\n');
+          const completed = end === '' && extra === undefined;
+          if (result.error || result.signal || result.interrupted) {
+            classFailure = result.error?.code === 'ENOENT' ? 'toolchain_unavailable' : checkFailure(result);
+          } else if (control === 'toolchain_unavailable\n' || (result.status === 127 && control === '')) {
+            classFailure = 'toolchain_unavailable';
+          } else if (startup === 'ready') {
+            status = result.status === 0 && completed && verdict === 'passed' ? 0 : 1;
+            if (status === 1) repositoryFailure = {
+              argv, reason: completed && result.status === 1 && REPOSITORY_FAILURES.has(verdict)
+                ? verdict : 'test_execution_incomplete',
+            };
+          } else {
+            classFailure = checkFailure({ ...result, stderr: '' });
+          }
+        } else if (octafile) {
           const release = dirname(octaRunner);
           const request = { workspace: fixtureRoot, octafile, data_dir: join(fixtureRoot, '.octa'),
             plugins_dir: join(release, 'plugins'), plugin_lock: join(release, 'Octa.lock'),
@@ -324,6 +420,12 @@ function runChecks(checks, { source, deadline, testsRoot, octaRunner, policy, en
       preparationFailure ??= classFailure;
     }
     const previous = outcomes.get(testClass);
+    const repositoryTargets = target && policy.repository_target_results ? [...(previous?.repository_targets ?? []), {
+      target,
+      outcome: status === 0 ? 'passed' : status === 1 ? 'failed' : 'indeterminate',
+      ...(classFailure ? { preparation_failure: classFailure } : {}),
+      ...(repositoryFailure ? { failure: repositoryFailure.reason } : {}),
+    }] : null;
     let outcome = status !== 0 && status !== 1 || previous?.outcome === 'indeterminate' ? 'indeterminate'
       : status === 1 || previous?.outcome === 'failed' ? 'failed' : 'passed';
     let reason = classFailure ?? previous?.preparation_failure;
@@ -333,7 +435,10 @@ function runChecks(checks, { source, deadline, testsRoot, octaRunner, policy, en
       reason = 'check_output_limit_exceeded';
       preparationFailure ??= reason;
     }
+    repositoryFailure = previous?.repository_failure ?? repositoryFailure;
     outcomes.set(testClass, { class: testClass, outcome, ...(reason ? { preparation_failure: reason } : {}),
+      ...(repositoryFailure && outcome === 'failed' ? { repository_failure: repositoryFailure } : {}),
+      ...(repositoryTargets ? { repository_targets: repositoryTargets } : {}),
       ...(outcome === 'failed' && assertions.length ? { assertions } : {}) });
   }
   return { classes: [...outcomes.keys()].sort().map((testClass) => outcomes.get(testClass)),
@@ -357,15 +462,29 @@ try {
     if (mode !== 'baseline' && mode !== 'candidate' && mode !== 'reproduction') throw new Error();
     const frozen = JSON.parse(input('command-input.json'));
     const validation = mode === 'candidate' ? JSON.parse(input('validation-input.json')) : null;
-    const inventory = installed ? null : JSON.parse(input('test-inventory.json'));
-    const checks = installed
+    const { repository_checks: repositoryChecks = [], ...validationReport } = validation ?? {};
+    const schema = frozen.input?.payload?.schema;
+    const installedTargetResults = pack.repository_target_results === true;
+    const targetResultsRequired = schema?.identity === 'factory.base.protected_validation_input'
+      ? schema.version === 'v3' : installedTargetResults;
+    const planMismatch = !isDeepStrictEqual(repositoryChecks, pack.repository_checks ?? []) ||
+      (repositoryChecks.length > 0 && (pack.isolate_checks !== true ||
+        installedTargetResults !== targetResultsRequired)) ||
+      !repositoryChecks.every(supportedRepositoryCheck);
+    if (planMismatch && repositoryChecks.length === 0)
+      throw new Error('Delivery candidate repository checks do not match the installed verifier');
+    // On a configuration mismatch only the frozen invocation identifies the
+    // expected protected classes. The incompatible command's entrypoints are unused.
+    const inventory = installed || planMismatch ? null : JSON.parse(input('test-inventory.json'));
+    const checks = planMismatch ? [] : installed
       ? [{ testClass: pack.class, program: installed }]
       : retainedPrograms(input, inventory.files, pack.entrypoints);
-    const classes = [...new Set(checks.map(({ testClass }) => testClass))].sort();
+    const classes = planMismatch ? validation.classes : [...new Set(checks.map(({ testClass }) => testClass))].sort();
     // The validation descriptor binds the candidate and all test bytes. The
     // command descriptor binds the Flow invocation recorded in the facts.
     if (validation && (!Array.isArray(validation.classes) || validation.classes.length !== classes.length ||
-        !classes.every((testClass, index) => testClass === validation.classes[index]))) throw new Error();
+        !classes.every((testClass, index) => testClass === validation.classes[index]) ||
+        repositoryChecks.some((check) => classes.includes(check.class)))) throw new Error();
     const supplements = inventory?.supplement ? supplementPrograms(inventory.supplement, classes[0]) : [];
     let remaining = pack.timeout ?? 60000;
     if (pack.use_flow_deadline) {
@@ -379,9 +498,20 @@ try {
       remaining = Math.min(remaining, Math.floor(available * 0.9));
     }
     const deadline = performance.now() + remaining;
+    const indeterminate = (testClass) => ({ class: testClass, outcome: 'indeterminate' });
+    const repositoryResults = planMismatch ? repositoryChecks.map(({ class: testClass, argv }) => ({
+      ...indeterminate(testClass), preparation_failure: 'repository_check_plan_mismatch',
+      ...(targetResultsRequired ? { repository_targets: argv.slice(3).map((target) => ({
+        target, outcome: 'indeterminate', preparation_failure: 'repository_check_plan_mismatch',
+      })) } : {}),
+    })) : repositoryChecks.length ? verifyGroups(
+      [repositoryChecks.flatMap(({ class: testClass, argv }) => argv.slice(3).map((target) => ({ testClass, argv, target })))],
+      source, deadline, null, output, octaRunner, { ...pack, ui_environment: null }, protectedRoot,
+    )[0].classes : [];
     const groups = mode === 'candidate' ? [[...checks, ...supplements]] : [checks, supplements];
-    const [checked, supplemental] = verifyGroups(groups, source, deadline,
-      installed ? null : join(protectedRoot, 'tests'), output, octaRunner, pack, protectedRoot);
+    const [checked, supplemental] = planMismatch ? [{ classes: classes.map(indeterminate) }]
+      : verifyGroups(groups, source, deadline,
+        installed ? null : join(protectedRoot, 'tests'), output, octaRunner, pack, protectedRoot);
     if (mode !== 'candidate') {
       // Only the Tester-authored assertion can demonstrate the expected failure.
       const testClasses = checked.classes;
@@ -412,11 +542,13 @@ try {
         ['octa_source_unavailable', 'toolchain_unavailable'],
         ['api_export_failed', 'generated_contract_mismatch'],
       ]);
-      const classes = pack.precise_candidate_diagnostics ? checked.classes : checked.classes.map((result) => {
+      const combined = [...checked.classes, ...repositoryResults]
+        .sort((left, right) => left.class < right.class ? -1 : Number(left.class > right.class));
+      const classes = pack.precise_candidate_diagnostics ? combined : combined.map((result) => {
         const reason = compatibleReasons.get(result.preparation_failure);
         return reason ? { ...result, preparation_failure: reason } : result;
       });
-      const report = JSON.stringify({ ...validation, classes });
+      const report = JSON.stringify({ ...validationReport, classes });
       write('validation.json', report);
       write('validation-facts.json', JSON.stringify({
         accepted: true, input_digest: frozen.node.input_digest, report_digest: sha256(report),
@@ -427,7 +559,8 @@ try {
     }
   }
 } catch (error) {
-  const mismatch = error.message === 'test pack does not match the retained task and acceptance';
+  const mismatch = ['test pack does not match the retained task and acceptance',
+    'Delivery candidate repository checks do not match the installed verifier'].includes(error.message);
   process.stderr.write(mismatch ? `${error.message}\n` : 'Delivery check rejected its installed inputs or outputs\n');
   process.exitCode = 64;
 }

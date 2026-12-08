@@ -194,7 +194,7 @@ class LocalStandContextTests(unittest.TestCase):
     def test_issue_delivery_assets_survive_the_filtered_build_context(self):
         required = VERIFY.required_context_paths(REPOSITORY)
         rules = VERIFY.validate_dockerignore(REPOSITORY / ".dockerignore")
-        for version in ("v2", "v6"):
+        for version in ("v2", "v6", "v7"):
             manifest = f"config/factory/presets/ticket-delivery/{version}.json"
             document = json.loads((REPOSITORY / manifest).read_text(encoding="utf-8"))
             for path in (manifest, *(f"config/factory/{part}" for part in document["parts"])):

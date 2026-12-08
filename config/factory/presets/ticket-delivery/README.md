@@ -2,7 +2,7 @@
 
 ## Issue snapshot example
 
-`v6.json` is the current Issue-snapshot `ticket-delivery` release. Resolve its exact
+`v7.json` is the OctaCity-specific Issue-snapshot `ticket-delivery` release. Use v6 for other repositories. Resolve its exact
 reference from the Project preset catalog through the resolver API. Select the
 Project's published field-definition version and an explicit admission policy:
 
@@ -71,7 +71,7 @@ selects no comment or document text. Add any required ordinary fields, explicit
 materials/evidence and per-step projections through the generic Flow contract;
 prose grants no evidence or approval authority. The generic Flow editor supports
 Issue field/material selections and explicit admission mappings. Its **Start from
-an example → Ticket delivery · v6** action opens the ordinary Flow editor
+an example → Ticket delivery · OctaCity (v7)** action opens the ordinary Flow editor
 immediately. Configure Project fields, admission, executors, commands and the
 publication target in that editor. API resolution/publication remains available; see the
 [operator walkthrough](../../../../docs/operations/factory-pipeline-authoring.md#author-ticket-delivery).
@@ -95,6 +95,54 @@ Both report contracts expose only bounded codes and observations.
 Release v6 keeps the v5 verifier. Its implementation assignment defines how to
 classify Coder check failures for any compatible selected profile. Existing
 presets and admitted Runs keep their original rules.
+
+Release v7 lists `public-check-plan-v1.json` in its manifest. It freezes the
+repository locator and required commands in the candidate verifier's input.
+Select the OctaCity repository and the installed verifier with the v3
+`factory.base.protected_validation_report` contract. The resolver requires the
+visible, pinned repository definition, including the equivalent `.git` clone
+URL. Ordinary Flow validation requires the full accepted candidate tree as the
+verifier's source. New Flows reject repeated check class names and commands that
+the installed unittest driver cannot run during configuration validation.
+Narrow writable paths independently for Coder.
+
+Coder reports its own relevant public checks in `public_checks`. After review,
+the verifier runs
+`python3 -m unittest tools.tests.test_factory_model_session tools.tests.test_factory_stand_flow`
+on the captured candidate. It hides the protected inputs while running the
+public command and uses the retained protected inventory for the independent
+acceptance checks. Server binds the expected checks, report and candidate.
+The installed driver supports `python3 -m unittest` with explicit Python module
+or test names. Every target runs in its own process and must execute a test.
+The installed driver reports startup and completion on a dedicated descriptor,
+separate from stdout and stderr. It closes the descriptor to programs launched
+by the tests. Test modules and the Python framework share an interpreter within
+each invocation. Independent protected checks are still required for publication.
+
+A load error, a failed test, a normal process exit without completion after
+startup, or a target with zero executed tests prevents publication. Rework
+receives the planned command and closed failure reasons in `validation_feedback`.
+The verifier report retains the ordered outcome of every declared target.
+If a later target times out or is killed by a signal, the class is indeterminate
+and blocks publication. Results already recorded for other targets remain in
+the report. A known plan mismatch is recorded from the signed invocation before
+the verifier reads the protected inventory or runs checks. Test output and
+tracebacks stay out of rework inputs. Missing or duplicate classes show their
+configured identifiers. Unexpected classes show only their count. External CI
+still runs full-checkout and release-harness checks.
+
+Published Flows and admitted Runs retain their original verifier programs
+and contracts. A changed verifier report schema gets a new immutable command
+choice. The stand reads the plan from Server's build snapshot. The packaged
+Server supplies the expanded installation schemas and their canonical digests,
+including the original contracts for older verifiers. Setup reuses a repository
+verifier only when its logical identity and invocation match the published
+example and it implements the ordered plan with isolation and the required
+per-target results. The verifier rejects incompatible invocations before
+reading protected tests. An older pinned verifier that omits the required
+target rows produces a specific stop reason in Run details.
+To recover from a plan mismatch, close the affected Run, publish a Flow
+with the compatible verifier, and update the Configuration for a new Run.
 
 ## Retained v1 producer-result example
 
@@ -342,7 +390,7 @@ classes in the installed test policy. Have the installed validation
 command run the selected repository checks against the candidate and report
 a result for each class. The gate requires a complete passing report.
 
-The Coder result includes `public_checks`: an array of the project's public
+Through v6 the Coder result includes `public_checks`: an array of the project's public
 commands and their observed `exit_code`. Zero means success, a positive value
 means failure, and `-1` means the required command could not run. The capture
 gate permits review only for a nonempty array of zero exits. Candidate defects

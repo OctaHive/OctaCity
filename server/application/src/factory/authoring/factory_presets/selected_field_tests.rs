@@ -450,7 +450,8 @@ fn examples_open_in_the_ordinary_editor_without_execution_selections_or_publicat
     for release in release::RELEASES {
       let (_, preset) = release.load().unwrap();
       let classifies_coder_checks =
-        preset.identity().as_str() == "ticket-delivery" && preset.version().as_str() == "v6";
+        preset.identity().as_str() == "ticket-delivery" && matches!(preset.version().as_str(), "v6" | "v7");
+      let uses_check_plan = classifies_coder_checks && preset.version().as_str() == "v7";
       let draft = handler
         .handle_query(
           &context,
@@ -503,6 +504,10 @@ fn examples_open_in_the_ordinary_editor_without_execution_selections_or_publicat
         assert!(task.contains("blocker_reason"));
         assert!(task.contains("baseline_failure"));
         assert!(task.contains("environment_failure"));
+        if uses_check_plan {
+          assert!(task.contains("public_checks"));
+          assert!(task.contains("verifier выполнит обязательные команды"));
+        }
       }
       let wire = serde_json::to_value(&draft).unwrap();
       for node in draft

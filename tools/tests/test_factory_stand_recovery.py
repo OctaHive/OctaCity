@@ -234,7 +234,7 @@ class FactoryStandRecoveryTests(unittest.TestCase):
                     factory_issue_mcp_readers=readers, preflight=lambda _: None, stop=lambda: None):
                 pass
 
-    def _resume(self, *arguments, expected_error=None, preflight=None):
+    def _resume(self, *arguments, expected_error=None, preflight=None, snapshot=None):
         execute = subprocess.run
 
         def artifact_process(command, *args, **options):
@@ -252,7 +252,8 @@ class FactoryStandRecoveryTests(unittest.TestCase):
         output, errors = io.StringIO(), io.StringIO()
         # Recovery uses a supported native host fixture, independently of the test runner.
         with mock.patch.object(fixtures.CONFIGURATOR, "_require_apple_silicon"), \
-                mock.patch.object(stand.launcher, "_prepare_native_installation", return_value=stand.launcher.NativeInstallation(self.fixture.installation, {})), \
+                mock.patch.object(stand.launcher, "_prepare_native_installation",
+                                  return_value=stand.launcher.NativeInstallation(self.fixture.installation, {}, snapshot)), \
                 mock.patch.object(stand.launcher, "_build_images"), \
                 mock.patch.object(stand, "install_runtime_executable", return_value={}), \
                 mock.patch.object(stand.triage, "prepare_guest_image", return_value="registry.example/worker@sha256:" + "c" * 64), \
@@ -276,8 +277,11 @@ class FactoryStandRecoveryTests(unittest.TestCase):
         self.assertEqual(json.loads(output.getvalue().splitlines()[-1]), self.receipt)
 
     def test_resume_retires_old_observation_schemas_before_server_preflight_and_archives_the_original(self):
+        from test_factory_delivery_setup import fixture_delivery_schemas
+
         catalog = json.loads(self.profiles.read_text())
-        contract = stand.delivery._observation(stand.triage._reference("criterion"), protected=False)
+        contract = stand.delivery._observation(stand.triage._reference("criterion"),
+            fixture_delivery_schemas()["test_observation"], protected=False)
         legacy = {"identity": stand.triage._reference("old-observer"), "observation_contract": contract,
             "outputs": [{"output_kind": "report", "schema": {
                 "identity": "factory.command-observation", "version": "v1", "digest": "a" * 64}}]}
@@ -476,16 +480,19 @@ class FactoryStandRecoveryTests(unittest.TestCase):
         token.chmod(0o600)
         profiles = {"delivery-coder": {"reference": {"id": "coder"}}}
         self.publish_delivery_roles.return_value = profiles
+        snapshot = stand.launcher.BuildSnapshot.capture(stand.launcher.REPOSITORY)
         calls = []
         self.publish_delivery_roles.side_effect = lambda *_: calls.append("roles") or profiles
         with mock.patch.object(stand.delivery, "provision_access_profile", side_effect=lambda *_: calls.append("access")), \
                 mock.patch.object(stand.factory_stand_flow, "publish_delivery", create=True,
-                                  side_effect=lambda *_: calls.append("publication")) as publish:
+                                  side_effect=lambda *_, **_options: calls.append("publication")) as publish:
             self._resume("--delivery-write-directory", "ui", "--delivery-target-branch", "main",
-                         "--delivery-token-file", str(token))
+                         "--delivery-token-file", str(token), snapshot=snapshot)
         self.assertEqual(calls, ["roles", "access", "publication"])
         self.assertEqual(publish.call_args.args[1:3], (self.project, self.repository))
         self.assertEqual(publish.call_args.args[4:], (profiles, ["ui"]))
+        self.assertIs(publish.call_args.kwargs["snapshot"], snapshot)
+        self.assertIs(self.stage_delivery.call_args.kwargs["snapshot"], snapshot)
         self.assertEqual(self.source_publications, [])
 
     def test_default_start_provisions_triage_and_delivery_access_with_one_standard_launch(self):

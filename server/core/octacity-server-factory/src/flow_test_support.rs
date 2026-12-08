@@ -317,6 +317,27 @@ pub(crate) fn execution_fixture_for_work_with_binding(
 ) -> (WorkEnvelope, AdmittedFlow, FlowDataSchema, FlowNodeInput, NodeAttempt) {
   execution_fixture_with_retry_policy(kind, work, selection, pool, output_schema, 0)
 }
+
+#[allow(dead_code)] // Protected validation varies the frozen input contract.
+pub(crate) fn command_fixture_with_input(
+  work: WorkEnvelope,
+  selection: FlowBuildBinding,
+  schema: FlowDataSchema,
+  value: serde_json::Value,
+) -> (WorkEnvelope, AdmittedFlow, FlowDataSchema, FlowNodeInput, NodeAttempt) {
+  execution_fixture_with_authority(
+    FlowNodeKind::BuildCommand,
+    work,
+    selection,
+    None,
+    None,
+    ExecutionFixtureOptions {
+      input: Some((schema, value)),
+      ..Default::default()
+    },
+    FactoryPermissionSet::deny_all(),
+  )
+}
 #[allow(dead_code)] // Shared consumers opt into retry behavior explicitly.
 pub(crate) fn execution_fixture_with_retries(
   kind: FlowNodeKind,
@@ -491,6 +512,7 @@ struct ExecutionFixtureOptions {
   step_task: Option<String>,
   source_free: bool,
   code_scope: Option<FlowCodeScope>,
+  input: Option<(FlowDataSchema, serde_json::Value)>,
 }
 
 fn execution_fixture_with_authority(
@@ -525,6 +547,7 @@ fn execution_fixture_with_authority(
   .unwrap();
   let budget = BudgetLimit::new(1, 1000, 100, 1000, 10000).unwrap();
   let output_schema = output_schema.unwrap_or_else(|| schema.clone());
+  let (schema, input_value) = options.input.unwrap_or((schema, serde_json::json!({"count":3})));
   let mut node = FlowNodeDefinition::new(FlowNodeDefinitionInput {
     key: key("accessibility_audit"),
     kind,
@@ -660,7 +683,7 @@ fn execution_fixture_with_authority(
     admitted.root_run(),
     admitted.initial_cycle(),
     key("accessibility_audit"),
-    FlowPayload::new(&schema, serde_json::json!({"count": 3})).unwrap(),
+    FlowPayload::new(&schema, input_value).unwrap(),
   )
   .unwrap()
   .with_context(

@@ -1,9 +1,9 @@
 //! Bounded composition of editable documents before immutable publication.
 use crate::{
   FactoryError, FactoryInstructions, FactoryKey, FactoryRepositoryPath, FlowContextProjection, FlowDataProjection,
-  FlowDefinitionTemplate, FlowExecutionPolicy, FlowGateProgram, FlowPredicate, FlowTemplateNode, FlowTemplateSchema,
-  FlowTransition, FlowTransitionTarget, MAX_FLOW_DATA_BYTES, MAX_FLOW_DEFINITION_EDGES, MAX_FLOW_DEFINITION_NODES,
-  MAX_FLOW_SCHEMA_ENTRIES,
+  FlowDefinitionTemplate, FlowExecutionPolicy, FlowGateProgram, FlowGateRule, FlowPredicate, FlowTemplateNode,
+  FlowTemplateSchema, FlowTransition, FlowTransitionTarget, MAX_FLOW_DATA_BYTES, MAX_FLOW_DEFINITION_EDGES,
+  MAX_FLOW_DEFINITION_NODES, MAX_FLOW_SCHEMA_ENTRIES,
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,6 +30,8 @@ struct Part {
   gate_programs: BTreeMap<FactoryKey, FlowGateProgram>,
   gate_bindings: BTreeMap<FactoryKey, GateBinding>,
   gate_precondition_checks: BTreeMap<FactoryKey, GatePreconditionCheck>,
+  gate_priority_rules: BTreeMap<FactoryKey, Vec<FlowGateRule>>,
+  node_input_constants: BTreeMap<FactoryKey, BTreeMap<FactoryKey, serde_json::Value>>,
   assignments: BTreeMap<FactoryKey, FactoryInstructions>,
   transitions: Vec<FlowTransition>,
   terminals: BTreeMap<FactoryKey, FactoryKey>,
@@ -75,8 +77,10 @@ impl FlowDefinitionTemplate {
   /// A named binding's `all` precondition is followed by its supplied checks.
   /// A binding with `precondition_after_checks` requires a nonempty check part.
   /// A part can replace named failure fields.
+  /// A named gate binding may try additional rules before its shared program.
   /// A schema revision supplies
   /// its new version and any revised fields before schema references are expanded.
+  /// Input constants add literal fields to a node's object projection without replacing its sources.
   pub fn from_manifest(
     bytes: &[u8],
     mut resolve: impl FnMut(&FactoryRepositoryPath) -> Result<Vec<u8>, FactoryError>,
@@ -105,6 +109,8 @@ impl FlowDefinitionTemplate {
     let mut schema_revisions = BTreeMap::new();
     let mut gate_bindings = BTreeMap::new();
     let mut gate_precondition_checks = BTreeMap::new();
+    let mut gate_priority_rules = BTreeMap::new();
+    let mut node_input_constants = BTreeMap::new();
     let mut assignments = BTreeMap::new();
     let mut paths = BTreeSet::new();
     for path in manifest.parts {
@@ -147,6 +153,16 @@ impl FlowDefinitionTemplate {
           return Err(invalid());
         }
       }
+      for (node, rules) in part.gate_priority_rules {
+        if rules.is_empty() || gate_priority_rules.insert(node, rules).is_some() {
+          return Err(invalid());
+        }
+      }
+      for (node, fields) in part.node_input_constants {
+        if fields.is_empty() || node_input_constants.insert(node, fields).is_some() {
+          return Err(invalid());
+        }
+      }
       for (node, task) in part.assignments {
         if assignments.insert(node, task).is_some() {
           return Err(invalid());
@@ -172,6 +188,8 @@ impl FlowDefinitionTemplate {
         || programs.len() > MAX_FLOW_DEFINITION_NODES
         || gate_bindings.len() > MAX_FLOW_DEFINITION_NODES
         || gate_precondition_checks.len() > MAX_FLOW_DEFINITION_NODES
+        || gate_priority_rules.len() > MAX_FLOW_DEFINITION_NODES
+        || node_input_constants.len() > MAX_FLOW_DEFINITION_NODES
         || assignments.len() > MAX_FLOW_DEFINITION_NODES
         || template.nodes.len() > MAX_FLOW_DEFINITION_NODES
         || template.transitions.len() > MAX_FLOW_DEFINITION_EDGES
@@ -228,6 +246,9 @@ impl FlowDefinitionTemplate {
       }
       let program = programs.get(&binding.program).ok_or_else(invalid)?;
       let mut program = program.clone().with_precondition(binding.precondition)?;
+      if let Some(rules) = gate_priority_rules.remove(&key) {
+        program = program.with_priority_rules(rules)?;
+      }
       if let Some(mapping) = binding.precondition_failure_output {
         program = program.with_precondition_failure_output(mapping)?;
       }
@@ -236,10 +257,13 @@ impl FlowDefinitionTemplate {
       }
       node.gate = Some(program);
     }
-    if !gate_precondition_checks.is_empty() {
+    if !gate_precondition_checks.is_empty() || !gate_priority_rules.is_empty() {
       return Err(invalid());
     }
     for node in &mut template.nodes {
+      if let Some(constants) = node_input_constants.remove(&node.key) {
+        node.input_binding = node.input_binding.clone().with_constants(constants)?;
+      }
       if let Some(task) = assignments.remove(&node.key) {
         if node.task.is_some() || node.kind != crate::FlowNodeKind::Reasoning {
           return Err(invalid());
@@ -247,7 +271,7 @@ impl FlowDefinitionTemplate {
         node.task = Some(task);
       }
     }
-    if !assignments.is_empty() {
+    if !assignments.is_empty() || !node_input_constants.is_empty() {
       return Err(invalid());
     }
     for key in manifest.without_pools {

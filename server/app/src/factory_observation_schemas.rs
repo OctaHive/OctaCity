@@ -2,6 +2,13 @@
 use octacity_server_application::FactoryCommandObservationContract;
 use std::io::{self, Read, Write};
 
+pub(super) fn delivery(output: impl Write) -> Result<(), Box<dyn std::error::Error>> {
+  let schemas = octacity_server_application::delivery_installation_schemas()
+    .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid bundled Delivery schemas"))?;
+  serde_json::to_writer(output, &schemas)?;
+  Ok(())
+}
+
 pub(super) fn resolve(input: impl Read, output: impl Write) -> Result<(), Box<dyn std::error::Error>> {
   // Match the installation catalog byte ceiling; never read unbounded stdin.
   const MAX_BYTES: u64 = 4 * 1024 * 1024;

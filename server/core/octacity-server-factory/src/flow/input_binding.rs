@@ -133,6 +133,29 @@ pub(super) struct ProjectedInput {
   source_values: Value,
 }
 impl FlowInputBinding {
+  /// Configured projection over the retained source aliases.
+  pub fn mapping(&self) -> &FlowDataMapping {
+    &self.mapping
+  }
+
+  pub(super) fn with_constants(self, constants: BTreeMap<FactoryKey, Value>) -> Result<Self, FactoryError> {
+    let crate::FlowValueMapping::Object { mut fields } = self.mapping.value().clone() else {
+      return Err(invalid());
+    };
+    for (field, value) in constants {
+      if fields
+        .insert(field, crate::FlowValueMapping::Constant { value })
+        .is_some()
+      {
+        return Err(invalid());
+      }
+    }
+    Self::new(
+      self.sources,
+      FlowDataMapping::new(crate::FlowValueMapping::Object { fields })?,
+    )
+  }
+
   /// Qualifies this Incoming channel's paths, types and optional-presence guards.
   /// Other sources keep their existing contracts; no source or Context is widened.
   pub fn fits_incoming(

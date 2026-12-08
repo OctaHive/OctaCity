@@ -134,15 +134,28 @@ def _pin_legacy_selections(catalog: dict, toolchain: dict, installed: CommandSel
                     rows[index] = {**row, **pinned}
 
 
-def declare(catalog: dict, identity: str, major: int, compiler: dict, input_schema: dict,
-            *, primary_schema: dict | None = None, semantics=None, retain_contract: bool = False) -> None:
+def logical_declaration(identity: str, major: int, input_schema: dict, *,
+                        primary_schema: dict | None = None, semantics=None) -> dict:
+    """Build the logical fields written alongside an exact installed selector."""
     encoded = json.dumps(semantics, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
     entry = {"identity": identity, "major": major, "input": copy.deepcopy(input_schema),
              "capabilities": [{"identity": identity + ".policy", "version": "v1",
-                               "digest": hashlib.sha256(encoded).hexdigest()}],
-             **copy.deepcopy(compiler_selection(compiler))}
+                               "digest": hashlib.sha256(encoded).hexdigest()}]}
     if primary_schema is not None:
         entry["primary_schema"] = copy.deepcopy(primary_schema)
+    return entry
+
+
+def declaration_terms(row: dict) -> tuple:
+    """Compare declared terms independently of native outputs and grants."""
+    capabilities = frozenset((ref["identity"], ref["version"], ref["digest"])
+                             for ref in row.get("capabilities", []))
+    return row["identity"], row["major"], row["input"]["reference"], row.get("primary_schema"), capabilities
+
+
+def declare(catalog: dict, declaration: dict, compiler: dict, *, retain_contract: bool = False) -> None:
+    identity, major = declaration["identity"], declaration["major"]
+    entry = {**declaration, **copy.deepcopy(compiler_selection(compiler))}
     entries = catalog.setdefault("execution_contracts", [])
     current = selection(entry)
     compilers = []
@@ -214,8 +227,8 @@ def model_settings(compiler: dict, runtime: dict | None = None):
 
 
 def declare_model(catalog: dict, identity: str, compiler: dict, runtime: dict, primary_schema: dict) -> None:
-    declare(catalog, identity, 1, compiler, runtime["parameters"], primary_schema=primary_schema,
-            semantics=model_settings(compiler))
+    declare(catalog, logical_declaration(identity, 1, runtime["parameters"], primary_schema=primary_schema,
+            semantics=model_settings(compiler)), compiler)
 
 
 def retain_available(catalog: dict) -> None:

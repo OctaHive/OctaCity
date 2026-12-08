@@ -41,9 +41,11 @@ impl FactoryFlowInputPreparer for Inputs {
       .context_binding();
     if let Some(binding) = binding {
       let selected = binding.selected_sources_for_input(&input).unwrap();
-      let subject = match binding.candidate_revision(input.payload()).unwrap() {
-        None => FactoryTaskSubject::Exact(snapshot.work.subject().repository().unwrap().clone()),
-        Some(revision) => {
+      let explicit_subject = input.code().map(|_| input.context_subject()).transpose().unwrap();
+      let subject = match (explicit_subject, binding.candidate_revision(input.payload()).unwrap()) {
+        (Some(subject), _) => subject,
+        (None, None) => input.task_subject().unwrap(),
+        (None, Some(revision)) => {
           let (_, (_, FactoryContextReference::Artifact(manifest))) = selected
             .iter()
             .find(|(name, _)| name.as_str() == "manifest" || name.as_str() == "candidate_manifest")
@@ -96,7 +98,7 @@ impl FactoryFlowInputPreparer for Inputs {
         )
         .map_err(|_| ApplicationError::invalid());
     }
-    let subject = FactoryTaskSubject::Exact(snapshot.work.subject().repository().unwrap().clone());
+    let subject = input.task_subject().unwrap();
     let task = snapshot.work.artifacts().task().clone();
     let manifest = ContextManifest::new(
       ContextManifestId::generate(),
@@ -486,6 +488,89 @@ pub(crate) fn configured_fixture_with_profiles(
 ) -> (PublishedFactoryAdmission, Arc<Execution>) {
   fixture_with_work_and_pool_root(template, work, "/accepted", configure)
 }
+
+pub(super) fn check_repository_fixture(
+  definition: &FlowDefinition,
+  exact: &ExactSubject,
+) -> Option<PublishedRepository> {
+  let locator = definition.nodes().iter().find_map(|node| {
+    crate::factory::execution::factory_code_sources::required_check_source(node.input_binding(), node.input_schema())
+      .unwrap()
+  })?;
+  Some(PublishedRepository {
+    id: exact.repository_id(),
+    project_id: exact.project_id(),
+    name: "delivery-code".parse().unwrap(),
+    version: octacity_server_domain::RepositoryVersion::INITIAL,
+    definition: RepositoryDefinition {
+      vcs_integration_id: "a143ce1d-bbd6-4e16-a11e-2d55b2cd921d".parse().unwrap(),
+      repository_locator: locator.parse().unwrap(),
+      selection: RepositorySelectionPolicy {
+        allowed_references: Default::default(),
+        default_reference: None,
+        allow_exact_revision: true,
+      },
+    },
+    published_at: at(1),
+  })
+}
+
+fn bind_check_repository(definition: FlowDefinition, exact: &ExactSubject) -> (FlowDefinition, Vec<FlowCodePin>) {
+  let Some(repository) = check_repository_fixture(&definition, exact) else {
+    return (definition, vec![]);
+  };
+  let alias = key("code");
+  let nodes = definition
+    .nodes()
+    .iter()
+    .map(|node| {
+      let mut wire = serde_json::to_value(node).unwrap();
+      wire["code"] = match node.key().as_str() {
+        "implementation" | "specification_author" => serde_json::json!({
+          "kind":"source", "source":alias, "access":"read_write", "scope":{"kind":"repository"},
+          "revision":{"kind":"admitted_base"}
+        }),
+        "protected_tests" | "tests_on_base" => serde_json::json!({
+          "kind":"source", "source":alias, "access":"read_only", "scope":{"kind":"repository"},
+          "revision":{"kind":"admitted_base"}
+        }),
+        "review" | "protected_validation" | "validation_classification" | "publish_pull_request" => serde_json::json!({
+          "kind":"source", "source":alias, "access":"read_only", "scope":{"kind":"repository"},
+          "revision":{"kind":"accepted_candidate", "node":"implementation", "outcome":"observed"}
+        }),
+        _ => serde_json::json!({"kind":"none"}),
+      };
+      serde_json::from_value(wire).unwrap()
+    })
+    .collect();
+  let source = FlowCodeSource {
+    repository: crate::factory::execution::factory_code_sources::repository_reference(&repository).unwrap(),
+    selection: octacity_server_domain::RepositorySourceSelection::ExactRevision(exact.base_revision().clone()),
+    access: MountMode::ReadWrite,
+    scope: FlowCodeScope::Repository,
+  };
+  let definition = FlowDefinition::new(FlowDefinitionInput {
+    id: definition.reference().id(),
+    version: definition.reference().version(),
+    input_schema: definition.input_schema().cloned(),
+    entry: definition.entry().clone(),
+    nodes,
+    transitions: definition.transitions().to_vec(),
+    terminals: definition.terminals().to_vec(),
+    context_projections: definition.context_projections().to_vec(),
+    data_projections: definition.data_projections().to_vec(),
+    execution: definition.execution().clone(),
+  })
+  .unwrap()
+  .with_code_sources(BTreeMap::from([(alias.clone(), source)]))
+  .unwrap();
+  let pin = FlowCodePin {
+    definition: definition.reference(),
+    source: alias,
+    subject: exact.clone(),
+  };
+  (definition, vec![pin])
+}
 fn fixture_with_work_and_pool_root(
   mut template: FlowDefinitionTemplate,
   work: WorkEnvelope,
@@ -645,8 +730,13 @@ fn fixture_with_work_and_pool_root(
   let published = template
     .instantiate(FlowDefinitionId::generate(), FlowDefinitionVersion::INITIAL, &profiles)
     .unwrap();
+  let (definition, pins) = if let Ok(exact) = work.subject().repository() {
+    bind_check_repository(published.definition, exact)
+  } else {
+    (published.definition, vec![])
+  };
   let run = FactoryRun::admitted(FactoryRunId::generate(), &work);
-  let flow = FlowRun::root(&run, published.definition.reference()).unwrap();
+  let flow = FlowRun::root(&run, definition.reference()).unwrap();
   let cycle = WorkflowCycle::initial(&flow).unwrap();
   let limits =
     FlowAdmissionLimits::product_defaults(4, template.execution.budget(), template.execution.permissions().clone())
@@ -688,7 +778,7 @@ fn fixture_with_work_and_pool_root(
     },
   )]);
   let admitted = AdmittedFlow::new(
-    PinnedFlowDefinitionClosure::new(published.definition.reference(), vec![published.definition]).unwrap(),
+    PinnedFlowDefinitionClosure::new(definition.reference(), vec![definition]).unwrap(),
     limits,
     flow,
     cycle,
@@ -698,6 +788,8 @@ fn fixture_with_work_and_pool_root(
   .with_pool_settings(pools)
   .unwrap()
   .with_data_schemas(published.schemas)
+  .unwrap()
+  .with_code_pins(pins, work.subject().project_id())
   .unwrap();
   let execution = Execution {
     clock: std::sync::atomic::AtomicI64::new(30),

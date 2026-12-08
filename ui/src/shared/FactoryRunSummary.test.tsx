@@ -460,6 +460,10 @@ it.each([
   ['check_timed_out', /running the verification exceeded its time limit/i],
   ['check_output_limit_exceeded', /verification output exceeded its size limit/i],
   ['check_dependency_unavailable', /verification reported a missing or unavailable module/i],
+  [
+    'repository_check_plan_mismatch',
+    /installed verifier does not match the repository check plan/i,
+  ],
   ['check_browser_unavailable', /verification reported a missing browser executable/i],
   [
     'assertion_result_missing',
@@ -623,6 +627,64 @@ it('shows a confirmed execution timeout even when terminal consumption is unknow
     within(alert).getByRole('link', { name: 'Open failed step' }).getAttribute('href'),
   ).toContain('node_attempt_id=timed-out-attempt');
   expect(screen.getByText(/aggregate usage is unavailable/i)).toBeTruthy();
+});
+
+it('names the missing and duplicated required repository checks in the Run summary', () => {
+  const original = runFixture();
+  const run = {
+    ...original,
+    state: 'stopped' as const,
+    diagnostics: {
+      ...original.diagnostics,
+      execution_failure: {
+        node_attempt_id: 'validation-attempt',
+        node: 'protected_validation',
+        build_id: 'verification-build',
+        rejection: {
+          kind: 'repository_checks' as const,
+          missing: ['repository.unit'],
+          duplicated: ['repository.lint'],
+          unexpected: 1,
+        },
+      },
+    },
+  };
+  render(
+    <RouterProvider
+      router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+    />,
+  );
+  const alert = screen.getByRole('alert', { name: 'Why execution stopped' });
+  expect(alert.textContent).toContain('Missing required repository checks: repository.unit');
+  expect(alert.textContent).toContain('Duplicate required repository checks: repository.lint');
+  expect(alert.textContent).toContain('Unexpected repository check results: 1');
+});
+
+it('explains why a retained verifier with incomplete target results stopped the Run', () => {
+  const original = runFixture();
+  const run = {
+    ...original,
+    state: 'stopped' as const,
+    diagnostics: {
+      ...original.diagnostics,
+      execution_failure: {
+        node_attempt_id: 'validation-attempt',
+        node: 'protected_validation',
+        build_id: 'verification-build',
+        rejection: { kind: 'repository_check_targets' as const },
+      },
+    },
+  };
+  render(
+    <RouterProvider
+      router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+    />,
+  );
+  const alert = screen.getByRole('alert', { name: 'Why execution stopped' });
+  expect(within(alert).getByText(/results for every required repository target/i)).toBeTruthy();
+  expect(
+    within(alert).getByRole('link', { name: 'Open failed step' }).getAttribute('href'),
+  ).toContain('node_attempt_id=validation-attempt');
 });
 
 it('keeps cancelled accounting explicitly incomplete instead of claiming zero consumption', () => {
@@ -892,6 +954,10 @@ it.each([
   ['build_request_invalid', 'Invalid Build request. Check settings/access.'],
   ['build_configuration_invalid', 'Build/source mismatch. Update dependencies.'],
   ['permissions_mismatch', 'Insufficient permissions. Check profile/access.'],
+  [
+    'repository_verifier_isolation_required',
+    'The pinned verifier requires isolation before it can run repository checks.',
+  ],
 ] as const)('explains a pre-Build refusal %s without inventing a Job link', (reason, message) => {
   const run = runFixture();
   run.state = 'stopped';

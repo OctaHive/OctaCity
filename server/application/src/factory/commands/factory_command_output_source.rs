@@ -20,7 +20,7 @@ pub struct FactoryCommandBuildOutputSource<R, Q, A, B> {
   reader: FactoryArtifactReader<A, Q, B>,
   catalog: crate::factory::commands::factory_command_catalog::FactoryCommandCatalog,
   candidate_context: Option<Arc<dyn FactoryRetainedCandidateContextSource>>,
-  validation_input: Option<Arc<dyn FactoryProtectedValidationInputSource>>,
+  validation_input: Option<(Arc<dyn FactoryProtectedValidationInputSource>, EvidenceRequirement)>,
   test_observation: Option<Arc<dyn FactoryProtectedTestObservationInputSource>>,
   authors: Vec<FactoryProtectedTestAuthoringProfile>,
   clock: Arc<dyn FactoryExecutionClock>,
@@ -133,8 +133,9 @@ impl<R, Q: BuildQueryStore, A: ArtifactRecordStore, B: ArtifactByteReader> Facto
   pub fn with_protected_validation_input_source(
     mut self,
     source: Arc<dyn FactoryProtectedValidationInputSource>,
+    report: EvidenceRequirement,
   ) -> Self {
-    self.validation_input = Some(source);
+    self.validation_input = Some((source, report));
     self
   }
 
@@ -405,7 +406,7 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
     if has_candidate && profile.candidate_capture_tool.is_none() {
       return Err(Invalid);
     }
-    let validation = if let Some(source) = &self.validation_input {
+    let validation = if let Some((source, _)) = &self.validation_input {
       if !has_candidate {
         return Err(Invalid);
       }
@@ -496,6 +497,7 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
     }
     let mut documents = Vec::with_capacity(uploads.len());
     let mut inconclusive = false;
+    let mut rejection = None;
     for upload in &uploads {
       let identity = upload.artifact.identity();
       let installed = profile
@@ -545,6 +547,17 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
       } else {
         let schema = snapshot.admitted_flow.data_schema(installed.schema()).ok_or(Invalid)?;
         let value = serde_json::from_slice(retained.bytes()).map_err(|_| Invalid)?;
+        if let Some(reason) =
+          validation
+            .as_ref()
+            .zip(self.validation_input.as_ref())
+            .and_then(|(proof, (_, report))| {
+              protected_validation_output_rejection(report, installed, proof, schema, &value)
+            })
+        {
+          rejection = Some(reason);
+          continue;
+        }
         Some(FlowVerifiedBuildData::new(schema.clone(), value).map_err(|_| Invalid)?)
       };
       if identity.logical_name.as_str() == intent.profile().result_output.as_str()
@@ -595,8 +608,8 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
     {
       return Err(Invalid);
     }
-    if inconclusive {
-      return Ok(FactoryNodeBuildOutputObservation::ExecutionStopped { rejection: None, usage });
+    if inconclusive || rejection.is_some() {
+      return Ok(FactoryNodeBuildOutputObservation::ExecutionStopped { rejection, usage });
     }
     Ok(FactoryNodeBuildOutputObservation::Verified(Box::new(
       FactoryNodeBuildOutputs {
@@ -614,6 +627,21 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
       },
     )))
   }
+}
+
+/// Routes the diagnostic through the verifier's exact evidence requirement,
+/// whether the Flow selects the report as its main result or as evidence.
+pub(crate) fn protected_validation_output_rejection(
+  report: &EvidenceRequirement,
+  output: &EvidenceRequirement,
+  proof: &FactoryProtectedValidationMaterialization,
+  schema: &FlowDataSchema,
+  value: &serde_json::Value,
+) -> Option<FlowResultRejection> {
+  if report != output {
+    return None;
+  }
+  proof.empty_repository_targets_rejection(schema, value)
 }
 
 #[async_trait]

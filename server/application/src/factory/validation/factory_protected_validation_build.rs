@@ -323,6 +323,9 @@ where
           let document = selected(&self.report)?;
           let report: FactoryProtectedValidationReport =
             serde_json::from_slice(&document.bytes).map_err(|_| ApplicationError::invalid())?;
+          if let Some(rejection) = materialized.repository_check_rejection(&report) {
+            return Ok(Some(rejection));
+          }
           materialized.verify_report(&report)?;
           let facts = serde_json::from_slice(&selected(&self.facts)?.bytes).map_err(|_| ApplicationError::invalid())?;
           materialized.verify_facts(
@@ -332,7 +335,7 @@ where
             outputs.fresh_until,
             at,
           )?;
-          Ok(())
+          Ok(None)
         },
       },
     );

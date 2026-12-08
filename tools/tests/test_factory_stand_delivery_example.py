@@ -1,17 +1,99 @@
 """Author a Delivery example without calling a Run or Source action."""
 
 import copy
+import json
 import sys
+import tempfile
 import unittest
 import uuid
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import factory_stand_flow as stand
 from bootstrap_local_stand import HttpStatusError
+from local_stand_build_inputs import BuildSnapshot
+from test_factory_delivery_ui import git
+
+
+V7_VERIFIER = "delivery-candidate-repository-checks-isolated-v2-ui-tester-assertions"
+V7_REPORT = {"identity": "factory.base.protected_validation_report", "version": "v3", "digest": "a" * 64}
 
 
 class DeliveryExampleTests(unittest.TestCase):
+    def test_prefers_delivery_with_checks_assigned_to_their_execution_stage(self):
+        for repository in ("https://github.com/OctaHive/OctaCity", "https://github.com/octahive/octacity.git"):
+            with self.subTest(repository=repository):
+                self._check_seed("v7", V7_VERIFIER,
+                                 earlier="v6", repository=repository)
+
+    def test_other_repositories_keep_the_repository_neutral_preset(self):
+        self._check_seed("v6", "delivery-candidate-diagnostics-isolated-v2-tester-assertions", earlier="v7")
+
+    def test_octacity_v7_requires_its_verifier_before_creating_a_flow(self):
+        self._check_seed("v6", "delivery-candidate-diagnostics-isolated-v2-ui-tester-assertions",
+                         earlier="v7", repository="https://github.com/OctaHive/OctaCity",
+                         expected_error="Delivery v7.*verifier")
+
+    def test_octacity_v7_reports_a_mismatched_verifier_digest_before_creating_a_flow(self):
+        for revision in ("v2", "v3"):
+            with self.subTest(revision=revision):
+                self._check_seed("v7", V7_VERIFIER, earlier="v6", repository="https://github.com/OctaHive/OctaCity",
+                    verifier_reports=[{**V7_REPORT, "version": revision, "digest": "b" * 64}],
+                    expected_error=f"Delivery v7.*verifier.*{V7_REPORT['digest']}")
+
+    def test_octacity_v7_selects_the_exact_report_among_verifiers_with_the_same_identity(self):
+        self._check_seed("v7", V7_VERIFIER, earlier="v6", repository="https://github.com/OctaHive/OctaCity",
+            verifier_reports=[{**V7_REPORT, "digest": "b" * 64}, V7_REPORT])
+
+    def test_octacity_v7_selects_the_installed_command_major(self):
+        self._check_seed("v7", V7_VERIFIER, earlier="v6", repository="https://github.com/OctaHive/OctaCity",
+            verifier_reports=[V7_REPORT, V7_REPORT], verifier_majors=[2, 1])
+
+    def test_octacity_with_an_older_server_can_still_install_v6(self):
+        self._check_seed("v6", "delivery-candidate-diagnostics-isolated-v2-ui-tester-assertions",
+                         repository="https://github.com/OctaHive/OctaCity")
+
+    def test_seed_uses_the_captured_plan_and_example_even_after_checkout_edits(self):
+        policy = stand.factory_stand_policy
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            example = root / "example.json"
+            criteria = example.with_suffix(".ru.md")
+            plan = root / "plan.json"
+            example.write_bytes(policy.DELIVERY_EXAMPLE.read_bytes())
+            criteria.write_bytes(policy.DELIVERY_EXAMPLE.with_suffix(".ru.md").read_bytes())
+            plan.write_bytes(policy.DELIVERY_CHECK_PLAN.read_bytes())
+            git(root, "init", "-q")
+            git(root, "add", "example.json", "example.ru.md", "plan.json")
+            git(root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "release")
+            snapshot = BuildSnapshot.capture(root)
+            plan.write_text(plan.read_text(encoding="utf-8").replace("OctaHive/OctaCity", "example/other"), encoding="utf-8")
+            example.write_text("{}", encoding="utf-8")
+            criteria.write_text("edited after capture", encoding="utf-8")
+            with mock.patch.object(policy, "DELIVERY_EXAMPLE", example), mock.patch.object(policy, "DELIVERY_CHECK_PLAN", plan):
+                self._check_seed("v7", V7_VERIFIER,
+                    repository="https://github.com/OctaHive/OctaCity", snapshot=snapshot)
+
+    def test_seed_uses_the_legacy_snapshot_without_a_v7_plan(self):
+        policy = stand.factory_stand_policy
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            example = root / "example.json"
+            older = policy.load_delivery_example()
+            del older["octacity_presets"], older["candidate_commands"]["v7"]
+            older["ui_repository"] = "https://github.com/OctaHive/OctaCity"
+            example.write_text(json.dumps(older), encoding="utf-8")
+            example.with_suffix(".ru.md").write_bytes(policy.DELIVERY_EXAMPLE.with_suffix(".ru.md").read_bytes())
+            git(root, "init", "-q")
+            git(root, "add", "example.json", "example.ru.md")
+            git(root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "legacy")
+            snapshot = BuildSnapshot.capture(root)
+            with mock.patch.object(policy, "DELIVERY_EXAMPLE", example), \
+                    mock.patch.object(policy, "DELIVERY_CHECK_PLAN", root / "plan.json"):
+                self._check_seed("v6", "delivery-candidate-diagnostics-isolated-v2-ui-tester-assertions",
+                    repository="https://github.com/OctaHive/OctaCity", snapshot=snapshot)
+
     def test_prefers_delivery_with_coder_check_classification_on_a_clean_stand(self):
         self._check_seed("v6", "delivery-candidate-diagnostics-isolated-v2-tester-assertions", earlier="v5")
 
@@ -21,16 +103,23 @@ class DeliveryExampleTests(unittest.TestCase):
     def test_installs_delivery_with_the_released_v4_verifier(self):
         self._check_seed("v4", "delivery-candidate-isolated-v2-tester-assertions")
 
-    def _check_seed(self, version, candidate_command, *, earlier=None):
+    def _check_seed(self, version, candidate_command, *, earlier=None, repository="https://github.com/x/y",
+                    expected_error=None, snapshot=None, verifier_reports=None, verifier_majors=None):
         expected_profiles = {
             "specification_author": "delivery-coder", "implementation": "delivery-coder",
             "protected_tests": "delivery-tester-prepare", "review": "delivery-reviewer",
             "validation_classification": "delivery-reviewer", "delivery_devops": "delivery-devops",
         }
         commands = {
-            "tests_on_base": "delivery-baseline-isolated-v2-tester-assertions",
+            "tests_on_base": "delivery-baseline-isolated-v2-" + (
+                "ui-tester-assertions" if "-ui-tester-" in candidate_command else "tester-assertions"),
             "protected.validation": candidate_command,
         }
+        released_task = ["Верни результаты публичных проверок.", "Обязательные команды выполнит verifier."]
+        if verifier_reports is None:
+            verifier_reports = [V7_REPORT]
+        if verifier_majors is None:
+            verifier_majors = [1] * len(verifier_reports)
 
         class Project:
             configuration = None
@@ -49,16 +138,20 @@ class DeliveryExampleTests(unittest.TestCase):
                                                              "risk": {"kind": "property", "id": "risk"}},
                                    "steps": [{"alias": alias, "kind": "reasoning", "outcome": "observed"}
                                              for alias in expected_profiles] + [
-                                             {"alias": alias, "kind": "build_command", "outcome": "observed"}
+                                             {"alias": alias, "kind": "build_command", "outcome": "observed",
+                                              **({"result": {"reference": V7_REPORT}} if available_version == "v7"
+                                                 and alias == "protected.validation" else {})}
                                              for alias in commands] + [
                                              {"alias": "reproduction", "kind": "build_command", "outcome": "observed"}]},
                     } for available_version in ([earlier, version] if earlier else [version])]}
                 if path.endswith('/issue-property-definitions'):
                     return {"version": 2, "definition": {"priorities": [{"id": "high"}, {"id": "low"}]}}
                 if path.endswith('/factory-authoring-capabilities'):
-                    return {"commands": [{"execution": {"execution_contract": {"identity": identity}},
-                        "output_definition": {"reference": {"identity": alias}}, "permissions": {"mounts": []}}
-                        for alias, identity in commands.items()],
+                    return {"commands": [{"execution": {"execution_contract": {"identity": identity, "major": major}},
+                        "output_definition": {"reference": report}, "permissions": {"mounts": []}}
+                        for alias, identity in commands.items() for major, report in
+                        (zip(verifier_majors, verifier_reports, strict=True) if identity == V7_VERIFIER
+                         else [(1, {"identity": alias})])],
                         "candidate_publications": [{
                         "plugin": {"identity": "publisher"}, "target": {"identity": "draft-pr"}, "permissions": {},
                     }]}
@@ -71,7 +164,7 @@ class DeliveryExampleTests(unittest.TestCase):
                 if '/factory-policies/access/' in path:
                     return {"policy": {"policy": {"definition": {"permissions": {"mounts": []}}}}}
                 if path.startswith('/api/v1/repositories/'):
-                    return {"definition_digest": "repo-digest", "definition": {"repository_locator": "https://github.com/x/y"}}
+                    return {"definition_digest": "repo-digest", "definition": {"repository_locator": repository}}
                 raise AssertionError(path)
 
             def post(self, path, key, body):
@@ -83,7 +176,7 @@ class DeliveryExampleTests(unittest.TestCase):
                         raise AssertionError("the resolver requires the selected Coder budget to fit the Flow")
                     return {"diagnostics": [], "dependencies": [], "flow": {"root": {
                         "nodes": [{"key": "implementation", "kind": "reasoning", "budget": budget,
-                                   "build": {}},
+                                   "build": {}, "task": released_task},
                                   {"key": "publish_pull_request", "kind": "trusted_action", "budget": budget,
                                    "outcomes": [{"key": "published"}, {"key": "rejected"}]},
                                   {"key": "requirements_needed", "kind": "deterministic_gate", "budget": budget}],
@@ -111,10 +204,21 @@ class DeliveryExampleTests(unittest.TestCase):
         profiles = {runtime: {"role": {"id": "role-" + runtime}, "reference": {"id": "profile-" + runtime},
                               "definition": {"budget": {**budget, "max_tokens": 300}}}
                     for runtime in set(expected_profiles.values())}
-        published = stand.publish_delivery(client, "project", "repo", identity, profiles, ["ui"])
+        options = {"snapshot": snapshot} if snapshot is not None else {}
+        if expected_error is not None:
+            with self.assertRaisesRegex(ValueError, expected_error):
+                stand.publish_delivery(client, "project", "repo", identity, profiles, ["ui"], **options)
+            self.assertEqual(client.writes, [])
+            return
+        published = stand.publish_delivery(client, "project", "repo", identity, profiles, ["ui"], **options)
         requests = dict(client.writes)
         resolved = requests['/api/v1/projects/project/factory-presets/resolve']
         self.assertEqual(resolved["preset"]["version"], version)
+        if version == "v7":
+            self.assertEqual(resolved["repository"]["id"], "repo")
+            verifier = resolved["commands"]["protected.validation"]
+            self.assertEqual(verifier["build"]["execution_contract"]["major"], 1)
+            self.assertEqual(verifier["result"]["reference"], V7_REPORT)
         self.assertEqual(resolved["issue_snapshot"]["definition_version"], 2)
         self.assertEqual(resolved["issue_snapshot"]["admission"]["allowed"]["work_kind"], ["feature_request", "defect"])
         self.assertEqual({name: row["profile"]["id"] for name, row in resolved["profiles"].items()},
@@ -127,8 +231,11 @@ class DeliveryExampleTests(unittest.TestCase):
         self.assertEqual(flow["root"]["nodes"][0]["build"]["capture_write_paths"], ["ui"])
         self.assertRegex(flow["root"]["nodes"][0]["task"][0], "[А-Яа-я]")
         implementation = " ".join(flow["root"]["nodes"][0]["task"])
-        self.assertIn("один итоговый результат каждой обязательной проверки конечного кандидата", implementation)
-        self.assertIn("ожидаемый TDD Red и предыдущие попытки оставляй в журнале выполнения", implementation)
+        if version == "v7":
+            self.assertEqual(flow["root"]["nodes"][0]["task"], released_task)
+        else:
+            self.assertIn("один итоговый результат каждой обязательной проверки конечного кандидата", implementation)
+            self.assertIn("ожидаемый TDD Red и предыдущие попытки оставляй в журнале выполнения", implementation)
         if version == "v6":
             self.assertIn("blocker_reason", implementation)
             self.assertIn("baseline_failure", implementation)
@@ -143,5 +250,5 @@ class DeliveryExampleTests(unittest.TestCase):
         self.assertEqual(config["permission_ceiling"]["project_policy"]["id"], "delivery")
         self.assertIn("issue_snapshot", config["flow"])
         count = len(client.writes)
-        self.assertEqual(stand.publish_delivery(client, "project", "repo", identity, {}, ["ui"]), published)
+        self.assertEqual(stand.publish_delivery(client, "project", "repo", identity, {}, ["ui"], **options), published)
         self.assertEqual(len(client.writes), count)

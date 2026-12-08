@@ -55,6 +55,7 @@ enum CommandInstallation {
   Validation {
     profiles: Vec<FactoryCommandBuildProfile>,
     inputs: Arc<NativeValidationInputs>,
+    report: Box<EvidenceRequirement>,
   },
   TestObservation {
     profiles: Vec<FactoryCommandBuildProfile>,
@@ -347,6 +348,7 @@ impl FactoryRuntimeResources {
     let (builds, outputs) = self.command_ports(CommandInstallation::Validation {
       profiles,
       inputs: inputs.clone(),
+      report: Box::new(report.clone()),
     })?;
     Ok((
       FlowNodeKind::BuildCommand,
@@ -459,9 +461,9 @@ impl FactoryRuntimeResources {
         compiler = compiler.with_promotion();
         outputs = outputs.with_promotion();
       }
-      CommandInstallation::Validation { inputs, .. } => {
+      CommandInstallation::Validation { inputs, report, .. } => {
         compiler = compiler.with_protected_validation_input_source(inputs.clone());
-        outputs = outputs.with_protected_validation_input_source(inputs);
+        outputs = outputs.with_protected_validation_input_source(inputs, *report);
       }
       CommandInstallation::TestObservation { inputs, .. } => {
         compiler = compiler.with_protected_test_observation_input_source(inputs.clone());

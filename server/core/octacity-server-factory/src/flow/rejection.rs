@@ -1,4 +1,4 @@
-use crate::{FactorySafeText, FlowDataSchema, FlowValueSchema, MAX_FLOW_DATA_BYTES};
+use crate::{FactoryKey, FactorySafeText, FlowDataSchema, FlowValueSchema, MAX_FLOW_DATA_BYTES, MAX_TASK_ARTIFACTS};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -20,18 +20,37 @@ pub enum FlowResultRejection {
     /// Observed UTF-8 bytes, without their contents.
     actual: usize,
   },
+  /// The verifier did not report exactly one result per planned repository check.
+  RepositoryChecks {
+    /// Missing identifiers from the frozen Flow.
+    missing: Vec<FactoryKey>,
+    /// Repeated identifiers from the frozen Flow.
+    duplicated: Vec<FactoryKey>,
+    /// Number of unplanned rows, excluding their untrusted names.
+    unexpected: usize,
+  },
+  /// The verifier did not report the ordered targets required by the frozen plan.
+  RepositoryCheckTargets,
 }
 
 impl FlowResultRejection {
   pub(super) fn is_valid(&self) -> bool {
     match self {
-      Self::Schema => true,
+      Self::Schema | Self::RepositoryCheckTargets => true,
       Self::StringBytes {
         minimum,
         maximum,
         actual,
         ..
       } => minimum <= maximum && *maximum <= MAX_FLOW_DATA_BYTES && (actual < minimum || actual > maximum),
+      Self::RepositoryChecks {
+        missing,
+        duplicated,
+        unexpected,
+      } => {
+        let expected = missing.len() + duplicated.len();
+        expected <= MAX_TASK_ARTIFACTS && *unexpected <= MAX_TASK_ARTIFACTS && (expected != 0 || *unexpected != 0)
+      }
     }
   }
 }
