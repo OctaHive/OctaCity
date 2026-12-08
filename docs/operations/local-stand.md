@@ -1480,8 +1480,17 @@ published profiles retain their exact original values.
 
 Startup also checks actual installed worker capacity, including byte ceilings.
 It installs a separate sufficient worker configuration, preserves the old one
-and advances the compatible execution binding. The ordinary Project policy is
-another ceiling; insufficient capacity there is reported as
+and advances the compatible execution binding. For DevOps, startup checks the
+Build selected by the current `delivery-devops` contract, including artifact
+and report counts and bytes. DevOps gets its own compatible source-free Build
+using the Triage guest, with no repository checkout. The installer leaves the
+old Triage Build and the execution binding of every admitted Run in place.
+New Runs from a Flow with the matching logical DevOps contract use the updated
+Build. A Flow that pins an exact Build can adopt the new one through **Update
+pipeline dependencies**. A Run that already stopped on `prepare_pull_request`
+still has its original binding.
+
+The ordinary Project policy supplies another ceiling. Insufficient capacity there is reported as
 `build_configuration_invalid` before Build creation. The local Factory Agent
 policy is independent again: a smaller local grant refuses signed execution
 before the model starts. Even when the catalog is unchanged, startup checks and

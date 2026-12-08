@@ -642,18 +642,37 @@ def _build_definition_reader(client):
     return lambda build: read(build["id"], build["version"])
 
 
+def _worker_supports_outputs(definition: dict, outputs: dict) -> bool:
+    capacity = definition.get("artifacts", {})
+    return all(capacity.get(field, 0) >= outputs.get("max_" + field, 0) for field in BUILD_OUTPUT_FIELDS)
+
+
 def _worker_supports(definition: dict, permissions: dict, *, elapsed_millis: int, image: str | None = None) -> bool:
     """Check the exact Build's capacity against the proposed execution grants."""
     worker = definition["runtime"]
     resources = permissions.get("resources", {})
-    output_limits = definition.get("artifacts", {})
-    requested_outputs = permissions.get("outputs", {})
     return ((image is None or worker["immutable_image"] == image)
         and worker.get("memory_bytes", 0) >= resources.get("memory_bytes", 0)
         and worker.get("writable_disk_bytes", 0) >= resources.get("disk_bytes", 0)
         and worker.get("timeout_seconds", 0) * 1000 >= elapsed_millis
-        and all(output_limits.get(field, 0) >= requested_outputs.get("max_" + field, 0)
-                for field in BUILD_OUTPUT_FIELDS))
+        and _worker_supports_outputs(definition, permissions.get("outputs", {})))
+
+
+def _devops_worker_current(catalog: dict, project_id: str, plugin: dict, read_build, image: str | None) -> bool:
+    """Qualify the current DevOps implementation, even when older compilers are retained."""
+    for contract in catalog.get("execution_contracts", []):
+        build = contract["build_configuration"]
+        if contract["identity"] != "delivery-devops" or build["project_id"] != project_id or contract["plugin"] != plugin:
+            continue
+        selector = execution_contracts.selection(contract)
+        compiler = next((row for row in catalog["codex"] if row["build_configuration"] == build
+                         and execution_contracts.compiler_selection(row) == selector), None)
+        if compiler is not None:
+            definition = read_build(build)
+            return (definition.get("source") == {"kind": "source_free_v1"}
+                and (image is None or definition["runtime"]["immutable_image"] == image)
+                and _worker_supports_outputs(definition, compiler["project_permissions"]["outputs"]))
+    return False
 
 
 def _public_checks_worker_current(read_build, runtime: dict, policy: dict, image: str, role: str) -> bool:
@@ -674,6 +693,7 @@ def _public_checks_worker_current(read_build, runtime: dict, policy: dict, image
 def delivery_models(catalog: dict, project_id: str, capture_tool: dict, write_directories: list[str], *,
                     code_build: dict, scoped_build: dict | None = None, author_build: dict | None = None,
                     coder_build: dict | None = None, reviewer_build: dict | None = None,
+                    devops_build: dict | None = None,
                     plugin: dict | None = None, flow_schemas: dict | None = None) -> dict:
     """Install reusable runtimes and keep any previously approved Coder scope."""
     flow_schemas = resolve_delivery_schemas() if flow_schemas is None else flow_schemas
@@ -766,6 +786,8 @@ def delivery_models(catalog: dict, project_id: str, capture_tool: dict, write_di
         if source_mode:
             entry.update(build_configuration=selected_build, candidate_capture_tool=capture_tool)
             _choice(project, "delivery-capture-" + capture_tool["digest"][:12], capture_tool)
+        if alias == "delivery-devops" and devops_build is not None:
+            entry["build_configuration"] = devops_build
         if alias == TEST_AUTHOR_RUNTIME:
             resources = grants.setdefault("resources", {})
             resources["elapsed_millis"] = max(resources.get("elapsed_millis", 0), budget["max_elapsed_millis"])
@@ -1751,6 +1773,7 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
             and {"delivery-coder", "delivery-coder-readonly"} & runtimes.keys()
             and any(_is_delivery_ceiling(row) for row in project["references"])
             and (root / "agent-validation/worker.json").is_file()
+            and _devops_worker_current(catalog, project_id, installed_plugin, read_build, source_free_image)
             and all(any((alias == kind or re.fullmatch(re.escape(kind) + r"-[0-9a-f]{12}", alias))
                         and row.get("ceiling", {}).get("budget") == _delivery_budget(policy, kind)
                         and _runtime_instructions_current(catalog, row, kind)
@@ -1806,6 +1829,9 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
     ordinary_outputs = with_internal_output_counts(template["project_permissions"]["outputs"], prefix="max_")
     worker = install_worker(client, project, template, image, namespace,
         repository_id=repository_id, output_permissions=ordinary_outputs)
+    source_free_guest = read_build(template["build_configuration"])["runtime"]["immutable_image"]
+    devops_worker = install_worker(client, project, template, source_free_guest, namespace,
+        output_permissions=_delivery_permissions(policy, "delivery-devops", template["project_permissions"])["outputs"])
     coder_worker = None
     if write_directories or "delivery-coder" in runtimes:
         coder_permissions = _delivery_permissions(policy, "delivery-coder", template["project_permissions"])
@@ -1843,6 +1869,7 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
                               coder_build=coder_worker["build_configuration"] if coder_worker else None,
                               reviewer_build=reviewer_worker["build_configuration"],
                               author_build=test_author_worker["build_configuration"], plugin=installed_plugin,
+                              devops_build=devops_worker["build_configuration"],
                               flow_schemas=flow_schemas)
     project, = (row for row in catalog["projects"] if row["project_id"] == project_id)
     tester, = (row for row in catalog["codex"] if row.get("protected_tests")

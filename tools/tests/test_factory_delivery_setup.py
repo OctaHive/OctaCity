@@ -725,6 +725,16 @@ class FactoryDeliverySetupTests(unittest.TestCase):
             reviewer = project["role_profiles"]["delivery-reviewer"]["ceiling"]
             self.assertEqual(definitions[reviewer["build_configuration"]["id"]]["runtime"]["timeout_seconds"], 300)
             self.assertEqual(definitions[reviewer["build_configuration"]["id"]]["runtime"]["memory_bytes"], 4294967296)
+            devops = project["role_profiles"]["delivery-devops"]["ceiling"]
+            devops_build = definitions.get(devops["build_configuration"]["id"], original)
+            self.assertEqual(devops_build["source"], {"kind": "source_free_v1"})
+            self.assertIsNone(devops_build["repository_id"])
+            self.assertEqual(devops_build["artifacts"]["artifact_count"], 4096,
+                "DevOps must not inherit the four-artifact Triage Build")
+            self.assertEqual(devops_build["artifacts"]["report_count"], 4096)
+            self.assertEqual(devops_build["artifacts"]["artifact_bytes"], 33554432)
+            self.assertEqual(devops_build["artifacts"]["report_bytes"], 33554432)
+            self.assertNotIn("/workspace/source", [row["root"] for row in devops["permissions"]["mounts"]])
             author = project["role_profiles"][setup.TESTER_PREPARE_MODE]["ceiling"]
             client = Client()
             with mock.patch.object(client, "get", wraps=client.get) as read:
@@ -1730,7 +1740,7 @@ JS
             runtimes, compilers = {}, []
             for alias in ("delivery-coder", "delivery-reviewer", "delivery-devops", setup.TEST_AUTHOR_RUNTIME,
                           setup.TEST_VERIFIER_RUNTIME, setup.TESTER_PREPARE_MODE, setup.TESTER_ANALYZE_MODE):
-                toolchain = {"plugin": plugin, "model": _reference(alias)}
+                toolchain = {"plugin": plugin, "model": _reference(alias), "executable": _reference("codex-cli")}
                 build = {"project_id": "project", "id": alias, "version": 1}
                 runtimes[alias] = {"ceiling": {"budget": budget, "toolchain": toolchain,
                                                "build_configuration": build}}
@@ -1765,6 +1775,13 @@ JS
                 permissions.setdefault("mounts", [])
             runtimes["delivery-coder"]["ceiling"]["permissions"].update(
                 secret_profiles=["delivery-model"], mounts=[{"root": "/workspace/source", "mode": "read_write"}])
+            devops = runtimes["delivery-devops"]
+            devops["parameters"] = {"reference": _reference("devops-model-parameters"), "shape": {"type": "object"}}
+            devops_outputs = {"kinds": [], "max_artifact_count": 4096, "max_report_count": 4096,
+                              "max_artifact_bytes": 33554432, "max_report_bytes": 33554432}
+            devops["ceiling"]["permissions"]["outputs"] = devops_outputs
+            devops_compiler = next(row for row in compilers if row["build_configuration"]["id"] == "delivery-devops")
+            devops_compiler["project_permissions"]["outputs"] = devops_outputs
             runtimes["triage-runtime"] = {"ceiling": {
                 "build_configuration": {"project_id": "project", "id": "seed", "version": 1},
                 "toolchain": compilers[0]["toolchain"],
@@ -1784,6 +1801,8 @@ JS
                     "triage-model": {"path": "/private/login"}, "delivery-model": {"path": "/private/login"}}}
             catalog = {"projects": [{"project_id": "project", "role_profiles": runtimes, "references": [
                 {"kind": "node_capability", "alias": "git", "reference": capture}]}], "codex": compilers}
+            setup.execution_contracts.declare_model(catalog, "delivery-devops", devops_compiler, devops,
+                                                   _reference("factory.codex.result.v1"))
             setup.install_access_ceiling(catalog, catalog["projects"][0])
             agent_policy.update(delivery_managed_disk_bytes=4294967296, delivery_managed_elapsed_millis=3600000)
             path = root / "catalog.json"
@@ -1795,6 +1814,8 @@ JS
             coder_memory_bytes = 4294967296
             coder_timeout_seconds = 3600
             coder_artifact_count = 4096
+            devops_capacity = {"artifact_count": 4096, "artifact_bytes": 33554432,
+                               "report_count": 4096, "report_bytes": 33554432}
             class Client:
                 def get(self, path):
                     if "/delivery-coder/" in path:
@@ -1806,6 +1827,9 @@ JS
                     if "/delivery-reviewer/" in path:
                         return {"definition": {"runtime": {"immutable_image": "qualified-guest",
                             "memory_bytes": 4294967296, "writable_disk_bytes": 4294967296, "timeout_seconds": 300}}}
+                    if "/delivery-devops/" in path:
+                        return {"definition": {"runtime": {"immutable_image": "qualified-guest"},
+                            "source": {"kind": "source_free_v1"}, "artifacts": devops_capacity}}
                     return {"definition": {"runtime": {"immutable_image": "qualified-guest", "cpu_millis": 2000,
                         "timeout_seconds": author_timeout_seconds, "memory_bytes": author_memory_bytes,
                         "writable_disk_bytes": author_disk_bytes}}}
@@ -1820,6 +1844,11 @@ JS
                     mock.patch("configure_local_stand_agent.read_factory_agent_profile", return_value=agent_policy), \
                     mock.patch.object(setup, "install_controller", side_effect=RuntimeError("instruction upgrade selected")):
                 self.assertEqual(stage(), {}, "an unchanged installation must remain a no-op")
+                for field, stale in (("artifact_count", 4), ("report_count", 4),
+                                     ("artifact_bytes", 1024), ("report_bytes", 1024)):
+                    with self.subTest(stale_devops_output=field), mock.patch.dict(devops_capacity, {field: stale}):
+                        with self.assertRaisesRegex(RuntimeError, "instruction upgrade selected"):
+                            stage()
                 obsolete = copy.deepcopy(catalog)
                 obsolete["protected_validation"] = [{"profiles": [{
                     "project_permissions": {"plugins": [plugin], "resources": {"elapsed_millis": 7200000}},
@@ -2329,6 +2358,39 @@ JS
             self.assertEqual(current[alias]["build_configuration"], worker_b)
             for field in ("major", "input", "capabilities", "model_or_tool"):
                 self.assertEqual(current[alias][field], previous[alias][field])
+
+    def test_devops_worker_upgrade_keeps_the_flow_contract_and_retained_run_compiler(self):
+        import factory_delivery_setup as setup
+        from unittest.mock import patch
+        from factory_execution_contracts import declaration_terms, selection
+
+        catalog, project, capture, triage_build, _ = model_installation_fixture()
+        source_build = {**triage_build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"}
+        with patch.object(setup, "with_internal_output_counts", side_effect=lambda outputs, **_: copy.deepcopy(outputs)):
+            historical = setup.delivery_models(catalog, project, capture, ["tools"], code_build=source_build)
+        legacy = setup.delivery_models(historical, project, capture, ["tools"], code_build=source_build)
+        original = copy.deepcopy(legacy)
+        devops_build = {**triage_build, "id": "154f6d80-d610-4235-a54a-a565755a4118", "definition_digest": "f" * 64}
+
+        repaired = setup.delivery_models(legacy, project, capture, ["tools"],
+                                         code_build=source_build, devops_build=devops_build)
+        old_contract, = (row for row in legacy["execution_contracts"] if row["identity"] == "delivery-devops")
+        new_contract, = (row for row in repaired["execution_contracts"] if row["identity"] == "delivery-devops")
+        self.assertEqual(declaration_terms(new_contract), declaration_terms(old_contract))
+        self.assertEqual(new_contract["model_or_tool"], old_contract["model_or_tool"])
+        self.assertEqual(old_contract["build_configuration"], triage_build)
+        self.assertEqual(new_contract["build_configuration"], devops_build)
+        self.assertIn(selection(old_contract), repaired["retained_execution_implementations"])
+        old_compiler, = (row for row in legacy["codex"]
+                         if row["toolchain"]["model"] == old_contract["model_or_tool"])
+        self.assertIn(old_compiler, repaired["codex"])
+        self.assertEqual(legacy, original)
+        roles = repaired["projects"][0]["role_profiles"]
+        self.assertEqual(set(roles), set(legacy["projects"][0]["role_profiles"]))
+        for alias in ("triage-runtime", "delivery-devops"):
+            self.assertEqual(roles[alias], historical["projects"][0]["role_profiles"][alias])
+        self.assertEqual(setup.delivery_models(repaired, project, capture, [],
+                            code_build=source_build, devops_build=devops_build), repaired)
 
     def test_native_executable_hash_is_not_part_of_the_logical_model_contract(self):
         import factory_delivery_setup as setup
