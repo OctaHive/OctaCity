@@ -5,7 +5,7 @@ use crate::{
   FactoryFlowRunner, FactoryFlowStep, FactoryNodeBuildAdapter, FactoryNodeBuildExecutionFacts,
   FactoryNodeBuildOutputSource, FactoryNodeBuildOutputs, FactoryNodeExecutionRequest, FactoryNodeExecutionStep,
   FactoryNodeExecutor, FactoryNodeRunner, FactoryNodeTarget, ManagementCommandUseCase, OrdinaryBuildApplication,
-  OrdinaryBuildApplicationError,
+  OrdinaryBuildApplicationError, repository_reference, required_check_source,
 };
 use async_trait::async_trait;
 use fixtures::{key, reference};
@@ -493,10 +493,10 @@ pub(super) fn check_repository_fixture(
   definition: &FlowDefinition,
   exact: &ExactSubject,
 ) -> Option<PublishedRepository> {
-  let locator = definition.nodes().iter().find_map(|node| {
-    crate::factory::execution::factory_code_sources::required_check_source(node.input_binding(), node.input_schema())
-      .unwrap()
-  })?;
+  let locator = definition
+    .nodes()
+    .iter()
+    .find_map(|node| required_check_source(node.input_binding(), node.input_schema()).unwrap())?;
   Some(PublishedRepository {
     id: exact.repository_id(),
     project_id: exact.project_id(),
@@ -544,7 +544,7 @@ fn bind_check_repository(definition: FlowDefinition, exact: &ExactSubject) -> (F
     })
     .collect();
   let source = FlowCodeSource {
-    repository: crate::factory::execution::factory_code_sources::repository_reference(&repository).unwrap(),
+    repository: repository_reference(&repository).unwrap(),
     selection: octacity_server_domain::RepositorySourceSelection::ExactRevision(exact.base_revision().clone()),
     access: MountMode::ReadWrite,
     scope: FlowCodeScope::Repository,

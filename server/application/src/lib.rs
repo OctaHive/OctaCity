@@ -32,6 +32,8 @@ mod factory_candidate_context_test_support;
 #[cfg(test)]
 use factory::authoring::factory_discovery::execution_tests::waiting_run_from_bounded_summary;
 #[cfg(test)]
+use factory::execution::factory_code_sources::{repository_reference, required_check_source};
+#[cfg(test)]
 use factory::execution::factory_test_support::assert_retained_specification_approval;
 #[cfg(test)]
 use factory::execution::tests::{factory_flow_tests, factory_node_failure_tests, factory_node_test_support};
@@ -83,6 +85,7 @@ pub mod testing {
     }
   }
   pub use crate::factory::authoring::factory_discovery::execution_tests::waiting_run_from_bounded_summary;
+  pub use crate::factory::execution::factory_code_sources::{repository_reference, required_check_source};
   pub use crate::factory::execution::factory_test_support::*;
   pub use crate::issue_test_support::*;
   pub use octacity_server_domain::ImmutableRevision;

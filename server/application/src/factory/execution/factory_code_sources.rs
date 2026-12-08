@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 /// Shared exact reference over the Repository owner's immutable definition.
-pub(crate) fn repository_reference(repository: &PublishedRepository) -> Result<FactoryRepositoryRef, ApplicationError> {
+pub fn repository_reference(repository: &PublishedRepository) -> Result<FactoryRepositoryRef, ApplicationError> {
   Ok(FactoryRepositoryRef {
     project_id: repository.project_id,
     id: repository.id,
@@ -115,7 +115,7 @@ pub(crate) fn parse_repository_checks(
 }
 
 /// Reads the literal repository requirement of a configured verification step.
-pub(crate) fn required_check_source<'a>(
+pub fn required_check_source<'a>(
   binding: Option<&'a FlowInputBinding>,
   schema: Option<&ImmutableReference>,
 ) -> Result<Option<&'a str>, ApplicationError> {
