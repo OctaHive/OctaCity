@@ -809,7 +809,7 @@ secrets cannot be identified automatically; configure sensitive values through
 secret bindings rather than hard-coding them into scripts. Oversized invocations
 are UTF-8 bounded at 64 KiB with an explicit truncation marker.
 
-The stand pins published Octa v0.11.3. Its v6 event stream retains sanitized command
+The stand pins published Octa v0.11.4. Its v6 event stream retains sanitized command
 text and adds typed Codex failure causes. Rebuild the stand to install the pinned
 runner and adapter together; no local plugin replacement is required. New Runs
 use the updated implementation. Already admitted Runs keep their original runtime,
