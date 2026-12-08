@@ -143,7 +143,7 @@ impl FactoryMcpBoundCapture<'_> {
     successful &= failure.is_none();
     let coverage = if !recover_issue_search {
       "unknown"
-    } else if complete_search_claim && failure != Some(LookupFailure::SearchFailed) {
+    } else if complete_search_claim && failure != Some(LookupFailure::Search) {
       "complete"
     } else if search.as_ref().is_some_and(IssueSearch::saw_search) {
       "unknown"

@@ -34,11 +34,13 @@ fn issue_search_page(call: &FactoryMcpCallObservation) -> Option<PageKey> {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
 pub(super) enum LookupFailure {
-  SearchFailed,
-  IssueReadFailed,
-  LookupFailed,
+  #[serde(rename = "search_failed")]
+  Search,
+  #[serde(rename = "issue_read_failed")]
+  IssueRead,
+  #[serde(rename = "lookup_failed")]
+  Other,
 }
 
 pub(super) struct IssueSearch<'a> {
@@ -133,12 +135,12 @@ impl<'a> IssueSearch<'a> {
         {
           continue;
         }
-        return Some(LookupFailure::SearchFailed);
+        return Some(LookupFailure::Search);
       }
       if failed.connection() == "issues" && failed.tool() == "read_issue" {
-        failure = Some(LookupFailure::IssueReadFailed);
+        failure = Some(LookupFailure::IssueRead);
       } else {
-        failure.get_or_insert(LookupFailure::LookupFailed);
+        failure.get_or_insert(LookupFailure::Other);
       }
     }
     failure
