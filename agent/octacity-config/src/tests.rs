@@ -1117,12 +1117,16 @@ fn example_configuration_stays_parseable() {
 
 #[test]
 fn native_credential_profile_accepts_a_bounded_operator_access_check() {
-  let source: FactoryCredentialProfileConfig = toml::from_str(
-    "path = '/private/stand/auth.json'\ndestination = 'codex/auth.json'\npersist_updates = true\n\
-     [access_check]\nprogram = '/private/stand/check'\narguments = ['--check']\ntimeout_seconds = 40\n",
-  )
-  .expect("an installed credential owner can check access before task execution");
   let mut fixture = Fixture::new();
+  let path = fixture._temp.path().join("auth.json");
+  let program = fixture._temp.path().join("check");
+  let source: FactoryCredentialProfileConfig = toml::from_str(&format!(
+    "path = {}\ndestination = 'codex/auth.json'\npersist_updates = true\n\
+     [access_check]\nprogram = {}\narguments = ['--check']\ntimeout_seconds = 40\n",
+    toml::Value::String(path.to_string_lossy().into_owned()),
+    toml::Value::String(program.to_string_lossy().into_owned()),
+  ))
+  .expect("an installed credential owner can check access before task execution");
   fixture
     .config
     .factory_credential_profiles
