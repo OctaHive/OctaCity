@@ -78,7 +78,7 @@ sys.stdout.write(versions[0] if versions else "")
   if (locked.error) throw processFailure(locked, 'ui_toolchain_unavailable');
   if (locked.status !== 0) throw new Error('ui_api_export_failed');
   if (!locked.stdout) return null;
-  const sources = join(toolchain, 'octa-sources');
+  const sources = resolve(toolchain, 'octa-sources');
   if (!existsSync(sources) || !readdirSync(sources).includes(locked.stdout))
     throw new Error('ui_octa_source_unavailable');
   const installed = join(sources, locked.stdout);
@@ -86,11 +86,16 @@ sys.stdout.write(versions[0] if versions else "")
   return installed;
 }
 
-function generateTargetApi(toolchain, destination) {
+function attachTargetOcta(toolchain, destination) {
   const octa = targetOcta(toolchain, destination);
-  const scratch = mkdtempSync(join(dirname(destination), '.api-export-'));
+  if (!octa) return null;
   const companion = join(dirname(destination), 'octa');
-  let attached = false;
+  symlinkSync(octa, companion);
+  return companion;
+}
+
+function generateTargetApi(toolchain, destination) {
+  const scratch = mkdtempSync(join(dirname(destination), '.api-export-'));
   try {
     const cargoHome = join(scratch, 'cargo');
     mkdirSync(cargoHome, { mode: 0o700 });
@@ -101,10 +106,6 @@ function generateTargetApi(toolchain, destination) {
     for (const name of ['cache', 'index']) {
       const installed = join(toolchain, 'cargo/registry', name);
       if (existsSync(installed)) symlinkSync(installed, join(registry, name));
-    }
-    if (octa) {
-      symlinkSync(octa, companion);
-      attached = true;
     }
     const environment = { PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C', HOME: scratch, TMPDIR: scratch,
       CARGO_HOME: cargoHome, CARGO_TARGET_DIR: join(scratch, 'target'),
@@ -130,12 +131,33 @@ function generateTargetApi(toolchain, destination) {
     });
     if (generated.status !== 0) throw processFailure(generated, 'ui_schema_mismatch');
   } finally {
-    if (attached) rmSync(companion);
     rmSync(scratch, { recursive: true, force: true });
   }
 }
 
-export function prepare(toolchain, source, destination) {
+function copySource(source, destination) {
+  cpSync(source, destination, { recursive: true, dereference: false, filter: (path) =>
+    !['.git', 'ui/node_modules', 'ui/.generated'].some((name) => resolve(path) === resolve(source, name)) });
+}
+
+export function prepareCoder(toolchain, source, workspace, withUi = false) {
+  if (!lstatSync(source).isDirectory()) throw new Error('ui_toolchain_unavailable');
+  mkdirSync(workspace, { mode: 0o700 });
+  try {
+    const destination = join(workspace, 'source');
+    if (withUi) prepare(toolchain, source, destination, { keepOcta: true });
+    else {
+      mkdirSync(destination, { mode: 0o700 });
+      copySource(source, destination);
+      attachTargetOcta(toolchain, destination);
+    }
+  } catch (error) {
+    rmSync(workspace, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+export function prepare(toolchain, source, destination, { keepOcta = false } = {}) {
   const manifest = JSON.parse(file(join(toolchain, 'manifest.json')));
   if (manifest.version !== 3) throw new Error('ui_toolchain_unavailable');
   const inputs = Object.keys(manifest.inputs);
@@ -155,32 +177,36 @@ export function prepare(toolchain, source, destination) {
   // mkdir is exclusive: a caller can never replace an existing checkout or follow
   // a candidate-supplied directory symlink while attaching installed tools.
   mkdirSync(destination, { mode: 0o700 });
-  cpSync(source, destination, { recursive: true, dereference: false, filter: (path) =>
-    !['.git', 'ui/node_modules', 'ui/.generated'].some((name) => resolve(path) === resolve(source, name)) });
-  // Tools may create top-level caches (Vite's config bundle and transform cache).
-  // Keep those per workspace while sharing the immutable dependency packages.
-  const modules = join(destination, 'ui/node_modules');
-  mkdirSync(modules, { mode: 0o700 });
-  for (const name of readdirSync(join(toolchain, 'node_modules'))) {
-    if (name === '.vite' || name === '.vite-temp') continue;
-    symlinkSync(join(toolchain, 'node_modules', name), join(modules, name));
-  }
-  if (regenerate) {
-    try { generateTargetApi(toolchain, destination); }
-    catch (error) {
-      rmSync(destination, { recursive: true, force: true });
-      throw error;
+  let companion;
+  try {
+    copySource(source, destination);
+    if (regenerate || keepOcta) companion = attachTargetOcta(toolchain, destination);
+    // Tools may create top-level caches (Vite's config bundle and transform cache).
+    // Keep those per workspace while sharing the immutable dependency packages.
+    const modules = join(destination, 'ui/node_modules');
+    mkdirSync(modules, { mode: 0o700 });
+    for (const name of readdirSync(join(toolchain, 'node_modules'))) {
+      if (name === '.vite' || name === '.vite-temp') continue;
+      symlinkSync(join(toolchain, 'node_modules', name), join(modules, name));
     }
-  } else {
-    symlinkSync(join(toolchain, 'generated'), join(destination, 'ui/.generated'));
+    if (regenerate) generateTargetApi(toolchain, destination);
+    else symlinkSync(join(toolchain, 'generated'), join(destination, 'ui/.generated'));
+  } catch (error) {
+    rmSync(destination, { recursive: true, force: true });
+    if (companion && keepOcta) rmSync(companion);
+    throw error;
+  } finally {
+    if (companion && !keepOcta) rmSync(companion);
   }
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const [mode, toolchain, source, destination] = process.argv.slice(2);
+    const [mode, toolchain, source, destination, option] = process.argv.slice(2);
     if (mode === 'freeze') freeze(toolchain, source, destination);
     else if (mode === 'prepare') prepare(toolchain, source, destination);
+    else if (mode === 'prepare-coder' && (option === undefined || option === '--ui'))
+      prepareCoder(toolchain, source, destination, option === '--ui');
     else throw new Error('ui_toolchain_unavailable');
   } catch (error) {
     const allowed = ['ui_dependency_mismatch', 'ui_schema_mismatch', 'ui_workspace_exhausted',

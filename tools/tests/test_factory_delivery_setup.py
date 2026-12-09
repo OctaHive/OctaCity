@@ -385,8 +385,11 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         compiler = next(row for row in installed["codex"] if row["toolchain"] == profile["toolchain"])
         instruction = compiler["instructions"]
         self.assertIn("On every attempt", instruction)
-        self.assertIn("/opt/octacity/ui-verification/prepare.mjs", instruction)
-        self.assertIn("Use the installed UI preparation when the selected checks require the UI toolchain", instruction)
+        self.assertIn("node /opt/octacity/ui-verification/prepare.mjs prepare-coder "
+                      "/opt/octacity/ui-verification /workspace/source /workspace/scratch/coder", instruction)
+        self.assertIn("Add --ui for checks that need the installed UI tools", instruction)
+        self.assertIn("Run Rust and architecture checks in /workspace/scratch/coder/source", instruction)
+        self.assertIn("Prepare a fresh workspace for each revision and if its Octa pin changes", instruction)
         self.assertIn("Wait for preparation to succeed before editing or running any checks", instruction)
         self.assertIn("Run public checks sequentially", instruction)
         self.assertIn("public_checks", instruction)

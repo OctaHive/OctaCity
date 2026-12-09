@@ -1001,12 +1001,27 @@ read-only Coder stages retain their five-minute budgets.
 
 The writable Coder runs the project's public checks as part of implementation.
 On every attempt, including rework, it must run existing applicable tests,
-regression tests and the project's build, type and lint checks. For the installed
-UI toolchain it prepares a fresh scratch copy with `prepare.mjs`, checks that
-copy with installed tools, and copies only approved source changes back for
-capture. Dependency packages and generated API files are never copied into the
-candidate. Each prepared workspace has its own writable tool-cache directories;
-the installed packages and the original checkout remain unchanged.
+regression tests and the project's build, type and lint checks. For OctaCity
+Rust and architecture checks, it prepares a fresh scratch workspace and runs
+the checks from its `source` directory.
+
+```sh
+node /opt/octacity/ui-verification/prepare.mjs prepare-coder \
+  /opt/octacity/ui-verification /workspace/source /workspace/scratch/coder
+cd /workspace/scratch/coder/source
+python3 tools/check_architecture.py
+```
+
+The preparer selects the verified, installed Octa sources using the copied
+revision's `Cargo.lock` and attaches them read-only as `../octa`. Use a separate
+scratch workspace for each revision. If the Octa pin changes, prepare a fresh
+workspace from the updated source before rerunning checks. A missing pinned
+archive reports `ui_octa_source_unavailable`. Append `--ui` when the selected
+checks also need installed Node dependencies and generated API files. The Rust
+and architecture path runs without generating OpenAPI. Copy only approved
+source changes back for capture. The Octa link, tool caches and generated API
+files stay in scratch. After rebuilding the stand, select the updated Coder
+profile in the Flow dependency preview and publish the Flow and Configuration.
 
 The structured `public_checks` array records one final outcome per required
 check of the final candidate, with the command and its actual exit code.

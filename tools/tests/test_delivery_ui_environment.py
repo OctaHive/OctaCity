@@ -41,6 +41,99 @@ def stage_fixture(source, tools):
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("node"), "requires Node and POSIX symlinks")
 class DeliveryUIEnvironmentTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("cargo"), "requires installed Cargo")
+    def test_coder_architecture_check_uses_octa_from_the_checked_revision_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, tools, workspace = (root / name for name in ("original", "installed", "coder"))
+            crate = source / "server/infrastructure/octacity-server-cache"
+            (crate / "src").mkdir(parents=True)
+            (crate / "src/lib.rs").touch()
+            (crate / "Cargo.toml").write_text(
+                '[package]\nname = "octacity-server-cache"\nversion = "0.1.0"\nedition = "2021"\n'
+                '[dependencies]\nocta-cache-protocol = { path = "../../../../octa/crates/octa-cache-protocol" }\n')
+            (source / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["server/infrastructure/octacity-server-cache"]\nresolver = "2"\n')
+            lock = ('version = 4\n\n[[package]]\nname = "octa-cache-protocol"\nversion = "0.11.3"\n'
+                    'dependencies = ["octa-runner-protocol"]\n\n[[package]]\nname = "octa-runner-protocol"\n'
+                    'version = "0.11.3"\n\n[[package]]\nname = "octacity-server-cache"\nversion = "0.1.0"\n'
+                    'dependencies = ["octa-cache-protocol"]\n')
+            (source / "Cargo.lock").write_text(lock)
+            (source / "tools").mkdir()
+            shutil.copyfile(PREPARER.parents[2] / "tools/check_architecture.py", source / "tools/check_architecture.py")
+            for version in ("0.11.3", "0.11.4"):
+                installed = tools / "octa-sources" / version
+                for package in ("octa-cache-protocol", "octa-runner-protocol"):
+                    member = installed / "crates" / package
+                    (member / "src").mkdir(parents=True)
+                    (member / "src/lib.rs").touch()
+                    dependencies = ('[dependencies]\nocta-runner-protocol = { path = "../octa-runner-protocol" }\n'
+                                    if package == "octa-cache-protocol" else "")
+                    (member / "Cargo.toml").write_text(
+                        f'[package]\nname = "{package}"\nversion = "{version}"\nedition = "2021"\n{dependencies}')
+                (installed / "Cargo.toml").write_text(
+                    '[workspace]\nmembers = ["crates/octa-cache-protocol", "crates/octa-runner-protocol"]\nresolver = "2"\n')
+
+            prepared = subprocess.run(["node", str(PREPARER), "prepare-coder", str(tools), str(source), str(workspace)],
+                                      capture_output=True, text=True, timeout=15)
+            self.assertEqual(prepared.returncode, 0, prepared.stderr)
+            copy = workspace / "source"
+            result = subprocess.run([sys.executable, "tools/check_architecture.py"], cwd=copy,
+                                    env={**os.environ, "CARGO_NET_OFFLINE": "true"},
+                                    capture_output=True, text=True, timeout=40)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("architecture check passed", result.stdout)
+            self.assertEqual((workspace / "octa").resolve(), (tools / "octa-sources/0.11.3").resolve())
+            self.assertEqual((copy / "Cargo.lock").read_text(), lock)
+            self.assertEqual((source / "Cargo.lock").read_text(), lock)
+            self.assertFalse((root / "octa").exists())
+
+    def test_coder_ui_preparation_keeps_each_pinned_octa_after_api_generation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, tools = root / "source", root / "tools"
+            stage_fixture(source, tools)
+            lock = source / "Cargo.lock"
+            lock.write_text('version = 4\n[[package]]\nname = "octa-runner-protocol"\nversion = "0.11.3"\n')
+            for version in ("0.11.3", "0.11.4"):
+                archive = tools / "octa-sources" / version
+                archive.mkdir(parents=True)
+                (archive / "Cargo.toml").write_text(f'# Installed Octa {version}\n')
+            cargo = tools / "rust/bin/cargo"
+            cargo.parent.mkdir(parents=True)
+            cargo.write_text('#!/bin/sh\ngrep -q "Installed Octa 0.11.4" ../octa/Cargo.toml || exit 1\n'
+                             'printf \'{"version":2}\'\n')
+            cargo.chmod(0o755)
+            (source / "ui/scripts/generate-api.mjs").write_text('''
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+const schema = JSON.parse(readFileSync(process.env.OCTACITY_OPENAPI_SCHEMA_FILE));
+mkdirSync('.generated/api', { recursive: true });
+writeFileSync('.generated/api/constraints.ts', `export const version = ${schema.version};\\n`);
+''')
+            subprocess.run(["node", str(PREPARER), "freeze", str(tools), str(source)], check=True)
+
+            for version, generation in (("0.11.3", 1), ("0.11.4", 2)):
+                with self.subTest(version=version):
+                    lock.write_text(lock.read_text().replace("0.11.3", version))
+                    workspace = root / f"coder-{version}"
+                    process = subprocess.run(["node", str(PREPARER), "prepare-coder", str(tools), str(source),
+                                              str(workspace), "--ui"], capture_output=True, text=True, timeout=15)
+                    self.assertEqual(process.returncode, 0, process.stderr)
+                    self.assertEqual((workspace / "source/ui/.generated/api/constraints.ts").read_text(),
+                                     f"export const version = {generation};\n")
+                    self.assertEqual((workspace / "octa/Cargo.toml").read_text(), f"# Installed Octa {version}\n")
+                    self.assertFalse(list(workspace.glob(".api-export-*")))
+
+            lock.write_text(lock.read_text().replace("0.11.4", "0.11.9"))
+            missing = root / "missing"
+            process = subprocess.run(["node", str(PREPARER), "prepare-coder", str(tools), str(source),
+                                      str(missing), "--ui"], capture_output=True, text=True, timeout=15)
+            self.assertEqual(process.returncode, 2)
+            self.assertEqual(process.stderr.strip(), "ui_octa_source_unavailable")
+            self.assertFalse(missing.exists())
+            self.assertEqual((root / "coder-0.11.3/octa/Cargo.toml").read_text(), "# Installed Octa 0.11.3\n")
+            self.assertFalse((source / "ui/.generated").exists())
+
     def test_historical_registry_packages_are_verified_and_added_to_the_current_snapshot(self):
         import hashlib
         with tempfile.TemporaryDirectory() as directory:
