@@ -98,6 +98,7 @@ fn example_resolution_uses_current_worker_without_republishing_selected_agents()
       model_or_tool: fixture.build.model_or_tool.clone(),
       pipeline_node: PipelineNodeId::new("worker").unwrap(),
       compilation: Some(FactoryBuildCompilationContract {
+        capture_commit_style: None,
         permissions: Some(source.ceiling.permissions.clone()),
         scoped_validation: false,
         role_profiles: true,

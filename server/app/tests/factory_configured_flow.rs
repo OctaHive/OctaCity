@@ -1624,6 +1624,7 @@ fn factory_build_contract_request(
             author_name: "Factory fixture".to_owned(),
             author_email: "factory@example.test".to_owned(),
             committed_at: 100,
+            commit_style: None,
             patch_max_bytes: None,
             policy: octacity_protocol::ChangeSetCapturePolicyV3 {
               allowed_path_prefixes: paths.iter().map(|path| (*path).to_owned()).collect(),

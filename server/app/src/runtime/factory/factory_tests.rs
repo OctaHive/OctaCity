@@ -2453,6 +2453,7 @@ async fn native_codex_selection_keeps_readonly_and_capture_profiles_separate_und
         author_name: "Fixture".into(),
         author_email: "fixture@example.test".into(),
         committed_at: 1,
+        commit_style: None,
         patch_max_bytes: None,
         observation: None,
         policy: octacity_protocol::ChangeSetCapturePolicyV3 {

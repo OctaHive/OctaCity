@@ -9,9 +9,10 @@ Run is required. The graph is a Flow Definition; a separate Factory Configuratio
 selects its exact published version and controls admission. Neither is an ordinary
 CI/CD Pipeline. Definition publication and Work admission are separate commands.
 
-For a logical execution contract, Flow validation/publication and Configuration
-validation qualify saved bindings against the same current compatible implementation
-as Run admission. An old physical Build reference alone does not require reselecting
+For a logical execution contract, authoring, readiness, and Run admission resolve
+saved bindings against the current compatible implementation. The Agent check uses
+that implementation's Build, pool, and required execution capabilities. An old
+physical Build reference alone does not require reselecting
 the agent profile. Validation preserves the authored graph and profile settings;
 the new Run retains its actual implementation pins. Missing, ambiguous or incompatible
 implementations remain blockers and identify the affected node's execution contract.
@@ -716,6 +717,15 @@ publish a consumer with an explicit Issue snapshot contract selecting its
 required kind, size, component, priority and applicable evidence. It consumes
 the applied Issue values, not a chosen assessment Run. Put the expected
 implementation behavior in the Issue's acceptance before starting Delivery.
+For each applicable case, describe the input or action and its expected result.
+For a defect, include the failing scenario and a behavior that must still work,
+such as an existing interface or an older saved result. For a feature, include
+the success case and relevant error or boundary cases. Tester uses the accepted
+criteria for that Issue to prepare its independent checks before Coder starts.
+The updated stand Profiles ask Coder to separate reproduction from compatibility
+checks, Tester to exercise public behavior, and Reviewer to check both coverage
+and existing callers. Use **Update pipeline dependencies** to select these
+Profiles for a retained Flow. Earlier Flow versions and Runs keep their bindings.
 Use ordinary Flow authoring for a custom graph or open the released `v2`
 example through **Start from an example** as described below. Keep **Incoming pipeline completion**
 for an intentionally authored exact producer-result consumer or retained `v1`.
@@ -862,6 +872,45 @@ remains available for Flows that pin a predecessor. Previously discovered
 v1–v6 references still resolve their original content. The
 [headless resolver contract](../../config/factory/presets/ticket-delivery/README.md#issue-snapshot-example)
 remains available to API clients.
+
+To include the verified results in every PR for this Flow, enable **Include
+verified checks in the pull request** under the publisher's **Publication inputs**.
+The publisher needs the validation expiry, exact review decision and PR metadata
+bindings. Save and publish a new Flow version, then select it in the Delivery
+Configuration. Existing Runs keep their original publication settings.
+Replacing a binding path keeps the checkbox selection in the draft. Resolve
+missing bindings before publishing the Flow with this option enabled.
+During authoring, a publication action bound to a review proof also needs the
+expiry from a qualified verifier. This applies to older targets and both
+checkbox settings. Historical publication-only targets can keep their original
+input contract. If a new draft supplies `review_valid_until`, that field must
+come from the accepted review. The same check applies to older targets.
+Authoring checks every possible proof source. At execution, the server follows
+the active `IfPresent` branches in action parameters, input bindings and
+retained gate results for both validation and review. This applies to
+`review_record` and `review_valid_until`. An unselected review cannot block
+publication or shorten its cutoff. Gate conditions use the recorded evaluation
+time. The checkbox
+controls whether the PR lists the Git revision, passing public modules or tests
+observed by that verifier, and the overall protected-check outcome. Legacy
+verifier reports without per-target results still support the protected-check
+outcome. The PR contains no private test names, source or logs. The verified
+section takes priority within the connector's summary limit. Long lists show
+how many targets were omitted. The connector checks the assembled description
+after shortening the supplied text at a UTF-8 boundary. With the checkbox off,
+the supplied description must already fit the connector limit.
+
+Once the write deadline expires, the publisher can recover a confirmed open PR
+for the same operation even if the title or body differs. Recovery checks the
+operation marker and revisions within the current attempt's deadline and
+authority. The expired attempt cannot create a PR or update its metadata.
+If the deadline expires between the first read and an update, including during
+preparation of publication inputs, the action reads the same operation again
+before recording an expiry rejection.
+
+The required public plan belongs to the Flow and its installed verifier. The
+protected acceptance checks apply to each Issue's behavior. Repository checks
+outside the configured plan still depend on the project's CI or review policy.
 
 Review/start the Issue against its current revision and returned snapshot
 digest. The normal snapshot path asks for no earlier Run and can serve a

@@ -534,10 +534,19 @@ fn bind_check_repository(definition: FlowDefinition, exact: &ExactSubject) -> (F
           "kind":"source", "source":alias, "access":"read_only", "scope":{"kind":"repository"},
           "revision":{"kind":"admitted_base"}
         }),
-        "review" | "protected_validation" | "validation_classification" | "publish_pull_request" => serde_json::json!({
-          "kind":"source", "source":alias, "access":"read_only", "scope":{"kind":"repository"},
-          "revision":{"kind":"accepted_candidate", "node":"implementation", "outcome":"observed"}
-        }),
+        key
+          if matches!(
+            key,
+            "review" | "protected_validation" | "validation_classification" | "publish_pull_request"
+          ) || required_check_source(node.input_binding(), node.input_schema())
+            .unwrap()
+            .is_some() =>
+        {
+          serde_json::json!({
+            "kind":"source", "source":alias, "access":"read_only", "scope":{"kind":"repository"},
+            "revision":{"kind":"accepted_candidate", "node":"implementation", "outcome":"observed"}
+          })
+        }
         _ => serde_json::json!({"kind":"none"}),
       };
       serde_json::from_value(wire).unwrap()

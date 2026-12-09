@@ -140,6 +140,7 @@ fn installed_codex_author_materializes_only_the_explicit_trusted_capture_scope_w
       author_name: "Installed operator".to_owned(),
       author_email: "operator@example.test".to_owned(),
       committed_at: 1,
+      commit_style: None,
       patch_max_bytes: None,
       policy: ChangeSetCapturePolicyV3 {
         allowed_path_prefixes: vec!["public/approved".to_owned()],

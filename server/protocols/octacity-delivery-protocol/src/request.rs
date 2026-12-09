@@ -107,12 +107,15 @@ pub struct ReviewMetadata {
   pub draft: bool,
 }
 impl ReviewMetadata {
+  /// Maximum UTF-8 bytes accepted for the public review body.
+  pub const MAX_SUMMARY_BYTES: usize = 4096;
+
   /// Validates the public title and summary before the provider can perform effects.
   pub fn validate(&self) -> Result<(), ProtocolError> {
     if self.title.trim().is_empty()
       || self.title.len() > 256
       || self.title.chars().any(char::is_control)
-      || self.summary.len() > 4096
+      || self.summary.len() > Self::MAX_SUMMARY_BYTES
       || self.summary.chars().any(|c| c.is_control() && c != '\n' && c != '\t')
     {
       return Err(ProtocolError::Invalid);

@@ -547,38 +547,7 @@ pub(crate) fn validate_flow_choices(
       ));
     }
     for node in definition.nodes() {
-      // Validate against the same current implementation used at admission.
-      // These temporary coordinates never replace the published Flow or profile.
-      let qualify = |candidate: Option<octacity_server_factory::FactoryKey>,
-                     binding: &octacity_server_factory::FlowBuildBinding| {
-        if binding.execution_contract.is_none() {
-          return Ok(binding.clone());
-        }
-        crate::factory::admission::resolve_execution_binding(
-          &octacity_server_factory::FlowExecutionBinding {
-            definition: definition.reference(),
-            node: node.key().clone(),
-            candidate,
-            binding: binding.clone(),
-            command_elapsed_limit_millis: None,
-          },
-          node,
-          choices,
-        )
-        .map(|pin| pin.binding)
-      };
-      let bindings = node
-        .build()
-        .map(|binding| (None, binding))
-        .into_iter()
-        .chain(node.profile_selection().into_iter().flat_map(|selection| {
-          selection
-            .candidates
-            .iter()
-            .map(|(key, candidate)| (Some(key.clone()), &candidate.build))
-        }))
-        .map(|(candidate, binding)| qualify(candidate, binding))
-        .collect::<Result<Vec<_>, _>>()?;
+      let bindings = crate::factory::admission::resolve_node_build_bindings(definition.reference(), node, choices)?;
       if !permissions_selectable(node.permissions(), &entries.references) {
         return Err(crate::FactoryValidationDiagnostics::unavailable_binding(
           definition.reference(),

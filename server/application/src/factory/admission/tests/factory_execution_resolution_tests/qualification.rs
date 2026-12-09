@@ -103,6 +103,7 @@ fn unchanged_static_compiler_can_be_admitted() {
     let command = implementation.command.take().unwrap();
     let output = &command.outputs[0];
     implementation.compilation = Some(FactoryBuildCompilationContract {
+      capture_commit_style: None,
       permissions: Some(command.permissions.clone()),
       scoped_validation: false,
       task_digest: command.task_digest,

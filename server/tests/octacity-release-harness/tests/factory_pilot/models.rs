@@ -251,6 +251,7 @@ impl InstalledModel {
           author_name: "Qualified pilot".into(),
           author_email: "pilot@example.test".into(),
           committed_at: 1,
+          commit_style: None,
           patch_max_bytes: None,
           policy: ChangeSetCapturePolicyV3 {
             allowed_path_prefixes: vec!["public".into()],

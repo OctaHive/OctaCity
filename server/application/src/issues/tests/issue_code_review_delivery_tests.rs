@@ -92,7 +92,7 @@ fn issue_code_review_delivery_uses_the_retained_publication_receipt_without_repu
       let publisher = Arc::new(Publisher {
         requests: Mutex::new(vec![]),
         published: Mutex::new(None),
-        lose_response: std::sync::atomic::AtomicBool::new(false),
+        publish_error: Mutex::new(None),
         first_recovery_error: Mutex::new(None),
       });
       let plugin: Arc<dyn FactoryFlowActionPlugin> = if publication {

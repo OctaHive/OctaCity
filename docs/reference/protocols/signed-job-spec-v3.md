@@ -208,11 +208,11 @@ identity, and an evaluation stage cannot receive a writable candidate mount.
 Credential values remain transient secret-provider output and are excluded
 from the JobSpec, persisted templates, logs, traces, and debug formatting.
 
-The initial v3 revision requires every known semantic enforcement capability,
+The baseline v3 contract requires its twenty ordered enforcement capabilities,
 including protected-input integrity, read-only publication, workspace
-separation, and managed Octa execution. A future vocabulary extension requires
-a new execution-contract revision; unknown values never imply best-effort
-fallback.
+separation, and managed Octa execution. Independently qualified extensions add
+their capabilities only when the corresponding signed fields are present.
+Unknown capability values are rejected.
 
 ## Trusted ChangeSet capture policy
 
@@ -222,6 +222,23 @@ author and committer identity, deterministic Unix commit time, optional patch ce
 the complete capture policy. Nodes with read-only source authority reject this
 instruction. An Agent without an operator-verified `change_set_capture`
 tool rejects it before source materialization.
+
+With `commit_style: "conventional_v1"`, the Server sets `committed_at` to the
+persisted Node Attempt start time in Unix seconds when it prepares the signed
+JobSpec. An installed template may omit the time. Signed instructions require
+a positive value. The Agent builds a `chore(factory): …` subject from the changed
+paths and includes the signed attempt ID in the `Factory-Node-Attempt` trailer.
+The subject uses the first path in deterministic order and the number of other
+files, or identifies an unchanged candidate. Replaying a capture with the
+same signed inputs and workspace contents yields the same commit identity.
+Instructions without `commit_style` retain the historical message and time.
+Styled captures require `change_set_commit_style_v1` on the selected Agent
+route. The Agent registers it after the trusted capture tool is installed and
+verified. The capability follows any `source_visibility_v1` requirement in the
+signed list. Readiness uses the same commit-style requirement as Job placement.
+Older Agents can continue running historical captures. New styled Jobs wait for
+an Agent that advertises the capability. Deploy the Server that understands the
+capability before upgrading Agents that advertise it.
 
 The policy contains canonical repository-relative allowed prefixes and
 forbidden control-path prefixes, positive changed-path, per-file, and aggregate

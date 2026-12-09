@@ -2520,6 +2520,7 @@ export const ruMessages = {
   'factory.publication.conflict_outcome': 'При конфликте публикации',
   'factory.publication.rejected_outcome': 'При отказе в публикации',
   'factory.publication.review_metadata': 'Путь метаданных ревью',
+  'factory.publication.include_verified_checks': 'Включать подтверждённые проверки в pull request',
   'factory.humanReview': 'Рассмотрение и продолжение',
   'factory.humanDelivery': 'Подтверждение доставки',
   'factory.humanPromotion': 'Подтверждение продвижения',

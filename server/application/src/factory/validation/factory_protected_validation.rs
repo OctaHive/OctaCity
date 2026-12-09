@@ -210,38 +210,60 @@ impl ValidationFacts {
   }
 }
 
-/// Checks the retained deterministic verdict and the exact evidence it covers.
-pub(crate) fn protected_validation_passed(
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct VerifiedFactoryChecks {
+  pub(crate) candidate_revision: octacity_server_domain::ImmutableRevision,
+  pub(crate) protected_checks_passed: bool,
+  pub(crate) passed_public_targets: Vec<String>,
+}
+
+/// A report whose verdict matches the selected candidate, pinned inputs and retained evidence.
+pub(crate) struct VerifiedFactoryValidation {
+  report: FactoryProtectedValidationReport,
+  repository: Vec<RepositoryCheck>,
+  require_targets: bool,
+}
+
+impl VerifiedFactoryValidation {
+  /// Projects only facts eligible for public disclosure, in the frozen plan's order.
+  pub(crate) fn public_checks(&self) -> VerifiedFactoryChecks {
+    VerifiedFactoryChecks {
+      candidate_revision: self.report.candidate.candidate_revision().clone(),
+      protected_checks_passed: self.report.classes.len() > self.repository.len(),
+      passed_public_targets: if self.require_targets {
+        self
+          .repository
+          .iter()
+          .filter_map(|check| self.report.classes.iter().find(|class| class.class == check.class))
+          .flat_map(|class| class.repository_targets.iter().map(|result| result.target.clone()))
+          .collect()
+      } else {
+        Vec::new()
+      },
+    }
+  }
+}
+
+/// Checks the retained verdict and its evidence against the exact candidate.
+pub(crate) fn verify_factory_validation(
   record: &FlowNodeRecord,
   facts_output: &str,
   candidate: &CandidateSubject,
-) -> bool {
-  let Some(primary) = record.primary_build_output() else {
-    return false;
-  };
-  let Ok(report) = FactoryProtectedValidationReport::deserialize(record.payload().value()) else {
-    return false;
-  };
-  let Some(facts) = record.build_provenance().and_then(|build| {
+) -> Option<VerifiedFactoryValidation> {
+  let primary = record.primary_build_output()?;
+  let report = FactoryProtectedValidationReport::deserialize(record.payload().value()).ok()?;
+  let facts = record.build_provenance().and_then(|build| {
     let output = build
       .outputs()
       .iter()
       .find(|output| output.name.as_str() == facts_output)?;
     ValidationFacts::deserialize(output.data.as_ref()?.payload().value()).ok()
-  }) else {
-    return false;
-  };
-  let Ok(repository) = repository_checks(record.input()) else {
-    return false;
-  };
-  report.candidate == *candidate
+  })?;
+  let repository = repository_checks(record.input()).ok()?;
+  let require_targets = requires_repository_targets(record.input().payload().schema());
+  (report.candidate == *candidate
     && !report.classes.is_empty()
-    && report_has_expected_classes(
-      &report,
-      &facts.covered_classes,
-      &repository,
-      requires_repository_targets(record.input().payload().schema()),
-    )
+    && report_has_expected_classes(&report, &facts.covered_classes, &repository, require_targets)
     && report
       .classes
       .iter()
@@ -253,7 +275,12 @@ pub(crate) fn protected_validation_passed(
         digest,
         &facts.covered_classes,
       )
-    })
+    }))
+  .then_some(VerifiedFactoryValidation {
+    report,
+    repository,
+    require_targets,
+  })
 }
 
 pub(super) fn readonly_test_mounts(intent: &FlowBuildIntent) -> bool {

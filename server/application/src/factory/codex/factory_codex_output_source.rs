@@ -414,7 +414,7 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
     let program = compiled.managed_program(compiler_inputs).map_err(|_| Invalid)?;
     let required = crate::factory::execution::factory_build_materialization::managed_factory_enforcement(
       &program.required_enforcement,
-      source_scope.as_ref(),
+      causality,
     );
     if managed.execution() != &program.execution || template.required_factory_enforcement() != Some(required.as_slice())
     {

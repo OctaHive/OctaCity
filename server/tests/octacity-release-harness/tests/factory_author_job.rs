@@ -100,6 +100,7 @@ fn author_fixture_compiles_the_original_repository_subject_without_guest_executi
     author_name: "Fixture author".into(),
     author_email: "fixture@example.test".into(),
     committed_at: 1,
+    commit_style: None,
     patch_max_bytes: None,
     policy: ChangeSetCapturePolicyV3 {
       allowed_path_prefixes: vec!["public/approved".into()],
@@ -292,6 +293,7 @@ async fn signed_compiled_author_job_captures_only_its_declared_change() {
     author_name: "Qualified operator".to_owned(),
     author_email: "operator@example.test".to_owned(),
     committed_at: 1,
+    commit_style: None,
     patch_max_bytes: None,
     policy: ChangeSetCapturePolicyV3 {
       allowed_path_prefixes: vec!["public/approved".to_owned()],

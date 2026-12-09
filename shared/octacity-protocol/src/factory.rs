@@ -311,6 +311,23 @@ pub struct FactoryCausalityV3 {
 }
 
 impl FactoryCausalityV3 {
+  /// Ordered capabilities required by optional fields in the signed Factory intent.
+  pub fn enforcement_extensions(&self) -> impl Iterator<Item = FactoryEnforcementCapabilityV3> {
+    [
+      self
+        .source_scope
+        .is_some()
+        .then_some(FactoryEnforcementCapabilityV3::SourceVisibilityV1),
+      self
+        .change_set_capture
+        .as_ref()
+        .and_then(|capture| capture.commit_style)
+        .map(ChangeSetCommitStyleV3::required_enforcement),
+    ]
+    .into_iter()
+    .flatten()
+  }
+
   pub(crate) fn validate(&self, inputs: &ProtectedInputManifestV3) -> Result<(), String> {
     for (name, value) in [
       ("factory.factory_run_id", self.factory_run_id.as_str()),
@@ -473,8 +490,12 @@ pub struct ChangeSetCaptureV3 {
   pub author_name: String,
   /// Canonical author and committer email address.
   pub author_email: String,
-  /// Deterministic Unix second selected by the immutable capture instruction.
+  /// Frozen Unix second. Installed templates with a commit style omit it until dispatch.
+  #[serde(default)]
   pub committed_at: u64,
+  /// Optional versioned Git message style. Absence preserves historical commits.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub commit_style: Option<ChangeSetCommitStyleV3>,
   /// Optional bounded textual patch. The bundle and manifest are always required.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub patch_max_bytes: Option<u64>,
@@ -483,6 +504,23 @@ pub struct ChangeSetCaptureV3 {
   /// Optional trusted report emitted after capture, independent of model output.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub observation: Option<ChangeSetObservationOutputV3>,
+}
+
+/// Message format for an Agent-generated ChangeSet commit.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeSetCommitStyleV3 {
+  /// Conventional Commits subject derived from changed paths, with the attempt ID in the body.
+  ConventionalV1,
+}
+
+impl ChangeSetCommitStyleV3 {
+  /// Agent capability needed to execute this style, shared by readiness and signed placement.
+  pub const fn required_enforcement(self) -> FactoryEnforcementCapabilityV3 {
+    match self {
+      Self::ConventionalV1 => FactoryEnforcementCapabilityV3::ChangeSetCommitStyleV1,
+    }
+  }
 }
 
 /// Signed logical publication identity; it never selects a filesystem path.
@@ -576,12 +614,21 @@ pub struct ChangeSetCapturePolicyV3 {
 impl ChangeSetCaptureV3 {
   /// Validates the bounded canonical commit instruction independently of Git.
   pub fn validate(&self) -> Result<(), String> {
+    self.validate_fields(false)
+  }
+
+  /// Validates an installed template before the Server freezes its attempt time.
+  pub fn validate_template(&self) -> Result<(), String> {
+    self.validate_fields(self.commit_style.is_some())
+  }
+
+  fn validate_fields(&self, allow_unresolved_time: bool) -> Result<(), String> {
     bounded_capture_author("factory.change_set_capture.author_name", &self.author_name)?;
     bounded_capture_author("factory.change_set_capture.author_email", &self.author_email)?;
     if !self.author_email.contains('@') {
       return Err("ChangeSet capture author email must contain '@'".to_owned());
     }
-    if self.committed_at == 0 {
+    if self.committed_at == 0 && !allow_unresolved_time {
       return Err("ChangeSet capture time must be greater than zero".to_owned());
     }
     if self
@@ -1198,10 +1245,12 @@ pub enum FactoryEnforcementCapabilityV3 {
   ManagedOctaExecution,
   /// Exact selected path/line visibility, never an unrestricted checkout mount.
   SourceVisibilityV1,
+  /// Trusted capture supports the signed `conventional_v1` commit message style.
+  ChangeSetCommitStyleV1,
 }
 
 impl FactoryEnforcementCapabilityV3 {
-  /// Complete ordered v3 enforcement vocabulary.
+  /// Ordered baseline enforcement for every v3 Job.
   pub const ALL: [Self; 20] = [
     Self::PluginIdentity,
     Self::ExecutableIdentity,
@@ -1239,9 +1288,7 @@ pub(crate) fn validate_factory_execution(
   }
   let scoped = factory.and_then(|value| value.source_scope.as_ref());
   let mut expected = FactoryEnforcementCapabilityV3::ALL.to_vec();
-  if scoped.is_some() {
-    expected.push(FactoryEnforcementCapabilityV3::SourceVisibilityV1);
-  }
+  expected.extend(factory.into_iter().flat_map(FactoryCausalityV3::enforcement_extensions));
   if required != expected {
     return Err("JobSpec v3 requires the complete ordered enforcement vocabulary".to_owned());
   }

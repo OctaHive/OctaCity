@@ -63,6 +63,7 @@ async fn creates_reproducible_hook_free_bundle_manifest_patch_and_provenance() {
     author_name: "OctaCity Factory".to_owned(),
     author_email: "factory@octacity.invalid".to_owned(),
     committed_at: 1,
+    commit_style: None,
     patch_max_bytes: Some(64 * 1024),
     policy: policy(),
 
@@ -171,9 +172,11 @@ async fn creates_reproducible_hook_free_bundle_manifest_patch_and_provenance() {
     git_output(
       &git,
       &inspection,
-      &["show", "-s", "--format=%an|%ae|%at|%P", "FETCH_HEAD"]
+      &["show", "-s", "--format=%an|%ae|%at|%ct|%P|%s", "FETCH_HEAD"]
     ),
-    format!("OctaCity Factory|factory@octacity.invalid|1|{base}")
+    format!(
+      "OctaCity Factory|factory@octacity.invalid|1|1|{base}|OctaCity Factory Node 00000000-0000-0000-0000-000000000003"
+    )
   );
   assert!(!first_dir.join("capture.git").exists());
 }
@@ -671,6 +674,7 @@ impl CaptureFixture {
             author_name: "OctaCity Factory".to_owned(),
             author_email: "factory@octacity.invalid".to_owned(),
             committed_at: 1_767_225_600,
+            commit_style: None,
             patch_max_bytes: Some(64 * 1024),
             policy,
 
@@ -768,6 +772,65 @@ fn digest(path: &Path) -> String {
 }
 
 #[tokio::test]
+async fn conventional_commit_records_changed_path_attempt_and_frozen_time_on_replay() {
+  let fixture = CaptureFixture::new();
+  fs::write(fixture.workspace.join("existing.txt"), "candidate\n").unwrap();
+  fs::write(fixture.workspace.join("new.txt"), "new\n").unwrap();
+  let attempt = "00000000-0000-0000-0000-000000000003";
+  let instruction: ChangeSetCaptureV3 = serde_json::from_value(serde_json::json!({
+    "author_name": "OctaCity Factory",
+    "author_email": "factory@octacity.invalid",
+    "committed_at": 1_767_225_600_u64,
+    "commit_style": "conventional_v1",
+    "policy": policy(),
+  }))
+  .expect("a signed capture supports the conventional commit style");
+  let mut manifests = Vec::new();
+  for name in ["first", "replay"] {
+    let destination = fixture._root.path().join(name);
+    fs::create_dir(&destination).unwrap();
+    let captured = fixture
+      .capturer
+      .capture(
+        CaptureRequest {
+          workspace: fixture.workspace.clone(),
+          destination: destination.clone(),
+          base_revision: fixture.base.clone(),
+          bundle_base_revision: fixture.base.clone(),
+          node_attempt_id: attempt.to_owned(),
+          instruction: instruction.clone(),
+          observation: None,
+        },
+        CancellationToken::new(),
+      )
+      .await
+      .unwrap();
+    manifests.push(captured.manifest);
+    git_run(
+      &fixture.git,
+      &fixture.workspace,
+      &[
+        "fetch",
+        "--quiet",
+        destination.join("change-set.bundle").to_str().unwrap(),
+        &format!("refs/octacity/capture/{attempt}"),
+      ],
+    );
+    assert_eq!(
+      git_output(
+        &fixture.git,
+        &fixture.workspace,
+        &["show", "-s", "--format=%at|%ct%n%B", "FETCH_HEAD"]
+      ),
+      format!(
+        "1767225600|1767225600\nchore(factory): update existing.txt (+1 file)\n\nFactory-Node-Attempt: {attempt}"
+      )
+    );
+  }
+  assert_eq!(manifests[0], manifests[1]);
+}
+
+#[tokio::test]
 async fn captures_changes_from_canonical_host_paths() {
   let fixture = CaptureFixture::new();
   fs::write(fixture.workspace.join("existing.txt"), "candidate\n").unwrap();
@@ -787,6 +850,7 @@ async fn captures_changes_from_canonical_host_paths() {
           author_name: "Operator".to_owned(),
           author_email: "operator@example.test".to_owned(),
           committed_at: 1,
+          commit_style: None,
           patch_max_bytes: Some(64 * 1024),
           policy: policy(),
           observation: None,
@@ -823,6 +887,7 @@ async fn produces_closed_capture_observations_from_the_actual_trusted_commit() {
           author_name: "Operator".into(),
           author_email: "operator@example.test".into(),
           committed_at: 1_767_225_600,
+          commit_style: None,
           patch_max_bytes: None,
           policy: policy(),
           observation: Some(octacity_protocol::ChangeSetObservationOutputV3 {
@@ -908,6 +973,7 @@ async fn rejects_capture_observations_without_canonical_signed_context() {
             author_name: "Operator".into(),
             author_email: "operator@example.test".into(),
             committed_at: 1,
+            commit_style: None,
             patch_max_bytes: None,
             policy: policy(),
             observation: Some(octacity_protocol::ChangeSetObservationOutputV3 {

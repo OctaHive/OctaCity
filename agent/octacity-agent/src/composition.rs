@@ -218,6 +218,7 @@ struct ExecutorAssembly {
 
 #[derive(Default)]
 struct BackendAssembly {
+  change_set_capture: bool,
   legacy: BTreeMap<RuntimeMode, Arc<dyn ExecutionBackend>>,
   routes: Vec<ExecutionBackendRoute>,
   runtimes: Vec<RuntimeCapability>,
@@ -243,19 +244,24 @@ impl BackendAssembly {
     controlled_tools: bool,
   ) -> Result<(), octacity_job::JobError> {
     let route = ExecutionBackendRoute::new(capability.clone(), environment_identity, backend)?;
-    if let Some(capabilities) = factory_enforcement {
+    let route = if let Some(capabilities) = factory_enforcement {
+      let mut enforcement = capabilities.to_vec();
+      if self.change_set_capture {
+        enforcement.push(octacity_protocol::ChangeSetCommitStyleV3::ConventionalV1.required_enforcement());
+      }
+      let route = route.with_factory_enforcement(enforcement.iter().copied())?;
       self.factory_executions.push(FactoryExecutionCapabilityV3 {
         workspace_anchor,
         controlled_tools,
         scoped_validation: controlled_tools,
         execution: capability.clone(),
-        enforcement: capabilities.to_vec(),
+        enforcement,
       });
-    }
-    self.routes.push(match factory_enforcement {
-      Some(capabilities) => route.with_factory_enforcement(capabilities.iter().copied())?,
-      None => route,
-    });
+      route
+    } else {
+      route
+    };
+    self.routes.push(route);
     self.health.push(ready_execution(&capability));
     self.executions.push(capability);
     Ok(())
@@ -492,7 +498,11 @@ async fn build_executor(
       .ok_or("validated aggregate cache capacity overflowed")?;
     octacity_execution::validate_process_cache_capacity_root(&validated.config.cache.root, aggregate_max_bytes)?;
   }
-  let mut assembly = BackendAssembly::default();
+  let mut assembly = BackendAssembly {
+    // Inventory is returned only after this configured capturer passes installation checks below.
+    change_set_capture: validated.config.change_set_capture.is_some(),
+    ..Default::default()
+  };
   for runtime in &validated.runtimes {
     match runtime {
       ValidatedRuntimeConfig::Host {

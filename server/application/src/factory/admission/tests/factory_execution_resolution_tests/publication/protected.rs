@@ -110,6 +110,7 @@ fn publication_qualifies_scoped_caller_and_verifier_without_historical_metadata(
     caller_native.model_or_tool = caller.model_or_tool.clone();
     let command = caller_native.command.take().unwrap();
     caller_native.compilation = Some(FactoryBuildCompilationContract {
+      capture_commit_style: None,
       permissions: Some(command.permissions),
       capture_write_paths: None,
       scoped_validation: true,

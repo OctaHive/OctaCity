@@ -1,6 +1,9 @@
 //! Resolve once against one owned catalog value; installation updates cannot mix slots.
 use crate::{ApplicationError, FactoryValidationDiagnostics};
-use octacity_server_factory::{AdmittedFlow, FactoryConfigurationChoices};
+use octacity_server_factory::{
+  AdmittedFlow, FactoryConfigurationChoices, FlowBuildBinding, FlowDefinitionRef, FlowExecutionBinding,
+  FlowNodeDefinition,
+};
 
 /// Every admission ingress resolves against one catalog view before retaining its Run.
 pub(crate) async fn resolve_installed(
@@ -49,12 +52,44 @@ pub(super) fn resolve(
   }));
   flow.with_execution_bindings(pins).map_err(|_| unavailable())
 }
-/// Qualify one logical slot for validation or admission without changing its published definition.
-pub(crate) fn resolve_binding(
-  pin: &octacity_server_factory::FlowExecutionBinding,
-  node: &octacity_server_factory::FlowNodeDefinition,
+/// Node bindings for authoring and readiness, resolved with the same rules as Run admission.
+pub(crate) fn resolve_node_build_bindings(
+  definition: FlowDefinitionRef,
+  node: &FlowNodeDefinition,
   choices: &FactoryConfigurationChoices,
-) -> Result<octacity_server_factory::FlowExecutionBinding, ApplicationError> {
+) -> Result<Vec<FlowBuildBinding>, ApplicationError> {
+  node
+    .build()
+    .map(|binding| (None, binding))
+    .into_iter()
+    .chain(node.profile_selection().into_iter().flat_map(|selection| {
+      selection
+        .candidates
+        .iter()
+        .map(|(key, candidate)| (Some(key), &candidate.build))
+    }))
+    .map(|(candidate, binding)| {
+      if binding.execution_contract.is_none() {
+        return Ok(binding.clone());
+      }
+      let pin = FlowExecutionBinding {
+        definition,
+        node: node.key().clone(),
+        candidate: candidate.cloned(),
+        binding: binding.clone(),
+        command_elapsed_limit_millis: None,
+      };
+      resolve_binding(&pin, node, choices).map(|pin| pin.binding)
+    })
+    .collect()
+}
+
+/// Qualify one logical slot without changing its published definition.
+fn resolve_binding(
+  pin: &FlowExecutionBinding,
+  node: &FlowNodeDefinition,
+  choices: &FactoryConfigurationChoices,
+) -> Result<FlowExecutionBinding, ApplicationError> {
   let unavailable = || unavailable_slot(pin);
   let requirement = pin
     .binding

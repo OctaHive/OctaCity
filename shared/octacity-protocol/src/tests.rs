@@ -240,13 +240,12 @@ fn v3_spec() -> JobSpecV3 {
   }
 }
 
-#[test]
-fn v3_change_set_capture_is_bounded_and_requires_explicit_source_write_authority() {
-  let mut value = v3_spec();
-  value.factory.as_mut().unwrap().change_set_capture = Some(ChangeSetCaptureV3 {
+fn change_set_capture_fixture() -> ChangeSetCaptureV3 {
+  ChangeSetCaptureV3 {
     author_name: "OctaCity Factory".to_owned(),
     author_email: "factory@octacity.invalid".to_owned(),
     committed_at: 1_767_225_600,
+    commit_style: None,
     patch_max_bytes: Some(1024),
     policy: ChangeSetCapturePolicyV3 {
       allowed_path_prefixes: vec![".".to_owned()],
@@ -260,7 +259,58 @@ fn v3_change_set_capture_is_bounded_and_requires_explicit_source_write_authority
     },
 
     observation: None,
-  });
+  }
+}
+
+#[test]
+fn signed_conventional_capture_requires_explicit_agent_support() {
+  let key = SigningKey::from_bytes(&[41; 32]);
+  let keys = BTreeMap::from([("test-key".to_owned(), key.verifying_key())]);
+  let mut spec = v3_spec();
+  spec.factory.as_mut().unwrap().change_set_capture = Some(change_set_capture_fixture());
+  let mut wire = serde_json::to_value(spec).unwrap();
+  let verify = |wire: &serde_json::Value| {
+    verify_compatible_job_spec(
+      &signed_envelope(wire, &key),
+      &keys,
+      JobBinding {
+        job_id: "job-1",
+        attempt: 1,
+        now: 100,
+      },
+    )
+  };
+  assert!(
+    verify(&wire).is_ok(),
+    "historical captures use the baseline capabilities"
+  );
+  wire["factory"]["change_set_capture"]["commit_style"] = serde_json::json!("conventional_v1");
+  assert!(
+    matches!(verify(&wire), Err(JobSpecError::Validation(reason)) if reason.contains("ordered enforcement")),
+    "a styled capture must not advertise only the legacy enforcement contract"
+  );
+  wire["required_enforcement"]
+    .as_array_mut()
+    .unwrap()
+    .push(serde_json::json!("change_set_commit_style_v1"));
+  assert!(
+    verify(&wire).is_ok(),
+    "a styled capture is valid with the additional capability"
+  );
+  wire["factory"]["change_set_capture"]
+    .as_object_mut()
+    .unwrap()
+    .remove("commit_style");
+  assert!(
+    verify(&wire).is_err(),
+    "legacy captures must not require the new capability"
+  );
+}
+
+#[test]
+fn v3_change_set_capture_is_bounded_and_requires_explicit_source_write_authority() {
+  let mut value = v3_spec();
+  value.factory.as_mut().unwrap().change_set_capture = Some(change_set_capture_fixture());
   value.validate(&v3_binding(&value)).unwrap();
 
   value

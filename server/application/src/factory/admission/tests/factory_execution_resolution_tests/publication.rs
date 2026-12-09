@@ -71,6 +71,7 @@ fn publication_keeps_missing_task_context_diagnostic_across_compatible_implement
     let (configuration, mut current) = fixture();
     let command = current.command.take().unwrap();
     current.compilation = Some(FactoryBuildCompilationContract {
+      capture_commit_style: None,
       permissions: Some(command.permissions),
       capture_write_paths: None,
       scoped_validation: false,

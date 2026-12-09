@@ -2504,6 +2504,7 @@ export const enMessages = {
   'factory.publication.conflict_outcome': 'On publication conflict',
   'factory.publication.rejected_outcome': 'On publication rejection',
   'factory.publication.review_metadata': 'Review metadata input path',
+  'factory.publication.include_verified_checks': 'Include verified checks in the pull request',
   'factory.humanReview': 'Review and continuation',
   'factory.humanDelivery': 'Confirm delivery',
   'factory.humanPromotion': 'Confirm promotion',

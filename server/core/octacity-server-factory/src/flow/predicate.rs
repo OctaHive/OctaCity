@@ -294,14 +294,8 @@ impl FlowGateProgram {
     {
       return Err(invalid());
     }
-    let failure_output = if precondition_passed {
-      None
-    } else {
-      self.precondition_failure_output.as_ref()
-    };
-    let payload = failure_output
-      .or_else(|| self.outputs.get(outcome))
-      .or(self.default_output.as_ref())
+    let payload = self
+      .output_mapping(outcome, precondition_passed)
       .ok_or_else(invalid)?
       .project(input.payload(), schema)?;
     FlowNodeRecord::new(
@@ -392,6 +386,32 @@ impl FlowGateProgram {
     output.is_some_and(|mapping| mapping.selects_only(path, check))
       && failed.is_none_or(|mapping| mapping.selects_only(path, check))
   }
+
+  /// Resolves the selected output field through the gate's frozen input and observation time.
+  pub fn recorded_output_sources(&self, record: &FlowNodeRecord, path: &str) -> Result<Vec<String>, FactoryError> {
+    let input = record.input().payload();
+    let at = Value::from(record.observed_at().unix_millis());
+    let (outcome, precondition_passed) = self.select_with_time(input, Some(at))?;
+    if outcome != record.outcome() {
+      return Err(invalid());
+    }
+    self
+      .output_mapping(outcome, precondition_passed)
+      .map(|mapping| mapping.selected_source_paths(input.value(), path))
+      .ok_or_else(invalid)
+  }
+
+  fn output_mapping(&self, outcome: &FactoryKey, precondition_passed: bool) -> Option<&FlowDataMapping> {
+    let failure_output = if precondition_passed {
+      None
+    } else {
+      self.precondition_failure_output.as_ref()
+    };
+    failure_output
+      .or_else(|| self.outputs.get(outcome))
+      .or(self.default_output.as_ref())
+  }
+
   pub(crate) fn validate_outcomes(&self, node: &FlowNodeDefinition) -> Result<(), FactoryError> {
     if node.outcome(&self.fallback).is_none() || self.rules.iter().any(|rule| node.outcome(&rule.outcome).is_none()) {
       return Err(invalid());

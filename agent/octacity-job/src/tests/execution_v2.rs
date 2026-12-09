@@ -2483,6 +2483,7 @@ fn capture_causality() -> FactoryCausalityV3 {
       author_name: "OctaCity Factory".to_owned(),
       author_email: "factory@octacity.invalid".to_owned(),
       committed_at: 1_767_225_600,
+      commit_style: None,
       patch_max_bytes: Some(1024),
       policy: ChangeSetCapturePolicyV3 {
         allowed_path_prefixes: vec![".".to_owned()],

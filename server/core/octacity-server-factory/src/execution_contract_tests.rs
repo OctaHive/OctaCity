@@ -198,6 +198,7 @@ fn role_compilers_use_the_same_logical_interface_and_authority_boundary_as_comma
   let command = row.command.take().unwrap();
   row.plugin = reference("report-protocol");
   row.compilation = Some(FactoryBuildCompilationContract {
+    capture_commit_style: None,
     permissions: Some(command.permissions),
     scoped_validation: false,
     task_digest: command.task_digest,
@@ -504,6 +505,7 @@ fn native_profile_qualification_preserves_independent_verifiers_and_executor_own
   let mut row = implementation(project, logical, 11);
   row.command = None;
   row.compilation = Some(FactoryBuildCompilationContract {
+    capture_commit_style: None,
     permissions: Some(contract.permissions),
     scoped_validation: false,
     role_profiles: true,

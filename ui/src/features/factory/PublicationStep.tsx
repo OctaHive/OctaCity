@@ -9,6 +9,7 @@ type Node = S['FactoryFlowNodeDefinition'];
 type Choice = S['FactoryCandidatePublicationChoice'];
 
 export const publishCandidateAction = 'publish_candidate';
+const verificationInputs = ['valid_until', 'review_record', 'review_metadata'] as const;
 
 export const publicationKey = (choice: Choice) =>
   `${sourceReferenceKey(choice.plugin)}:${sourceReferenceKey(choice.target)}`;
@@ -43,6 +44,8 @@ export function PublicationStep({
   const { t } = usePresentation();
   const action = node.action?.action === publishCandidateAction ? node.action : null;
   const parameters = fields(action?.parameters);
+  const canIncludeChecks = verificationInputs.every((field) => parameters[field]);
+  const includeChecks = parameters.include_verified_checks === true;
   const configured = publicationChoice(action, choices);
   const [selection, setSelection] = useState<string>();
   const selected = choices.find((choice) => publicationKey(choice) === selection);
@@ -166,6 +169,18 @@ export function PublicationStep({
               </label>
             );
           })}
+          {canIncludeChecks || includeChecks ? (
+            <label>
+              <input
+                type="checkbox"
+                checked={includeChecks}
+                onChange={({ target }) =>
+                  update('include_verified_checks', target.checked || undefined)
+                }
+              />
+              {t('factory.publication.include_verified_checks')}
+            </label>
+          ) : null}
           {(['conflict_outcome', 'rejected_outcome'] as const).map((field) => {
             const label = t(`factory.publication.${field}`);
             const value = parameters[field];

@@ -320,6 +320,34 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         self.assertEqual(len(current), 1)
         self.assertEqual(setup.delivery_models(upgraded, project, capture, ["ui"], code_build=compiler["build_configuration"]), upgraded)
 
+    def test_delivery_installs_attempt_commit_metadata_and_retains_the_legacy_coder(self):
+        import factory_delivery_setup as setup
+        from factory_execution_contracts import declare_model, selection
+
+        catalog, project_id, capture, build, _ = model_installation_fixture()
+        source_build = {**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"}
+        legacy = setup.delivery_models(catalog, project_id, capture, ["ui"], code_build=source_build)
+        project = legacy["projects"][0]
+        runtime = project["role_profiles"]["delivery-coder"]
+        compiler, = (row for row in legacy["codex"] if row["toolchain"] == runtime["ceiling"]["toolchain"])
+        instruction = compiler["capture"]["instruction"]
+        instruction.pop("commit_style", None)
+        instruction["committed_at"] = 1
+        declare_model(legacy, "delivery-coder", compiler, runtime, setup.triage._reference("factory.codex.result.v1"))
+        original = copy.deepcopy(legacy)
+        previous, = (row for row in legacy["execution_contracts"] if row["identity"] == "delivery-coder")
+
+        upgraded = setup.delivery_models(legacy, project_id, capture, [], code_build=source_build)
+        current, = (row for row in upgraded["execution_contracts"] if row["identity"] == "delivery-coder")
+        installed, = (row for row in upgraded["codex"] if row["toolchain"]["model"] == current["model_or_tool"])
+        self.assertEqual(installed["capture"]["instruction"].get("commit_style"), "conventional_v1")
+        self.assertNotIn("committed_at", installed["capture"]["instruction"])
+        self.assertEqual(installed["capture"]["instruction"]["policy"]["allowed_path_prefixes"], ["ui"])
+        self.assertIn(compiler, upgraded["codex"])
+        self.assertIn(selection(previous), upgraded["retained_execution_implementations"])
+        self.assertEqual(legacy, original)
+        self.assertEqual(setup.delivery_models(upgraded, project_id, capture, [], code_build=source_build), upgraded)
+
     def test_reviewer_public_checks_get_offline_tools_and_resources_without_source_write_access(self):
         import factory_delivery_setup as setup
         catalog, project, capture, build, _ = model_installation_fixture()
@@ -1561,6 +1589,26 @@ class FactoryDeliverySetupTests(unittest.TestCase):
                 self.assertFalse(any(unicodedata.category(character) == "Cc" for character in instructions),
                                  "FactoryText rejects control characters, including multiline code fences")
 
+    def test_installed_profiles_check_task_behavior_and_preserved_contracts(self):
+        import factory_delivery_setup as setup
+        catalog, project_id, capture, build, _ = model_installation_fixture()
+        installed = setup.delivery_models(catalog, project_id, capture, ["ui", "tools"],
+            code_build={**build, "id": "4b525743-53a3-4f58-a85a-6fd8381f4aec"})
+        profiles = installed["projects"][0]["role_profiles"]
+        for alias, requirements in (
+            ("delivery-coder", ("before editing", "reproduce the reported failure", "expected to pass on both revisions")),
+            ("delivery-reviewer", ("public boundary", "existing callers", "missing regression coverage")),
+            (setup.TESTER_PREPARE_MODE, ("accepted behavior", "public boundaries", "preserve existing behavior")),
+        ):
+            with self.subTest(role=alias):
+                ceiling = profiles[alias]["ceiling"]
+                compiler, = (row for row in installed["codex"] if row["toolchain"] == ceiling["toolchain"]
+                    and row["build_configuration"] == ceiling["build_configuration"])
+                instructions = compiler["instructions"].lower()
+                for requirement in requirements:
+                    self.assertIn(requirement, instructions)
+                self.assertNotIn("tools.tests.test_factory_model_session", instructions)
+
     def test_installed_tester_instructions_preserve_fractional_comparisons(self):
         import factory_delivery_setup as setup
         catalog, project_id, capture, build, _ = model_installation_fixture()
@@ -1764,7 +1812,7 @@ JS
             compilers[4]["execution_mode"] = "scoped_validation"
             capture = _reference("git")
             compilers[0]["capture"] = {"tool": capture, "instruction": {
-                "patch_max_bytes": 4194304, "policy": {"allow_empty": True}}}
+                "patch_max_bytes": 4194304, "commit_style": "conventional_v1", "policy": {"allow_empty": True}}}
             runtimes["delivery-coder"]["ceiling"]["permissions"]["outputs"] = {
                 "kinds": ["change-set.patch"], "max_artifact_count": 4096,
                 "max_artifact_bytes": 33554432, "max_report_count": 4096, "max_report_bytes": 33554432}

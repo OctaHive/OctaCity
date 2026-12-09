@@ -2022,6 +2022,7 @@ fn factory_materialization_signs_capture_only_inside_the_frozen_profile_scope() 
     author_name: "Configured operator".to_owned(),
     author_email: "operator@example.test".to_owned(),
     committed_at: 1,
+    commit_style: None,
     patch_max_bytes: Some(1024),
     policy: ChangeSetCapturePolicyV3 {
       allowed_path_prefixes: vec!["specifications/approved".to_owned()],

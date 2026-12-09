@@ -29,14 +29,16 @@ pub struct FactoryManagedJobProgram {
   pub required_enforcement: Vec<FactoryEnforcementCapabilityV3>,
 }
 /// Reconstructs the signed guarantees shared by materialization and retained observation.
-/// A scoped source adds visibility enforcement without dropping native compiler guarantees.
+/// Optional signed features add enforcement without dropping native compiler guarantees.
 pub(crate) fn managed_factory_enforcement(
   native: &[FactoryEnforcementCapabilityV3],
-  source_scope: Option<&octacity_protocol::FactorySourceScopeV1>,
+  causality: &FactoryCausalityV3,
 ) -> Vec<FactoryEnforcementCapabilityV3> {
   let mut required = native.to_vec();
-  if source_scope.is_some() && !required.contains(&FactoryEnforcementCapabilityV3::SourceVisibilityV1) {
-    required.push(FactoryEnforcementCapabilityV3::SourceVisibilityV1);
+  for capability in causality.enforcement_extensions() {
+    if !required.contains(&capability) {
+      required.push(capability);
+    }
   }
   required
 }
@@ -413,8 +415,7 @@ pub fn materialize_factory_managed_build_with_source(
         .inputs
         .sort_by(|left, right| left.artifact_id.cmp(&right.artifact_id));
       protected_inputs.validate().map_err(|_| Invalid)?;
-      let required_enforcement =
-        managed_factory_enforcement(&program.required_enforcement, causality.source_scope.as_ref());
+      let required_enforcement = managed_factory_enforcement(&program.required_enforcement, &causality);
       let template = derive_factory_managed_job_spec_template(FactoryManagedJobSpecInput {
         build: build_snapshot.clone(),
         pipeline_node_id: node.id().clone(),

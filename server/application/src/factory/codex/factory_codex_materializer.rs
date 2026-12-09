@@ -32,7 +32,7 @@ impl FactoryCodexCapturePolicy {
   ) -> Result<Self, crate::CodexCompilationError> {
     use crate::factory::codex::factory_codex_contract::{CODEX_RUN_PROVENANCE, CODEX_RUN_RESULT, CODEX_RUN_TRACE};
     instruction
-      .validate()
+      .validate_template()
       .map_err(|_| crate::CodexCompilationError::CandidateWriteAccess)?;
     if instruction.observation.as_ref().is_some_and(|observation| {
       [CODEX_RUN_PROVENANCE, CODEX_RUN_RESULT, CODEX_RUN_TRACE].contains(&observation.name.as_str())
@@ -140,7 +140,16 @@ impl FactoryCodexCapturePolicy {
     }
     let mut instruction = self.instruction.clone();
     instruction.policy.allowed_path_prefixes = paths.iter().map(|path| path.as_str().to_owned()).collect();
-    Self::new(self.tool.clone(), instruction)
+    if instruction.commit_style.is_some() {
+      // Recovery uses the same durable attempt time, independent of the current clock.
+      instruction.committed_at =
+        u64::try_from(intent.node().started_at().unix_millis() / 1000).map_err(|_| MissingAuthority)?;
+    }
+    instruction.validate().map_err(|_| MissingAuthority)?;
+    Ok(Self {
+      tool: self.tool.clone(),
+      instruction,
+    })
   }
 
   pub(crate) fn validate_intent(
@@ -279,6 +288,10 @@ impl FactoryCodexBuildProfile {
       model_or_tool: self.toolchain.model.clone(),
       pipeline_node: self.pipeline_node.clone(),
       compilation: Some(octacity_server_factory::FactoryBuildCompilationContract {
+        capture_commit_style: self
+          .capture
+          .as_ref()
+          .and_then(|capture| capture.instruction().commit_style),
         permissions: Some(self.project_permissions.clone()),
         scoped_validation: self.consumer == FactoryCredentialConsumer::ToolReasoning && self.tool_risk.is_none(),
         capture_write_paths: self.capture.as_ref().map(|capture| {

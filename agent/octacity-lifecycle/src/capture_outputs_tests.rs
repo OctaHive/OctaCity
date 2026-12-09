@@ -125,6 +125,7 @@ async fn assert_capture_report(unchanged: bool) {
         author_name: "Operator".to_owned(),
         author_email: "operator@example.test".to_owned(),
         committed_at: 1,
+        commit_style: None,
         patch_max_bytes: unchanged.then_some(4096),
         policy: ChangeSetCapturePolicyV3 {
           allowed_path_prefixes: vec![".".to_owned()],

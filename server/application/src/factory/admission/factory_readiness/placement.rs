@@ -90,20 +90,26 @@ impl FactoryReadinessPlacement {
     let mut pools = std::collections::BTreeMap::new();
     let mut expiry = end;
     let mut queue = false;
-    for node in target
+    for (definition, node) in target
       .flow()
       .closure
       .definitions()
       .iter()
-      .flat_map(|definition| definition.nodes())
-      .filter(|node| node.is_required())
+      .flat_map(|definition| std::iter::repeat(definition.reference()).zip(definition.nodes()))
+      .filter(|(_, node)| node.is_required() && node.build_bindings().next().is_some())
     {
-      for binding in node.build_bindings() {
-        // Requested tool authority needs the installed plugin's exact control contract.
-        // Inventory capability names cannot supply missing mode/response-limit policy.
-        if node.permissions().tools().next().is_some() {
-          return result(Unknown, "tool_control_unobserved", end);
-        }
+      // Requested tool authority needs the installed plugin's exact control contract.
+      // Inventory capability names cannot supply missing mode/response-limit policy.
+      if node.permissions().tools().next().is_some() {
+        return result(Unknown, "tool_control_unobserved", end);
+      }
+      let Some(choices) = choices else {
+        return result(Unknown, "pipeline_contract_unobserved", end);
+      };
+      let Ok(bindings) = crate::factory::admission::resolve_node_build_bindings(definition, node, choices) else {
+        return result(Unknown, "pipeline_contract_unobserved", end);
+      };
+      for binding in &bindings {
         let pin = &binding.build_configuration;
         if crate::factory::authoring::factory_configuration_choices::require_visible_reference(
           policy,
@@ -126,7 +132,7 @@ impl FactoryReadinessPlacement {
         else {
           return result(Unknown, "execution_context_unavailable", end);
         };
-        let Some(contract) = choices.and_then(|choices| choices.build_pipeline_contract(binding)) else {
+        let Some(contract) = choices.build_pipeline_contract(binding) else {
           return result(Unknown, "pipeline_contract_unobserved", end);
         };
         if !contract.matches_nodes(execution.pipeline.dag.nodes().iter().map(|node| node.id())) {
@@ -194,13 +200,21 @@ impl FactoryReadinessPlacement {
         ) else {
           return result(Blocked, "execution_policy_incompatible", end);
         };
+        let mut enforcement = octacity_protocol::FactoryEnforcementCapabilityV3::ALL.to_vec();
+        enforcement.extend(
+          contract
+            .compilation
+            .as_ref()
+            .and_then(|compiler| compiler.capture_commit_style)
+            .map(octacity_protocol::ChangeSetCommitStyleV3::required_enforcement),
+        );
         for job in execution.pipeline.dag.nodes() {
           let requirements =
             crate::builds::build_configuration_job_policy::configuration_job_requirements(definition, job);
           let required = octacity_server_scheduler::PlacementRequirements {
             job: &requirements,
             policy: job_policy.placement_policy(octacity_protocol::EXECUTION_CONTRACT_V3),
-            factory_enforcement: Some(&octacity_protocol::FactoryEnforcementCapabilityV3::ALL),
+            factory_enforcement: Some(&enforcement),
             workspace_anchor: true,
             tool_control: None,
           };

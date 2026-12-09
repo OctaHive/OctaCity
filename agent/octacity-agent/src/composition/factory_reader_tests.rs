@@ -121,3 +121,55 @@ async fn controlled_reader_components_pin_both_binaries_before_registration() {
   assert!(!failure.to_string().contains("substituted"));
   assert!(!failure.to_string().contains(root.to_str().unwrap()));
 }
+
+#[cfg(all(unix, any(target_os = "macos", target_os = "linux")))]
+#[tokio::test]
+async fn registration_advertises_commit_style_only_with_an_installed_capturer() {
+  use std::os::unix::fs::PermissionsExt as _;
+
+  let _guard = component_graph_guard().await;
+  let fixture = installed_agent_fixture("https://coordinator.example");
+  let canonical: serde_json::Value = serde_json::from_str(include_str!(
+    "../../../../shared/protocol-fixtures/job-spec/job-spec-v3.json"
+  ))
+  .unwrap();
+  let mut document: toml::Value = toml::from_str(&fs::read_to_string(&fixture.config).unwrap()).unwrap();
+  document.as_table_mut().unwrap().insert(
+    "factory_permissions".to_owned(),
+    toml::Value::try_from(&canonical["permissions"]).unwrap(),
+  );
+  let executable = fixture._temporary.path().join("git");
+  fs::write(&executable, "git fixture").unwrap();
+  fs::set_permissions(&executable, fs::Permissions::from_mode(0o500)).unwrap();
+
+  for capture in [false, true] {
+    if capture {
+      let config = toml::Value::try_from(serde_json::json!({
+        "provider": "git",
+        "executable": {
+          "path": executable,
+          "version": "2.51.0",
+          "platform": "linux-aarch64",
+          "sha256": "97f51f5514d9b2cd86385fe7eb81f9f7306fadd3e7c8486291ea026fbd324e91"
+        }
+      }))
+      .unwrap();
+      document
+        .as_table_mut()
+        .unwrap()
+        .insert("change_set_capture".to_owned(), config);
+    }
+    fs::write(&fixture.config, toml::to_string(&document).unwrap()).unwrap();
+    let components = Components::load(&fixture.config).await.unwrap();
+    let [route] = components.inventory.factory_executions.as_slice() else {
+      panic!("expected one qualified Factory route");
+    };
+    assert_eq!(
+      route
+        .enforcement
+        .contains(&FactoryEnforcementCapabilityV3::ChangeSetCommitStyleV1),
+      capture
+    );
+    assert!(route.enforcement.starts_with(&FactoryEnforcementCapabilityV3::ALL));
+  }
+}

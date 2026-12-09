@@ -52,6 +52,9 @@ CODER_INSTRUCTIONS = (
     "Each acceptance_line identifies a 1-based public acceptance line; comparison evaluates actual "
     "against expected (equal, greater or less_or_equal), with 1/0 for Boolean checks. "
     "Fix the reported behavior and rerun public checks. Do not request or reconstruct private test source. "
+    "Before editing, choose observable acceptance checks and identify existing contracts affected by the change. "
+    "For a defect, reproduce the reported failure with a public regression when feasible. Distinguish the regression "
+    "from compatibility checks expected to pass on both revisions. For a feature, cover the main and relevant error paths. "
     "On every attempt, including rework, inspect the project manifests and instructions, run existing tests "
     "for the affected behavior, relevant regression tests, and applicable builds, type checks and lint. Fix failures and "
     "rerun the affected checks before finishing; checking only the new test is insufficient. "
@@ -88,6 +91,8 @@ REVIEWER_INSTRUCTIONS = (
     "Review the selected read-only candidate snapshot under /workspace/source against the accepted task. "
     "The frozen input identifies its revision and digest; the isolated source can omit .git metadata. "
     "Read the verified candidate change summary to identify changes within the selected code scope. "
+    "Review the regression at its public boundary and check that existing callers and saved data still work. "
+    "Treat missing regression coverage for a material acceptance or compatibility case as a finding. "
     "Its complete flag states whether that scope covers all captured changes. The raw bundle and manifest "
     "remain private controller inputs. If the result contract requests input_digest, copy the exact "
     "input_digest from /octacity/protected/task-envelope.json; it identifies this invocation. "
@@ -136,7 +141,9 @@ TEST_VERIFIER_INSTRUCTIONS = (
 TEST_AUTHOR_INSTRUCTIONS = (
     "Author a POSIX shell check; argument 1 is the candidate source directory. Inspect the project's "
     "dependency manifests, build configuration and existing test commands before choosing tools, layout "
-    "or module format. For Node, respect CommonJS/ESM: temporary files outside the package need explicit "
+    "or module format. Derive assertions from accepted behavior at public boundaries. "
+    "Cover relevant negative cases and preserve existing behavior required by the task, including old inputs when applicable. "
+    "For Node, respect CommonJS/ESM: temporary files outside the package need explicit "
     ".cjs/.cts or .mjs/.mts extensions. ESM uses imports; declare require with createRequire(import.meta.url) "
     "from node:module when needed. "
     "Support OCTACITY_TEST_PHASE=preflight: collect/load/compile tests without product assertions. "
@@ -189,6 +196,7 @@ READER_CPU_MILLIS = 1000
 SCOPED_TESTER_CPU_MILLIS = 2 * READER_CPU_MILLIS
 # Coder diagnostics can precede any source edit; acceptance still requires the Flow gates.
 CODER_CAPTURE_ALLOW_EMPTY = True
+CODER_COMMIT_STYLE = "conventional_v1"
 
 
 def _runtime_instructions_current(catalog: dict, runtime: dict, alias: str) -> bool:
@@ -209,6 +217,7 @@ def _coder_capture_current(catalog: dict, runtime: dict, policy: dict) -> bool:
         and any(row["toolchain"] == ceiling["toolchain"]
                 and row["build_configuration"] == ceiling["build_configuration"]
                 and row.get("capture", {}).get("instruction", {}).get("patch_max_bytes") == policy["candidate_patch_max_bytes"]
+                and row.get("capture", {}).get("instruction", {}).get("commit_style") == CODER_COMMIT_STYLE
                 and row.get("capture", {}).get("instruction", {}).get("policy", {}).get("allow_empty") is CODER_CAPTURE_ALLOW_EMPTY
                 for row in catalog["codex"]))
 
@@ -768,6 +777,7 @@ def delivery_models(catalog: dict, project_id: str, capture_tool: dict, write_di
             if alias == "delivery-coder":
                 identity["candidate_patch_max_bytes"] = policy["candidate_patch_max_bytes"]
                 identity["capture_allow_empty"] = CODER_CAPTURE_ALLOW_EMPTY
+                identity["commit_style"] = CODER_COMMIT_STYLE
             runtime_alias += "-" + hashlib.sha256(_json(identity)).hexdigest()[:12]
         if plugin is not None:
             grants["plugins"] = [selected_plugin]
@@ -817,7 +827,7 @@ def delivery_models(catalog: dict, project_id: str, capture_tool: dict, write_di
             entry["capture"] = {"tool": capture_tool, "instruction": {
                 "patch_max_bytes": policy["candidate_patch_max_bytes"],
                 "author_name": "OctaCity Factory", "author_email": "factory@octacity.local",
-                "committed_at": 1, "policy": {
+                "commit_style": CODER_COMMIT_STYLE, "policy": {
                     "allowed_path_prefixes": sorted(set(write_directories)),
                     "forbidden_control_paths": [".github", ".octa", "Octafile.yml"],
                     "max_changed_paths": 32, "max_file_bytes": 1024 * 1024, "max_total_bytes": 4 * 1024 * 1024,

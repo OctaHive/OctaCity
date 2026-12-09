@@ -1233,7 +1233,7 @@ fn an_expired_trusted_action_settles_its_original_operation_and_leaves_running_w
 struct Publisher {
   requests: Mutex<Vec<FactoryCandidatePublicationRequest>>,
   published: Mutex<Option<FactoryCandidatePublication>>,
-  lose_response: std::sync::atomic::AtomicBool,
+  publish_error: Mutex<Option<ApplicationError>>,
   first_recovery_error: Mutex<Option<ApplicationError>>,
 }
 #[async_trait]
@@ -1270,8 +1270,8 @@ impl FactoryCandidatePublisher for Publisher {
       usage: BudgetUsage::default(),
     };
     *self.published.lock().unwrap() = Some(publication.clone());
-    if self.lose_response.swap(false, std::sync::atomic::Ordering::SeqCst) {
-      return Err(ApplicationError::unavailable());
+    if let Some(error) = self.publish_error.lock().unwrap().take() {
+      return Err(error);
     }
     Ok(publication)
   }
@@ -1420,7 +1420,7 @@ fn installed_candidate_publisher_accepts_issue_display_on_its_exact_receipt() {
   let publisher = Arc::new(Publisher {
     requests: Mutex::new(vec![]),
     published: Mutex::new(None),
-    lose_response: std::sync::atomic::AtomicBool::new(false),
+    publish_error: Mutex::new(None),
     first_recovery_error: Mutex::new(None),
   });
   let action = FactoryCandidatePublicationAction::new(reference("publisher"), publisher, installed.clone());
@@ -1461,7 +1461,7 @@ fn prepared_review_metadata_flows_through_the_trusted_publication_action() {
     let publisher = Arc::new(Publisher {
       requests: Mutex::new(vec![]),
       published: Mutex::new(None),
-      lose_response: std::sync::atomic::AtomicBool::new(false),
+      publish_error: Mutex::new(None),
       first_recovery_error: Mutex::new(None),
     });
     let adapter = FactoryFlowActionAdapter::new(Arc::new(FactoryCandidatePublicationAction::new(
@@ -1503,7 +1503,7 @@ fn exact_candidate_publication_recovers_a_lost_response_without_another_write() 
     let publisher = Arc::new(Publisher {
       requests: Mutex::new(vec![]),
       published: Mutex::new(None),
-      lose_response: std::sync::atomic::AtomicBool::new(true),
+      publish_error: Mutex::new(Some(ApplicationError::unavailable())),
       first_recovery_error: Mutex::new(Some(ApplicationError::unavailable())),
     });
     let adapter = Arc::new(FactoryFlowActionAdapter::new(Arc::new(
@@ -1578,7 +1578,7 @@ fn publication_reports_conflict_confirmed_while_recovering_the_lost_response() {
     let publisher = Arc::new(Publisher {
       requests: Mutex::new(vec![]),
       published: Mutex::new(None),
-      lose_response: std::sync::atomic::AtomicBool::new(true),
+      publish_error: Mutex::new(Some(ApplicationError::unavailable())),
       first_recovery_error: Mutex::new(Some(ApplicationError::PreconditionFailed)),
     });
     let runner = FactoryNodeRunner::new(
@@ -1616,7 +1616,7 @@ fn publication_rejects_an_unversioned_target_policy_before_external_effects() {
     let publisher = Arc::new(Publisher {
       requests: Mutex::new(vec![]),
       published: Mutex::new(None),
-      lose_response: std::sync::atomic::AtomicBool::new(false),
+      publish_error: Mutex::new(None),
       first_recovery_error: Mutex::new(None),
     });
     let adapter = Arc::new(FactoryFlowActionAdapter::new(Arc::new(
@@ -1653,7 +1653,7 @@ fn publication_rejects_an_incompatible_receipt_contract_before_any_external_writ
     let publisher = Arc::new(Publisher {
       requests: Mutex::new(vec![]),
       published: Mutex::new(None),
-      lose_response: std::sync::atomic::AtomicBool::new(false),
+      publish_error: Mutex::new(None),
       first_recovery_error: Mutex::new(None),
     });
     let runner = FactoryNodeRunner::new(
@@ -1675,23 +1675,27 @@ fn publication_rejects_an_incompatible_receipt_contract_before_any_external_writ
   });
 }
 
+fn publication_expiry_fixture() -> Harness {
+  harness_with_result(
+    binding(
+      "publisher",
+      "publish_candidate",
+      serde_json::json!({"bundle":"candidate_bytes","manifest":"candidate_manifest","target":reference("review_branch"),"valid_until":{"value":{"mapping":"constant","value":14}}}),
+    ),
+    permissions("publisher"),
+    publication_schema(),
+  )
+}
+
 #[test]
 fn lost_publication_can_be_observed_after_review_expiry_without_republishing() {
   crate::factory::admission::tests::factory_admission_tests::run_ready(async {
-    let mut h = harness_with_result(
-      binding(
-        "publisher",
-        "publish_candidate",
-        serde_json::json!({"bundle":"candidate_bytes","manifest":"candidate_manifest","target":reference("review_branch"),"valid_until":{"value":{"mapping":"constant","value":14}}}),
-      ),
-      permissions("publisher"),
-      publication_schema(),
-    );
+    let mut h = publication_expiry_fixture();
     attach_candidate(&mut h);
     let publisher = Arc::new(Publisher {
       requests: Mutex::new(vec![]),
       published: Mutex::new(None),
-      lose_response: std::sync::atomic::AtomicBool::new(true),
+      publish_error: Mutex::new(Some(ApplicationError::unavailable())),
       first_recovery_error: Mutex::new(Some(ApplicationError::unavailable())),
     });
     let adapter = Arc::new(FactoryFlowActionAdapter::new(Arc::new(
@@ -1712,18 +1716,13 @@ fn lost_publication_can_be_observed_after_review_expiry_without_republishing() {
         .await
         .is_err()
     );
-    assert_eq!(
-      publisher.requests.lock().unwrap().len(),
-      1,
-      "publication was valid before expiry"
-    );
-    let restarted = FactoryNodeRunner::new(h.store.clone(), adapter, crate::factory_node_test_support::clock());
+    let restarted = FactoryNodeRunner::new(h.store, adapter, crate::factory_node_test_support::clock());
     let FactoryNodeStep::Completed(record) = restarted
       .run_once(h.run, h.claim, h.target, None, at(14))
       .await
       .unwrap()
     else {
-      panic!("review expiry must block new writes but allow observing the original PR");
+      panic!("review expiry must allow observing the original PR");
     };
     assert_eq!(record.payload().value()["external"]["review_identity"], "23");
     assert_eq!(
@@ -1731,6 +1730,95 @@ fn lost_publication_can_be_observed_after_review_expiry_without_republishing() {
       serde_json::json!(FactoryDigest::from_bytes([88; 32]))
     );
     assert_eq!(publisher.requests.lock().unwrap().len(), 1);
+  });
+}
+
+#[test]
+fn publication_recovers_the_original_pr_when_write_authority_expires_after_observation() {
+  struct ExpiringRepair {
+    candidate: CandidateSubject,
+    existing_review: FactoryPublicationFacts,
+    receipt: FactoryDigest,
+    reads: Mutex<Vec<FactoryDigest>>,
+    rejected_repairs: Mutex<Vec<FactoryDigest>>,
+  }
+  #[async_trait]
+  impl FactoryCandidatePublisher for ExpiringRepair {
+    async fn observe(
+      &self,
+      request: &FactoryCandidatePublicationRequest,
+    ) -> Result<Option<FactoryCandidatePublication>, ApplicationError> {
+      assert_eq!(self.candidate, request.candidate);
+      self.reads.lock().unwrap().push(request.operation_id);
+      // The first read finds a PR that still needs a metadata repair. Once the
+      // write cutoff passes, observation can return the unchanged receipt.
+      Ok(
+        (!self.rejected_repairs.lock().unwrap().is_empty()).then(|| FactoryCandidatePublication {
+          operation_id: request.operation_id,
+          candidate: self.candidate.clone(),
+          receipt: self.receipt,
+          facts: self.existing_review.clone(),
+          usage: BudgetUsage::default(),
+        }),
+      )
+    }
+    async fn publish(
+      &self,
+      request: &FactoryCandidatePublicationRequest,
+    ) -> Result<FactoryCandidatePublication, ApplicationError> {
+      assert_eq!(request.publish_until, Some(at(14)));
+      self.rejected_repairs.lock().unwrap().push(request.operation_id);
+      Err(ApplicationError::PublicationRejected(
+        FactoryPublicationRejection::ValidationExpired,
+      ))
+    }
+
+    async fn cancel(
+      &self,
+      _: &FactoryCandidatePublicationRequest,
+      _: octacity_server_domain::Timestamp,
+    ) -> Result<Option<BudgetUsage>, ApplicationError> {
+      panic!("a recovered publication does not cancel the original operation")
+    }
+  }
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let mut h = publication_expiry_fixture();
+    let candidate = attach_candidate(&mut h);
+    let publisher = Arc::new(ExpiringRepair {
+      existing_review: FactoryPublicationFacts::new(
+        "refs/heads/original-candidate".into(),
+        candidate.candidate_revision().clone(),
+        "37".into(),
+        FactoryReviewState::Open,
+      )
+      .unwrap(),
+      candidate,
+      receipt: FactoryDigest::from_bytes([37; 32]),
+      reads: Mutex::default(),
+      rejected_repairs: Mutex::default(),
+    });
+    let adapter = Arc::new(FactoryFlowActionAdapter::new(Arc::new(
+      FactoryCandidatePublicationAction::new(reference("publisher"), publisher.clone(), h.outcome),
+    )));
+    let runner = FactoryNodeRunner::new(h.store, adapter, crate::factory_node_test_support::clock());
+    runner
+      .run_once(h.run, h.claim, h.target.clone(), Some(h.input), at(11))
+      .await
+      .unwrap();
+    let FactoryNodeStep::Completed(record) = runner.run_once(h.run, h.claim, h.target, None, at(12)).await.unwrap()
+    else {
+      panic!("a rejected repair must recover the pre-existing review");
+    };
+    assert_eq!(record.payload().value()["external"]["review_identity"], "37");
+    assert_eq!(
+      record.payload().value()["receipt"],
+      serde_json::json!(publisher.receipt)
+    );
+    let repairs = publisher.rejected_repairs.lock().unwrap();
+    let [operation] = repairs.as_slice() else {
+      panic!("expected one rejected repair");
+    };
+    assert_eq!(*publisher.reads.lock().unwrap(), [*operation, *operation]);
   });
 }
 
@@ -1750,7 +1838,7 @@ fn a_receipt_for_another_publication_cannot_authorize_the_same_candidate() {
     let publisher = Arc::new(Publisher {
       requests: Mutex::new(vec![]),
       published: Mutex::new(None),
-      lose_response: std::sync::atomic::AtomicBool::new(true),
+      publish_error: Mutex::new(Some(ApplicationError::unavailable())),
       first_recovery_error: Mutex::new(Some(ApplicationError::unavailable())),
     });
     let adapter = Arc::new(FactoryFlowActionAdapter::new(Arc::new(
@@ -1808,7 +1896,7 @@ fn publication_rejects_a_probe_only_receipt_schema_before_any_external_write() {
     let publisher = Arc::new(Publisher {
       requests: Mutex::new(vec![]),
       published: Mutex::new(None),
-      lose_response: std::sync::atomic::AtomicBool::new(false),
+      publish_error: Mutex::new(None),
       first_recovery_error: Mutex::new(None),
     });
     let runner = FactoryNodeRunner::new(

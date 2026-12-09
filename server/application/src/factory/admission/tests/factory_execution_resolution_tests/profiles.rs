@@ -72,6 +72,7 @@ fn assert_profile_resolution(narrow_capture: bool, validate_publication: bool) {
         command: None,
         protected_tests: None,
         compilation: Some(FactoryBuildCompilationContract {
+          capture_commit_style: None,
           permissions: Some(node.permissions().clone()),
           scoped_validation: false,
           task_digest: digest(93),
@@ -337,6 +338,13 @@ fn assert_profile_resolution(narrow_capture: bool, validate_publication: bool) {
           "Run must use the newly published Flow"
         );
         assert_eq!(snapshot.work.configuration(), &admitted_configuration);
+        assert_readiness_for_admitted_build(
+          store.clone(),
+          &admitted_configuration,
+          &snapshot.admitted_flow.execution_bindings()[0].binding,
+          &native.pipeline_node,
+        )
+        .await;
         let replay = admit(&handlers, request.clone()).await.unwrap();
         assert_eq!(replay.disposition, MutationDisposition::Replayed);
         assert_eq!(replay.work_envelope_id, accepted.work_envelope_id);
@@ -468,4 +476,63 @@ fn assert_profile_resolution(narrow_capture: bool, validate_publication: bool) {
       }
     }
   });
+}
+
+async fn assert_readiness_for_admitted_build(
+  store: Arc<InMemoryFactoryConfigurationStore>,
+  configuration: &FactoryConfigurationRef,
+  binding: &FlowBuildBinding,
+  pipeline_node: &octacity_server_domain::PipelineNodeId,
+) {
+  use crate::{
+    AuthorizedQueryHandler, FactoryExecutionClock, FactoryReadinessHandlers, FactoryReadinessPlacement,
+    FactoryReadinessSelection, FactoryReadinessState, GetFactoryReadinessQuery, TrustedNetworkManagementPolicy,
+    factory::execution::factory_test_support::ReadinessExecutionFixture,
+  };
+  use std::time::Duration;
+
+  struct Clock;
+  impl FactoryExecutionClock for Clock {
+    fn now(&self) -> Result<Timestamp, crate::ApplicationError> {
+      Ok(time(1000))
+    }
+  }
+
+  let project = configuration.project_id();
+  let repo = crate::RepositoryProjection::from(repository(project, RepositoryId::generate(), None));
+  let repository = WorkSourceRepositoryRef {
+    project_id: project,
+    id: repo.id,
+    version: repo.version,
+    definition_digest: repo.definition_digest().unwrap(),
+  };
+  let fixture = Arc::new(
+    ReadinessExecutionFixture::new(project, serde_json::to_value(binding).unwrap(), repository.clone())
+      .with_pipeline_nodes(&[pipeline_node.as_str()]),
+  );
+  let policy = Arc::new(TrustedNetworkManagementPolicy);
+  let agents = Arc::new(AuthorizedQueryHandler::new(policy.clone(), fixture.clone()));
+  let handler = FactoryReadinessHandlers::new(store, policy.clone(), Arc::new(Clock), Duration::from_secs(30))
+    .unwrap()
+    .with_placement(FactoryReadinessPlacement::new(fixture, agents.clone(), agents));
+  let report = AuthorizedQueryHandler::new(policy, Arc::new(handler))
+    .handle_query(
+      &context(),
+      GetFactoryReadinessQuery {
+        id: configuration.id(),
+        version: configuration.version(),
+        selection: FactoryReadinessSelection {
+          repository,
+          input: None,
+        },
+      },
+    )
+    .await
+    .unwrap();
+  assert!(
+    report.checks.iter().any(|check| {
+      check.aspect == "agent" && check.state == FactoryReadinessState::Ready && check.reason == "compatible"
+    }),
+    "readiness must use the admitted Build after a compatible replacement: {report:?}"
+  );
 }

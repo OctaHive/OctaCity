@@ -2085,13 +2085,283 @@ fn ticket_delivery_v7_publishes_only_the_verified_candidate() {
 }
 
 #[test]
-fn ticket_delivery_v7_rechecks_the_replacement_candidate_before_publication() {
+fn ticket_delivery_v7_publishes_verified_checks_for_the_replacement_candidate() {
   crate::factory_flow_tests::run_ready(assert_v7_repository_check_journey(
     ["failed", "passed"],
     "delivered_for_review",
     &["failed", "passed"],
     true,
   ));
+}
+
+#[test]
+fn ticket_delivery_v7_uses_the_selected_verifier_for_publication_and_display() {
+  crate::factory_flow_tests::run_ready(async {
+    for (include_checks, selection) in [
+      (false, VerifierSelection::Current),
+      (true, VerifierSelection::Current),
+      (true, VerifierSelection::PriorAtAction),
+      (true, VerifierSelection::PriorAtGate),
+    ] {
+      assert_v7_selected_verifier(include_checks, selection).await;
+    }
+  });
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum VerifierSelection {
+  Current,
+  PriorAtAction,
+  PriorAtGate,
+}
+
+fn edit_verifier_fixture_binding(
+  node: &mut FlowTemplateNode,
+  edit: impl FnOnce(&mut BTreeMap<FactoryKey, FlowInputSource>, &mut BTreeMap<FactoryKey, FlowValueMapping>),
+) {
+  // Read the preset's private source catalogue once. All edits below use typed projections.
+  let mut wire = serde_json::to_value(&node.input_binding).unwrap();
+  let mut sources = serde_json::from_value(wire["sources"].take()).unwrap();
+  let FlowValueMapping::Object { mut fields } = node.input_binding.mapping().value().clone() else {
+    panic!("expected a preset input object");
+  };
+  edit(&mut sources, &mut fields);
+  node.input_binding = FlowInputBinding::new(
+    sources,
+    FlowDataMapping::new(FlowValueMapping::Object { fields }).unwrap(),
+  )
+  .unwrap();
+}
+
+fn verifier_fixture_node<'nodes>(nodes: &'nodes mut [FlowTemplateNode], name: &str) -> &'nodes mut FlowTemplateNode {
+  nodes.iter_mut().find(|node| node.key.as_str() == name).unwrap()
+}
+
+fn verifier_selection_template(include_checks: bool, selection: VerifierSelection) -> FlowDefinitionTemplate {
+  let (mut template, _, _) = publication_permissions(crate::delivery_v7_template_fixture());
+  bind_baseline_observation_schema(&mut template);
+  let pointer = |path: &str| FlowValueMapping::Pointer { path: path.into() };
+  let record = |node: &str, outcome: &str, view: FlowRecordView, path: &str| FlowInputSource::Record {
+    node: key(node),
+    outcome: key(outcome),
+    view,
+    path: path.into(),
+  };
+  let choose_expiry = |current| FlowValueMapping::IfPresent {
+    path: "/select_prior".into(),
+    then: Box::new(pointer("/prior_until")),
+    otherwise: Box::new(pointer(current)),
+  };
+
+  let verifier = verifier_fixture_node(&mut template.nodes, "protected_validation");
+  let mut prior = verifier.clone();
+  prior.key = key("previous_verifier");
+  edit_verifier_fixture_binding(&mut prior, |_, fields| {
+    fields.insert(
+      key("repository_checks"),
+      FlowValueMapping::Constant {
+        value: json!([
+          {"class":"repository.previous", "argv":["python3","-m","unittest","tools.tests.test_previous_verifier"]}
+        ]),
+      },
+    );
+  });
+  edit_verifier_fixture_binding(verifier, |sources, _| {
+    sources.insert(
+      key("review_decision"),
+      record(
+        "previous_verifier",
+        "observed",
+        FlowRecordView::InputPayload,
+        "/review_record",
+      ),
+    );
+  });
+  template.nodes.push(prior);
+  for edge in &mut template.transitions {
+    if matches!(edge.target(), FlowTransitionTarget::Node(node) if node == &key("protected_validation")) {
+      assert_eq!(edge.max_repeats(), 0);
+      *edge = FlowTransition::new(
+        edge.predecessor().clone(),
+        edge.outcome().clone(),
+        FlowTransitionTarget::Node(key("previous_verifier")),
+      );
+    }
+  }
+  template.transitions.push(FlowTransition::new(
+    key("previous_verifier"),
+    key("observed"),
+    FlowTransitionTarget::Node(key("protected_validation")),
+  ));
+
+  let FlowValueSchema::Object { fields } = &template.schemas[&key("pull_request_publication")].shape else {
+    panic!("expected publication input object");
+  };
+  let expiry = fields[&key("valid_until")].clone();
+  for (name, select_prior) in [
+    ("protected_validation_gate", selection == VerifierSelection::PriorAtGate),
+    ("publish_pull_request", selection == VerifierSelection::PriorAtAction),
+  ] {
+    let node = verifier_fixture_node(&mut template.nodes, name);
+    let FlowValueSchema::Object { fields } = &mut template.schemas.get_mut(&node.input_schema).unwrap().shape else {
+      panic!("expected a verifier selection input object");
+    };
+    fields.insert(key("prior_until"), expiry.clone());
+    fields.insert(key("select_prior"), FlowFieldSchema::optional(FlowValueSchema::Boolean));
+    edit_verifier_fixture_binding(node, |sources, fields| {
+      sources.insert(
+        key("previous"),
+        record(
+          "previous_verifier",
+          "observed",
+          FlowRecordView::Metadata,
+          "/build/outputs/validation_facts/data/payload/value/fresh_until",
+        ),
+      );
+      fields.insert(key("prior_until"), pointer("/previous"));
+      if select_prior {
+        fields.insert(key("select_prior"), FlowValueMapping::Constant { value: json!(true) });
+      }
+      if name == "publish_pull_request" {
+        sources.insert(
+          key("selected"),
+          record(
+            "protected_validation_gate",
+            "passed",
+            FlowRecordView::Payload,
+            "/valid_until",
+          ),
+        );
+        fields.insert(key("valid_until"), pointer("/selected"));
+      }
+    });
+  }
+
+  let selection_schema = key("selected_verification");
+  template.schemas.insert(
+    selection_schema.clone(),
+    FlowTemplateSchema {
+      identity: key("test.selected-verification"),
+      version: key("v1"),
+      shape: FlowValueSchema::Object {
+        fields: BTreeMap::from([
+          (
+            key("summary"),
+            FlowFieldSchema::required(FlowValueSchema::Reference { schema: key("summary") }),
+          ),
+          (key("valid_until"), expiry),
+        ]),
+      },
+    },
+  );
+  let gate = verifier_fixture_node(&mut template.nodes, "protected_validation_gate");
+  gate
+    .outcomes
+    .iter_mut()
+    .find(|outcome| outcome.key == key("passed"))
+    .unwrap()
+    .schema = selection_schema;
+  let gate_output = FlowDataMapping::new(FlowValueMapping::Object {
+    fields: BTreeMap::from([
+      (key("summary"), pointer("/summary")),
+      (key("valid_until"), choose_expiry("/facts/fresh_until")),
+    ]),
+  })
+  .unwrap();
+  gate.gate = Some(
+    gate
+      .gate
+      .take()
+      .unwrap()
+      .with_output_mapping(key("passed"), gate_output)
+      .unwrap(),
+  );
+  let prepare = verifier_fixture_node(&mut template.nodes, "prepare_pull_request");
+  edit_verifier_fixture_binding(prepare, |sources, _| {
+    sources.insert(
+      key("accepted"),
+      FlowInputSource::Predecessor {
+        view: FlowRecordView::Payload,
+        path: "/summary".into(),
+      },
+    );
+  });
+  let publish = verifier_fixture_node(&mut template.nodes, "publish_pull_request");
+  let action = publish.action.take().unwrap();
+  let mut parameters = action.parameters().clone();
+  parameters["valid_until"] = json!(FlowDataMapping::new(choose_expiry("/valid_until")).unwrap());
+  parameters["include_verified_checks"] = json!(include_checks);
+  publish.action = Some(FlowActionBinding::new(action.plugin().clone(), action.action().clone(), parameters).unwrap());
+  template
+}
+
+async fn assert_v7_selected_verifier(include_checks: bool, selection: VerifierSelection) {
+  let publisher = Arc::new(Publisher {
+    behavior: PublicationCase::Normal,
+    lost: AtomicBool::new(false),
+    lose_first_recovery_probe: AtomicBool::new(false),
+    writes: Mutex::default(),
+    requests: Mutex::default(),
+  });
+  let (snapshot, terminal, _) = run_development(
+    verifier_selection_template(include_checks, selection),
+    TicketDeliveryChecks {
+      review: ["satisfied"; 2],
+      repository: ["passed"; 2],
+      candidates: Mutex::default(),
+      review_ttl_millis: None,
+      validation_ttl_millis: None,
+    },
+    Some(publisher.clone()),
+    None,
+    0,
+    "small",
+    true,
+  )
+  .await;
+  for (verifier, expected) in [("previous_verifier", "failed"), ("protected_validation", "passed")] {
+    assert!(snapshot.flow.data.records.iter().any(|row| {
+      row.input().node() == &key(verifier)
+        && row.payload().value()["classes"]
+          .as_array()
+          .unwrap()
+          .iter()
+          .any(|class| class["outcome"] == expected)
+    }));
+  }
+  if selection != VerifierSelection::Current {
+    assert_eq!(terminal, key("publication_blocked"), "{selection:?}");
+    let publication = snapshot
+      .flow
+      .data
+      .records
+      .iter()
+      .find(|row| row.input().node() == &key("publish_pull_request"))
+      .unwrap();
+    assert_eq!(
+      publication.payload().value(),
+      &json!({"reason":"candidate_proof_mismatch"})
+    );
+    assert!(publisher.requests.lock().unwrap().is_empty());
+    return;
+  }
+  assert_eq!(terminal, key("delivered_for_review"));
+  let requests = publisher.requests.lock().unwrap();
+  let [request] = requests.as_slice() else {
+    panic!("expected one publication")
+  };
+  let summary = request
+    .review_metadata
+    .as_ref()
+    .unwrap()
+    .summary_with_verification(4096);
+  if include_checks {
+    let summary = summary.unwrap();
+    assert!(summary.contains("tools.tests.test_factory_model_session"), "{summary}");
+    assert!(!summary.contains("tools.tests.test_previous_verifier"), "{summary}");
+  } else {
+    assert!(summary.is_none());
+  }
 }
 
 #[test]
@@ -2135,6 +2405,14 @@ async fn assert_v7_repository_check_journey(
     let mut binding = serde_json::to_value(&node.input_binding).unwrap();
     binding["mapping"]["value"]["fields"]["repository_checks"]["value"] = json!(declared);
     node.input_binding = serde_json::from_value(binding).unwrap();
+    let node = template
+      .nodes
+      .iter_mut()
+      .find(|node| node.key == key("publish_pull_request"))
+      .unwrap();
+    let mut action = serde_json::to_value(&node.action).unwrap();
+    action["parameters"]["include_verified_checks"] = json!(true);
+    node.action = serde_json::from_value(action).unwrap();
   }
   bind_baseline_observation_schema(&mut template);
   let checks = TicketDeliveryChecks {
@@ -2254,6 +2532,37 @@ async fn assert_v7_repository_check_journey(
       request.candidate.changeset_digest().to_string(),
       checked["candidate_digest"]
     );
+    let metadata = request.review_metadata.as_ref().unwrap();
+    let summary = metadata.summary_with_verification(4096);
+    if extra_suite {
+      let summary = summary.unwrap();
+      assert!(summary.contains("### Verified checks"), "{summary}");
+      assert!(
+        summary.contains(request.candidate.candidate_revision().as_str()),
+        "{summary}"
+      );
+      assert!(
+        summary.contains(concat!(
+          "- `tools.tests.test_factory_model_session` passed\n",
+          "- `tools.tests.test_factory_stand_flow` passed\n",
+          "- `tools.tests.test_smoke` passed\n"
+        )),
+        "{summary}"
+      );
+      assert!(!summary.contains("python3 -m unittest"), "{summary}");
+      assert!(summary.contains("Protected checks passed"), "{summary}");
+      assert!(!summary.contains(inventory), "{summary}");
+      assert!(!summary.contains("project.custom"), "{summary}");
+      let previous = validations[0].input().payload().value()["candidate_revision"]
+        .as_str()
+        .unwrap();
+      assert!(!summary.contains(previous), "{summary}");
+      let bounded = metadata.summary_with_verification(176).unwrap();
+      assert!(bounded.contains("3 additional verified targets"), "{bounded}");
+      assert!(bounded.len() <= 176);
+    } else {
+      assert!(summary.is_none());
+    }
   } else {
     assert!(writes.is_empty());
     assert!(requests.is_empty());
@@ -2429,7 +2738,12 @@ impl FactoryTestOutputBuilder for TicketDeliveryChecks {
           .iter()
           .position(|candidate| candidate == &input["candidate_revision"])
           .expect("a candidate must be reviewed before validation");
-        let repository = match self.repository[index.min(self.repository.len() - 1)] {
+        let status = if c.profile.node == key("previous_verifier") {
+          "failed"
+        } else {
+          self.repository[index.min(self.repository.len() - 1)]
+        };
+        let repository = match status {
           reason @ ("octa_source_unavailable" | "repository_check_plan_mismatch" | "check_timed_out") => {
             json!({"class":"repository.checks","outcome":"indeterminate","preparation_failure":reason})
           }
@@ -2950,7 +3264,10 @@ fn pin_delivery_profile(node: &mut FlowTemplateNode, build: &FlowBuildBinding) {
 
 #[test]
 fn ticket_delivery_publication_uses_only_the_selected_review_branch() {
-  struct Reviews(TicketDeliveryChecks);
+  struct Reviews {
+    previous: TicketDeliveryChecks,
+    current: TicketDeliveryChecks,
+  }
   impl FactoryTestOutputBuilder for Reviews {
     fn outputs(
       &self,
@@ -2959,16 +3276,23 @@ fn ticket_delivery_publication_uses_only_the_selected_review_branch() {
       schema: &ImmutableReference,
       requirements: &[EvidenceRequirement],
     ) -> Option<FactoryNodeBuildOutputs> {
-      let mut output = self.0.outputs(request, builds, schema, requirements)?;
-      let input: Value = serde_json::from_slice(&request.causality.input).unwrap();
-      if input["node"] == "previous_review" {
-        output.fresh_until = at(builds.created_at.unix_millis() + 2);
-      }
-      Some(output)
+      let checks = if request.causality.profile.node == key("previous_review") {
+        &self.previous
+      } else {
+        &self.current
+      };
+      checks.outputs(request, builds, schema, requirements)
     }
   }
   crate::factory_flow_tests::run_ready(async {
-    for selected_expired in [false, true] {
+    for (select_previous, previous_failed, legacy_expiry) in [
+      (false, false, false),
+      (true, false, false),
+      (false, true, false),
+      (true, true, false),
+      (false, true, true),
+      (true, true, true),
+    ] {
       let (mut template, _, _) = pull_request_template();
       let mut old = template
         .nodes
@@ -3020,12 +3344,36 @@ fn ticket_delivery_publication_uses_only_the_selected_review_branch() {
         .find(|node| node.key == key("publish_pull_request"))
         .unwrap();
       let mut binding = serde_json::to_value(&publication.input_binding).unwrap();
-      binding["sources"]["old"] = json!({"source":"record", "node":"previous_review", "outcome":"observed", "view":"metadata", "path":"/record_digest"});
-      binding["mapping"]["value"]["fields"]["review_record"] = json!({
-        "mapping":"if_present", "path":if selected_expired {"/absent"} else {"/review_record"},
-        "then":{"mapping":"pointer", "path":"/review_record"},
+      let mut current = "/review_record";
+      if legacy_expiry {
+        let schema = template.schemas.get_mut(&publication.input_schema).unwrap();
+        let FlowValueSchema::Object { fields } = &mut schema.shape else {
+          panic!("expected publication input object");
+        };
+        fields.insert(key("review_valid_until"), fields[&key("valid_until")].clone());
+        binding["sources"]["current_review"] = json!({
+          "source":"record","node":"review","outcome":"observed","view":"metadata","path":"/build/primary_fresh_until"
+        });
+        current = "/current_review";
+        let action = publication.action.take().unwrap();
+        let mut parameters = action.parameters().clone();
+        parameters.as_object_mut().unwrap().remove("review_record");
+        parameters["review_valid_until"] = json!({"value":{"mapping":"pointer","path":"/review_valid_until"}});
+        publication.action =
+          Some(FlowActionBinding::new(action.plugin().clone(), action.action().clone(), parameters).unwrap());
+      }
+      binding["sources"]["old"] = json!({"source":"record", "node":"previous_review", "outcome":"observed", "view":"metadata",
+        "path": if legacy_expiry {"/build/primary_fresh_until"} else {"/record_digest"}});
+      let selection = json!({
+        "mapping":"if_present", "path":if select_previous {"/absent"} else {current},
+        "then":{"mapping":"pointer", "path":current},
         "otherwise":{"mapping":"pointer", "path":"/old"}
       });
+      binding["mapping"]["value"]["fields"][if legacy_expiry {
+        "review_valid_until"
+      } else {
+        "review_record"
+      }] = selection;
       publication.input_binding = serde_json::from_value(binding).unwrap();
       let publisher = Arc::new(Publisher {
         behavior: PublicationCase::Normal,
@@ -3034,22 +3382,31 @@ fn ticket_delivery_publication_uses_only_the_selected_review_branch() {
         writes: Mutex::default(),
         requests: Mutex::default(),
       });
-      let checks = Reviews(TicketDeliveryChecks {
-        review: ["satisfied"; 2],
+      let checks = |state, ttl| TicketDeliveryChecks {
+        review: [state; 2],
         repository: ["passed"; 2],
         candidates: Mutex::default(),
-        review_ttl_millis: Some(100),
+        review_ttl_millis: Some(ttl),
         validation_ttl_millis: None,
-      });
+      };
+      let checks = Reviews {
+        previous: if previous_failed {
+          checks("violated", 100)
+        } else {
+          checks("satisfied", 2)
+        },
+        current: checks("satisfied", 100),
+      };
       let (snapshot, terminal, _) =
         ticket_delivery_development_snapshot(template, checks, Some(publisher.clone())).await;
       assert_eq!(
         terminal,
-        key(if selected_expired {
+        key(if select_previous {
           "publication_blocked"
         } else {
           "delivered_for_review"
-        })
+        }),
+        "previous selected {select_previous}, failed {previous_failed}, review_valid_until {legacy_expiry}"
       );
       let old = snapshot
         .flow
@@ -3065,9 +3422,23 @@ fn ticket_delivery_publication_uses_only_the_selected_review_branch() {
         .iter()
         .find(|row| row.input().node() == &key("publish_pull_request"))
         .unwrap();
-      assert!(old.primary_build_output().unwrap().fresh_until < publication.observed_at());
-      assert_eq!(publisher.writes.lock().unwrap().len(), usize::from(!selected_expired));
-      if !selected_expired {
+      if previous_failed {
+        assert_eq!(old.payload().value()["quality"]["correctness"], "violated");
+        assert!(old.primary_build_output().unwrap().fresh_until > publication.observed_at());
+      } else {
+        assert!(old.primary_build_output().unwrap().fresh_until < publication.observed_at());
+      }
+      assert_eq!(publisher.writes.lock().unwrap().len(), usize::from(!select_previous));
+      if select_previous {
+        assert_eq!(
+          publication.payload().value()["reason"],
+          if previous_failed {
+            "candidate_proof_mismatch"
+          } else {
+            "validation_expired"
+          }
+        );
+      } else {
         let review = snapshot
           .flow
           .data

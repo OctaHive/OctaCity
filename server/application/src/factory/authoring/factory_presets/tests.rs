@@ -129,6 +129,7 @@ async fn delivery_fixture() -> DeliveryFixture {
       model_or_tool: build.model_or_tool.clone(),
       pipeline_node: PipelineNodeId::new("step").unwrap(),
       compilation: Some(FactoryBuildCompilationContract {
+        capture_commit_style: None,
         permissions: None,
         capture_write_paths: None,
         scoped_validation: false,
@@ -836,11 +837,7 @@ fn resolved_delivery_is_an_editable_ordinary_flow_with_no_implicit_activation() 
       .unwrap();
     published["schema"] = serde_json::json!(legacy_receipt.reference());
     legacy.outcome = serde_json::from_value(published.clone()).unwrap();
-    wire["action"]["parameters"]
-      .as_object_mut()
-      .unwrap()
-      .remove("review_record");
-    *node = serde_json::from_value(wire).unwrap();
+    *node = serde_json::from_value(wire.clone()).unwrap();
     let terminal = legacy_draft
       .root
       .terminals
@@ -859,19 +856,73 @@ fn resolved_delivery_is_an_editable_ordinary_flow_with_no_implicit_activation() 
         Arc::new(TrustedNetworkManagementPolicy),
       )),
     );
-    // A historical installation can retain a receipt pinned to one exact changeset.
-    legacy_validation
-      .handle_query(
+    let validate_legacy = |draft| {
+      legacy_validation.handle_query(
         &context,
         ValidateFactoryFlowDefinitionQuery {
           expected_current_version: None,
           id: flow_id,
           project_id: project,
-          draft: legacy_draft,
+          draft,
         },
       )
+    };
+    for include_checks in [false, true] {
+      let mut draft = legacy_draft.clone();
+      wire["action"]["parameters"]["include_verified_checks"] = serde_json::json!(include_checks);
+      let publisher = draft
+        .root
+        .nodes
+        .iter_mut()
+        .find(|node| node.key() == &key("publish_pull_request"))
+        .unwrap();
+      *publisher = serde_json::from_value(wire.clone()).unwrap();
+      validate_legacy(draft.clone())
+        .await
+        .expect("a legacy target can use a qualified verifier with either checkbox setting");
+      let mut unqualified = wire.clone();
+      unqualified["action"]["parameters"]["valid_until"] =
+        serde_json::json!({"value":{"mapping":"constant","value":2000000000000_i64}});
+      *draft
+        .root
+        .nodes
+        .iter_mut()
+        .find(|node| node.key() == &key("publish_pull_request"))
+        .unwrap() = serde_json::from_value(unqualified).unwrap();
+      let result = validate_legacy(draft).await;
+      assert!(
+        matches!(
+          result, Err(ManagementHandlerError::Application(ApplicationError::FactoryValidation(report)))
+            if report.errors[0].field == "/action/parameters/valid_until"
+        ),
+        "a literal deadline cannot qualify a verifier regardless of the checkbox"
+      );
+    }
+    // A historical installation can retain a receipt pinned to one exact changeset.
+    let parameters = wire["action"]["parameters"].as_object_mut().unwrap();
+    parameters.remove("review_record");
+    parameters.remove("include_verified_checks");
+    let legacy_publisher = legacy_draft
+      .root
+      .nodes
+      .iter()
+      .position(|node| node.key() == &key("publish_pull_request"))
+      .unwrap();
+    legacy_draft.root.nodes[legacy_publisher] = serde_json::from_value(wire.clone()).unwrap();
+    validate_legacy(legacy_draft.clone())
       .await
       .expect("legacy publication-only targets accept their exact receipt schema");
+    wire["action"]["parameters"]["review_valid_until"] =
+      serde_json::json!({"value":{"mapping":"constant","value":2000000000000_i64}});
+    legacy_draft.root.nodes[legacy_publisher] = serde_json::from_value(wire).unwrap();
+    assert!(
+      matches!(
+        validate_legacy(legacy_draft).await,
+        Err(ManagementHandlerError::Application(ApplicationError::FactoryValidation(report)))
+          if report.errors[0].field == "/action/parameters/review_valid_until"
+      ),
+      "an explicit review deadline on a legacy target must come from an accepted review"
+    );
     let commands = AuthorizedCommandHandler::new(
       Arc::new(TrustedNetworkManagementPolicy),
       Arc::new(FactoryFlowDefinitionHandlers::new(
@@ -1175,6 +1226,7 @@ fn native_observation_command_is_selectable_with_its_exact_report_and_evidence()
     let mut role_only = command.pipeline_contract();
     role_only.command = None;
     role_only.compilation = Some(FactoryBuildCompilationContract {
+      capture_commit_style: None,
       permissions: None,
       capture_write_paths: None,
       scoped_validation: false,

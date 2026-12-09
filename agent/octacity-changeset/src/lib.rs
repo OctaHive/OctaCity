@@ -16,7 +16,7 @@ use async_trait::async_trait;
 use octacity_protocol::{
   CHANGE_SET_BUNDLE_OUTPUT, CHANGE_SET_MANIFEST_OUTPUT, CHANGE_SET_PATCH_OUTPUT, CapturedChangeSetChangesV1,
   CapturedChangeSetFileV1, CapturedChangeSetManifestV1, CapturedChangeSetPathV1, ChangeSetCaptureV3,
-  FactoryImmutableReferenceV3, MAX_CHANGE_SET_PATH_INDEX_BYTES,
+  ChangeSetCommitStyleV3, FactoryImmutableReferenceV3, MAX_CHANGE_SET_PATH_INDEX_BYTES,
 };
 use processkit::{Command, ErrorReason, OutputBufferPolicy, OverflowMode, Stdin};
 use sha2::{Digest as _, Sha256};
@@ -350,18 +350,6 @@ impl GitChangeSetCapturer {
       &cancellation,
     )
     .await?;
-    let message = format!("OctaCity Factory Node {}\n", request.node_attempt_id);
-    let candidate = git_text(
-      &self.tool.executable,
-      &environment,
-      "commit creation",
-      ["commit-tree", tree.trim(), "-p", request.base_revision.as_str()],
-      Some(message.into_bytes()),
-      &cancellation,
-    )
-    .await?;
-    let candidate = candidate.trim().to_owned();
-
     let changed = git_bytes(
       &self.tool.executable,
       &environment,
@@ -374,7 +362,7 @@ impl GitChangeSetCapturer {
         "-z",
         "--no-renames",
         request.base_revision.as_str(),
-        candidate.as_str(),
+        tree.trim(),
       ],
       None,
       MAX_CHANGE_SET_PATH_INDEX_BYTES as usize,
@@ -382,6 +370,22 @@ impl GitChangeSetCapturer {
     )
     .await?;
     let mut changed_paths = parse_raw_diff(&changed)?;
+    let message = match request.instruction.commit_style {
+      None => format!("OctaCity Factory Node {}\n", request.node_attempt_id),
+      Some(ChangeSetCommitStyleV3::ConventionalV1) => {
+        conventional_commit_message(&changed_paths, &request.node_attempt_id)
+      }
+    };
+    let candidate = git_text(
+      &self.tool.executable,
+      &environment,
+      "commit creation",
+      ["commit-tree", tree.trim(), "-p", request.base_revision.as_str()],
+      Some(message.into_bytes()),
+      &cancellation,
+    )
+    .await?;
+    let candidate = candidate.trim().to_owned();
     let inspected = policy::validate_candidate(
       policy::CandidateValidation {
         git: &self.tool.executable,
@@ -799,6 +803,20 @@ fn process_error(step: &'static str, source: processkit::Error) -> CaptureError 
       source: std::io::Error::other(source),
     },
   }
+}
+
+fn conventional_commit_message(paths: &[ChangedPath], attempt: &str) -> String {
+  let summary = if let Some((first, rest)) = paths.split_first() {
+    let path: String = first.path.escape_debug().take(48).collect();
+    match rest.len() {
+      0 => format!("update {path}"),
+      1 => format!("update {path} (+1 file)"),
+      count => format!("update {path} (+{count} files)"),
+    }
+  } else {
+    "capture unchanged candidate".to_owned()
+  };
+  format!("chore(factory): {summary}\n\nFactory-Node-Attempt: {attempt}\n")
 }
 
 fn parse_raw_diff(bytes: &[u8]) -> Result<Vec<ChangedPath>, CaptureError> {

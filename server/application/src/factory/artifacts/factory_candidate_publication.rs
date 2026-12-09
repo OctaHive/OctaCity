@@ -1,4 +1,7 @@
 //! Exact candidate publication as an installed trusted action, independent of Flow names.
+use crate::factory::validation::factory_protected_validation::{
+  VerifiedFactoryChecks, VerifiedFactoryValidation, verify_factory_validation,
+};
 use crate::*;
 use async_trait::async_trait;
 use octacity_server_domain::Timestamp;
@@ -51,16 +54,60 @@ pub struct FactoryCandidatePublicationRequest {
 pub struct FactoryPublicationReview {
   title: String,
   summary: String,
+  #[serde(skip)]
+  verification: Option<VerifiedFactoryChecks>,
 }
 impl FactoryPublicationReview {
+  /// Supplies server-owned verification data to the hosted publisher's transport tests.
+  #[cfg(feature = "test-support")]
+  pub fn verified_fixture(title: &str, summary: String) -> Self {
+    Self {
+      title: title.into(),
+      summary,
+      verification: Some(VerifiedFactoryChecks {
+        candidate_revision: octacity_server_domain::ImmutableRevision::new("2".repeat(40)).unwrap(),
+        protected_checks_passed: true,
+        passed_public_targets: vec!["fixture.public_test".into()],
+      }),
+    }
+  }
+
   /// Title sent to the forge.
   pub fn title(&self) -> &str {
     &self.title
   }
 
-  /// Public summary sent to the forge.
+  /// Configured public summary before adding the verifier's evidence.
   pub fn summary(&self) -> &str {
     &self.summary
+  }
+
+  /// Adds the exact candidate's accepted verification to the public summary within the connector limit.
+  pub fn summary_with_verification(&self, max_bytes: usize) -> Option<String> {
+    let verification = self.verification.as_ref()?;
+    let revision = verification.candidate_revision.as_str();
+    let mut summary = format!("### Verified checks\n\nCandidate revision\n\n    {revision}\n\n");
+    if verification.protected_checks_passed {
+      summary.push_str("- Protected checks passed\n");
+    }
+    let omitted = |count| format!("- {count} additional verified targets\n");
+    for (index, target) in verification.passed_public_targets.iter().enumerate() {
+      let remaining = verification.passed_public_targets.len() - index;
+      let line = format!("- `{target}` passed\n");
+      let reserve = if remaining > 1 { omitted(remaining - 1).len() } else { 0 };
+      if summary.len() + line.len() + reserve > max_bytes {
+        summary.push_str(&omitted(remaining));
+        break;
+      }
+      summary.push_str(&line);
+    }
+    if !self.summary.is_empty() && summary.len() < max_bytes {
+      summary.push('\n');
+      let available = (max_bytes - summary.len()).min(self.summary.len());
+      summary.push_str(&self.summary[..self.summary.floor_char_boundary(available)]);
+    }
+    summary.truncate(summary.floor_char_boundary(max_bytes.min(summary.len())));
+    Some(summary)
   }
 
   fn project(mapping: &FlowDataMapping, input: &FlowPayload) -> Result<Self, ApplicationError> {
@@ -222,6 +269,8 @@ struct Parameters {
   #[serde(default)]
   review_metadata: Option<FlowDataMapping>,
   #[serde(default)]
+  include_verified_checks: bool,
+  #[serde(default)]
   require_review_url: bool,
   conflict_outcome: Option<FactoryKey>,
   rejected_outcome: Option<FactoryKey>,
@@ -330,23 +379,196 @@ fn code_review_passed(record: &FlowNodeRecord, candidate: &CandidateSubject) -> 
     && report.public_checks_passed()
 }
 
-/// Uses the same projection walk at authoring and publication. At publication,
-/// each hop resolves through the immutable source references of its own input.
+fn schema_declares(schemas: &[FlowDataSchema], schema: &ImmutableReference, required: &[&str]) -> bool {
+  schemas.iter().any(|entry| {
+    entry.reference() == schema
+      && matches!(entry.shape(), FlowValueSchema::Object { fields } if required.iter().all(|name| {
+        fields.iter().any(|(key, field)| key.as_str() == *name && field.is_required())
+      }))
+  })
+}
+
+fn verifier_output<'path>(
+  schemas: &[FlowDataSchema],
+  producer: &FlowNodeDefinition,
+  result: &FlowOutcomeDefinition,
+  path: &'path str,
+) -> Option<&'path str> {
+  let output = path
+    .strip_prefix("/build/outputs/")?
+    .strip_suffix("/data/payload/value/fresh_until")?;
+  if producer.kind() != FlowNodeKind::BuildCommand
+    || !schema_declares(schemas, result.schema(), &["candidate", "tests", "classes"])
+  {
+    return None;
+  }
+  let mut bindings = producer.build_bindings();
+  let verifies = |build: &FlowBuildBinding| {
+    &build.result_outcome == result.key()
+      && build.result_output_kind == EvidenceOutputKind::Report
+      && build.evidence.iter().any(|evidence| {
+        evidence.kind().as_str() == output
+          && evidence.output_kind() == EvidenceOutputKind::Report
+          && schema_declares(
+            schemas,
+            evidence.schema(),
+            &["accepted", "report_digest", "fresh_until"],
+          )
+      })
+  };
+  (bindings.next().is_some_and(verifies) && bindings.all(verifies)).then_some(output)
+}
+
+fn review_output(schemas: &[FlowDataSchema], producer: &FlowNodeDefinition, result: &FlowOutcomeDefinition) -> bool {
+  producer.kind() == FlowNodeKind::Reasoning
+    && candidate_review_schema(schemas, result.schema())
+    && producer
+      .build_bindings()
+      .any(|build| &build.result_outcome == result.key() && build.result_output_kind == EvidenceOutputKind::Report)
+}
+
+fn candidate_review_schema(schemas: &[FlowDataSchema], schema: &ImmutableReference) -> bool {
+  schema_declares(
+    schemas,
+    schema,
+    &[
+      "candidate_revision",
+      "candidate_digest",
+      "input_digest",
+      "quality",
+      "findings",
+    ],
+  )
+}
+
+const REVIEW_EXPIRY_PATH: &str = "/build/primary_fresh_until";
+const REVIEW_RECORD_PATH: &str = "/record_digest";
+const REVIEW_GATE_EXPIRY_PATH: &str = "/fresh_until";
+
+struct SelectedPublicationSource<'a> {
+  producer: &'a FlowNodeDefinition,
+  result: &'a FlowOutcomeDefinition,
+  record: &'a FlowNodeRecord,
+  path: String,
+}
+
+fn selected_input_path(input: &FlowNodeInput, mapping: &FlowDataMapping) -> Option<String> {
+  let [path]: [String; 1] = mapping
+    .selected_source_paths(input.payload().value(), "")
+    .try_into()
+    .ok()?;
+  Some(path)
+}
+
+fn publication_source_record<'a>(
+  records: &'a [FlowNodeRecord],
+  reference: &FlowRecordReference,
+) -> Option<&'a FlowNodeRecord> {
+  records.iter().find(|record| {
+    record.node_attempt_id() == reference.node_attempt_id() && record.digest().ok() == Some(reference.digest())
+  })
+}
+
+/// Resolves only copied data from the active projections in the retained Run.
+fn selected_publication_source<'a>(
+  snapshot: &'a FactoryRunSnapshot,
+  definition: &'a FlowDefinition,
+  mut consumer: &'a FlowNodeInput,
+  mut path: String,
+) -> Option<SelectedPublicationSource<'a>> {
+  for _ in 0..MAX_FLOW_SCHEMA_ENTRIES {
+    let [
+      FlowInputRead::Record {
+        reference,
+        view,
+        path: projected,
+      },
+    ]: [FlowInputRead; 1] = snapshot
+      .flow
+      .data
+      .input_reads(
+        &snapshot.work,
+        &snapshot.admitted_flow,
+        snapshot.flow.runtime(),
+        consumer,
+        &path,
+      )
+      .ok()?
+      .try_into()
+      .ok()?
+    else {
+      return None;
+    };
+    if !consumer.sources().contains(&reference) {
+      return None;
+    }
+    let record = publication_source_record(&snapshot.flow.data.records, &reference)?;
+    consumer = record.input();
+    let producer = definition.node(consumer.node())?;
+    let result = producer
+      .outcome(record.outcome())
+      .filter(|outcome| outcome.kind() == FlowOutcomeKind::Success)?;
+    path = match view {
+      FlowRecordView::InputPayload => projected,
+      FlowRecordView::Payload => {
+        let [source]: [String; 1] = FlowGateProgram::from_node(producer)
+          .ok()?
+          .recorded_output_sources(record, &projected)
+          .ok()?
+          .try_into()
+          .ok()?;
+        source
+      }
+      FlowRecordView::Metadata => {
+        return Some(SelectedPublicationSource {
+          producer,
+          result,
+          record,
+          path: projected,
+        });
+      }
+      FlowRecordView::PrimaryArtifact => return None,
+    };
+  }
+  None
+}
+
+fn record_matches_candidate(record: &FlowNodeRecord, candidate: &CandidateSubject) -> bool {
+  record
+    .input()
+    .context()
+    .and_then(|context| context.subject().candidate())
+    == Some(candidate)
+}
+
+fn selected_review_expiry(
+  source: &SelectedPublicationSource<'_>,
+  schemas: &[FlowDataSchema],
+  candidate: &CandidateSubject,
+) -> Option<Timestamp> {
+  if !review_output(schemas, source.producer, source.result)
+    || !record_matches_candidate(source.record, candidate)
+    || !code_review_passed(source.record, candidate)
+  {
+    return None;
+  }
+  Some(source.record.primary_build_output()?.fresh_until)
+}
+
+/// Qualifies every declared alternative before a new Flow can be published.
 struct PublicationProofTrace<'a> {
   definition: &'a FlowDefinition,
   schemas: &'a [FlowDataSchema],
   proof: PublicationProof,
-  records: &'a [FlowNodeRecord],
-  candidate: Option<&'a CandidateSubject>,
   remaining: usize,
 }
 
-impl<'history> PublicationProofTrace<'history> {
-  fn selects(&mut self, node: &FlowNodeDefinition, input: Option<&FlowNodeInput>, mapping: &FlowDataMapping) -> bool {
-    mapping.selects_only("", &mut |path| self.input(node, input, path))
+impl PublicationProofTrace<'_> {
+  fn selects(&mut self, node: &FlowNodeDefinition, mapping: &FlowDataMapping) -> bool {
+    mapping.selects_only("", &mut |path| self.input(node, path))
   }
 
-  fn input(&mut self, node: &FlowNodeDefinition, frozen: Option<&FlowNodeInput>, path: &str) -> bool {
+  fn input(&mut self, node: &FlowNodeDefinition, path: &str) -> bool {
     if self.remaining == 0 {
       return false;
     }
@@ -358,17 +580,14 @@ impl<'history> PublicationProofTrace<'history> {
           outcome,
           view,
           path,
-        } => self.source(node, outcome, *view, &format!("{path}{tail}"), frozen),
+        } => self.source(node, outcome, *view, &format!("{path}{tail}")),
         FlowInputSource::Predecessor { view, path } => {
-          let records = self.records;
           let mut incoming = self.definition.transitions().iter().filter(|edge| {
-            (matches!(edge.target(), FlowTransitionTarget::Node(key) if key == node.key())
-              || edge.exhausted_node() == Some(node.key()))
-              && frozen
-                .is_none_or(|input| Self::frozen_record(records, input, edge.predecessor(), edge.outcome()).is_some())
+            matches!(edge.target(), FlowTransitionTarget::Node(key) if key == node.key())
+              || edge.exhausted_node() == Some(node.key())
           });
           let path = format!("{path}{tail}");
-          let mut check = |edge: &FlowTransition| self.source(edge.predecessor(), edge.outcome(), *view, &path, frozen);
+          let mut check = |edge: &FlowTransition| self.source(edge.predecessor(), edge.outcome(), *view, &path);
           incoming.next().is_some_and(&mut check) && incoming.all(check)
         }
         _ => false,
@@ -376,50 +595,9 @@ impl<'history> PublicationProofTrace<'history> {
     })
   }
 
-  fn frozen_record(
-    records: &'history [FlowNodeRecord],
-    input: &FlowNodeInput,
-    key: &FactoryKey,
-    outcome: &FactoryKey,
-  ) -> Option<&'history FlowNodeRecord> {
-    let mut records = records.iter().filter(|record| {
-      record.input().node() == key
-        && record.outcome() == outcome
-        && input.sources().iter().any(|source| {
-          source.node_attempt_id() == record.node_attempt_id()
-            && record.digest().is_ok_and(|digest| digest == source.digest())
-        })
-    });
-    let record = records.next()?;
-    records.next().is_none().then_some(record)
-  }
-
-  fn declares_fields(&self, schema: &ImmutableReference, required: &[&str]) -> bool {
-    self.schemas.iter().any(|entry| {
-      entry.reference() == schema
-        && matches!(entry.shape(), FlowValueSchema::Object { fields } if required.iter().all(|name| {
-          fields.iter().any(|(key, field)| key.as_str() == *name && field.is_required())
-        }))
-    })
-  }
-
-  fn source(
-    &mut self,
-    key: &FactoryKey,
-    outcome: &FactoryKey,
-    view: FlowRecordView,
-    path: &str,
-    input: Option<&FlowNodeInput>,
-  ) -> bool {
+  fn source(&mut self, key: &FactoryKey, outcome: &FactoryKey, view: FlowRecordView, path: &str) -> bool {
     let Some(producer) = self.definition.node(key) else {
       return false;
-    };
-    let record = match input {
-      Some(input) => match Self::frozen_record(self.records, input, key, outcome) {
-        Some(record) => Some(record),
-        None => return false,
-      },
-      None => None,
     };
     let Some(result) = producer
       .outcome(outcome)
@@ -427,120 +605,32 @@ impl<'history> PublicationProofTrace<'history> {
     else {
       return false;
     };
-    let frozen = record.map(FlowNodeRecord::input);
     match view {
-      FlowRecordView::InputPayload => self.input(producer, frozen, path),
-      FlowRecordView::Payload => FlowGateProgram::from_node(producer).is_ok_and(|program| {
-        program.outcome_selects_only(outcome, path, &mut |path| self.input(producer, frozen, path))
-      }),
-      FlowRecordView::Metadata => {
-        if matches!(self.proof, PublicationProof::ReviewRecord) {
-          if path != "/record_digest" {
+      FlowRecordView::InputPayload => self.input(producer, path),
+      FlowRecordView::Payload => FlowGateProgram::from_node(producer)
+        .is_ok_and(|program| program.outcome_selects_only(outcome, path, &mut |path| self.input(producer, path))),
+      FlowRecordView::Metadata => match self.proof {
+        PublicationProof::Validation => verifier_output(self.schemas, producer, result, path).is_some(),
+        PublicationProof::Review => path == REVIEW_EXPIRY_PATH && review_output(self.schemas, producer, result),
+        PublicationProof::ReviewRecord => {
+          if path != REVIEW_RECORD_PATH {
             return false;
           }
-          if producer.kind() == FlowNodeKind::HumanGate {
-            return producer.input_schema().is_some_and(|schema| {
-              self.declares_fields(
-                schema,
-                &[
-                  "candidate_revision",
-                  "candidate_digest",
-                  "input_digest",
-                  "quality",
-                  "findings",
-                ],
-              )
-            }) && self.candidate.is_none_or(|candidate| {
-              record.is_some_and(|record| {
-                serde_json::from_value::<CandidateReview>(record.input().payload().value().clone()).is_ok_and(
-                  |review| {
-                    review.candidate_revision == *candidate.candidate_revision()
-                      && review.candidate_digest == candidate.changeset_digest()
-                  },
-                )
-              })
-            });
+          match producer.kind() {
+            FlowNodeKind::HumanGate => producer
+              .input_schema()
+              .is_some_and(|schema| candidate_review_schema(self.schemas, schema)),
+            FlowNodeKind::Reasoning => review_output(self.schemas, producer, result),
+            FlowNodeKind::DeterministicGate => {
+              self.proof = PublicationProof::Review;
+              let qualified = self.input(producer, REVIEW_GATE_EXPIRY_PATH);
+              self.proof = PublicationProof::ReviewRecord;
+              qualified
+            }
+            _ => false,
           }
-          // Automatic gate receipts retain the existing qualified report/freshness trace.
-          let proof = self.proof;
-          self.proof = PublicationProof::Review;
-          let qualified = if producer.kind() == FlowNodeKind::Reasoning {
-            self.source(
-              key,
-              outcome,
-              FlowRecordView::Metadata,
-              "/build/primary_fresh_until",
-              input,
-            )
-          } else if producer.kind() == FlowNodeKind::DeterministicGate {
-            self.input(producer, frozen, "/fresh_until")
-          } else {
-            false
-          };
-          self.proof = proof;
-          return qualified;
         }
-        self.candidate.is_none_or(|candidate| {
-          record.is_some_and(|record| {
-            record
-              .input()
-              .context()
-              .and_then(|context| context.subject().candidate())
-              == Some(candidate)
-          })
-        }) && match self.proof {
-          PublicationProof::Review => {
-            path == "/build/primary_fresh_until"
-              && producer.kind() == FlowNodeKind::Reasoning
-              && self.declares_fields(
-                result.schema(),
-                &[
-                  "candidate_revision",
-                  "candidate_digest",
-                  "input_digest",
-                  "quality",
-                  "findings",
-                ],
-              )
-              && producer
-                .build_bindings()
-                .any(|build| &build.result_outcome == outcome && build.result_output_kind == EvidenceOutputKind::Report)
-              && self
-                .candidate
-                .is_none_or(|candidate| record.is_some_and(|record| code_review_passed(record, candidate)))
-          }
-          PublicationProof::Validation => path
-            .strip_prefix("/build/outputs/")
-            .and_then(|path| path.strip_suffix("/data/payload/value/fresh_until"))
-            .is_some_and(|output| {
-              if producer.kind() != FlowNodeKind::BuildCommand
-                || !self.declares_fields(result.schema(), &["candidate", "tests", "classes"])
-              {
-                return false;
-              }
-              let mut bindings = producer.build_bindings();
-              let verifies = |build: &FlowBuildBinding| {
-                &build.result_outcome == outcome
-                  && build.result_output_kind == EvidenceOutputKind::Report
-                  && build.evidence.iter().any(|evidence| {
-                    evidence.kind().as_str() == output
-                      && evidence.output_kind() == EvidenceOutputKind::Report
-                      && self.declares_fields(evidence.schema(), &["accepted", "report_digest", "fresh_until"])
-                  })
-              };
-              bindings.next().is_some_and(verifies)
-                && bindings.all(verifies)
-                && self.candidate.is_none_or(|candidate| {
-                  record.is_some_and(|record| {
-                    crate::factory::validation::factory_protected_validation::protected_validation_passed(
-                      record, output, candidate,
-                    )
-                  })
-                })
-            }),
-          PublicationProof::ReviewRecord => unreachable!(),
-        }
-      }
+      },
       FlowRecordView::PrimaryArtifact => false,
     }
   }
@@ -590,6 +680,11 @@ pub(crate) fn validate_publication_selection(
     .and_then(|reference| schemas.iter().find(|schema| schema.reference() == reference))
     .map(FlowDataSchema::shape);
   let requires_freshness = authoring_flow && choice.review_url && choice.receipt_schema.is_some();
+  if parameters.include_verified_checks
+    && (parameters.valid_until.is_none() || parameters.review_record.is_none() || parameters.review_metadata.is_none())
+  {
+    return Err("/action/parameters/include_verified_checks");
+  }
   if parameters.review_record.is_some() && parameters.review_valid_until.is_some() {
     return Err("/action/parameters/review_record");
   }
@@ -613,20 +708,24 @@ pub(crate) fn validate_publication_selection(
     {
       return Err("/action/parameters/review_record");
     }
+    // New drafts must supply the same proof required to publish at runtime.
+    // Retained Flows keep their original admission rules and are verified before writes.
+    let requires_proof = requires_freshness
+      || authoring_flow
+        && (parameters.review_valid_until.is_some()
+          || matches!(proof, PublicationProof::Validation) && parameters.review_record.is_some());
     if !mapping.as_ref().map_or(
-      !requires_freshness || matches!(proof, PublicationProof::Review) && parameters.review_record.is_some(),
+      !requires_proof || matches!(proof, PublicationProof::Review) && parameters.review_record.is_some(),
       |mapping| {
         input.is_some_and(|shape| mapping.fits(shape, &timestamp))
-          && if requires_freshness {
+          && if requires_proof {
             (PublicationProofTrace {
               definition,
               schemas,
               proof,
-              records: &[],
-              candidate: None,
               remaining: MAX_FLOW_SCHEMA_ENTRIES,
             })
-            .selects(node, None, mapping)
+            .selects(node, mapping)
           } else {
             valid_expiry_mapping(mapping.value())
           }
@@ -645,11 +744,9 @@ pub(crate) fn validate_publication_selection(
         definition,
         schemas,
         proof: PublicationProof::ReviewRecord,
-        records: &[],
-        candidate: None,
         remaining: MAX_FLOW_SCHEMA_ENTRIES,
       })
-      .selects(node, None, mapping)
+      .selects(node, mapping)
     {
       return Err("/action/parameters/review_record");
     }
@@ -739,33 +836,36 @@ impl<P> FactoryCandidatePublicationAction<P> {
   fn check_review_record(
     snapshot: &FactoryRunSnapshot,
     definition: &FlowDefinition,
-    input: &FlowNodeInput,
+    source: SelectedPublicationSource<'_>,
     candidate: &CandidateSubject,
-    mapping: &FlowDataMapping,
   ) -> Result<Option<Timestamp>, ApplicationError> {
     let mismatch = || ApplicationError::PublicationRejected(FactoryPublicationRejection::CandidateProofMismatch);
-    let digest: FactoryDigest =
-      serde_json::from_value(mapping.project_raw(input.payload().value()).map_err(|_| mismatch())?)
-        .map_err(|_| mismatch())?;
-    let decision = snapshot
-      .flow
-      .data
-      .records
-      .iter()
-      .find(|row| row.digest().ok() == Some(digest))
-      .ok_or_else(mismatch)?;
-    let producer = definition.node(decision.input().node()).ok_or_else(mismatch)?;
-    if producer.kind() != FlowNodeKind::HumanGate {
-      // Qualification checks every possible source. The frozen selected receipt alone
-      // supplies its actual cutoff; an unused IfPresent arm cannot shorten it.
-      let cutoff = match producer.kind() {
-        FlowNodeKind::Reasoning => decision.primary_build_output().ok_or_else(mismatch)?.fresh_until,
-        FlowNodeKind::DeterministicGate => {
-          parse_expiry(&decision.input().payload().value()["fresh_until"]).map_err(|_| mismatch())?
-        }
-        _ => return Err(mismatch()),
-      };
-      return Ok(Some(cutoff));
+    if source.path != REVIEW_RECORD_PATH {
+      return Err(mismatch());
+    }
+    let schemas = snapshot.admitted_flow.data_schemas();
+    let decision = source.record;
+    match source.producer.kind() {
+      FlowNodeKind::Reasoning => {
+        return selected_review_expiry(&source, schemas, candidate)
+          .map(Some)
+          .ok_or_else(mismatch);
+      }
+      FlowNodeKind::DeterministicGate => {
+        let report =
+          selected_publication_source(snapshot, definition, decision.input(), REVIEW_GATE_EXPIRY_PATH.into())
+            .filter(|report| report.path == REVIEW_EXPIRY_PATH)
+            .ok_or_else(mismatch)?;
+        return selected_review_expiry(&report, schemas, candidate)
+          .map(Some)
+          .ok_or_else(mismatch);
+      }
+      FlowNodeKind::HumanGate
+        if source
+          .producer
+          .input_schema()
+          .is_some_and(|schema| candidate_review_schema(schemas, schema)) => {}
+      _ => return Err(mismatch()),
     }
     let report = decision.input().payload().value();
     let mut pending = vec![decision];
@@ -791,9 +891,7 @@ impl<P> FactoryCandidatePublicationAction<P> {
         return Ok(None);
       }
       for source in record.input().sources() {
-        if let Some(record) = snapshot.flow.data.records.iter().find(|record| {
-          record.node_attempt_id() == source.node_attempt_id() && record.digest().ok() == Some(source.digest())
-        }) {
+        if let Some(record) = publication_source_record(&snapshot.flow.data.records, source) {
           pending.push(record);
         }
       }
@@ -808,7 +906,7 @@ impl<P> FactoryCandidatePublicationAction<P> {
     validation: Option<&FlowDataMapping>,
     review: &FlowDataMapping,
     review_proof: PublicationProof,
-  ) -> Result<Option<Timestamp>, ApplicationError> {
+  ) -> Result<(Option<Timestamp>, VerifiedFactoryValidation), ApplicationError> {
     let mismatch = || ApplicationError::PublicationRejected(FactoryPublicationRejection::CandidateProofMismatch);
     let snapshot = self
       .runs
@@ -821,28 +919,27 @@ impl<P> FactoryCandidatePublicationAction<P> {
       .closure()
       .definition(input.definition())
       .ok_or_else(mismatch)?;
-    let node = definition.node(input.node()).ok_or_else(mismatch)?;
-    for (proof, mapping) in [
-      (PublicationProof::Validation, validation.ok_or_else(mismatch)?),
-      (review_proof, review),
-    ] {
-      let mut trace = PublicationProofTrace {
-        definition,
-        schemas: snapshot.admitted_flow.data_schemas(),
-        proof,
-        records: &snapshot.flow.data.records,
-        candidate: Some(candidate),
-        remaining: MAX_FLOW_SCHEMA_ENTRIES,
-      };
-      if !trace.selects(node, Some(input), mapping) {
-        return Err(mismatch());
+    let selected = |mapping| {
+      selected_input_path(input, mapping)
+        .and_then(|path| selected_publication_source(&snapshot, definition, input, path))
+        .ok_or_else(mismatch)
+    };
+    let schemas = snapshot.admitted_flow.data_schemas();
+    let verifier = selected(validation.ok_or_else(mismatch)?)?;
+    let output = verifier_output(schemas, verifier.producer, verifier.result, &verifier.path).ok_or_else(mismatch)?;
+    if !record_matches_candidate(verifier.record, candidate) {
+      return Err(mismatch());
+    }
+    let verification = verify_factory_validation(verifier.record, output, candidate).ok_or_else(mismatch)?;
+    let review = selected(review)?;
+    let cutoff = match review_proof {
+      PublicationProof::ReviewRecord => Self::check_review_record(&snapshot, definition, review, candidate)?,
+      PublicationProof::Review if review.path == REVIEW_EXPIRY_PATH => {
+        Some(selected_review_expiry(&review, schemas, candidate).ok_or_else(mismatch)?)
       }
-    }
-    if matches!(review_proof, PublicationProof::ReviewRecord) {
-      Self::check_review_record(&snapshot, definition, input, candidate, review)
-    } else {
-      Ok(None)
-    }
+      _ => return Err(mismatch()),
+    };
+    Ok((cutoff, verification))
   }
 
   fn request(
@@ -936,7 +1033,7 @@ impl<P: FactoryCandidatePublisher> FactoryFlowActionPlugin for FactoryCandidateP
     let parameters = Parameters::parse(request.binding)?;
     let mut intent = self.request(&request, &parameters)?;
     if let Some(review) = &parameters.review_record {
-      let cutoff = self
+      let (cutoff, _) = self
         .check_candidate_proofs(
           request.input,
           &intent.candidate,
@@ -993,7 +1090,7 @@ impl<P: FactoryCandidatePublisher> FactoryFlowActionPlugin for FactoryCandidateP
     }
     let published = async {
       if let Some(review) = &parameters.review_record {
-        let cutoff = self
+        let (cutoff, verification) = self
           .check_candidate_proofs(
             request.input,
             &intent.candidate,
@@ -1003,6 +1100,13 @@ impl<P: FactoryCandidatePublisher> FactoryFlowActionPlugin for FactoryCandidateP
           )
           .await?;
         intent.publish_until = intent.publish_until.into_iter().chain(cutoff).min();
+        if parameters.include_verified_checks {
+          intent
+            .review_metadata
+            .as_mut()
+            .ok_or_else(ApplicationError::invalid)?
+            .verification = Some(verification.public_checks());
+        }
       }
       match self.publisher.observe(&intent).await {
         Ok(Some(publication)) => Ok(publication),
@@ -1025,13 +1129,19 @@ impl<P: FactoryCandidatePublisher> FactoryFlowActionPlugin for FactoryCandidateP
         }
         .await
         {
-          Err(error @ ApplicationError::Store(StoreError::Unavailable)) => {
-            // A committed write can lose its reply. Only observe under the original intent.
+          Err(
+            error @ (ApplicationError::Store(StoreError::Unavailable)
+            | ApplicationError::PublicationRejected(FactoryPublicationRejection::ValidationExpired)),
+          ) => {
+            // A write may lose its reply, or the write deadline may expire after the first read.
+            // Recover only by observing the original intent under the remaining authority.
             match self.publisher.observe(&intent).await {
               Ok(Some(publication)) => Ok(publication),
-              Err(error @ (ApplicationError::PreconditionFailed | ApplicationError::PublicationRejected(_))) => {
-                Err(error)
-              }
+              Err(
+                error @ (ApplicationError::PreconditionFailed
+                | ApplicationError::PublicationRejected(_)
+                | ApplicationError::Store(StoreError::Unavailable)),
+              ) => Err(error),
               _ => Err(error),
             }
           }

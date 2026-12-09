@@ -221,6 +221,7 @@ async fn real_guest_change_is_confined_and_roundtrips_through_trusted_git() {
           author_name: "Bounded component fixture".to_owned(),
           author_email: "component@octacity.invalid".to_owned(),
           committed_at: 1_767_225_600,
+          commit_style: None,
           patch_max_bytes: Some(4096),
           policy: ChangeSetCapturePolicyV3 {
             allowed_path_prefixes: vec!["selected".to_owned()],

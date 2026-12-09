@@ -1596,7 +1596,7 @@ it('requires explicit selection when the published stand Tester pair has differe
   const { resolve, dirname } = await import('node:path');
   const { dependencyGroups, dependencyUseKey, prepareDependencies } =
     await import('./dependencyUpdates');
-  // Read the actual installer definitions rather than cloning one AI profile.
+  // Generate the real installer profiles with schema fixtures so the test runs without a Server image.
   const [verification, preparation]: S['FactoryRoleProfileDefinition'][] = JSON.parse(
     execFileSync(
       process.platform === 'win32' ? 'python' : 'python3',
@@ -1607,9 +1607,13 @@ import json,sys
 sys.path.insert(0, 'tools')
 sys.path.insert(0, 'tools/tests')
 import factory_delivery_setup as setup
-from test_factory_delivery_setup import model_installation_fixture
+from test_factory_delivery_setup import fixture_delivery_schemas, model_installation_fixture
 catalog, project, capture, build, _ = model_installation_fixture()
-installed = setup.delivery_models(catalog, project, capture, ['tools'], code_build={**build, 'id':'4b525743-53a3-4f58-a85a-6fd8381f4aec'})
+installed = setup.delivery_models(
+    catalog, project, capture, ['tools'],
+    code_build={**build, 'id': '4b525743-53a3-4f58-a85a-6fd8381f4aec'},
+    flow_schemas=fixture_delivery_schemas(),
+)
 profiles = installed['projects'][0]['role_profiles']
 print(json.dumps([profiles[mode]['ceiling'] for mode in (setup.TESTER_ANALYZE_MODE, setup.TESTER_PREPARE_MODE)]))
 `,

@@ -207,13 +207,21 @@ async fn published_target(enabled: bool) -> ReadinessPublishedTarget {
   published_target_with_runtime(enabled, PresetTestRuntime::Plain).await
 }
 async fn published_target_with_runtime(enabled: bool, runtime: PresetTestRuntime) -> ReadinessPublishedTarget {
+  published_target_with_capture_style(enabled, runtime, false).await
+}
+async fn published_target_with_capture_style(
+  enabled: bool,
+  runtime: PresetTestRuntime,
+  styled_capture: bool,
+) -> ReadinessPublishedTarget {
   let (router, project, store) = preset_router().await;
   let parameters = selected_parameters_with_runtime(&router, project, &store, runtime).await;
-  testing::qualify_readiness_pipeline(
+  testing::qualify_readiness_pipeline_with_capture_style(
     &store,
     project,
     parameters["profiles"]["eligibility"]["build"].clone(),
     "root",
+    styled_capture,
   )
   .await;
   let resolved = json(
@@ -249,6 +257,58 @@ async fn published_target_with_runtime(enabled: bool, runtime: PresetTestRuntime
     StatusCode::CREATED
   );
   (router, project, store, parameters)
+}
+#[tokio::test]
+async fn readiness_requires_an_agent_that_can_honor_the_installed_capture_style() {
+  let (_, project, store, parameters) = published_target_with_capture_style(true, PresetTestRuntime::Plain, true).await;
+  let policy = Arc::new(TrustedNetworkManagementPolicy);
+  let fixture = Arc::new(testing::ReadinessExecutionFixture::new(
+    project,
+    parameters["profiles"]["eligibility"]["build"].clone(),
+    serde_json::from_value(parameters["repository"].clone()).unwrap(),
+  ));
+  let agents = Arc::new(AuthorizedQueryHandler::new(policy.clone(), fixture.clone()));
+  let repositories = Arc::new(AuthorizedQueryHandler::new(
+    policy.clone(),
+    Arc::new(PresetRepository(repository(project), None)),
+  ));
+  let handler = FactoryReadinessHandlers::new(
+    store,
+    policy.clone(),
+    Arc::new(ReadinessClock(std::sync::atomic::AtomicI64::new(1000))),
+    std::time::Duration::from_secs(30),
+  )
+  .unwrap()
+  .with_repositories(repositories)
+  .with_placement(FactoryReadinessPlacement::new(fixture.clone(), agents.clone(), agents));
+  let routes = readiness_handler_router(handler, policy);
+  let path = format!(
+    "/api/v1/factory-configurations/{}/versions/1/readiness",
+    parameters["configuration_id"].as_str().unwrap()
+  );
+  let body = serde_json::json!({"repository":parameters["repository"]}).to_string();
+  for (state, reason) in [("blocked", "capacity_incompatible"), ("ready", "compatible")] {
+    let response = routes
+      .clone()
+      .oneshot(json_request("POST", &path, "read", None, &body))
+      .await
+      .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let report = json(response).await;
+    assert!(
+      report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|check| { check["aspect"] == "agent" && check["state"] == state && check["reason"] == reason }),
+      "{report}"
+    );
+    if state == "blocked" {
+      fixture.agent.lock().unwrap().inventory.factory_executions[0]
+        .enforcement
+        .push(serde_json::from_value(serde_json::json!("change_set_commit_style_v1")).unwrap());
+    }
+  }
 }
 #[tokio::test]
 async fn readiness_rechecks_withdrawn_installation_instead_of_trusting_published_profiles() {

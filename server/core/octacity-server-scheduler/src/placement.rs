@@ -677,6 +677,31 @@ mod tests {
     };
 
     assert!(is_compatible(&inventory, &snapshot, &requirements, &template));
+    let mut capture = serde_json::to_value(&canonical).unwrap();
+    capture["factory"]["change_set_capture"] = json!({
+      "author_name":"Factory", "author_email":"factory@example.test", "committed_at":10,
+      "policy":{"allowed_path_prefixes":["."],"forbidden_control_paths":[],"max_changed_paths":32,
+        "max_file_bytes":1024,"max_total_bytes":4096,"allow_empty":false,
+        "binary_policy":"reject","forbidden_secret_patterns":["pem_private_key"]}
+    });
+    let capture_template = managed_template(&serde_json::from_value(capture.clone()).unwrap());
+    assert!(is_compatible(&inventory, &snapshot, &requirements, &capture_template));
+    capture["factory"]["change_set_capture"]["commit_style"] = json!("conventional_v1");
+    capture["required_enforcement"]
+      .as_array_mut()
+      .unwrap()
+      .push(json!("change_set_commit_style_v1"));
+    let styled: JobSpecV3 = serde_json::from_value(capture).unwrap();
+    let styled_template = managed_template(&styled);
+    assert!(
+      !is_compatible(&inventory, &snapshot, &requirements, &styled_template),
+      "matching the JobSpec revision alone must not qualify a legacy Agent for styled capture"
+    );
+    let mut upgraded = inventory.clone();
+    upgraded.factory_executions[0].enforcement = styled.required_enforcement;
+    assert!(is_compatible(&upgraded, &snapshot, &requirements, &styled_template));
+    assert!(is_compatible(&upgraded, &snapshot, &requirements, &capture_template));
+
     let mut free_wire = serde_json::to_value(&template).unwrap();
     free_wire.as_object_mut().unwrap().remove("immutable_revision");
     free_wire.as_object_mut().unwrap().remove("repository_locator");

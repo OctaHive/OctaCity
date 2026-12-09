@@ -10,7 +10,13 @@ use octacity_server_application::{
 use octacity_server_delivery::DeliveryAdapterRegistry;
 use octacity_server_domain::{ArtifactId, ImmutableRevision, ProjectId, RepositoryId, Timestamp};
 use octacity_server_factory::*;
-use std::{sync::Arc, time::Duration};
+use std::{
+  sync::{
+    Arc,
+    atomic::{AtomicI64, Ordering},
+  },
+  time::Duration,
+};
 use tokio_util::sync::CancellationToken;
 fn key(s: &str) -> FactoryKey {
   FactoryKey::new(s).unwrap()
@@ -18,10 +24,15 @@ fn key(s: &str) -> FactoryKey {
 fn at(n: i64) -> Timestamp {
   Timestamp::from_unix_millis(n).unwrap()
 }
-struct Clock;
+struct Clock(AtomicI64);
+impl Default for Clock {
+  fn default() -> Self {
+    Self(AtomicI64::new(10))
+  }
+}
 impl FactoryExecutionClock for Clock {
   fn now(&self) -> Result<Timestamp, ApplicationError> {
-    Ok(at(10))
+    Ok(at(self.0.load(Ordering::SeqCst)))
   }
 }
 struct NoMaterial;
@@ -113,7 +124,7 @@ async fn delivery_cannot_resolve_credentials_outside_the_frozen_ceiling() {
     Arc::new(registry),
     vec![policy],
     Arc::new(NoMaterial),
-    Arc::new(Clock),
+    Arc::new(Clock::default()),
     Duration::from_secs(1),
     Duration::from_millis(50),
     CancellationToken::new(),
@@ -126,7 +137,11 @@ async fn delivery_cannot_resolve_credentials_outside_the_frozen_ceiling() {
 }
 
 #[cfg(unix)]
-struct Material(std::sync::atomic::AtomicUsize);
+#[derive(Default)]
+struct Material {
+  staged: std::sync::atomic::AtomicUsize,
+  expire_during_stage: Option<(Arc<Clock>, Timestamp)>,
+}
 #[cfg(unix)]
 #[async_trait::async_trait]
 impl FactoryDeliveryMaterializer for Material {
@@ -138,7 +153,10 @@ impl FactoryDeliveryMaterializer for Material {
     assert_eq!(inputs.bundle.sha256, request.bundle.content_digest().to_string());
     assert_eq!(inputs.manifest.sha256, request.manifest.content_digest().to_string());
     assert_ne!(inputs.bundle.handle, inputs.manifest.handle);
-    self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    self.staged.fetch_add(1, Ordering::SeqCst);
+    if let Some((clock, cutoff)) = &self.expire_during_stage {
+      clock.0.store(cutoff.unix_millis(), Ordering::SeqCst);
+    }
     Ok(())
   }
 }
@@ -149,8 +167,8 @@ async fn exact_delivery_is_hosted_under_its_ceiling_and_retains_remote_facts() {
 }
 #[cfg(unix)]
 #[tokio::test]
-async fn hosted_observation_routes_an_owned_review_requiring_repair_to_publication() {
-  hosted_publication(true, false, None).await;
+async fn hosted_repair_recovers_the_existing_review_when_staging_reaches_the_cutoff() {
+  hosted_publication(true, false, Some("refs/heads/production")).await;
 }
 #[cfg(unix)]
 #[tokio::test]
@@ -213,7 +231,7 @@ remote = "https://forge.example/team/actual-repository.git"
   .unwrap();
   let check_publish = if prepared_target.is_some() {
     format!(
-      "case \"$frame\" in\n*'\"base_reference\":\"{base_reference}\"'*'\"review\":{review}'*) ;;\n*) exit 93 ;;\nesac\n"
+      "printf '%s' \"$frame\" > publish-request.json\ncase \"$frame\" in\n*'\"base_reference\":\"{base_reference}\"'*'\"review\":{review}'*) ;;\n*) exit 93 ;;\nesac\n"
     )
   } else {
     String::new()
@@ -242,7 +260,7 @@ remote = "https://forge.example/team/actual-repository.git"
   let denied = serde_json::json!({"protocol_version":1,"request_id":"01".repeat(32),
     "outcome":{"status":"failure","payload":{"class":"permanent","retry_after_millis":null}}});
   let script = format!(
-    "#!/bin/sh\nIFS= read -r frame || exit 91\nif [ \"${{HOME+x}}\" = x ]; then exit 92; fi\ncase \"$frame\" in *'\"operation\":\"publish\"'*) {check_publish} : ;; esac\ncase \"$frame\" in\n*'\"operation\":\"cancel\"'*) printf '%s\\n' '{ack}';;\n*'\"title\":\"Blocked by provider\"'*) printf '%s\\n' '{denied}';;\n*'0808080808080808080808080808080808080808080808080808080808080808'*) printf '%s\\n' '{second_response}';;\n*) printf '%s\\n' '{response}';;\nesac\n"
+    "#!/bin/sh\nIFS= read -r frame || exit 91\nif [ \"${{HOME+x}}\" = x ]; then exit 92; fi\ncase \"$frame\" in *'\"operation\":\"publish\"'*) {check_publish} : ;; esac\ncase \"$frame\" in\n*'\"operation\":\"cancel\"'*) printf '%s\\n' '{ack}';;\n*'\"title\":\"Blocked by provider\"'*) printf '%s\\n' '{denied}';;\n*'\"title\":\"Long description\"'*) printf '%s' \"$frame\" > observed-review.json && printf '%s\\n' '{response}';;\n*'0808080808080808080808080808080808080808080808080808080808080808'*) printf '%s\\n' '{second_response}';;\n*) printf '%s\\n' '{response}';;\nesac\n"
   );
   let sha = hex::encode(Sha256::digest(script.as_bytes()));
   fs::write(directory.join("plugin"), &script).unwrap();
@@ -265,7 +283,12 @@ remote = "https://forge.example/team/actual-repository.git"
     ..Default::default()
   })
   .unwrap();
-  let material = Arc::new(Material(std::sync::atomic::AtomicUsize::new(0)));
+  let clock = Arc::new(Clock::default());
+  let cutoff = at(100);
+  let material = Arc::new(Material {
+    staged: Default::default(),
+    expire_during_stage: repair_required.then(|| (clock.clone(), cutoff)),
+  });
   let registry = DeliveryAdapterRegistry::discover(root.path()).unwrap();
   if prepared_target.is_some() {
     super::factory_delivery_file::install_github_review_links(
@@ -278,7 +301,7 @@ remote = "https://forge.example/team/actual-repository.git"
     Arc::new(registry),
     vec![policy],
     material.clone(),
-    Arc::new(Clock),
+    clock.clone(),
     Duration::from_secs(1),
     Duration::from_millis(50),
     CancellationToken::new(),
@@ -290,6 +313,8 @@ remote = "https://forge.example/team/actual-repository.git"
     fs::remove_file(directory.join("github-plugin.toml")).unwrap();
   }
   if repair_required {
+    request.publish_until = Some(cutoff);
+    assert!(clock.now().unwrap() < cutoff);
     assert!(
       publisher
         .observe(&request)
@@ -297,7 +322,31 @@ remote = "https://forge.example/team/actual-repository.git"
         .expect("repair observation must remain recoverable")
         .is_none()
     );
-    assert_eq!(material.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(matches!(
+      publisher.publish(&request).await,
+      Err(ApplicationError::PublicationRejected(
+        octacity_server_application::FactoryPublicationRejection::ValidationExpired
+      ))
+    ));
+    assert_eq!(clock.now().unwrap(), cutoff);
+    assert_eq!(material.staged.load(Ordering::SeqCst), 1);
+    assert!(!directory.join("publish-request.json").exists());
+    let recovered = publisher
+      .observe(&request)
+      .await
+      .expect("an owned PR can still be observed after the write cutoff")
+      .expect("the existing PR receipt must survive an outdated description");
+    assert_eq!(recovered.operation_id, request.operation_id);
+    assert_eq!(recovered.candidate, request.candidate);
+    let facts = serde_json::to_value(recovered.facts).unwrap();
+    assert_eq!(facts["review_identity"], "23");
+    assert_eq!(
+      facts["review_url"],
+      "https://forge.example/team/actual-repository/pull/23"
+    );
+    let replayed = publisher.observe(&request).await.unwrap().unwrap();
+    assert_eq!(replayed.receipt, recovered.receipt);
+    assert!(!directory.join("publish-request.json").exists());
     return;
   }
   assert_ne!(request.candidate.changeset_digest(), request.manifest.content_digest());
@@ -326,6 +375,35 @@ remote = "https://forge.example/team/actual-repository.git"
     assert_eq!(observed.receipt, publication.receipt);
 
     use octacity_server_application::FactoryPublicationRejection;
+    let mut long_description = request.clone();
+    let text = "界".repeat(ReviewMetadata::MAX_SUMMARY_BYTES / '界'.len_utf8() + 1);
+    long_description.review_metadata = Some(octacity_server_application::FactoryPublicationReview::verified_fixture(
+      "Long description",
+      text.clone(),
+    ));
+    assert!(publisher.observe(&long_description).await.unwrap().is_some());
+    let frame = fs::read(directory.join("observed-review.json")).unwrap();
+    let wire = octacity_delivery_protocol::decode_request(&frame).unwrap();
+    let octacity_delivery_protocol::Command::Observe(intent) = wire.command else {
+      panic!("expected a read-only observation");
+    };
+    assert!(intent.review.summary.len() <= ReviewMetadata::MAX_SUMMARY_BYTES);
+    assert!(intent.review.summary.contains("- `fixture.public_test` passed\n"));
+    assert!(intent.review.summary.ends_with('界'));
+
+    long_description.review_metadata = Some(
+      serde_json::from_value(serde_json::json!({
+        "title": "Long description", "summary": text,
+      }))
+      .unwrap(),
+    );
+    assert!(matches!(
+      publisher.observe(&long_description).await,
+      Err(ApplicationError::PublicationRejected(
+        FactoryPublicationRejection::InvalidReviewMetadata
+      ))
+    ));
+
     for (title, reason) in [
       ("Blocked by provider", FactoryPublicationRejection::ProviderRejected),
       ("   ", FactoryPublicationRejection::InvalidReviewMetadata),
@@ -357,7 +435,7 @@ remote = "https://forge.example/team/actual-repository.git"
     ));
   }
   assert_eq!(facts["remote_head"], "2".repeat(40));
-  assert_eq!(material.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+  assert_eq!(material.staged.load(Ordering::SeqCst), 1);
   if distinct_operations {
     let mut second = request.clone();
     second.operation_id = FactoryDigest::from_bytes([8; 32]);
@@ -388,7 +466,7 @@ remote = "https://forge.example/team/actual-repository.git"
     .expect("stopping the original identity cannot replay publication")
     .unwrap();
   assert_eq!(stopped.elapsed_millis, 9);
-  assert_eq!(material.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+  assert_eq!(material.staged.load(Ordering::SeqCst), 1);
 }
 
 #[cfg(unix)]
@@ -421,8 +499,8 @@ async fn cancelling_delivery_stops_the_original_host_before_acknowledging_comple
     HostedFactoryCandidatePublisher::new(
       Arc::new(DeliveryAdapterRegistry::discover(root.path()).unwrap()),
       vec![policy],
-      Arc::new(Material(std::sync::atomic::AtomicUsize::new(0))),
-      Arc::new(Clock),
+      Arc::new(Material::default()),
+      Arc::new(Clock::default()),
       Duration::from_secs(1),
       Duration::from_millis(50),
       CancellationToken::new(),

@@ -281,7 +281,9 @@ impl HostedFactoryCandidatePublisher {
         || policy.draft.review.clone(),
         |metadata| ReviewMetadata {
           title: metadata.title().to_owned(),
-          summary: metadata.summary().to_owned(),
+          summary: metadata
+            .summary_with_verification(ReviewMetadata::MAX_SUMMARY_BYTES)
+            .unwrap_or_else(|| metadata.summary().to_owned()),
           draft: policy.draft.review.draft,
         },
       ),
@@ -387,7 +389,16 @@ impl HostedFactoryCandidatePublisher {
         _ => ApplicationError::invalid(),
       })?;
     match outcome {
-      Outcome::Absent | Outcome::RepairRequired(_) if !publish => Ok(None),
+      Outcome::Absent if !publish => Ok(None),
+      Outcome::RepairRequired(receipt) if !publish => {
+        // Expiry prevents editing the PR, but the verified receipt still proves it exists.
+        if let Some(cutoff) = request.publish_until
+          && self.clock.now()? >= cutoff
+        {
+          return self.publication(request, review_links, *receipt).map(Some);
+        }
+        Ok(None)
+      }
       Outcome::Observed(receipt) if receipt.review.is_some() => {
         self.publication(request, review_links, *receipt).map(Some)
       }

@@ -74,6 +74,7 @@ pub fn installed_role_execution_choices(
       model_or_tool: definition.toolchain.model.clone(),
       pipeline_node: octacity_server_domain::PipelineNodeId::new("worker").unwrap(),
       compilation: Some(FactoryBuildCompilationContract {
+        capture_commit_style: None,
         permissions: None,
         capture_write_paths: None,
         scoped_validation: false,
@@ -629,7 +630,18 @@ pub async fn qualify_readiness_pipeline(
   binding: serde_json::Value,
   node: &str,
 ) {
-  qualify_pipeline_fixture(store, project, binding, node, false).await;
+  qualify_readiness_pipeline_with_capture_style(store, project, binding, node, false).await;
+}
+/// Publishes installed capture requirements for public readiness conformance.
+pub async fn qualify_readiness_pipeline_with_capture_style(
+  store: &store_testing::InMemoryFactoryConfigurationStore,
+  project: ProjectId,
+  binding: serde_json::Value,
+  node: &str,
+  styled_capture: bool,
+) {
+  let style = styled_capture.then_some(octacity_protocol::ChangeSetCommitStyleV3::ConventionalV1);
+  qualify_pipeline_fixture(store, project, binding, node, styled_capture, style).await;
 }
 /// Adds exact compiler declarations without requiring clients to supply compilation hashes.
 pub async fn qualify_preset_compilation(
@@ -637,7 +649,7 @@ pub async fn qualify_preset_compilation(
   project: ProjectId,
   binding: serde_json::Value,
 ) {
-  qualify_pipeline_fixture(store, project, binding, "root", true).await;
+  qualify_pipeline_fixture(store, project, binding, "root", true, None).await;
 }
 async fn qualify_pipeline_fixture(
   store: &store_testing::InMemoryFactoryConfigurationStore,
@@ -645,12 +657,14 @@ async fn qualify_pipeline_fixture(
   binding: serde_json::Value,
   node: &str,
   include_compilation: bool,
+  capture_commit_style: Option<octacity_protocol::ChangeSetCommitStyleV3>,
 ) {
   use octacity_server_store::FactoryConfigurationStore;
   let binding: FlowBuildBinding = serde_json::from_value(binding).unwrap();
   let compilation = include_compilation.then(|| FactoryBuildCompilationContract {
     permissions: None,
     capture_write_paths: None,
+    capture_commit_style,
     scoped_validation: false,
     evidence: vec![],
     task_digest: binding.task_digest,
@@ -853,14 +867,19 @@ impl crate::BuildExecutionContextSource for ReadinessExecutionFixture {
     id: octacity_server_domain::BuildConfigurationId,
     version: octacity_server_domain::BuildConfigurationVersion,
   ) -> Result<crate::BuildExecutionContext, crate::BuildExecutionContextError> {
-    assert_eq!(
-      (project, id, version),
-      (
+    if (project, id, version)
+      != (
         self.context.configuration.project_id,
         self.context.configuration.id,
-        self.context.configuration.version
+        self.context.configuration.version,
       )
-    );
+    {
+      return Err(crate::BuildExecutionContextError::Store(
+        octacity_server_store::StoreError::NotFound {
+          entity: octacity_server_domain::EntityKind::Configuration,
+        },
+      ));
+    }
     Ok(self.context.clone())
   }
 }

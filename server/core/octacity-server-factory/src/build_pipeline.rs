@@ -290,6 +290,8 @@ pub struct FactoryBuildCompilationContract {
   /// Exact installed trusted capture scope, selected with a writable Coding profile.
   /// This metadata grants no source access independently of the step permissions.
   pub capture_write_paths: Option<Vec<crate::FactoryRepositoryPath>>,
+  /// Optional commit style required by the exact installed capture compiler.
+  pub capture_commit_style: Option<octacity_protocol::ChangeSetCommitStyleV3>,
   /// Additional outputs required by this native compiler.
   pub evidence: Vec<crate::EvidenceRequirement>,
 }

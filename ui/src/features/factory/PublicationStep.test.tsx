@@ -1,11 +1,69 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { factoryProfileConfigurationFixture } from '../../../tests/fixtures/factoryRoles';
 import { PublicationStep } from './PublicationStep';
 
 afterEach(cleanup);
+
+it('preserves verified pull request checks when a publication input path is replaced', async () => {
+  const { configuration } = factoryProfileConfigurationFixture();
+  const original = configuration.flow.closure.definitions[0]!.nodes[0]!;
+  const pointer = (path: string) => ({ value: { mapping: 'pointer', path } });
+  const parameters = {
+    valid_until: pointer('/verification'),
+    review_record: pointer('/decision'),
+    review_metadata: pointer('/metadata'),
+  };
+  const node = {
+    ...original,
+    action: {
+      plugin: { identity: 'publisher', version: 'v1', digest: 'a'.repeat(64) },
+      action: 'publish_candidate',
+      parameters,
+    },
+  };
+  const onChange = vi.fn();
+  function Editor() {
+    const [current, setCurrent] = useState<typeof original>(node);
+    return (
+      <PublicationStep
+        node={current}
+        choices={[]}
+        onChange={(patch) => {
+          onChange(patch);
+          setCurrent((previous) => ({ ...previous, ...patch }));
+        }}
+      />
+    );
+  }
+  render(<Editor />);
+  const user = userEvent.setup();
+  await user.click(screen.getByText('Publication inputs'));
+  const checkbox = screen.getByRole('checkbox', {
+    name: 'Include verified checks in the pull request',
+  });
+  if (!(checkbox instanceof HTMLInputElement)) throw new Error('Expected a checkbox input');
+  expect(checkbox.checked).toBe(false);
+  await user.click(checkbox);
+  expect(onChange.mock.lastCall?.[0].action.parameters).toEqual({
+    ...parameters,
+    include_verified_checks: true,
+  });
+  const metadata = screen.getByRole('textbox', { name: 'Review metadata input path' });
+  await user.clear(metadata);
+  await user.type(metadata, '/updated-metadata');
+  expect(onChange.mock.lastCall?.[0].action.parameters).toEqual({
+    ...parameters,
+    review_metadata: pointer('/updated-metadata'),
+    include_verified_checks: true,
+  });
+  expect(
+    screen.getByRole('checkbox', { name: 'Include verified checks in the pull request' }),
+  ).toHaveProperty('checked', true);
+});
 
 it('edits the qualified review decision record without introducing a response expiry', async () => {
   const { configuration } = factoryProfileConfigurationFixture();

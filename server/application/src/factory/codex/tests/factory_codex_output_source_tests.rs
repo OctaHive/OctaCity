@@ -841,6 +841,7 @@ fn capture_policy(allow_empty: bool, max_changed_paths: u32) -> FactoryCodexCapt
       author_name: "Installed operator".to_owned(),
       author_email: "operator@example.test".to_owned(),
       committed_at: 1,
+      commit_style: None,
       patch_max_bytes: None,
       policy: ChangeSetCapturePolicyV3 {
         allowed_path_prefixes: vec!["public/approved".to_owned()],
@@ -857,6 +858,95 @@ fn capture_policy(allow_empty: bool, max_changed_paths: u32) -> FactoryCodexCapt
     },
   )
   .unwrap()
+}
+
+#[test]
+fn conventional_capture_uses_the_retained_attempt_start_instead_of_the_installed_clock() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let legacy = capture_policy(true, 2);
+    let fixture = Box::pin(prepared_source_with_capture(Some(legacy.clone()))).await;
+    let mut template = serde_json::to_value(legacy.instruction()).unwrap();
+    template.as_object_mut().unwrap().remove("committed_at");
+    template["commit_style"] = serde_json::json!("conventional_v1");
+    let policy = FactoryCodexCapturePolicy::new(legacy.tool().clone(), serde_json::from_value(template).unwrap())
+      .expect("the installed policy does not need a commit time");
+    let mut installed = fixture.profile.clone();
+    assert_eq!(
+      installed.pipeline_contract().compilation.unwrap().capture_commit_style,
+      None
+    );
+    installed.capture = Some(policy.clone());
+    assert_eq!(
+      installed.pipeline_contract().compilation.unwrap().capture_commit_style,
+      Some(octacity_protocol::ChangeSetCommitStyleV3::ConventionalV1)
+    );
+    assert!(
+      policy.instruction().validate().is_err(),
+      "the template cannot be signed as-is"
+    );
+
+    let snapshot = fixture
+      .runs
+      .factory_run_snapshot(fixture.intent.input().factory_run_id())
+      .await
+      .unwrap();
+    let retained = snapshot.flow.data.build_intents.first().unwrap();
+    let restored = FlowBuildIntent::restore(
+      &serde_json::to_vec(retained).unwrap(),
+      retained.input(),
+      &snapshot.admitted_flow,
+      retained.node(),
+      retained.operation_id().unwrap(),
+    )
+    .unwrap();
+    let signed = policy.for_intent(&restored).unwrap();
+    assert_eq!(restored.node().started_at(), at(1011));
+    assert_eq!(signed.instruction().committed_at, 1);
+    assert_eq!(
+      serde_json::to_value(signed.instruction()).unwrap()["commit_style"],
+      "conventional_v1"
+    );
+    signed.instruction().validate().unwrap();
+    assert_eq!(
+      policy.for_intent(&fixture.intent).unwrap().instruction(),
+      signed.instruction()
+    );
+    assert_eq!(
+      legacy.for_intent(&restored).unwrap().instruction(),
+      legacy.instruction()
+    );
+
+    let node = restored.node();
+    let admitted = &snapshot.admitted_flow;
+    let definition = admitted.closure().definition(restored.input().definition()).unwrap();
+    let next = NodeAttempt::new(
+      admitted.root_run(),
+      admitted.initial_cycle(),
+      definition,
+      NodeAttemptInput {
+        id: NodeAttemptId::generate(),
+        node_key: node.node_key().clone(),
+        node_kind: node.node_kind(),
+        number: node.number(),
+        input_digest: node.input_digest(),
+        budget: node.budget(),
+        started_at: at(2011),
+        deadline: at(node.deadline().unix_millis() + 1000),
+        execution: node.execution().clone(),
+        ownership: FactoryClaimOwnership::new(node.owner().clone(), node.claim()),
+      },
+    )
+    .unwrap();
+    let next = FlowBuildIntent::new(
+      restored.input().clone(),
+      admitted,
+      next,
+      restored.usage_before(),
+      restored.priority(),
+    )
+    .unwrap();
+    assert_eq!(policy.for_intent(&next).unwrap().instruction().committed_at, 2);
+  });
 }
 
 #[test]

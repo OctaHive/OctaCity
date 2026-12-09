@@ -745,7 +745,7 @@ fn verify_compiled_command_job(
   let source_scope = factory_job_source_scope(intent.input(), &permissions).map_err(|_| Invalid)?;
   let required = crate::factory::execution::factory_build_materialization::managed_factory_enforcement(
     &program.required_enforcement,
-    source_scope.as_ref(),
+    causality,
   );
   if causality.source_scope != source_scope
     || managed.execution() != &program.execution

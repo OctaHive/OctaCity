@@ -67,13 +67,15 @@ fn project_size_catalog_and_delivery_threshold_have_closed_public_contracts() {
 }
 
 #[test]
-fn agent_inventory_contract_documents_qualified_selected_source_visibility() {
+fn agent_inventory_contract_documents_qualified_factory_extensions() {
   let document = openapi_document();
-  assert_json_matches_component(
-    &document,
-    "FactoryEnforcementCapability",
-    &serde_json::json!("source_visibility_v1"),
-  );
+  for capability in ["source_visibility_v1", "change_set_commit_style_v1"] {
+    assert_json_matches_component(
+      &document,
+      "FactoryEnforcementCapability",
+      &serde_json::json!(capability),
+    );
+  }
 }
 
 #[test]
