@@ -316,6 +316,69 @@ class FactoryDeliveryUIBuildTests(unittest.TestCase):
             self.assertEqual(first, "local.octacity/ui-verification:content-" + "a" * 64,
                              "guest references depend on inspected content, never a commit-specific cache tag")
 
+    def test_target_locks_are_read_from_the_repository_reference_and_exact_revision(self):
+        import factory_delivery_ui as ui
+
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "repository"
+            ui_build_repository(source)
+            lockfile = source / "Cargo.lock"
+            history = b'version = 4\n# historical\n'
+            lockfile.write_bytes(history)
+            git(source, "commit", "-qam", "historical lock")
+            historical = BuildSnapshot.capture(source).revision
+            current = b'version = 4\n# selected branch\n'
+            lockfile.write_bytes(current)
+            git(source, "commit", "-qam", "updated lock")
+            git(source, "branch", "delivery")
+            lockfile.write_bytes(b'changes outside the checked revision\n')
+
+            def execute(arguments, **options):
+                if "fetch" in arguments:
+                    self.assertIn("https://github.com/OctaHive/OctaCity.git", arguments)
+                    self.assertEqual(options["env"]["GIT_TERMINAL_PROMPT"], "0")
+                    arguments = [str(source) if arg == "https://github.com/OctaHive/OctaCity.git" else arg
+                                 for arg in arguments]
+                    options["env"] = {**options["env"], "GIT_ALLOW_PROTOCOL": "file"}
+                return subprocess.run(arguments, **options)
+
+            self.assertEqual(ui.read_target_locks("https://github.com/OctaHive/OctaCity",
+                ("refs/heads/delivery", historical), execute=execute), (current, history))
+
+    def test_ui_image_stages_the_target_lock_and_keeps_distinct_cache_identities(self):
+        import factory_delivery_ui as ui
+
+        built = {}
+
+        def execute(arguments, **options):
+            if arguments[:3] == ["docker", "image", "inspect"]:
+                if arguments[-1] not in built:
+                    raise subprocess.CalledProcessError(1, arguments)
+                return subprocess.CompletedProcess(arguments, 0, json.dumps({
+                    "Id": "sha256:" + str(len(built)) * 64, "Os": "linux", "Architecture": "arm64"}))
+            if arguments[:2] == ["docker", "tag"]:
+                return subprocess.CompletedProcess(arguments, 0, "")
+            context = next(Path(argument.split("=", 1)[1]) for argument in arguments
+                           if argument.startswith("ui-cargo-locks="))
+            built[arguments[arguments.index("--tag") + 1]] = {
+                path.read_bytes() for path in context.iterdir()}
+            return subprocess.CompletedProcess(arguments, 0, "")
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(ui, "stage_octa_source"):
+            root, source = Path(directory) / "state", Path(directory) / "repository"
+            root.mkdir()
+            ui_build_repository(source)
+            lockfile = source / "Cargo.lock"
+            lockfile.write_bytes(b'version = 4\n# committed stand fixture\n')
+            git(source, "commit", "-qam", "stand lock")
+            lockfile.write_bytes(b'dirty lockfile, ignored\n')
+            target = b'version = 4\n# pinned verification base\n'
+            ui.prepare(root, execute=execute, repository=source)
+            reference = ui.prepare(root, execute=execute, repository=source, target_locks=(target,))
+            self.assertEqual(ui.prepare(root, execute=execute, repository=source, target_locks=(target,)), reference)
+
+        self.assertEqual(list(built.values()), [set(), {target}])
+
     def test_prepare_builds_the_ui_verifier_once_from_the_pinned_snapshot(self):
         import factory_delivery_ui as ui
         calls = []

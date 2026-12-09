@@ -43,6 +43,8 @@ class LocalStandServerBuildTests(unittest.TestCase):
             context.mkdir()
             octa = root / "octa"
             octa.mkdir()
+            cargo_locks = root / "cargo-locks"
+            cargo_locks.mkdir()
             (octa / "README").write_text("No Octa dependencies are needed for this build fixture.\n")
             shutil.copyfile(REPOSITORY / "rust-toolchain.toml", context / "rust-toolchain.toml")
             packer = Path("deployment/local-stand/pack-cargo-registry.py")
@@ -74,6 +76,7 @@ class LocalStandServerBuildTests(unittest.TestCase):
                         "--iidfile", str(image_file),
                         "--progress", "plain", "--file", str(REPOSITORY / "deployment/local-stand/server.Dockerfile"),
                         "--target", target, "--build-context", f"octa-source={octa}",
+                        "--build-context", f"ui-cargo-locks={cargo_locks}",
                         "--build-arg", f"GUEST_RUST_IMAGE={guest['builders']['aarch64']['image']}",
                         "--build-arg", f"RUST_IMAGE={self.document['images']['rust']['reference']}", str(context),
                     ], capture_output=True, text=True, timeout=180)

@@ -41,49 +41,53 @@ class _RetainedGuestUnavailable(ValueError):
 
 def prepare_guest_image(root: Path, native: Path, *, delivery: bool = False,
                         microsandbox_home: Path | None = None, execute=subprocess.run,
-                        snapshot: build_inputs.BuildSnapshot | None = None) -> str:
+                        snapshot: build_inputs.BuildSnapshot | None = None,
+                        target_locks: tuple[bytes, ...] = (), retained_only: bool = False) -> str | None:
     """Qualify an immutable guest with the public stand CA in its normal trust store.
 
     Delivery extends a separately built, committed-source UI toolchain. Only a
     public certificate, reviewed sandbox executable and managed Codex requirements
     enter this derivative build context. Model credentials, gateway keys and
     workstation configuration never enter image layers.
+    A secondary worker restores retained guests without resolving build inputs again.
     """
     snapshot = snapshot or build_inputs.BuildSnapshot.capture(factory_stand_policy.REPOSITORY)
     repository = snapshot.repository
     policy_dir = repository / "deployment/local-stand"
     inputs = build_inputs.load_build_inputs(policy_dir / "inputs.json", repository, read_text=snapshot.read_text)
-    base = inputs["native"]["microsandbox"]["guest_image"]
-    certificate = state.read_regular_file(root / "pki/local-ca.pem", "guest trust anchor",
-        max_bytes=65536, modes=frozenset({0o644}))
-    recipe = (f"FROM {base}\nCOPY local-ca.pem /etc/pki/ca-trust/source/anchors/octacity-local-ca.pem\n"
-              "RUN update-ca-trust\n")
-    name = "triage"
-    sandbox = None
-    if delivery:
-        name = "delivery"
-        sandbox = json.loads(snapshot.read_text(policy_dir / "factory-runtime-sandbox.json"))
-        if sandbox["version"] != json.loads(snapshot.read_text(policy_dir / runtime.POLICY.name))["archive"]["version"]:
-            raise ValueError("guest sandbox differs from the installed Codex runtime")
-        requirements = snapshot.read_bytes(policy_dir / "factory-codex-requirements.toml")
-        import factory_delivery_ui
-        base = factory_delivery_ui.prepare(root, execute=execute, snapshot=snapshot)
-        recipe = (f"FROM {base}\nCOPY local-ca.pem /usr/local/share/ca-certificates/octacity-local-ca.crt\n"
-            + "RUN update-ca-certificates\n"
-            + "COPY --chmod=0555 bwrap /usr/bin/bwrap\n"
-            + "RUN install -d -m 0755 /etc/codex\n"
-            + "COPY --chmod=0444 codex-requirements.toml /etc/codex/requirements.toml\n"
-            + "RUN /usr/local/bin/node --version && /usr/bin/bwrap --version && /usr/bin/cmp --version"
-            + " && /usr/bin/git --version && /usr/bin/git diff --no-index /dev/null /dev/null\n")
+    name = "delivery" if delivery else "triage"
     repository = f"local.octacity/factory-{name}"
-    identity = {"base": base, "ca_sha256": hashlib.sha256(certificate).hexdigest(),
-                "recipe_sha256": hashlib.sha256(recipe.encode()).hexdigest()}
-    if sandbox is not None:
-        identity["sandbox_sha256"] = sandbox["sha256"]
-        identity["codex_requirements_sha256"] = hashlib.sha256(requirements).hexdigest()
-    # Both source-free and repository guests retain their admitted archives.
-    work = root / f"{name}-guest" / hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
-    state.publish_immutable_json(work / "inputs.json", identity)
+    image_directory = root / f"{name}-guest"
+    work = None
+    if not retained_only:
+        base = inputs["native"]["microsandbox"]["guest_image"]
+        certificate = state.read_regular_file(root / "pki/local-ca.pem", "guest trust anchor",
+            max_bytes=65536, modes=frozenset({0o644}))
+        recipe = (f"FROM {base}\nCOPY local-ca.pem /etc/pki/ca-trust/source/anchors/octacity-local-ca.pem\n"
+                  "RUN update-ca-trust\n")
+        sandbox = None
+        if delivery:
+            sandbox = json.loads(snapshot.read_text(policy_dir / "factory-runtime-sandbox.json"))
+            if sandbox["version"] != json.loads(snapshot.read_text(policy_dir / runtime.POLICY.name))["archive"]["version"]:
+                raise ValueError("guest sandbox differs from the installed Codex runtime")
+            requirements = snapshot.read_bytes(policy_dir / "factory-codex-requirements.toml")
+            import factory_delivery_ui
+            base = factory_delivery_ui.prepare(root, execute=execute, snapshot=snapshot, target_locks=target_locks)
+            recipe = (f"FROM {base}\nCOPY local-ca.pem /usr/local/share/ca-certificates/octacity-local-ca.crt\n"
+                + "RUN update-ca-certificates\n"
+                + "COPY --chmod=0555 bwrap /usr/bin/bwrap\n"
+                + "RUN install -d -m 0755 /etc/codex\n"
+                + "COPY --chmod=0444 codex-requirements.toml /etc/codex/requirements.toml\n"
+                + "RUN /usr/local/bin/node --version && /usr/bin/bwrap --version && /usr/bin/cmp --version"
+                + " && /usr/bin/git --version && /usr/bin/git diff --no-index /dev/null /dev/null\n")
+        identity = {"base": base, "ca_sha256": hashlib.sha256(certificate).hexdigest(),
+                    "recipe_sha256": hashlib.sha256(recipe.encode()).hexdigest()}
+        if sandbox is not None:
+            identity["sandbox_sha256"] = sandbox["sha256"]
+            identity["codex_requirements_sha256"] = hashlib.sha256(requirements).hexdigest()
+        # Both source-free and repository guests retain their admitted archives.
+        work = image_directory / hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+        state.publish_immutable_json(work / "inputs.json", identity)
     home = microsandbox_home or agent.microsandbox_state_root(root) / "microsandbox"
     state.ensure_private_directory(home.parent)
     state.ensure_private_directory(home)
@@ -146,7 +150,7 @@ def prepare_guest_image(root: Path, native: Path, *, delivery: bool = False,
     # Restore available history in each Agent's home without changing admitted pins.
     # Missing history cannot prevent installation of a distinct current environment.
     unavailable = []
-    for previous in sorted(work.parent.iterdir()):
+    for previous in sorted(image_directory.iterdir()):
         if previous != work and (previous / "image.json").exists():
             if previous.is_symlink() or not re.fullmatch(r"[0-9a-f]{64}", previous.name):
                 raise ValueError("retained guest directory is invalid")
@@ -158,6 +162,8 @@ def prepare_guest_image(root: Path, native: Path, *, delivery: bool = False,
         print(f"Unavailable historical {name} guest archives: {', '.join(unavailable)}. "
               "Continuing current environment preparation; saved executions still require their exact image.",
               file=sys.stderr)
+    if work is None:
+        return None
     receipt = work / "image.json"
     archive = work / "image.docker.tar"
     if receipt.exists():

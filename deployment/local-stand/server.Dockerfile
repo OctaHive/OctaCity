@@ -97,9 +97,16 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 FROM openapi-builder AS ui-api-tools
 COPY --from=openapi-builder /out/api-registry/ /out/ui-api-tools/cargo/registry/
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=bind,from=ui-cargo-locks,target=/target-locks \
     set -eu; \
+    compat=deployment/local-stand/delivery-cargo-compat.lock; \
     python3 deployment/local-stand/pack-cargo-registry.py add-approved /usr/local/cargo/registry \
-        deployment/local-stand/delivery-cargo-compat.lock /out/ui-api-tools/cargo/registry; \
+        "$compat" /out/ui-api-tools/cargo/registry; \
+    for lock in /target-locks/*.lock; do \
+        [ -f "$lock" ] || continue; \
+        python3 deployment/local-stand/pack-cargo-registry.py add-approved /usr/local/cargo/registry \
+            "$lock" /out/ui-api-tools/cargo/registry Cargo.lock "$compat"; \
+    done; \
     mkdir -p /out/ui-api-tools/rust/bin /out/ui-api-tools/cargo; \
     cp "$(rustup which cargo)" "$(rustup which rustc)" /out/ui-api-tools/rust/bin/; \
     cp -a "$(rustc --print sysroot)/lib" /out/ui-api-tools/rust/; \

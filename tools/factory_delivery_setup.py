@@ -1721,7 +1721,8 @@ def _stage_runtime_catalog(root: Path, directory: Path, catalog: dict, active: d
 def stage(root: Path, directory: Path, installed: dict, project_id: str, repository_id: str, namespace, native: Path, client,
           packs: list[TestPack], write_directories: list[str], *,
           publication: tuple[str, str, str] | None = None, source_free_image: str | None = None,
-          snapshot: BuildSnapshot | None = None, repository_locator: str | None = None) -> dict[str, Path]:
+          snapshot: BuildSnapshot | None = None, repository_locator: str | None = None,
+          source_revision: str | None = None) -> dict[str, Path]:
     """Prepare additive immutable inputs for the ordinary installation updater."""
     import configure_local_stand_agent as agent
     if any(not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*(/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)*",
@@ -1741,7 +1742,18 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
     ui_timeout = _ui_verification_timeout(policy)
     budget_roles = ("delivery-coder" if "delivery-coder" in runtimes else "delivery-coder-readonly",
                     "delivery-reviewer", "delivery-devops", TESTER_PREPARE_MODE, TESTER_ANALYZE_MODE)
-    image = triage.prepare_guest_image(root, native, delivery=True, snapshot=snapshot)
+    target_locks = ()
+    if check_plan is not None:
+        import factory_delivery_ui
+        repository = client.get(f"/api/v1/repositories/{repository_id}/versions/1")["definition"]
+        locator = repository["repository_locator"]
+        if not factory_stand_policy.same_github_repository(locator, factory_stand_policy.delivery_check_source(check_plan)):
+            raise ValueError("Delivery UI verification repository differs from the reviewed repository")
+        references = tuple(repository["selection"]["allowed_references"])
+        if source_revision is not None:
+            references += (source_revision,)
+        target_locks = factory_delivery_ui.read_target_locks(locator, references)
+    image = triage.prepare_guest_image(root, native, delivery=True, snapshot=snapshot, target_locks=target_locks)
     read_build = _build_definition_reader(client)
     octa = json.loads((native / "job-spec-policy.json").read_text())["octa"]
     plugins = [triage._reference(name, octa["version"], digest) for name, digest in sorted(octa["plugin_digests"].items())]

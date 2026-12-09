@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import time
 import unittest
@@ -366,8 +364,12 @@ class NativeAgentStartupTests(unittest.TestCase):
         (self.root / "pki").mkdir(mode=0o700)
         (self.root / "pki/local-ca.pem").write_text("public CA")
         (self.root / "pki/local-ca.pem").chmod(0o644)
-        (self.root / "delivery-guest").mkdir(mode=0o700)
-        image = self.root / "delivery-guest/image.json"
+        retained = self.root / "delivery-guest" / ("a" * 64)
+        retained.mkdir(parents=True, mode=0o700)
+        archive = retained / "image.docker.tar"
+        archive.write_bytes(b"retained target-revision guest")
+        archive.chmod(0o600)
+        image = retained / "image.json"
         image.write_text(json.dumps({"reference": "local.octacity/factory-delivery@sha256:" + "c" * 64}))
         image.chmod(0o600)
         class WorkerTransport(AgentTransport):
@@ -379,19 +381,13 @@ class NativeAgentStartupTests(unittest.TestCase):
                         "pool_id":"validation-pool", "pool_version":1, "expires_at_unix_ms":8000000000000})
                 return super().request(method, path, headers, body, timeout_seconds)
 
-        def write_sandbox_archive(source, target):
-            contents = b"fixture sandbox executable"
-            member = tarfile.TarInfo(source["executable"])
-            member.size = len(contents)
-            with tarfile.open(target, "w:gz") as archive:
-                archive.addfile(member, io.BytesIO(contents))
-
         with (
-            mock.patch("factory_delivery_ui.prepare", return_value="verified-ui-image"),
-            mock.patch("factory_local_runtime.download", side_effect=write_sandbox_archive),
+            mock.patch("factory_delivery_ui.prepare", side_effect=AssertionError("validation worker rebuilt a guest")),
             mock.patch("pinned_source_archive.urlopen", side_effect=AssertionError("Agent startup fixture attempted a network download")),
         ):
             _, _, runner = self.start(owner, WorkerTransport([self.online_page, page]))
+        self.assertTrue(any("load" in call.args[0] and str(archive) in call.args[0]
+                            for call in runner.call_args_list))
         self.assertTrue(any("inspect" in call.args[0] and call.kwargs["env"]["MSB_HOME"] != str(self.state_root / "microsandbox")
                             for call in runner.call_args_list), "the independent worker must possess its pinned guest image")
         self.assertIn("agent-validation/config-", owner.launched[0][-1])

@@ -50,11 +50,13 @@ class LocalStandGatewayBuildTests(unittest.TestCase):
                 BUILDER.docker_arguments(document, "verification:test", Path("/octa"),
                     Path("/octacity"), "a" * 40, target="ui-verification")
             arguments = BUILDER.docker_arguments(document, "verification:test", Path("/octa"),
-                Path("/octacity"), "a" * 40, target="ui-verification", ui_octa_sources=Path("/octa-sources"))
+                Path("/octacity"), "a" * 40, target="ui-verification", ui_octa_sources=Path("/octa-sources"),
+                ui_cargo_locks=Path("/cargo-locks"))
         self.assertEqual(arguments[arguments.index("--target") + 1], "ui-verification")
         self.assertIn("OCTACITY_REVISION=" + "a" * 40, arguments)
         self.assertIn("NODE_IMAGE=" + document["images"]["node"]["reference"], arguments)
         self.assertIn("ui-octa-sources=" + str(Path("/octa-sources").resolve()), arguments)
+        self.assertIn("ui-cargo-locks=" + str(Path("/cargo-locks").resolve()), arguments)
 
     def setUp(self):
         self.document = json.loads(MANIFEST.read_text(encoding="utf-8"))

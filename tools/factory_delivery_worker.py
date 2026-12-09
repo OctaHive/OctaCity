@@ -58,12 +58,12 @@ def start(root: Path, owner, plan, client, timeout_seconds: float, *, snapshot: 
     primary = tomllib.loads(state.read_regular_file(plan.configuration, "primary Agent configuration",
         max_bytes=4 * 1024**2, modes=frozenset({0o600})).decode())
     selected = configuration(root, primary)
-    # Each Agent owns a distinct Microsandbox home. Reimport the same retained
-    # archive there rather than rebuilding or substituting the selected image.
+    # Each Agent owns a distinct Microsandbox home. Reimport the archives
+    # prepared by the installer, including guests pinned by previous Runs.
     import factory_triage_setup as triage
     triage.prepare_guest_image(root, plan.msb.parent.parent.parent, delivery=True,
         microsandbox_home=Path(tomllib.loads(selected.read_text())["state_root"]) / "microsandbox",
-        execute=starter.subprocess.run, snapshot=snapshot)
+        execute=starter.subprocess.run, snapshot=snapshot, retained_only=True)
     if disposition is not lifecycle.StartDisposition.ALREADY_RUNNING:
         try:
             bootstrap.refresh_expired_agent_registration(root / "agent-validation/credential", client,

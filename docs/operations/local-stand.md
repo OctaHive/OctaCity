@@ -1197,18 +1197,25 @@ contains the stand's current pin and the checksum-verified source snapshots
 listed in `deployment/local-stand/delivery-octa-sources.json` from the same Git
 revision as the Docker context. On a cache miss the builder creates a private
 source directory and extracts each verified Octa version into its own child
-directory. The current registry
-snapshot also includes the approved packages from
-`deployment/local-stand/delivery-cargo-compat.lock`, verified against their recorded
-Cargo checksums during image construction. The builder checks the local Cargo
-cache offline first and contacts crates.io only when an approved archive or its
-sparse index data is missing. To support another historical
-revision, retain its Octa snapshot and add any missing registry packages from
-that revision's lockfile before rebuilding the image. Cargo keeps the target
-lockfile intact and verifies offline using one build worker, a private writable
-Cargo home and temporary build output. Build
-output and temporary dependency links are removed after generation, and a failed
-generation removes its incomplete disposable checkout. The original source and
+directory. For OctaCity Delivery the installer also reads `Cargo.lock` from
+the exact Git commits resolved from the Repository's allowed references and from
+`--source-revision`, when supplied. Only these lockfiles enter the additional
+Docker build context. The builder adds their crates.io packages to the stand
+registry snapshot alongside the existing historical packages from
+`deployment/local-stand/delivery-cargo-compat.lock`. Packages already covered by
+the stand or compatibility lockfile are reused. The builder tries its local cache
+first and verifies additional archives against the locked Cargo checksums.
+Different target lockfiles change the verification image identity. Runs already
+admitted keep their exact image pins, and the validation Agent restores those
+images from their original archives.
+
+Run the Factory installer again if a selected reference moves to a revision
+requiring packages absent from the installed image. For a historical revision
+using another Octa version, its checksum-verified source snapshot must also be
+available in `delivery-octa-sources.json`. Cargo keeps the target lockfile intact
+and verifies offline using one build worker, a private writable Cargo home
+and temporary build output. The verifier removes build output and dependency
+links after generation and discards an incomplete checkout on failure. The original source and
 installed dependencies/generated files remain unchanged.
 
 When Cargo fails, the preparation command includes its exit code or termination

@@ -183,6 +183,52 @@ esac
             self.assertIn("checksum", result.stderr)
             self.assertEqual((packed / archive.relative_to(registry)).read_bytes(), b"approved historical package")
 
+    def test_target_lock_extends_the_image_with_exact_versions_not_already_packed(self):
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            registry = root / "registry"
+            packed = root / "offline"
+            index = registry / "index/registry-id/.cache/pr/ob/probe"
+            index.parent.mkdir(parents=True)
+            index.write_bytes(b"sparse metadata")
+            archive = registry / "cache/registry-id/probe-2.0.0.crate"
+            archive.parent.mkdir(parents=True)
+            archive.write_bytes(b"current dependency")
+
+            def package(version, content):
+                return (f'[[package]]\nname = "probe"\nversion = "{version}"\n'
+                        'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+                        f'checksum = "{hashlib.sha256(content).hexdigest()}"\n')
+
+            current, target = root / "Cargo.lock", root / "base.lock"
+            current.write_text(package("2.0.0", b"current dependency"))
+            target.write_text(package("1.0.0", b"base dependency") + package("2.0.0", b"current dependency"))
+            subprocess.run([sys.executable, str(REGISTRY_PACKER), str(registry), str(current), str(packed)],
+                           check=True, capture_output=True, timeout=10)
+            cargo = root / "cargo"
+            cargo.write_text('''#!/bin/sh
+set -eu
+case "$*" in
+  "info --offline --registry crates-io probe@1.0.0") exit 1 ;;
+  "info --registry crates-io probe@1.0.0")
+    printf 'base dependency' > "$CARGO_HOME/registry/cache/registry-id/probe-1.0.0.crate"
+    ;;
+  *) exit 5 ;;
+esac
+''')
+            cargo.chmod(0o755)
+            result = subprocess.run([sys.executable, str(REGISTRY_PACKER), "add-approved", str(registry),
+                                     str(target), str(packed), str(current)],
+                env={**os.environ, "PATH": f"{root}{os.pathsep}{os.environ['PATH']}"},
+                capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            installed = packed / "cache/registry-id"
+            self.assertEqual((installed / "probe-1.0.0.crate").read_bytes(), b"base dependency")
+            self.assertEqual((installed / "probe-2.0.0.crate").read_bytes(), b"current dependency")
+            self.assertEqual((packed / index.relative_to(registry)).read_bytes(), b"sparse metadata")
+
     @unittest.skipUnless(os.environ.get("OCTACITY_TEST_DELIVERY_UI_IMAGE"), "requires the built Linux UI verification image")
     def test_real_target_api_generation_fits_the_public_check_workspace(self):
         repository = PREPARER.parents[2]

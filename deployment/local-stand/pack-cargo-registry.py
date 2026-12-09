@@ -32,9 +32,8 @@ def locked_packages(lock: Path) -> list:
     return [row for row in locked.get("package", []) if row.get("source", "").startswith("registry+")]
 
 
-def pack(registry: Path, lock: Path, destination: Path) -> None:
+def pack(registry: Path, packages: list[dict], destination: Path) -> None:
     registry = registry.resolve()
-    packages = locked_packages(lock)
     entries = {index_entry(row["name"]) for row in packages}
     archives = {f'{row["name"]}-{row["version"]}.crate' for row in packages}
     if any(Path(name).name != name for name in archives):
@@ -63,9 +62,13 @@ def pack(registry: Path, lock: Path, destination: Path) -> None:
         raise ValueError("missing locked registry archives: " + ", ".join(sorted(missing)))
 
 
-def add_approved(registry: Path, lock: Path, destination: Path) -> None:
-    """Reuse exact approved historical crates and fetch missing registry data."""
-    packages = locked_packages(lock)
+def add_approved(registry: Path, lock: Path, destination: Path, *packed_locks: Path) -> None:
+    """Extend the image with exact crates from a selected lockfile."""
+    def key(row):
+        return row["source"], row["name"], row["version"], row.get("checksum")
+
+    installed = {key(row) for packed_lock in packed_locks for row in locked_packages(packed_lock)}
+    packages = [row for row in locked_packages(lock) if key(row) not in installed]
     if not packages:
         return
     with tempfile.TemporaryDirectory(prefix="approved-cargo-registry-") as directory:
@@ -81,7 +84,7 @@ def add_approved(registry: Path, lock: Path, destination: Path) -> None:
             if (row["source"] != "registry+https://github.com/rust-lang/crates.io-index"
                     or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name)
                     or not re.fullmatch(r"[0-9][A-Za-z0-9.+-]*", version)
-                    or not re.fullmatch(r"[a-f0-9]{64}", row["checksum"])):
+                    or not re.fullmatch(r"[a-f0-9]{64}", row.get("checksum", ""))):
                 raise ValueError("invalid approved registry package")
             crate = ["--registry", "crates-io", f"{name}@{version}"]
             options = {"cwd": scratch, "env": {**os.environ, "CARGO_HOME": str(home)},
@@ -90,7 +93,7 @@ def add_approved(registry: Path, lock: Path, destination: Path) -> None:
                                     stderr=subprocess.DEVNULL, **options)
             if cached.returncode != 0:
                 subprocess.run(["cargo", "info", *crate], check=True, **options)
-        pack(registry, lock, packed)
+        pack(registry, packages, packed)
         for row in packages:
             archive = f'{row["name"]}-{row["version"]}.crate'
             for path in (packed / "cache").glob(f"*/{archive}"):
@@ -104,4 +107,5 @@ if __name__ == "__main__":
     if sys.argv[1] == "add-approved":
         add_approved(*(Path(value) for value in sys.argv[2:]))
     else:
-        pack(*(Path(value) for value in sys.argv[1:]))
+        registry, lock, destination = map(Path, sys.argv[1:])
+        pack(registry, locked_packages(lock), destination)

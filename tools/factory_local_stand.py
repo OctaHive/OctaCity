@@ -210,7 +210,7 @@ def run_triage_stand(root: Path, source: str | None, revision: str | None, *,
             installed = installation_update.installed_factory_inputs(root, directory)
             selected = delivery.stage(root, directory, installed, project, repository_id, namespace, native.path,
                 client, packs, delivery_write_directories or [], publication=publication, source_free_image=image,
-                snapshot=native.snapshot, repository_locator=source)
+                snapshot=native.snapshot, repository_locator=source, source_revision=installation["revision"])
             if selected:
                 arguments = ["up", "--root", str(root), "--update-factory-installation"]
                 for name, path in selected.items():
