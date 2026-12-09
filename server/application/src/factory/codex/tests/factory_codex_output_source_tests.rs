@@ -1056,6 +1056,7 @@ struct PreparedRoleOptions {
   authentication: FactoryCodexAuthentication,
   usage_policy: Option<FactoryCodexUsagePolicy>,
   recorded_usage: Option<serde_json::Value>,
+  result: Option<(FlowDataSchema, serde_json::Value)>,
 }
 
 async fn prepared_role_options(options: PreparedRoleOptions) -> SourceFixture {
@@ -1079,7 +1080,12 @@ async fn build_role_source_fixture(options: PreparedRoleOptions) -> SourceFixtur
     authentication,
     usage_policy,
     recorded_usage,
+    result,
   } = options;
+  let (result_schema, model_result) = match result {
+    Some((schema, value)) => (Some(schema), value),
+    None => (None, serde_json::json!({"count":9})),
+  };
   let capture_schema = capture
     .as_ref()
     .and_then(|capture| capture.instruction().observation.as_ref())
@@ -1269,7 +1275,13 @@ async fn build_role_source_fixture(options: PreparedRoleOptions) -> SourceFixtur
   } else if let Some(scope) = code_scope {
     fixtures::execution_fixture_with_code_scope(FlowNodeKind::Reasoning, work.clone(), binding, grants.clone(), scope)
   } else {
-    fixtures::execution_fixture_with_permissions(FlowNodeKind::Reasoning, work.clone(), binding, None, grants.clone())
+    fixtures::execution_fixture_with_permissions(
+      FlowNodeKind::Reasoning,
+      work.clone(),
+      binding,
+      result_schema,
+      grants.clone(),
+    )
   };
   let (admitted, schema, input) = if verify_mcp {
     mcp_evidence::conclusion_admission(&work, admitted, schema, input)
@@ -1571,7 +1583,7 @@ async fn build_role_source_fixture(options: PreparedRoleOptions) -> SourceFixtur
     source: None,
     capture_paths,
     observation_override,
-    model_result: serde_json::json!({"count":9}),
+    model_result,
     native_mcp,
     recorded_usage,
   })
@@ -2716,12 +2728,42 @@ fn installed_codex_output_source_reads_fenced_ordinary_job_facts_and_retained_ar
     assert_eq!(observed.usage.tokens, 5);
     assert_eq!(observed.usage.cost_micro_units, 1);
     assert_eq!(observed.verified_at, at(1017));
+    assert_eq!(observed.fresh_until, fixture.intent.node().deadline());
     let stopped = source
       .terminal_usage(fixture.query.build.build.id, fixture.query.attempt.id)
       .await
       .unwrap();
     assert_eq!(stopped.attempts, 0);
     assert_eq!(stopped.tokens, 5);
+  });
+}
+
+#[test]
+fn code_review_report_stays_fresh_for_fifteen_minutes_from_job_completion() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let schema = fixtures::supplied_base_flow_template().data_schemas().unwrap()[&fixtures::key("code_review")].clone();
+    let fixture = prepared_role_options(PreparedRoleOptions {
+      result: Some((
+        schema,
+        serde_json::json!({
+          "candidate_revision":"reviewed-candidate", "candidate_digest":"a".repeat(64),
+          "input_digest":"b".repeat(64), "findings":[],
+          "quality":{"correctness":"satisfied", "maintainability":"satisfied", "public_tests":"satisfied", "security":"satisfied"}
+        }),
+      )),
+      ..Default::default()
+    })
+    .await;
+    let verified = fixture
+      .source(fixture.query.clone())
+      .published_outputs(fixture.query.build.build.id, fixture.query.attempt.id, 10000)
+      .await
+      .unwrap();
+    let FactoryNodeBuildOutputObservation::Verified(output) = verified else {
+      panic!("the completed Reviewer Job must publish a verified report");
+    };
+    assert_eq!(output.execution.deadline, fixture.intent.node().deadline());
+    assert_eq!(output.fresh_until, at(901_016));
   });
 }
 

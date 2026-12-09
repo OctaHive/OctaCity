@@ -1827,6 +1827,14 @@ freshness/provenance mappings. A gate may rename or rearrange its report field
 consumers are updated together. Publication imposes no additional report-field
 name and does not extend the original review cutoff.
 
+New verified Codex code-review reports stay fresh for 15 minutes from the
+ordinary Job's recorded completion, capped by the earliest required Artifact
+expiry. The Reviewer step still has its own execution deadline. Retained
+reports keep their recorded cutoffs, including reports from older Runs.
+Run overview shows the saved reason for a rejected or conflicting PR publication.
+The reason is a closed code from the publication result and does not expose
+the result body, protected tests or provider output.
+
 Conditional mappings (`IfPresent`) qualify all declared alternatives, but unused
 reports contribute no publication deadline. For an automatic gate receipt, the
 qualified `fresh_until` input is the frozen result of that conditional projection;

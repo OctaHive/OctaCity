@@ -555,6 +555,10 @@ The `delivered_for_review` terminal retains the receipt, exact published
 head and review URL. A provider conflict, permanent rejection, invalid
 review metadata, or an expired validation window without an observed
 PR ends at `publication_blocked` with the corresponding reason.
+Open the Run overview to read the saved reason. New verified Reviewer reports
+have a separate 15-minute validity window measured from Job completion and
+bounded by Artifact retention. Publication checks both the saved review cutoff
+and the independent protected validation cutoff.
 Ticket status changes require a separate
 Reporter action. Merge takes place manually in the forge under its
 branch policy, including for a production target.

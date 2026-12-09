@@ -201,20 +201,6 @@ impl FactoryPublicationFacts {
       && url.as_str().len() <= 2048
   }
 }
-/// Safe reasons that prevent another publication under the same intent.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FactoryPublicationRejection {
-  /// The selected provider refused the operation.
-  ProviderRejected,
-  /// The prepared title or summary violates the Delivery contract.
-  InvalidReviewMetadata,
-  /// The validation window has closed and no successful publication was observed.
-  ValidationExpired,
-  /// The retained checks do not authorize the selected candidate.
-  CandidateProofMismatch,
-}
-const PUBLICATION_CONFLICT: &str = "publication_conflict";
 const PUBLICATION_REJECTIONS: [FactoryPublicationRejection; 3] = [
   FactoryPublicationRejection::ProviderRejected,
   FactoryPublicationRejection::InvalidReviewMetadata,
@@ -759,7 +745,13 @@ pub(crate) fn validate_publication_selection(
     return Err("/action/parameters/review_metadata");
   }
   if let Some(key) = &parameters.conflict_outcome {
-    publication_failure_payload(node.outcomes(), schemas, key, PUBLICATION_CONFLICT).map_err(|_| "/outcomes")?;
+    publication_failure_payload(
+      node.outcomes(),
+      schemas,
+      key,
+      FactoryPublicationRejection::PublicationConflict,
+    )
+    .map_err(|_| "/outcomes")?;
   }
   if let Some(key) = &parameters.rejected_outcome {
     for reason in parameters.rejection_reasons() {
@@ -1059,7 +1051,7 @@ impl<P: FactoryCandidatePublisher> FactoryFlowActionPlugin for FactoryCandidateP
     let conflict = parameters
       .conflict_outcome
       .as_ref()
-      .map(|key| publication_failure(&request, key, PUBLICATION_CONFLICT))
+      .map(|key| publication_failure(&request, key, FactoryPublicationRejection::PublicationConflict))
       .transpose()?;
     let rejected = parameters
       .rejected_outcome
@@ -1195,7 +1187,7 @@ impl<P: FactoryCandidatePublisher> FactoryFlowActionPlugin for FactoryCandidateP
 fn publication_failure(
   request: &FactoryFlowActionRequest<'_>,
   key: &FactoryKey,
-  reason: impl serde::Serialize,
+  reason: FactoryPublicationRejection,
 ) -> Result<FactoryFlowActionObservation, ApplicationError> {
   Ok(FactoryFlowActionObservation {
     discovery: None,
@@ -1210,7 +1202,7 @@ fn publication_failure_payload(
   outcomes: &[FlowOutcomeDefinition],
   schemas: &[FlowDataSchema],
   key: &FactoryKey,
-  reason: impl serde::Serialize,
+  reason: FactoryPublicationRejection,
 ) -> Result<FlowPayload, ApplicationError> {
   let outcome = outcomes
     .iter()

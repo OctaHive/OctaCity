@@ -964,6 +964,46 @@ it.each([
   },
 );
 
+it.each([
+  [
+    'validation_expired',
+    'The code review or protected validation expired before the pull request was published.',
+  ],
+  ['provider_rejected', 'The repository provider rejected the pull request.'],
+  [
+    'candidate_proof_mismatch',
+    'The review or validation does not match the candidate submitted for publication.',
+  ],
+  ['invalid_review_metadata', 'The pull request title or description is invalid.'],
+  ['publication_conflict', 'The repository state conflicts with the prepared pull request.'],
+] as const)('shows the saved publication reason %s in the Run overview', (reason, message) => {
+  const original = runFixture();
+  const run = {
+    ...original,
+    state: 'completed' as const,
+    diagnostics: {
+      ...original.diagnostics,
+      completion: {
+        terminal: 'publication_blocked',
+        node_attempt_id: 'publication-attempt',
+        node: 'publish_pull_request',
+        outcome: 'rejected',
+        kind: 'failure' as const,
+        command_status: null,
+        publication_failure: reason,
+      },
+    },
+  };
+  render(
+    <RouterProvider
+      router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+    />,
+  );
+
+  expect(screen.getByText(message)).toBeTruthy();
+  expect(screen.getByText('Failed step: publish_pull_request')).toBeTruthy();
+});
+
 it('shows the retained rate-limit check failure without claiming that sign-in was revoked', () => {
   const original = runFixture();
   const run = {

@@ -2328,6 +2328,15 @@ export const ruMessages = {
   'factory.verificationNeedsInput':
     'Для проверки нужны дополнительные входные данные. Откройте диагностику шага перед новым запуском.',
   'factory.terminalReached': 'Достигнуто настроенное завершение Flow: {terminal}.',
+  'factory.publicationFailure.validation_expired':
+    'Срок действия ревью или защищённой проверки истёк до публикации pull request.',
+  'factory.publicationFailure.provider_rejected': 'Провайдер репозитория отклонил pull request.',
+  'factory.publicationFailure.candidate_proof_mismatch':
+    'Ревью или проверка не подтверждают кандидата для публикации.',
+  'factory.publicationFailure.invalid_review_metadata':
+    'Некорректный заголовок или описание pull request.',
+  'factory.publicationFailure.publication_conflict':
+    'Состояние репозитория конфликтует с подготовленным pull request.',
   'factory.openStepDiagnostics': 'Открыть диагностику шага',
   'factory.runStopped':
     'Запуск остановлен из-за ошибки шага. Откройте этот шаг: повторите его, если это разрешено, или отмените запуск.',

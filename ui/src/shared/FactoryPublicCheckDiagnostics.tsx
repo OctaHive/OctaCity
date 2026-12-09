@@ -9,7 +9,11 @@ type RunCompletion = NonNullable<
 >;
 export type CompletionChecks = Pick<
   RunCompletion,
-  'command_status' | 'preparation_failure' | 'public_check_failures' | 'triage_review_reason'
+  | 'command_status'
+  | 'preparation_failure'
+  | 'public_check_failures'
+  | 'triage_review_reason'
+  | 'publication_failure'
 >;
 
 /** Displays the server's classified reason without interpreting its original payload. */
@@ -22,11 +26,17 @@ export function FactoryCompletionCheckDiagnostics({
 }) {
   const { t } = usePresentation();
   if (!checks) return null;
-  const { preparation_failure, public_check_failures, triage_review_reason, command_status } =
-    checks;
+  const {
+    preparation_failure,
+    public_check_failures,
+    triage_review_reason,
+    publication_failure,
+    command_status,
+  } = checks;
   const hasBlocker = public_check_failures?.some((check) => check.blocker_reason);
   let reason: string | undefined;
   if (triage_review_reason) reason = t(`triageResult.value.${triage_review_reason}`);
+  else if (publication_failure) reason = t(`factory.publicationFailure.${publication_failure}`);
   else if (preparation_failure && (!hasBlocker || preparation_failure !== 'check_execution_failed'))
     reason = t(preparationFailureMessages[preparation_failure]);
   else if (!hasBlocker) {

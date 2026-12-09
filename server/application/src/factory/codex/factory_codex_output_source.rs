@@ -9,6 +9,9 @@ use octacity_server_orchestrator::{AttemptState, BuildState};
 use octacity_server_store::*;
 use std::sync::Arc;
 
+// Review must cover the protected verification and publication that follow it.
+const CODE_REVIEW_FRESHNESS_MILLIS: i64 = 15 * 60 * 1000;
+
 /// Reads ordinary publications only after matching their executed signed-ready
 /// Job program to the exact installed compiler and frozen common input.
 /// Wire formats and harness statuses stay inside this Codex adapter.
@@ -477,10 +480,18 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
     if total > max_bytes || total > intent.budget().max_output_bytes() {
       return Err(Invalid);
     }
+    let result_deadline = if profile.consumer == FactoryCredentialConsumer::ReadOnlyReview
+      && (profile.reviewer.is_some() || schema.reference().identity().as_str() == "factory.base.code_review")
+    {
+      Timestamp::from_unix_millis(terminal.completed_at.unix_millis() + CODE_REVIEW_FRESHNESS_MILLIS)
+        .map_err(|_| Invalid)?
+    } else {
+      intent.node().deadline()
+    };
     let fresh_until = uploads
       .iter()
       .filter_map(|upload| upload.artifact.identity().retention.delete_after())
-      .fold(intent.node().deadline(), Timestamp::min);
+      .fold(result_deadline, Timestamp::min);
     let verified_at = uploads
       .iter()
       .filter_map(|upload| upload.artifact.published_at())

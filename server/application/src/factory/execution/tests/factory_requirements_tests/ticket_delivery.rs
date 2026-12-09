@@ -3972,6 +3972,9 @@ fn ticket_delivery_retains_final_rejections_without_a_forge_write() {
         .find(|row| row.input().node() == &key("publish_pull_request"))
         .unwrap();
       assert_eq!(publication.payload().value(), &json!({"reason":reason}));
+      let diagnostics = FactoryRunSummaryDiagnostics::from_snapshot(&snapshot).unwrap();
+      let completion = serde_json::to_value(diagnostics.completion.unwrap()).unwrap();
+      assert_eq!(completion["publication_failure"], reason);
       assert!(
         publication
           .discovery()

@@ -2314,6 +2314,16 @@ export const enMessages = {
   'factory.verificationNeedsInput':
     'Verification requires additional input. Open the step diagnostics before starting a new Run.',
   'factory.terminalReached': 'Reached the configured Flow terminal: {terminal}.',
+  'factory.publicationFailure.validation_expired':
+    'The code review or protected validation expired before the pull request was published.',
+  'factory.publicationFailure.provider_rejected':
+    'The repository provider rejected the pull request.',
+  'factory.publicationFailure.candidate_proof_mismatch':
+    'The review or validation does not match the candidate submitted for publication.',
+  'factory.publicationFailure.invalid_review_metadata':
+    'The pull request title or description is invalid.',
+  'factory.publicationFailure.publication_conflict':
+    'The repository state conflicts with the prepared pull request.',
   'factory.openStepDiagnostics': 'Open step diagnostics',
   'factory.runStopped':
     'Run stopped because a step failed. Review the failed step; retry it if permitted, or cancel this Run.',

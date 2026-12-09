@@ -113,8 +113,7 @@ pub use factory::artifacts::factory_candidate_deliverables::{
 };
 pub use factory::artifacts::factory_candidate_publication::{
   FactoryCandidatePublication, FactoryCandidatePublicationAction, FactoryCandidatePublicationRequest,
-  FactoryCandidatePublisher, FactoryPublicationFacts, FactoryPublicationRejection, FactoryPublicationReview,
-  FactoryReviewState,
+  FactoryCandidatePublisher, FactoryPublicationFacts, FactoryPublicationReview, FactoryReviewState,
 };
 pub use factory::artifacts::factory_execution_input_publisher::{
   FactoryExecutionDocument, FactoryExecutionInputPublisher,
@@ -248,6 +247,7 @@ pub use integrations::work_source_observation::{
 };
 pub use issues::issue_reporter::*;
 pub use issues::issue_workflow::*;
+pub use octacity_server_factory::FactoryPublicationRejection;
 
 pub use octacity_server_domain::{BuildSourceMode, BuildSourceSelection, ProjectId, RetentionHoldVersion, Timestamp};
 pub use octacity_server_orchestrator::{AttemptState, BuildState};

@@ -692,6 +692,51 @@ async fn unavailable_command_terminal_with_an_untrusted_schema_keeps_only_the_cl
 
 #[tokio::test]
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn completed_publication_exposes_only_its_closed_reason_after_restart() {
+  let database = TestDatabase::migrated().await;
+  let schema = FlowDataSchema::new(
+    key("factory.ticket-delivery.pull-request-blocked"),
+    key("v1"),
+    serde_json::from_value(serde_json::json!({"type":"object","fields":{
+      "reason":{"required":true,"value":{"type":"enum","values":["validation_expired"]}},
+      "private":{"required":true,"value":{"type":"string","min_bytes":1,"max_bytes":128}}
+    }}))
+    .unwrap(),
+  )
+  .unwrap();
+  let mut fixture = failed_command_fixture(schema, false);
+  fixture.observation = Some(serde_json::json!({"reason":"validation_expired","private":"private-publication-canary"}));
+  let (store, repository) = seed_projection_admission(&database, &fixture.admission).await;
+  let node = fixture.admission.flow.closure().definitions()[0]
+    .nodes()
+    .first()
+    .unwrap();
+  seed_factory_build(
+    &database.pool,
+    fixture.admission.work.subject().repository().unwrap(),
+    repository.version,
+    node.build().unwrap().build_configuration.id(),
+    fixture.execution.build_id(),
+    fixture.execution.attempt_id(),
+    fixture.execution.jobs()[0],
+  )
+  .await;
+  let restarted = PostgresStore::new(database.pool.clone());
+  testing::verify_factory_node_journal_contract(&store, &restarted, &fixture).await;
+  let run = fixture.admission.run.id();
+  resolve_generic_node_journal(&store, run).await;
+  let summary = restarted
+    .factory_run_summary(run, FactoryRunListVisibility::all())
+    .await
+    .unwrap();
+  let wire = serde_json::to_value(summary.diagnostics).unwrap();
+  assert_eq!(wire["completion"]["publication_failure"], "validation_expired");
+  assert!(!wire.to_string().contains("private-publication-canary"));
+  database.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn terminal_diagnostics_require_disclosure_even_for_the_exact_public_schema() {
   let config = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../config/factory");
   let template = FlowDefinitionTemplate::from_manifest(

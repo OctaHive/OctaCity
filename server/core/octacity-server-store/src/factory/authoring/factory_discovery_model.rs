@@ -2,8 +2,9 @@ use std::num::NonZeroU16;
 
 use octacity_server_domain::{ProjectId, Timestamp};
 use octacity_server_factory::{
-  ExternalWorkIdentity, FactoryConfigurationId, FactoryConfigurationVersion, FactoryKey, FactoryRunId, FactoryRunState,
-  FactoryRunVersion, FlowGateBinding, FlowNodeDefinition, FlowNodeRecord, ImmutableReference, WorkEnvelopeId,
+  ExternalWorkIdentity, FactoryConfigurationId, FactoryConfigurationVersion, FactoryKey, FactoryPublicationRejection,
+  FactoryRunId, FactoryRunState, FactoryRunVersion, FlowGateBinding, FlowNodeDefinition, FlowNodeRecord,
+  ImmutableReference, WorkEnvelopeId,
 };
 
 use crate::factory::execution::factory_public_check_diagnostic::{class_preparation_failure, terminal_check_report};
@@ -293,6 +294,9 @@ pub struct FactoryRunCompletionSummary {
   /// Reason a public Triage eligibility decision reached project review.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub triage_review_reason: Option<EligibilityReviewReason>,
+  /// Closed reason from the retained pull request publication result.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub publication_failure: Option<FactoryPublicationRejection>,
   /// Public, producer-redacted check failures preserved by the observation contract.
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub public_check_failures: Vec<crate::FactoryPublicCheckDiagnostic>,
@@ -401,6 +405,14 @@ impl FactoryRunCompletionSummary {
     public_result: bool,
     eligibility: Option<&FactoryEligibilityObservation>,
   ) -> Self {
+    if self.kind == octacity_server_factory::FlowOutcomeKind::Failure
+      && schema.identity().as_str() == "factory.ticket-delivery.pull-request-blocked"
+      && schema.version().as_str() == "v1"
+    {
+      self.publication_failure = payload
+        .get("reason")
+        .and_then(|reason| serde::Deserialize::deserialize(reason).ok());
+    }
     let public_failure = public_result && self.kind == octacity_server_factory::FlowOutcomeKind::Failure;
     let check_diagnostics = public_failure
       .then(|| FactoryTerminalCheckDiagnostics::from_observation(schema, payload))
@@ -777,6 +789,7 @@ impl FactoryRunSummaryDiagnostics {
           command_status: None,
           preparation_failure: None,
           triage_review_reason: None,
+          publication_failure: None,
           public_check_failures: vec![],
         }
         .with_observation(

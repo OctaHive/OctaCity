@@ -5,6 +5,33 @@ use crate::{FactoryError, FactoryKey, ImmutableReference};
 /// Trusted operation for publishing a verified candidate to an external repository.
 pub const PUBLISH_CANDIDATE_ACTION: &str = "publish_candidate";
 
+/// Safe reasons a candidate could not be published under the retained intent.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FactoryPublicationRejection {
+  /// The repository has changed in a way that conflicts with the prepared publication.
+  PublicationConflict,
+  /// The selected provider refused the operation.
+  ProviderRejected,
+  /// The prepared title or summary violates the Delivery contract.
+  InvalidReviewMetadata,
+  /// A required review or validation window closed before publication.
+  ValidationExpired,
+  /// The retained checks do not authorize the selected candidate.
+  CandidateProofMismatch,
+}
+
+impl FactoryPublicationRejection {
+  /// Closed reason codes exposed by Run diagnostics.
+  pub const ALL: [Self; 5] = [
+    Self::PublicationConflict,
+    Self::ProviderRejected,
+    Self::InvalidReviewMetadata,
+    Self::ValidationExpired,
+    Self::CandidateProofMismatch,
+  ];
+}
+
 /// Maximum serialized parameter bytes in one operator-published action binding.
 pub const MAX_FLOW_ACTION_PARAMETER_BYTES: usize = 8 * 1024;
 

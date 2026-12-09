@@ -65,7 +65,9 @@ pub use input_binding::{FlowInputBinding, FlowInputSource, FlowRecordView, MAX_F
 mod mapping;
 pub use mapping::{FlowDataMapping, FlowValueMapping, MAX_FLOW_MAPPING_BYTES};
 mod record;
-pub use action::{FlowActionBinding, MAX_FLOW_ACTION_PARAMETER_BYTES, PUBLISH_CANDIDATE_ACTION};
+pub use action::{
+  FactoryPublicationRejection, FlowActionBinding, MAX_FLOW_ACTION_PARAMETER_BYTES, PUBLISH_CANDIDATE_ACTION,
+};
 pub use build::{
   AssertionComparison, AssertionFailure, CommandClassResult, CommandPreparationFailure, FlowBuildBinding,
   FlowBuildProfile, MAX_ASSERTION_INTEGER, MAX_ASSERTIONS_PER_CLASS, RepositoryCheckFailure,
