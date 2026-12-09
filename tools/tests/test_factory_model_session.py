@@ -228,8 +228,9 @@ for line in sys.stdin:
 """)
         reference = session.credential_reference(self.root)
         check = reference["access_check"]
+        # A guest UID can run these tests without an entry in the account database.
         result = subprocess.run([check["program"], *check["arguments"]], capture_output=True, text=True,
-            timeout=check["timeout_seconds"], env={"PATH": os.defpath})
+            timeout=check["timeout_seconds"], env={"HOME": str(self.personal), "PATH": os.defpath})
         self.assertEqual(result.returncode, 84)
         self.assertNotIn("canary", result.stdout + result.stderr)
         self.assertEqual(json.loads((session.session_directory(self.root) / 'session.json').read_text())["executable"], str(native))
