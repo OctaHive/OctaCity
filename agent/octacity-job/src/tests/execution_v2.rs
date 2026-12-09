@@ -1,4 +1,7 @@
 use super::*;
+
+#[cfg(unix)]
+mod commit_subject_tests;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 use std::time::SystemTime;
@@ -46,6 +49,7 @@ impl ExecutionBackend for LoginFileBackend {
       runner_output,
       Some(document["tokens"]["access_token"].as_str().unwrap().to_owned()),
       self.fail,
+      None,
     ));
     Ok(Box::new(FakeExecution {
       io: Some(ExecutionIo {
@@ -407,6 +411,10 @@ async fn credential_job_fixture() -> CredentialJobFixture {
 }
 
 async fn credential_job_fixture_with_document(octafile: &'static [u8]) -> CredentialJobFixture {
+  protected_octafile_fixture(octafile, Some("author-private-profile")).await
+}
+
+async fn protected_octafile_fixture(octafile: &'static [u8], credential: Option<&str>) -> CredentialJobFixture {
   use sha2::Digest as _;
   use tokio::io::AsyncReadExt as _;
   let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -430,8 +438,8 @@ async fn credential_job_fixture_with_document(octafile: &'static [u8]) -> Creden
   let source_calls = Arc::new(AtomicUsize::new(0));
   let starts = Arc::new(AtomicUsize::new(0));
   let mut spec = factory_spec();
-  spec.execution.credential_profile = Some("author-private-profile".to_owned());
-  spec.permissions.secret_profiles = vec!["author-private-profile".to_owned()];
+  spec.execution.credential_profile = credential.map(str::to_owned);
+  spec.permissions.secret_profiles = credential.into_iter().map(str::to_owned).collect();
   spec.protected_inputs.inputs[0].size_bytes = octafile.len() as u64;
   spec.protected_inputs.inputs[0].sha256 = hex::encode(sha2::Sha256::digest(octafile));
   spec.octa.runner_sha256 = hex::encode(sha2::Sha256::digest(FACTORY_RUNNER_BYTES));

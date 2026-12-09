@@ -275,7 +275,7 @@ fn matches_secret(pattern: ChangeSetSecretPatternV3, bytes: &[u8]) -> bool {
   }
 }
 
-pub(crate) fn validate_patch(
+pub(crate) fn reject_secret_patterns(
   bytes: &[u8],
   forbidden_patterns: &[ChangeSetSecretPatternV3],
 ) -> Result<(), CaptureError> {

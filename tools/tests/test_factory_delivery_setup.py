@@ -331,8 +331,7 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         runtime = project["role_profiles"]["delivery-coder"]
         compiler, = (row for row in legacy["codex"] if row["toolchain"] == runtime["ceiling"]["toolchain"])
         instruction = compiler["capture"]["instruction"]
-        instruction.pop("commit_style", None)
-        instruction["committed_at"] = 1
+        instruction["commit_style"] = "conventional_v1"
         declare_model(legacy, "delivery-coder", compiler, runtime, setup.triage._reference("factory.codex.result.v1"))
         original = copy.deepcopy(legacy)
         previous, = (row for row in legacy["execution_contracts"] if row["identity"] == "delivery-coder")
@@ -340,7 +339,7 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         upgraded = setup.delivery_models(legacy, project_id, capture, [], code_build=source_build)
         current, = (row for row in upgraded["execution_contracts"] if row["identity"] == "delivery-coder")
         installed, = (row for row in upgraded["codex"] if row["toolchain"]["model"] == current["model_or_tool"])
-        self.assertEqual(installed["capture"]["instruction"].get("commit_style"), "conventional_v1")
+        self.assertEqual(installed["capture"]["instruction"].get("commit_style"), "conventional_v2")
         self.assertNotIn("committed_at", installed["capture"]["instruction"])
         self.assertEqual(installed["capture"]["instruction"]["policy"]["allowed_path_prefixes"], ["ui"])
         self.assertIn(compiler, upgraded["codex"])
@@ -1818,7 +1817,7 @@ JS
             compilers[4]["execution_mode"] = "scoped_validation"
             capture = _reference("git")
             compilers[0]["capture"] = {"tool": capture, "instruction": {
-                "patch_max_bytes": 4194304, "commit_style": "conventional_v1", "policy": {"allow_empty": True}}}
+                "patch_max_bytes": 4194304, "commit_style": setup.CODER_COMMIT_STYLE, "policy": {"allow_empty": True}}}
             runtimes["delivery-coder"]["ceiling"]["permissions"]["outputs"] = {
                 "kinds": ["change-set.patch"], "max_artifact_count": 4096,
                 "max_artifact_bytes": 33554432, "max_report_count": 4096, "max_report_bytes": 33554432}

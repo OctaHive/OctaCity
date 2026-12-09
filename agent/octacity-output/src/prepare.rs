@@ -6,8 +6,10 @@ use std::{
   path::{Component, Path, PathBuf},
 };
 
-use octacity_protocol::{OutputKind, OutputLimits, OutputUploadMetadata};
-use serde::Deserialize;
+use octacity_protocol::{
+  OutputKind, OutputLimits, OutputUploadMetadata, RunnerArtifactDeclaration, RunnerOutputDeclarations,
+  RunnerReportDeclaration,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -44,39 +46,6 @@ impl PreparedOutput {
   }
 }
 
-/// Narrow read model for the stable runner fields needed by publication.
-/// Keeping it private avoids coupling the agent to Octa executor internals.
-#[derive(Deserialize)]
-struct ExecutionView {
-  run_id: u64,
-  #[serde(default)]
-  tasks: Vec<TaskView>,
-}
-
-#[derive(Deserialize)]
-struct TaskView {
-  task_id: u64,
-  #[serde(default)]
-  artifacts: Vec<ArtifactView>,
-  #[serde(default)]
-  reports: Vec<ReportView>,
-}
-
-#[derive(Deserialize)]
-struct ArtifactView {
-  name: String,
-  path: String,
-  #[serde(default)]
-  content_type: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct ReportView {
-  name: String,
-  path: String,
-  format: String,
-}
-
 /// One logical output rebound to the runner task that produced it.
 struct Declaration {
   run_id: u64,
@@ -85,8 +54,8 @@ struct Declaration {
 }
 
 enum DeclarationValue {
-  Artifact(ArtifactView),
-  Report(ReportView),
+  Artifact(RunnerArtifactDeclaration),
+  Report(RunnerReportDeclaration),
 }
 
 impl Declaration {
@@ -370,7 +339,7 @@ fn reject_windows_reparse_point(path: &Path) -> Result<(), OutputError> {
 fn declarations(results: &[serde_json::Value]) -> Result<Vec<Declaration>, OutputError> {
   let mut declarations = Vec::new();
   for result in results {
-    let result: ExecutionView = serde_json::from_value(result.clone())
+    let result = RunnerOutputDeclarations::decode(result)
       .map_err(|error| OutputError::Invalid(format!("runner result has invalid output declarations: {error}")))?;
     for task in result.tasks {
       declarations.extend(task.artifacts.into_iter().map(|artifact| Declaration {

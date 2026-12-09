@@ -150,6 +150,7 @@ async fn assert_capture_report(unchanged: bool) {
         input_digest: "2a".repeat(32),
         fresh_until_unix_ms: 5000,
       }),
+      commit_subject: None,
     },
     CancellationToken::new(),
   )

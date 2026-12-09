@@ -9,16 +9,9 @@ use octacity_server_factory::{
 use serde::{Deserialize, Serialize};
 
 use super::{CodexHarnessOutcome, FactoryImplementationReport};
-
-#[derive(Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum HarnessOutcomeWire {
-  Completed,
-  Blocked,
-  NeedsInput,
-  BudgetExhausted,
-  Failed,
-}
+pub(super) use octacity_protocol::{
+  CodexResultOutcomeV1 as HarnessOutcomeWire, CodexResultRecordV1 as CodexResultRecord,
+};
 
 impl From<HarnessOutcomeWire> for CodexHarnessOutcome {
   fn from(value: HarnessOutcomeWire) -> Self {
@@ -30,16 +23,6 @@ impl From<HarnessOutcomeWire> for CodexHarnessOutcome {
       HarnessOutcomeWire::Failed => Self::Failed,
     }
   }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct CodexResultRecord<T> {
-  pub(super) format_version: u16,
-  pub(super) outcome: HarnessOutcomeWire,
-  pub(super) structured_result: T,
-  pub(super) harness_identifiers: BTreeMap<String, String>,
-  pub(super) usage: BTreeMap<String, u64>,
 }
 
 /// Lifecycle of captured native events; it grants no semantic execution result.

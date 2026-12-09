@@ -35,6 +35,7 @@ pub(crate) use mcp_schema::model_conclusion_shape;
 pub use native_capture::{FactoryCodexNativeCapture, FactoryCodexNativeCaptureContract, verify_codex_native_capture};
 pub use records::FactoryNativeCaptureStatus;
 
+pub(crate) use node::verify_codex_node_run_with_capture_style;
 pub use node::{
   FactoryCodexMcpNodeRunContract, FactoryCodexNodeRunContract, FactoryCodexNodeRunObservation,
   verify_codex_mcp_node_run, verify_codex_node_run, verify_codex_review_node_run,
@@ -66,7 +67,9 @@ pub fn project_codex_node_output(
   }
   let result: records::CodexResultRecord<serde_json::Value> =
     serde_json::from_slice(&document.bytes).map_err(|_| crate::ApplicationError::invalid())?;
-  if result.format_version != 1 || result.outcome != records::HarnessOutcomeWire::Completed {
+  if result.format_version != octacity_protocol::CODEX_RESULT_FORMAT_VERSION
+    || result.outcome != records::HarnessOutcomeWire::Completed
+  {
     return Err(crate::ApplicationError::invalid());
   }
   let mut value = result.structured_result;

@@ -22,6 +22,12 @@ pub const MAX_FACTORY_PATH_BYTES: usize = 1024;
 pub const MAX_FACTORY_WIRE_IDENTITY_BYTES: usize = 256;
 /// Maximum UTF-8 bytes in one canonical ChangeSet author field.
 pub const MAX_CHANGE_SET_AUTHOR_BYTES: usize = 256;
+/// Maximum Unicode characters in a semantic ChangeSet commit subject.
+pub const MAX_CHANGE_SET_COMMIT_SUBJECT_CHARS: usize = 72;
+/// Transport-only field containing the Coder's proposed commit subject.
+pub const CHANGE_SET_COMMIT_SUBJECT_FIELD: &str = "commit_subject";
+/// Flow output carried alongside the proposed subject in the Coder report.
+pub const CHANGE_SET_COMMIT_RESULT_FIELD: &str = "result";
 /// Maximum optional textual patch bytes carried by one captured ChangeSet.
 pub const MAX_CHANGE_SET_PATCH_BYTES: u64 = 4 * 1024 * 1024;
 /// Maximum changed paths authorized by one ChangeSet capture instruction.
@@ -512,6 +518,8 @@ pub struct ChangeSetCaptureV3 {
 pub enum ChangeSetCommitStyleV3 {
   /// Conventional Commits subject derived from changed paths, with the attempt ID in the body.
   ConventionalV1,
+  /// Conventional Commits subject from the Coder's bounded structured output.
+  ConventionalV2,
 }
 
 impl ChangeSetCommitStyleV3 {
@@ -519,6 +527,7 @@ impl ChangeSetCommitStyleV3 {
   pub const fn required_enforcement(self) -> FactoryEnforcementCapabilityV3 {
     match self {
       Self::ConventionalV1 => FactoryEnforcementCapabilityV3::ChangeSetCommitStyleV1,
+      Self::ConventionalV2 => FactoryEnforcementCapabilityV3::ChangeSetCommitStyleV2,
     }
   }
 }
@@ -1247,6 +1256,8 @@ pub enum FactoryEnforcementCapabilityV3 {
   SourceVisibilityV1,
   /// Trusted capture supports the signed `conventional_v1` commit message style.
   ChangeSetCommitStyleV1,
+  /// Trusted capture supports the signed `conventional_v2` commit message style.
+  ChangeSetCommitStyleV2,
 }
 
 impl FactoryEnforcementCapabilityV3 {
@@ -1291,6 +1302,9 @@ pub(crate) fn validate_factory_execution(
   expected.extend(factory.into_iter().flat_map(FactoryCausalityV3::enforcement_extensions));
   if required != expected {
     return Err("JobSpec v3 requires the complete ordered enforcement vocabulary".to_owned());
+  }
+  if required.contains(&FactoryEnforcementCapabilityV3::ChangeSetCommitStyleV2) && execution.workspace_root.is_none() {
+    return Err("conventional_v2 ChangeSet capture requires execution.workspace_root".to_owned());
   }
   let source_mode = permissions
     .mounts

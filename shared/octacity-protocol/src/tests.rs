@@ -297,6 +297,19 @@ fn signed_conventional_capture_requires_explicit_agent_support() {
     verify(&wire).is_ok(),
     "a styled capture is valid with the additional capability"
   );
+  wire["factory"]["change_set_capture"]["commit_style"] = serde_json::json!("conventional_v2");
+  assert!(verify(&wire).is_err(), "v1 agents cannot capture a v2 subject");
+  *wire["required_enforcement"].as_array_mut().unwrap().last_mut().unwrap() =
+    serde_json::json!("change_set_commit_style_v2");
+  assert!(
+    matches!(verify(&wire), Err(JobSpecError::Validation(reason)) if reason.contains("workspace_root")),
+    "a semantic capture cannot read its report without a managed workspace root"
+  );
+  wire["execution"]["workspace_root"] = serde_json::json!(FACTORY_WORKSPACE_ROOT);
+  assert!(
+    verify(&wire).is_ok(),
+    "a semantic capture is valid with the explicit capability and workspace root"
+  );
   wire["factory"]["change_set_capture"]
     .as_object_mut()
     .unwrap()

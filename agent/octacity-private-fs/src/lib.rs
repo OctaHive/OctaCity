@@ -99,6 +99,11 @@ pub struct RootedReadDirectory {
 }
 
 impl RootedReadDirectory {
+  /// Whether this host supports opening retained roots without following links.
+  pub const fn is_supported() -> bool {
+    cfg!(unix)
+  }
+
   /// Opens and retains one trusted source directory without following its final
   /// component. Ancestors of this operator-owned root must already be trusted.
   pub fn open(root: &Path) -> std::io::Result<Self> {

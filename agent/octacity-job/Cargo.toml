@@ -18,6 +18,7 @@ octacity-runner = { path = "../octacity-runner" }
 octacity-source = { path = "../octacity-source" }
 reqwest.workspace = true
 processkit.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 hex.workspace = true
 thiserror.workspace = true
@@ -36,5 +37,4 @@ octacity-execution-host = { path = "../octacity-execution-host" }
 octacity-execution-microsandbox = { path = "../octacity-execution-microsandbox" }
 octacity-execution-native = { path = "../octacity-execution-native" }
 octacity-execution-oci = { path = "../octacity-execution-oci" }
-serde_json.workspace = true
 tempfile.workspace = true

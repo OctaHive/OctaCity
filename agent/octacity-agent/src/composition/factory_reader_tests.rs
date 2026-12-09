@@ -164,12 +164,45 @@ async fn registration_advertises_commit_style_only_with_an_installed_capturer() 
     let [route] = components.inventory.factory_executions.as_slice() else {
       panic!("expected one qualified Factory route");
     };
-    assert_eq!(
-      route
-        .enforcement
-        .contains(&FactoryEnforcementCapabilityV3::ChangeSetCommitStyleV1),
-      capture
-    );
+    for capability in [FactoryEnforcementCapabilityV3::ChangeSetCommitStyleV1, FactoryEnforcementCapabilityV3::ChangeSetCommitStyleV2] {
+      assert_eq!(route.enforcement.contains(&capability), capture);
+    }
     assert!(route.enforcement.starts_with(&FactoryEnforcementCapabilityV3::ALL));
+  }
+}
+
+#[test]
+fn commit_subject_capability_requires_a_qualified_output_root() {
+  use octacity_execution::{ExecutionError, RunnerProgram, RunningExecution, StartExecution};
+  use tokio_util::sync::CancellationToken;
+
+  struct InventoryOnlyBackend;
+  #[async_trait::async_trait]
+  impl ExecutionBackend for InventoryOnlyBackend {
+    async fn start(
+      &self,
+      _: &RunnerProgram,
+      _: StartExecution,
+      _: CancellationToken,
+    ) -> Result<Box<dyn RunningExecution>, ExecutionError> {
+      panic!("a registration test must not execute a Job")
+    }
+
+    async fn cleanup_orphans(&self) -> Result<(), ExecutionError> {
+      Ok(())
+    }
+  }
+
+  for anchor in [false, true] {
+    let mut assembly = BackendAssembly { change_set_capture: true, ..Default::default() };
+    let target = ExecutionPlatform { os: ExecutionOs::Linux, architecture: ExecutionArchitecture::Arm64 };
+    let capability = execution_capability("inventory-fixture", ExecutionMode::Virtualization, target).unwrap();
+    assembly.add_execution(
+      capability, ExecutionEnvironmentId::new("inventory-fixture").unwrap(),
+      Arc::new(InventoryOnlyBackend), Some(&FactoryEnforcementCapabilityV3::ALL), anchor, false,
+    ).unwrap();
+    let enforcement = &assembly.factory_executions[0].enforcement;
+    assert!(enforcement.contains(&FactoryEnforcementCapabilityV3::ChangeSetCommitStyleV1));
+    assert_eq!(enforcement.contains(&FactoryEnforcementCapabilityV3::ChangeSetCommitStyleV2), anchor && cfg!(unix));
   }
 }

@@ -24,17 +24,21 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 mod artifact;
+mod codex_result;
 mod coordinator;
 mod execution;
 mod factory;
 mod protected_read;
+mod runner_outputs;
 mod tool_action;
 
 pub use artifact::*;
+pub use codex_result::*;
 pub use coordinator::*;
 pub use execution::*;
 pub use factory::*;
 pub use protected_read::*;
+pub use runner_outputs::*;
 pub use tool_action::*;
 
 /// Signed JobSpec wire version supported by this crate.

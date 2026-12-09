@@ -3,6 +3,10 @@
 //! Provider-only nullable optionals are converted back before the unchanged
 //! domain validator runs. Raw retained records and Flow schema digests stay exact.
 use crate::CodexCompilationError;
+use octacity_protocol::{
+  CHANGE_SET_COMMIT_RESULT_FIELD, CHANGE_SET_COMMIT_SUBJECT_FIELD, ChangeSetCommitStyleV3,
+  MAX_CHANGE_SET_COMMIT_SUBJECT_CHARS,
+};
 use octacity_server_factory::FlowValueSchema;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -24,7 +28,31 @@ pub(crate) fn flow_result_schema(shape: &FlowValueSchema) -> Result<Value, Codex
   }))
 }
 
-pub(crate) fn decode_flow_result(shape: &FlowValueSchema, mut value: Value) -> Option<Value> {
+pub(crate) fn capture_result_schema(result: Value) -> Value {
+  json!({
+    "type": "object",
+    "properties": {
+      (CHANGE_SET_COMMIT_RESULT_FIELD): result,
+      (CHANGE_SET_COMMIT_SUBJECT_FIELD): {
+        "description": format!("Write one lowercase Conventional Commits subject of at most {MAX_CHANGE_SET_COMMIT_SUBJECT_CHARS} characters describing what the final edits accomplish for the task. Choose the type and optional scope by meaning. Include no trailing period, private evidence, credentials, commit body, or attempt ID. Return null if there are no edits or you cannot provide a safe subject."),
+        // The Agent validates this advisory text before authoring the commit.
+        // A bad subject must not invalidate an otherwise valid task result.
+        "anyOf": [{"type": "string"}, {"type": "null"}]
+      }
+    },
+    "required": [CHANGE_SET_COMMIT_RESULT_FIELD, CHANGE_SET_COMMIT_SUBJECT_FIELD],
+    "additionalProperties": false
+  })
+}
+
+pub(crate) fn decode_flow_result(
+  shape: &FlowValueSchema,
+  mut value: Value,
+  capture_style: Option<ChangeSetCommitStyleV3>,
+) -> Option<Value> {
+  if capture_style == Some(ChangeSetCommitStyleV3::ConventionalV2) {
+    value = value.as_object_mut()?.remove(CHANGE_SET_COMMIT_RESULT_FIELD)?;
+  }
   if matches!(shape, FlowValueSchema::String { .. }) {
     let envelope = value.as_object_mut()?;
     if envelope.len() != 1 {

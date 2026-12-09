@@ -119,9 +119,21 @@ pub fn verify_codex_node_run(
   expected: FactoryCodexNodeRunContract<'_>,
   documents: &[FactoryCodexOutputDocument],
 ) -> Result<FactoryCodexNodeRunObservation, ApplicationError> {
+  verify_codex_node_run_with_capture_style(expected, documents, None)
+}
+
+pub(crate) fn verify_codex_node_run_with_capture_style(
+  expected: FactoryCodexNodeRunContract<'_>,
+  documents: &[FactoryCodexOutputDocument],
+  capture_style: Option<octacity_protocol::ChangeSetCommitStyleV3>,
+) -> Result<FactoryCodexNodeRunObservation, ApplicationError> {
   let records = verified_records(&expected, documents)?;
   let data = if records.outcome == CodexHarnessOutcome::Completed {
-    let value = crate::factory::codex::factory_codex_schema::decode_flow_result(expected.schema.shape(), records.value);
+    let value = crate::factory::codex::factory_codex_schema::decode_flow_result(
+      expected.schema.shape(),
+      records.value,
+      capture_style,
+    );
     let rejection = value.as_ref().and_then(|value| expected.schema.rejection(value));
     let data = value.and_then(|value| FlowVerifiedBuildData::new(expected.schema.clone(), value).ok());
     // Usage belongs to the independently verified execution even when the

@@ -1,6 +1,6 @@
 //! Codex compilation from the common, admitted node contract.
 use super::*;
-use crate::factory::codex::factory_codex_schema::json_schema;
+use crate::factory::codex::factory_codex_schema::{capture_result_schema, json_schema};
 use crate::{FactoryCodexToolRiskPolicy, FactoryCodexUsagePolicy};
 use octacity_protocol::{CHANGE_SET_BUNDLE_OUTPUT, CHANGE_SET_MANIFEST_OUTPUT, CHANGE_SET_PATCH_OUTPUT};
 use octacity_server_domain::ArtifactId;
@@ -659,6 +659,12 @@ fn compile_flow_task(
     result_schema(FactoryTaskResultSchema::EvaluationV1)?
   } else {
     crate::factory::codex::factory_codex_schema::flow_result_schema(schema.shape())?
+  };
+  let capture_style = options.capture.and_then(|capture| capture.instruction().commit_style);
+  let result_schema = if capture_style == Some(octacity_protocol::ChangeSetCommitStyleV3::ConventionalV2) {
+    capture_result_schema(result_schema)
+  } else {
+    result_schema
   };
   let model_budget = options
     .tool_risk

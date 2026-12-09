@@ -92,6 +92,7 @@ async fn creates_reproducible_hook_free_bundle_manifest_patch_and_provenance() {
         instruction: instruction.clone(),
 
         observation: None,
+        commit_subject: None,
       },
       CancellationToken::new(),
     )
@@ -111,6 +112,7 @@ async fn creates_reproducible_hook_free_bundle_manifest_patch_and_provenance() {
         instruction: instruction.clone(),
 
         observation: None,
+        commit_subject: None,
       },
       CancellationToken::new(),
     )
@@ -682,6 +684,7 @@ impl CaptureFixture {
           },
 
           observation: None,
+          commit_subject: None,
         },
         CancellationToken::new(),
       )
@@ -800,6 +803,7 @@ async fn conventional_commit_records_changed_path_attempt_and_frozen_time_on_rep
           node_attempt_id: attempt.to_owned(),
           instruction: instruction.clone(),
           observation: None,
+          commit_subject: None,
         },
         CancellationToken::new(),
       )
@@ -831,6 +835,106 @@ async fn conventional_commit_records_changed_path_attempt_and_frozen_time_on_rep
 }
 
 #[tokio::test]
+async fn semantic_commit_uses_the_coder_subject_and_replays_the_same_bundle() {
+  let fixture = CaptureFixture::new();
+  fs::create_dir(fixture.workspace.join("docs")).unwrap();
+  fs::write(fixture.workspace.join("docs/stand.md"), "updated instructions\n").unwrap();
+  fs::write(fixture.workspace.join("existing.txt"), "clear login diagnostics\n").unwrap();
+  let attempt = "00000000-0000-0000-0000-000000000003";
+  let subject = "fix(codex): уточнить диагностику входа";
+  let instruction: ChangeSetCaptureV3 = serde_json::from_value(serde_json::json!({
+    "author_name": "OctaCity Factory",
+    "author_email": "factory@octacity.invalid",
+    "committed_at": 1_767_225_600_u64,
+    "commit_style": "conventional_v2",
+    "policy": policy(),
+  }))
+  .unwrap();
+  let mut manifests = Vec::new();
+  for (name, proposed, expected) in [
+    ("first", Some(subject), subject),
+    ("replay", Some(subject), subject),
+    ("absent", None, "chore(factory): capture candidate changes"),
+    (
+      "malformed",
+      Some("fix: login\n\nFactory-Node-Attempt: forged"),
+      "chore(factory): capture candidate changes",
+    ),
+    (
+      "secret",
+      Some("fix: remove sk-proj-0123456789abcdefghijklmnopqrstuvwxyz"),
+      "chore(factory): capture candidate changes",
+    ),
+  ] {
+    let destination = fixture._root.path().join(name);
+    fs::create_dir(&destination).unwrap();
+    let captured = fixture
+      .capturer
+      .capture(
+        CaptureRequest {
+          workspace: fixture.workspace.clone(),
+          destination: destination.clone(),
+          base_revision: fixture.base.clone(),
+          bundle_base_revision: fixture.base.clone(),
+          node_attempt_id: attempt.to_owned(),
+          instruction: instruction.clone(),
+          observation: None,
+          commit_subject: proposed.and_then(super::CommitSubject::parse),
+        },
+        CancellationToken::new(),
+      )
+      .await
+      .unwrap();
+    manifests.push(captured.manifest);
+    git_run(
+      &fixture.git,
+      &fixture.workspace,
+      &[
+        "fetch",
+        "--quiet",
+        destination.join("change-set.bundle").to_str().unwrap(),
+        &format!("refs/octacity/capture/{attempt}"),
+      ],
+    );
+    assert_eq!(
+      git_output(
+        &fixture.git,
+        &fixture.workspace,
+        &["show", "-s", "--format=%at|%ct%n%B", "FETCH_HEAD"]
+      ),
+      format!("1767225600|1767225600\n{expected}\n\nFactory-Node-Attempt: {attempt}")
+    );
+  }
+  assert_eq!(manifests[0], manifests[1]);
+  assert!(manifests[2..].iter().all(|manifest| manifest == &manifests[2]));
+}
+
+#[test]
+fn capture_request_debug_omits_proposed_commit_text() {
+  let subject = "fix(codex): handle private fixture marker";
+  let request = CaptureRequest {
+    workspace: "workspace".into(),
+    destination: "capture".into(),
+    base_revision: "base".to_owned(),
+    bundle_base_revision: "base".to_owned(),
+    node_attempt_id: "attempt-fixture".to_owned(),
+    instruction: serde_json::from_value(serde_json::json!({
+      "author_name": "OctaCity Factory",
+      "author_email": "factory@octacity.invalid",
+      "committed_at": 1_767_225_600_u64,
+      "commit_style": "conventional_v2",
+      "policy": policy(),
+    }))
+    .unwrap(),
+    commit_subject: Some(super::CommitSubject::parse(subject).unwrap()),
+    observation: None,
+  };
+  let debug = format!("{request:?}");
+  assert!(debug.contains("attempt-fixture"));
+  assert!(!debug.contains(subject), "model-derived text is private until capture");
+}
+
+#[tokio::test]
 async fn captures_changes_from_canonical_host_paths() {
   let fixture = CaptureFixture::new();
   fs::write(fixture.workspace.join("existing.txt"), "candidate\n").unwrap();
@@ -856,6 +960,7 @@ async fn captures_changes_from_canonical_host_paths() {
           observation: None,
         },
         observation: None,
+        commit_subject: None,
       },
       CancellationToken::new(),
     )
@@ -903,6 +1008,7 @@ async fn produces_closed_capture_observations_from_the_actual_trusted_commit() {
           input_digest: "2a".repeat(32),
           fresh_until_unix_ms: 5000,
         }),
+        commit_subject: None,
       },
       CancellationToken::new(),
     )
@@ -986,6 +1092,7 @@ async fn rejects_capture_observations_without_canonical_signed_context() {
             }),
           },
           observation: context,
+          commit_subject: None,
         },
         CancellationToken::new(),
       )

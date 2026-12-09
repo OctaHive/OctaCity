@@ -183,7 +183,7 @@ READER_CPU_MILLIS = 1000
 SCOPED_TESTER_CPU_MILLIS = 2 * READER_CPU_MILLIS
 # Coder diagnostics can precede any source edit; acceptance still requires the Flow gates.
 CODER_CAPTURE_ALLOW_EMPTY = True
-CODER_COMMIT_STYLE = "conventional_v1"
+CODER_COMMIT_STYLE = "conventional_v2"
 
 
 def _runtime_instructions_current(catalog: dict, runtime: dict, alias: str) -> bool:

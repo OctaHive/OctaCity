@@ -217,6 +217,7 @@ async fn real_guest_change_is_confined_and_roundtrips_through_trusted_git() {
         base_revision: base.clone(),
         bundle_base_revision: base.clone(),
         node_attempt_id: "00000000-0000-0000-0000-000000000019".to_owned(),
+        commit_subject: None,
         instruction: ChangeSetCaptureV3 {
           author_name: "Bounded component fixture".to_owned(),
           author_email: "component@octacity.invalid".to_owned(),

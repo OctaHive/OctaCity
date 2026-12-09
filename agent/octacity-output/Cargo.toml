@@ -13,7 +13,6 @@ octacity-coordinator = { path = "../octacity-coordinator" }
 octacity-private-fs = { path = "../octacity-private-fs" }
 octacity-protocol = { path = "../../shared/octacity-protocol" }
 reqwest.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 hex.workspace = true

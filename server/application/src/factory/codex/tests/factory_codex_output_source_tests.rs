@@ -711,11 +711,79 @@ fn subscription_accounting_cannot_remove_monetary_verification_from_an_api_key_i
 }
 
 #[test]
+fn semantic_capture_transports_a_commit_subject_without_changing_the_flow_result() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let legacy = capture_policy(true, 2);
+    let mut instruction = serde_json::to_value(legacy.instruction()).unwrap();
+    instruction["commit_style"] = serde_json::json!("conventional_v2");
+    let capture =
+      FactoryCodexCapturePolicy::new(legacy.tool().clone(), serde_json::from_value(instruction).unwrap()).unwrap();
+    let fixture = prepared_role_options(PreparedRoleOptions {
+      capture: Some(capture),
+      result: Some((
+        FlowDataSchema::new(
+          fixtures::key("semantic-result"),
+          fixtures::key("v1"),
+          FlowValueSchema::Object {
+            fields: BTreeMap::from([(
+              fixtures::key("count"),
+              FlowFieldSchema::required(FlowValueSchema::Integer {
+                minimum: 0,
+                maximum: 10,
+              }),
+            )]),
+          },
+        )
+        .unwrap(),
+        serde_json::json!({"result":{"count":9},"commit_subject":"fix: ".to_owned() + &"a".repeat(80)}),
+      )),
+      ..Default::default()
+    })
+    .await;
+    assert_eq!(
+      fixture.model_schema["required"],
+      serde_json::json!(["result", "commit_subject"])
+    );
+    assert_eq!(
+      fixture.model_schema["properties"]["result"]["required"],
+      serde_json::json!(["count"])
+    );
+    assert_eq!(
+      fixture.model_schema["properties"]["commit_subject"]["anyOf"],
+      serde_json::json!([{"type":"string"}, {"type":"null"}]),
+      "the provider schema must accept a proposal Git capture can discard"
+    );
+    let observation = fixture
+      .source(fixture.query.clone())
+      .published_outputs(
+        fixture.query.build.build.id,
+        fixture.query.attempt.id,
+        fixture.intent.budget().max_output_bytes(),
+      )
+      .await
+      .unwrap();
+    let FactoryNodeBuildOutputObservation::Verified(outputs) = observation else {
+      panic!("the installed observer must accept the original Flow result");
+    };
+    let result = outputs
+      .documents
+      .iter()
+      .find(|document| document.record.identity().logical_name.as_str() == "codex-run-result")
+      .unwrap();
+    assert_eq!(
+      result.data.as_ref().unwrap().payload().value(),
+      &serde_json::json!({"count":9})
+    );
+  });
+}
+
+#[test]
 fn installed_codex_capture_observer_retains_the_verified_candidate_separately_from_model_records() {
   crate::factory::admission::tests::factory_admission_tests::run_ready(async {
     use octacity_protocol::{CHANGE_SET_BUNDLE_OUTPUT, CHANGE_SET_MANIFEST_OUTPUT};
     let tool = fixtures::reference("git.capture");
     let fixture = prepared_source_with_capture(Some(capture_policy(true, 2))).await;
+    assert_eq!(fixture.model_schema["required"], serde_json::json!(["count"]));
     let observation = fixture
       .source(fixture.query.clone())
       .published_outputs(
@@ -1681,6 +1749,27 @@ async fn finish_prepared_source(input: PreparedSourceInput) -> SourceFixture {
     build.input_snapshot = serde_json::json!({"parameters":{}, "source":{"kind":"source_free_v1"}});
   }
   let mut job = base.request.jobs[0].clone();
+  let causality = octacity_protocol::FactoryCausalityV3 {
+    factory_run_id: intent.input().factory_run_id().to_string(),
+    factory_configuration_id: intent.input().configuration().id().to_string(),
+    factory_configuration_version: intent.input().configuration().version().get(),
+    flow_run_id: intent.input().flow_run_id().to_string(),
+    workflow_cycle_id: intent.input().cycle_id().to_string(),
+    node_attempt_id: intent.node().id().to_string(),
+    input_digest: intent.input().digest().unwrap().to_string(),
+    subject_digest: intent.input().subject().digest().to_string(),
+    source_scope: factory_job_source_scope(intent.input(), intent.permissions()).unwrap(),
+    source_write_paths: crate::factory::execution::factory_build_materialization::factory_capture_source_paths(
+      &intent,
+      profile.capture.as_ref().map(FactoryCodexCapturePolicy::instruction),
+    )
+    .unwrap(),
+    change_set_capture: profile
+      .capture
+      .as_ref()
+      .map(|capture| capture.for_intent(&intent).unwrap().instruction().clone()),
+    change_set_materialization: materialization,
+  };
   job.job_spec_template = derive_factory_managed_job_spec_template(FactoryManagedJobSpecInput {
     build: if build.source == Some(BuildSourceMode::SourceFreeV1) {
       JobSpecBuildSnapshot::source_free(build.id, Default::default())
@@ -1697,34 +1786,11 @@ async fn finish_prepared_source(input: PreparedSourceInput) -> SourceFixture {
     pipeline_node_id: job.pipeline_node_id.clone(),
     execution: program.execution,
     protected_inputs: program.protected_inputs,
-    required_enforcement: {
-      let mut required = program.required_enforcement;
-      if factory_job_source_scope(intent.input(), intent.permissions())
-        .unwrap()
-        .is_some()
-      {
-        required.push(octacity_protocol::FactoryEnforcementCapabilityV3::SourceVisibilityV1);
-      }
-      required
-    },
-    causality: octacity_protocol::FactoryCausalityV3 {
-      factory_run_id: intent.input().factory_run_id().to_string(),
-      factory_configuration_id: intent.input().configuration().id().to_string(),
-      factory_configuration_version: intent.input().configuration().version().get(),
-      flow_run_id: intent.input().flow_run_id().to_string(),
-      workflow_cycle_id: intent.input().cycle_id().to_string(),
-      node_attempt_id: intent.node().id().to_string(),
-      input_digest: intent.input().digest().unwrap().to_string(),
-      subject_digest: intent.input().subject().digest().to_string(),
-      source_scope: factory_job_source_scope(intent.input(), intent.permissions()).unwrap(),
-      source_write_paths: crate::factory::execution::factory_build_materialization::factory_capture_source_paths(
-        &intent,
-        profile.capture.as_ref().map(FactoryCodexCapturePolicy::instruction),
-      )
-      .unwrap(),
-      change_set_capture: profile.capture.as_ref().map(|capture| capture.instruction().clone()),
-      change_set_materialization: materialization,
-    },
+    required_enforcement: crate::factory::execution::factory_build_materialization::managed_factory_enforcement(
+      &program.required_enforcement,
+      &causality,
+    ),
+    causality,
     policy_layers: FactoryBuildPolicyLayers {
       project: grants.clone(),
       configuration: grants.clone(),
@@ -1982,6 +2048,8 @@ async fn finish_prepared_source(input: PreparedSourceInput) -> SourceFixture {
     bytes.0.lock().unwrap().insert(id, content);
   }
   SourceFixture {
+    model_schema: serde_json::from_slice(compiled.document(FactoryProtectedDocumentKind::ResultSchema).bytes())
+      .unwrap(),
     role: None,
     runs,
     query,
@@ -2001,6 +2069,7 @@ impl FactoryExecutionClock for ObservationClock {
   }
 }
 struct SourceFixture {
+  model_schema: serde_json::Value,
   role: Option<Arc<crate::factory::commands::tests::factory_command_materializer_tests::Inputs>>,
   runs: Arc<InMemoryFactoryConfigurationStore>,
   query: Arc<Queries>,

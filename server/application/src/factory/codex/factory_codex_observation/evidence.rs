@@ -144,7 +144,7 @@ pub(super) fn valid_provenance_for<T>(
     _ => false,
   };
   supported_format
-    && result.format_version == 1
+    && result.format_version == octacity_protocol::CODEX_RESULT_FORMAT_VERSION
     && valid_identifiers(&result.harness_identifiers)
     && valid_usage(&result.usage)
     && valid_provenance_identity(expected, provenance)

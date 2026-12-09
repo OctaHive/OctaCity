@@ -42,19 +42,20 @@ use std::{
 
 use octacity_cache_session::{CacheSessionContext, CacheSessionError, CacheSessionManager, PreparedCacheSession};
 use octacity_changeset::{
-  CaptureError, CaptureRequest, CapturedChangeSet, ChangeSetCapturer, ChangeSetMaterializer, MaterializationError,
-  MaterializationRequest,
+  CaptureError, CaptureRequest, CapturedChangeSet, ChangeSetCapturer, ChangeSetMaterializer, CommitSubject,
+  MaterializationError, MaterializationRequest,
 };
 use octacity_execution::{ExecutionBackend, ExecutionError, FactoryExecutionLayout, NetworkAccess, StartExecution};
 use octacity_identity::{WorkloadIdentityError, WorkloadIdentityLease, WorkloadIdentityProvider};
 use octacity_protocol::{
-  BeginCacheSessionResponse, ExecutionCacheIdentityV2, ExecutionEvidenceV2, ExecutionMode, ExecutionProviderId,
-  ExecutionSpec, FACTORY_OUTPUT_ROOT, FACTORY_SOURCE_ROOT, FACTORY_WORKSPACE_ROOT, FactoryMountModeV3,
-  FactoryPermissionSetV3, NetworkPolicy, OutputLimits, ProtectedInputTransferV3, RuntimeMode, VerifiedJobSpec,
+  BeginCacheSessionResponse, ChangeSetCommitStyleV3, ExecutionCacheIdentityV2, ExecutionEvidenceV2, ExecutionMode,
+  ExecutionProviderId, ExecutionSpec, FACTORY_OUTPUT_ROOT, FACTORY_SOURCE_ROOT, FACTORY_WORKSPACE_ROOT,
+  FactoryMountModeV3, FactoryPermissionSetV3, NetworkPolicy, OutputLimits, ProtectedInputTransferV3, RuntimeMode,
+  VerifiedJobSpec,
 };
 use octacity_runner::{
   RunStatus, RunnerCompletion, RunnerInstallation, RunnerInstallationError, RunnerJobRequest, RunnerRedactions,
-  RunnerStreamItem, RunnerSupervisionError, RunnerSupervisionPolicy, VerifiedExternalExecutable,
+  RunnerSensitiveValues, RunnerStreamItem, RunnerSupervisionError, RunnerSupervisionPolicy, VerifiedExternalExecutable,
   supervise_with_private_variables,
 };
 use octacity_source::{MaterializedSource, SourceError, SourceMaterializationRequest, SourceMaterializer};
@@ -64,6 +65,7 @@ use tokio::{sync::mpsc, time::Instant};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
+mod commit_subject;
 mod factory_tool_execution;
 pub use factory_tool_execution::{FactoryToolExecutionOwner, FactoryToolExecutionScope};
 
@@ -194,18 +196,7 @@ impl JobCompletion {
   /// Both original and refreshed values must be excluded from frozen outputs;
   /// an uninspectable credential file prevents publication.
   pub fn output_sensitive_values(&self) -> Result<octacity_runner::RunnerSensitiveValues, JobError> {
-    let current = self
-      .private_credential
-      .as_ref()
-      .map(|guard| guard.snapshot())
-      .transpose()
-      .map_err(map_runner_error)?;
-    Ok(octacity_runner::RunnerSensitiveValues::new(
-      self
-        .sensitive_values
-        .values()
-        .chain(current.iter().flat_map(|values| values.values())),
-    ))
+    output_sensitive_values(&self.sensitive_values, self.private_credential.as_ref())
   }
 
   /// Returns verified source provenance, absent for explicit source-free execution.
@@ -236,11 +227,7 @@ impl JobCompletion {
 
   /// Exact guest-relative namespace for the managed Output directory.
   pub fn publication_prefix(&self) -> Option<&Path> {
-    self.publication_workspace.as_ref().map(|_| {
-      Path::new(FACTORY_OUTPUT_ROOT)
-        .strip_prefix(FACTORY_WORKSPACE_ROOT)
-        .expect("fixed protocol Output is below its workspace anchor")
-    })
+    self.publication_workspace.as_ref().map(|_| managed_output_prefix())
   }
 
   /// Concrete provider evidence for a provider-neutral v2 execution.
@@ -1038,22 +1025,46 @@ impl JobExecutor {
       let operation = finish_identity(operation, identity).await;
       let runner = finish_cache_session(operation, cache).await?;
 
+      let publication_workspace = if managed.as_ref().is_some_and(|intent| {
+        source.is_none() || intent.execution.workspace_root.as_deref() == Some(FACTORY_WORKSPACE_ROOT)
+      }) {
+        output
+      } else {
+        None
+      };
       let change_set = if let Some(source) = &source {
         let capture_cancellation = cancellation.child_token();
-        let captured = deadline_operation(
-          deadline,
-          self.cancellation_grace,
-          &capture_cancellation,
-          self.capture_change_set(
-            managed.as_ref(),
-            &source.revision,
-            &runner,
-            &workspace,
-            &job_root,
-            &capture_cancellation,
-          ),
-        )
-        .await;
+        let capture = async {
+          if runner.status != RunStatus::Succeeded {
+            return Ok(None);
+          }
+          let style = managed
+            .as_ref()
+            .and_then(|intent| intent.factory.as_ref())
+            .and_then(|factory| factory.change_set_capture.as_ref())
+            .and_then(|capture| capture.commit_style);
+          let subject = if style == Some(ChangeSetCommitStyleV3::ConventionalV2)
+            && let Some(output) = publication_workspace.as_deref()
+          {
+            let maximum = spec.outputs.single_output_bytes.min(spec.outputs.report_bytes);
+            output_sensitive_values(&sensitive_values, private_file.as_ref())
+              .ok()
+              .and_then(|sensitive| commit_subject::read(output, &runner.results, maximum, &sensitive))
+          } else {
+            None
+          };
+          self
+            .capture_change_set(
+              managed.as_ref(),
+              &source.revision,
+              subject,
+              &workspace,
+              &job_root,
+              &capture_cancellation,
+            )
+            .await
+        };
+        let captured = deadline_operation(deadline, self.cancellation_grace, &capture_cancellation, capture).await;
         match captured {
           Ok(captured) => captured,
           Err(error @ JobError::ChangeSetCapture(_)) => {
@@ -1067,13 +1078,6 @@ impl JobExecutor {
       };
 
       info!(job_id = %spec.job_id, attempt = spec.attempt, status = ?runner.status, "finished job");
-      let publication_workspace = if managed.as_ref().is_some_and(|intent| {
-        source.is_none() || intent.execution.workspace_root.as_deref() == Some(FACTORY_WORKSPACE_ROOT)
-      }) {
-        output
-      } else {
-        None
-      };
       Ok((
         source,
         runner,
@@ -1313,7 +1317,7 @@ impl JobExecutor {
     &self,
     managed: Option<&factory_preflight::ManagedFactoryExecution>,
     source_revision: &str,
-    runner: &RunnerCompletion,
+    commit_subject: Option<CommitSubject>,
     workspace: &Path,
     job_root: &Path,
     cancellation: &CancellationToken,
@@ -1328,9 +1332,6 @@ impl JobExecutor {
     else {
       return Ok(None);
     };
-    if runner.status != RunStatus::Succeeded {
-      return Ok(None);
-    }
     let destination = job_root.join("change-set");
     create_private_directory(&destination)?;
     let request = CaptureRequest {
@@ -1343,6 +1344,7 @@ impl JobExecutor {
       bundle_base_revision: source_revision.to_owned(),
       node_attempt_id: factory.node_attempt_id.clone(),
       instruction: capture.clone(),
+      commit_subject,
 
       observation: capture
         .observation
@@ -1361,6 +1363,27 @@ impl JobExecutor {
       .map(Some)
       .map_err(JobError::ChangeSetCapture)
   }
+}
+
+fn managed_output_prefix() -> &'static Path {
+  Path::new(FACTORY_OUTPUT_ROOT)
+    .strip_prefix(FACTORY_WORKSPACE_ROOT)
+    .expect("fixed protocol Output is below its workspace anchor")
+}
+
+fn output_sensitive_values(
+  sensitive_values: &RunnerSensitiveValues,
+  private_credential: Option<&octacity_runner::RunnerPrivateCredentialGuard>,
+) -> Result<RunnerSensitiveValues, JobError> {
+  let current = private_credential
+    .map(|guard| guard.snapshot())
+    .transpose()
+    .map_err(map_runner_error)?;
+  Ok(RunnerSensitiveValues::new(
+    sensitive_values
+      .values()
+      .chain(current.iter().flat_map(|values| values.values())),
+  ))
 }
 
 fn managed_runner_spec(intent: &factory_preflight::ManagedFactoryExecution) -> Result<ExecutionSpec, JobError> {

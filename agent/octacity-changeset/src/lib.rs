@@ -7,6 +7,7 @@
 #![warn(missing_docs)]
 
 use std::{
+  fmt,
   fs::{self, File},
   io::Read as _,
   path::{Path, PathBuf},
@@ -16,7 +17,8 @@ use async_trait::async_trait;
 use octacity_protocol::{
   CHANGE_SET_BUNDLE_OUTPUT, CHANGE_SET_MANIFEST_OUTPUT, CHANGE_SET_PATCH_OUTPUT, CapturedChangeSetChangesV1,
   CapturedChangeSetFileV1, CapturedChangeSetManifestV1, CapturedChangeSetPathV1, ChangeSetCaptureV3,
-  ChangeSetCommitStyleV3, FactoryImmutableReferenceV3, MAX_CHANGE_SET_PATH_INDEX_BYTES,
+  ChangeSetCommitStyleV3, ChangeSetSecretPatternV3, FactoryImmutableReferenceV3, MAX_CHANGE_SET_COMMIT_SUBJECT_CHARS,
+  MAX_CHANGE_SET_PATH_INDEX_BYTES,
 };
 use processkit::{Command, ErrorReason, OutputBufferPolicy, OverflowMode, Stdin};
 use sha2::{Digest as _, Sha256};
@@ -57,8 +59,32 @@ pub struct CaptureRequest {
   pub node_attempt_id: String,
   /// Server-selected deterministic commit instruction.
   pub instruction: ChangeSetCaptureV3,
+  /// Optional subject proposed by the completed runner report for semantic capture.
+  pub commit_subject: Option<CommitSubject>,
   /// Signed invocation facts kept outside the installed capture policy digest.
   pub observation: Option<CaptureObservationContext>,
+}
+
+/// A bounded, single-line Conventional Commits subject safe for the Git message.
+#[derive(Clone)]
+pub struct CommitSubject(String);
+
+impl CommitSubject {
+  /// Validates syntax, length, and known secret patterns before accepting text.
+  pub fn parse(subject: &str) -> Option<Self> {
+    valid_commit_subject(subject).then(|| Self(subject.to_owned()))
+  }
+
+  /// Returns the checked text for comparison against execution credentials.
+  pub fn as_str(&self) -> &str {
+    &self.0
+  }
+}
+
+impl fmt::Debug for CommitSubject {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    formatter.debug_struct("CommitSubject").finish_non_exhaustive()
+  }
 }
 
 /// Independently signed causal facts used only for an opted-in capture report.
@@ -375,6 +401,7 @@ impl GitChangeSetCapturer {
       Some(ChangeSetCommitStyleV3::ConventionalV1) => {
         conventional_commit_message(&changed_paths, &request.node_attempt_id)
       }
+      Some(ChangeSetCommitStyleV3::ConventionalV2) => semantic_commit_message(&request, changed_paths.is_empty()),
     };
     let candidate = git_text(
       &self.tool.executable,
@@ -544,7 +571,7 @@ impl GitChangeSetCapturer {
       if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max_bytes {
         return Err(CaptureError::PatchLimit);
       }
-      policy::validate_patch(&bytes, &request.instruction.policy.forbidden_secret_patterns)?;
+      policy::reject_secret_patterns(&bytes, &request.instruction.policy.forbidden_secret_patterns)?;
       let path = request.destination.join(CHANGE_SET_PATCH_OUTPUT);
       fs::write(&path, bytes)?;
       Some(captured_file(&path)?)
@@ -816,7 +843,60 @@ fn conventional_commit_message(paths: &[ChangedPath], attempt: &str) -> String {
   } else {
     "capture unchanged candidate".to_owned()
   };
-  format!("chore(factory): {summary}\n\nFactory-Node-Attempt: {attempt}\n")
+  with_attempt_trailer(&format!("chore(factory): {summary}"), attempt)
+}
+
+fn semantic_commit_message(request: &CaptureRequest, unchanged: bool) -> String {
+  let subject = if unchanged {
+    "chore(factory): capture unchanged candidate"
+  } else {
+    request
+      .commit_subject
+      .as_ref()
+      .map(CommitSubject::as_str)
+      .unwrap_or("chore(factory): capture candidate changes")
+  };
+  with_attempt_trailer(subject, &request.node_attempt_id)
+}
+
+fn with_attempt_trailer(subject: &str, attempt: &str) -> String {
+  format!("{subject}\n\nFactory-Node-Attempt: {attempt}\n")
+}
+
+fn valid_commit_subject(subject: &str) -> bool {
+  let Some((header, description)) = subject.split_once(": ") else {
+    return false;
+  };
+  let header = header.strip_suffix('!').unwrap_or(header);
+  let kind = if let Some((kind, scope)) = header.split_once('(') {
+    let Some(scope) = scope.strip_suffix(')') else {
+      return false;
+    };
+    if scope.is_empty()
+      || !scope
+        .bytes()
+        .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'/'))
+    {
+      return false;
+    }
+    kind
+  } else {
+    header
+  };
+  matches!(
+    kind,
+    "feat" | "fix" | "docs" | "refactor" | "test" | "build" | "ci" | "chore" | "perf" | "style" | "revert"
+  ) && !description.is_empty()
+    && description.trim() == description
+    && !description.starts_with(char::is_uppercase)
+    && !description.ends_with('.')
+    && subject.chars().count() <= MAX_CHANGE_SET_COMMIT_SUBJECT_CHARS
+    && !subject.chars().any(|character| {
+      character.is_control()
+        || (character != ' ' && character.is_whitespace())
+        || matches!(character, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    })
+    && policy::reject_secret_patterns(subject.as_bytes(), &ChangeSetSecretPatternV3::ALL).is_ok()
 }
 
 fn parse_raw_diff(bytes: &[u8]) -> Result<Vec<ChangedPath>, CaptureError> {

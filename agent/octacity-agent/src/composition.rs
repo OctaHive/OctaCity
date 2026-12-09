@@ -247,7 +247,11 @@ impl BackendAssembly {
     let route = if let Some(capabilities) = factory_enforcement {
       let mut enforcement = capabilities.to_vec();
       if self.change_set_capture {
-        enforcement.push(octacity_protocol::ChangeSetCommitStyleV3::ConventionalV1.required_enforcement());
+        use octacity_protocol::ChangeSetCommitStyleV3::{ConventionalV1, ConventionalV2};
+        enforcement.push(ConventionalV1.required_enforcement());
+        if workspace_anchor && octacity_private_fs::RootedReadDirectory::is_supported() {
+          enforcement.push(ConventionalV2.required_enforcement());
+        }
       }
       let route = route.with_factory_enforcement(enforcement.iter().copied())?;
       self.factory_executions.push(FactoryExecutionCapabilityV3 {

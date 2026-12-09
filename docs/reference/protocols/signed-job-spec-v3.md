@@ -223,19 +223,43 @@ the complete capture policy. Nodes with read-only source authority reject this
 instruction. An Agent without an operator-verified `change_set_capture`
 tool rejects it before source materialization.
 
-With `commit_style: "conventional_v1"`, the Server sets `committed_at` to the
+For either versioned `commit_style`, the Server sets `committed_at` to the
 persisted Node Attempt start time in Unix seconds when it prepares the signed
 JobSpec. An installed template may omit the time. Signed instructions require
-a positive value. The Agent builds a `chore(factory): …` subject from the changed
-paths and includes the signed attempt ID in the `Factory-Node-Attempt` trailer.
-The subject uses the first path in deterministic order and the number of other
-files, or identifies an unchanged candidate. Replaying a capture with the
-same signed inputs and workspace contents yields the same commit identity.
+a positive value. The Agent includes the signed attempt ID in the
+`Factory-Node-Attempt` trailer.
+
+`conventional_v2` takes a proposed Conventional Commits subject from the
+completed Coder report. Its structured output carries `commit_subject`
+alongside `result`. Coder returns a string or `null` when there is no proposal.
+The provider schema leaves the subject's length and syntax to Git capture, so
+an empty, long, or malformed subject string falls back to a generic subject
+when the report fits its output limits. Octa limits the final message and the
+encoded structured result to 256 KiB each. `result` and `commit_subject` share
+those limits, and the complete report counts toward the signed output limits
+and the Run's output budget. The Server projects only `result` into the pinned
+Flow schema.
+
+The Agent reads the normalized report within the managed Output root, up to
+512 KiB or the lower signed output bound. The subject must be a single line of
+at most 72 Unicode characters and pass format and secret checks. The Agent
+omits proposed text from capture request debug formatting. If it has no usable
+subject, it uses `chore(factory): capture candidate changes`. For an unchanged
+tree it uses `chore(factory): capture unchanged candidate`. Replaying capture
+with the same signed inputs, accepted subject and workspace tree preserves the
+Git identity.
+
+`conventional_v1` retains its deterministic first-path subject and count of
+other files. It identifies unchanged candidates separately.
 Instructions without `commit_style` retain the historical message and time.
-Styled captures require `change_set_commit_style_v1` on the selected Agent
-route. The Agent registers it after the trusted capture tool is installed and
-verified. The capability follows any `source_visibility_v1` requirement in the
-signed list. Readiness uses the same commit-style requirement as Job placement.
+Styled captures require the matching `change_set_commit_style_v1` or
+`change_set_commit_style_v2` capability on the selected Agent route. The Agent
+registers these capabilities after the trusted capture tool is installed and
+verified. The v2 capability also requires workspace anchoring and host support
+for rooted reads without following links. A signed `conventional_v2` capture
+must set `execution.workspace_root` to `/workspace`. The commit-style capability
+follows any `source_visibility_v1` requirement in the signed capability list.
+Readiness uses the same commit-style requirement as Job placement.
 Older Agents can continue running historical captures. New styled Jobs wait for
 an Agent that advertises the capability. Deploy the Server that understands the
 capability before upgrading Agents that advertise it.

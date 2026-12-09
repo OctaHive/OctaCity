@@ -573,7 +573,11 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
     } else if let Some(review) = review {
       verify_codex_review_node_run(contract, intent, review, &compiled, &documents)
     } else {
-      verify_codex_node_run(contract, &documents)
+      super::factory_codex_observation::verify_codex_node_run_with_capture_style(
+        contract,
+        &documents,
+        capture.and_then(|capture| capture.instruction().commit_style),
+      )
     }
     .map_err(|error| match error {
       ApplicationError::FactoryExecutionTraceInvalid(detail) => {

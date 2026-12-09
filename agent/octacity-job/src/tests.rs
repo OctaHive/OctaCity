@@ -32,6 +32,48 @@ use super::*;
 
 const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
+#[cfg(unix)]
+#[test]
+fn a_commit_subject_is_read_only_from_one_bounded_credential_free_coder_report() {
+  use octacity_runner::RunnerSensitiveValues;
+  use serde_json::json;
+  use std::os::unix::fs::symlink;
+
+  let fixture = tempfile::tempdir().unwrap();
+  let output = fixture.path().join("output");
+  fs::create_dir(&output).unwrap();
+  let subject = "fix(codex): clarify login diagnostics";
+  let reports = |path| {
+    json!({"run_id":1,"tasks":[{"task_id":1,"reports":[{
+      "name":"codex-run-result", "path":path, "format":"octa.codex.result.v1"
+    }]}]})
+  };
+  let declared = reports("output/result.json");
+  let data = json!({"format_version":1,"outcome":"completed","usage":{},"harness_identifiers":{},"structured_result":{
+    "result":{"status":"done"},"commit_subject":subject
+  }});
+  let bytes = serde_json::to_vec(&data).unwrap();
+  fs::write(output.join("result.json"), &bytes).unwrap();
+  let public = RunnerSensitiveValues::default();
+  let private = RunnerSensitiveValues::new([b"clarify login".as_slice()]);
+  let read = |reports: &[serde_json::Value], max_bytes, values: &RunnerSensitiveValues| {
+    commit_subject::read(&output, reports, max_bytes, values)
+  };
+  assert_eq!(
+    read(std::slice::from_ref(&declared), bytes.len() as u64, &public)
+      .as_ref()
+      .map(CommitSubject::as_str),
+    Some(subject)
+  );
+  assert!(read(std::slice::from_ref(&declared), bytes.len() as u64 - 1, &public).is_none());
+  assert!(read(std::slice::from_ref(&declared), bytes.len() as u64, &private).is_none());
+  assert!(read(&[declared.clone(), declared], bytes.len() as u64, &public).is_none());
+  assert!(read(&[reports("source/result.json")], bytes.len() as u64, &public).is_none());
+  fs::write(fixture.path().join("elsewhere.json"), &bytes).unwrap();
+  symlink(fixture.path().join("elsewhere.json"), output.join("link.json")).unwrap();
+  assert!(read(&[reports("output/link.json")], bytes.len() as u64, &public).is_none());
+}
+
 struct FakeSource {
   calls: Arc<AtomicUsize>,
   fail: bool,
@@ -230,7 +272,7 @@ async fn fake_runner(
   output: tokio::io::DuplexStream,
   exposed_identity: Option<String>,
 ) {
-  fake_runner_outcome(request_id, input, output, exposed_identity, false).await;
+  fake_runner_outcome(request_id, input, output, exposed_identity, false, None).await;
 }
 
 async fn fake_runner_outcome(
@@ -239,6 +281,7 @@ async fn fake_runner_outcome(
   mut output: tokio::io::DuplexStream,
   exposed_identity: Option<String>,
   fail: bool,
+  finished_results: Option<Vec<serde_json::Value>>,
 ) {
   output
       .write_all(
@@ -253,7 +296,9 @@ async fn fake_runner_outcome(
   let start: serde_json::Value = serde_json::from_str(&command).unwrap();
   let id = serde_json::to_string(&request_id).unwrap();
   let mut messages = format!("{{\"type\":\"accepted\",\"request_id\":{id}}}\n");
-  let results = if let Some(identity) = exposed_identity {
+  let results = if let Some(results) = finished_results {
+    serde_json::to_string(&results).unwrap()
+  } else if let Some(identity) = exposed_identity {
     let event = serde_json::json!({
       "type": "event",
       "request_id": request_id,

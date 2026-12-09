@@ -88,6 +88,7 @@ pub(super) fn insert_agent_detail_schemas(schemas: &mut Map<String, Value>) {
       "managed_octa_execution",
       "source_visibility_v1",
       "change_set_commit_style_v1",
+      "change_set_commit_style_v2",
     ]),
   );
   schemas.insert(
