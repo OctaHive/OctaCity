@@ -462,7 +462,16 @@ pub(crate) async fn verify_human_response<
     responded.flow.completions.is_empty(),
     "operator intent alone cannot complete a node"
   );
-  let resumed_claim = claim(restarted.as_ref(), &responded, 13).await;
+  // The restarted Server has a new worker identity. Recording the operator's
+  // response released the Run claim, even though the attempt's lease is unexpired.
+  let claims = restarted
+    .claim_factory_runs(ClaimFactoryRuns::new(key("human.restarted"), at(13), at(110), 1).unwrap())
+    .await
+    .unwrap();
+  assert_eq!(claims.len(), 1);
+  let resumed_claim = &claims[0].record;
+  assert_ne!(resumed_claim.owner, original_claim.owner);
+  assert!(resumed_claim.claim.claimed_at() < original_claim.claim.expires_at());
   let resumed = FactoryFlowRunner::new(
     restarted.clone(),
     Arc::new(NoExternalEffects),
@@ -489,6 +498,8 @@ pub(crate) async fn verify_human_response<
   assert_eq!(done.flow.attempts, pending.flow.attempts);
   assert_eq!(done.flow.completions.len(), 1);
   assert_eq!(done.flow.completions[0].outcome(), &key("approved"));
+  assert_eq!(done.flow.completions[0].owner(), &resumed_claim.owner);
+  assert_eq!(done.flow.data.records[0].observed_at(), at(12));
   assert_eq!(done.flow.data.records[0].payload().value(), &value);
   // A headless client sends only the declared outcome and bounded value. The
   // server resolves the retained schema, including a lost-response replay after

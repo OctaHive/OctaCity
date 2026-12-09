@@ -572,15 +572,17 @@ impl NodeAttempt {
   }
 
   pub(super) fn accepts_completion_owner(&self, owner: &FactoryClaimOwnership) -> bool {
-    (owner.owner() == self.owner() && owner.claim().claimed_at() >= self.claim().claimed_at())
-      || owner.claim().claimed_at() >= self.claim().expires_at()
+    let claimed_at = owner.claim().claimed_at();
+    claimed_at >= self.claim().expires_at()
+      || (claimed_at >= self.claim().claimed_at()
+        && (owner.owner() == self.owner() || self.node_kind() == crate::FlowNodeKind::HumanGate))
   }
 
-  /// Verifies a replacement fence for the same worker, or a successor after lease expiry.
-  ///
-  /// The durable Flow owner must also compare this claim with the current stored
-  /// claim. This check prevents an unrelated overlapping lease from dispatching
-  /// or observing this attempt; it does not grant readiness or renew its deadline.
+  /// Verifies the worker's lease against the attempt's original ownership.
+  /// The current Run owner can observe a HumanGate immediately because its result
+  /// comes from a durable operator response and there is no external execution to take over.
+  /// Other nodes require the same worker or a successor after expiry. The durable
+  /// Flow owner must still verify that the presented fence is the current one.
   pub fn verify_observer(&self, owner: &FactoryClaimOwnership, at: Timestamp) -> Result<(), FactoryError> {
     if !self.accepts_completion_owner(owner) {
       return Err(FactoryError::InvalidReference {

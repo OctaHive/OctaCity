@@ -1789,6 +1789,10 @@ profile selection and cancellation ownership remain unchanged. Migration 0128
 invalidates only the derived action index so old timed-out rows are rebuilt;
 it does not rewrite Flow versions, recorded responses or Run authority.
 
+After the Server restarts, the worker holding the current Run lease can finish a
+HumanGate from its saved operator response while the original worker's lease
+would still be valid. The worker records one completion for the original attempt.
+
 Run overview and the action queue use the same frozen action description: public
 human instructions, closed standard review checks, and exact accepted source
 record digests. Arbitrary findings, process output and protected input bodies do
