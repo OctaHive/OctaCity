@@ -338,40 +338,49 @@ async fn ticket_delivery_example_rejects_an_uninstalled_publication_target() {
 #[tokio::test]
 async fn presets_discovery_exposes_bounded_release_identity_without_factory_execution() {
   let (router, project, _) = preset_router().await;
+  let path = format!("/api/v1/projects/{project}/factory-presets");
   let response = router
     .clone()
-    .oneshot(empty_request(
-      "GET",
-      &format!("/api/v1/projects/{project}/factory-presets?limit=1"),
-      None,
-    ))
+    .oneshot(empty_request("GET", &format!("{path}?limit=1"), None))
     .await
     .unwrap();
   assert_eq!(response.status(), StatusCode::OK);
   assert_eq!(response.headers()["cache-control"], "no-store");
-  let page = json(response).await;
-  assert_eq!(page["total"], 7);
-  assert_eq!(page["items"].as_array().unwrap().len(), 1);
-  assert_eq!(page["items"][0]["reference"]["identity"], "ticket-delivery");
-  assert_eq!(page["items"][0]["reference"]["version"], "v1");
-  let cursor = page["next_cursor"].as_str().expect("version continuation");
-  let next = json(
-    router
-      .clone()
-      .oneshot(empty_request(
-        "GET",
-        &format!("/api/v1/projects/{project}/factory-presets?after={cursor}&limit=1"),
-        None,
-      ))
-      .await
-      .unwrap(),
-  )
-  .await;
-  assert_eq!(next["items"][0]["reference"]["identity"], "ticket-delivery");
-  assert_eq!(next["items"][0]["reference"]["version"], "v2");
-  assert!(next["next_cursor"].is_string());
+  let mut page = json(response).await;
+  let total = page["total"].as_u64().unwrap() as usize;
   assert_json_matches_component(&openapi_document(), "FactoryPresetPage", &page);
-  let (router, project, _) = preset_router().await;
+  let mut releases = Vec::new();
+  let mut cursors = std::collections::BTreeSet::new();
+  loop {
+    assert_eq!(page["total"], total);
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    let reference = &page["items"][0]["reference"];
+    let release = format!(
+      "{}.{}",
+      reference["identity"].as_str().unwrap(),
+      reference["version"].as_str().unwrap()
+    );
+    assert!(!releases.contains(&release), "duplicate release {release}");
+    releases.push(release);
+    let Some(cursor) = page["next_cursor"].as_str() else {
+      assert!(page["next_cursor"].is_null());
+      break;
+    };
+    assert!(cursors.insert(cursor.to_owned()), "repeated cursor {cursor}");
+    page = json(
+      router
+        .clone()
+        .oneshot(empty_request("GET", &format!("{path}?after={cursor}&limit=1"), None))
+        .await
+        .unwrap(),
+    )
+    .await;
+  }
+  assert_eq!(releases.len(), total);
+  assert_eq!(releases[..2], ["ticket-delivery.v1", "ticket-delivery.v2"]);
+  for required in ["ticket-delivery.v6", "ticket-delivery.v9", "ticket-delivery.v10"] {
+    assert!(releases.iter().any(|release| release == required), "missing {required}");
+  }
   let response = router
     .clone()
     .oneshot(empty_request(
@@ -1251,6 +1260,7 @@ async fn preset_http_contract_bounds_discovery_and_rejects_authority_or_unsuppor
       StatusCode::BAD_REQUEST
     );
   }
+  let catalog = json(router.clone().oneshot(empty_request("GET", &path, None)).await.unwrap()).await;
   let page = json(
     router
       .clone()
@@ -1259,7 +1269,7 @@ async fn preset_http_contract_bounds_discovery_and_rejects_authority_or_unsuppor
       .unwrap(),
   )
   .await;
-  assert_eq!(page["total"], 7);
+  assert_eq!(page["total"], catalog["total"]);
   assert_eq!(page["items"], serde_json::json!([]));
   let response = router
     .oneshot(empty_request(

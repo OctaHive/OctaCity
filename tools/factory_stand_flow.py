@@ -20,6 +20,21 @@ def completion_document() -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def read_seed_flow(client, project: str, identity: str) -> dict | None:
+    """Read the exact initial Flow publication for an interrupted installation."""
+    try:
+        retained = client.get(f"/api/v1/flow-definitions/{identity}/versions/1")
+    except HttpStatusError as error:
+        if error.status != 404:
+            raise
+        return None
+    flow = retained["flow"]
+    reference = flow["closure"]["root"]
+    if (retained["project_id"], reference["id"], reference["version"]) != (project, identity, 1):
+        raise ValueError("stand Flow differs from its retained identity")
+    return flow
+
+
 def prepare_project_fields(client, project: str, namespace) -> None:
     """Seed the configured example definitions once; published operator catalogs are authoritative."""
     path = f"/api/v1/projects/{project}/issue-property-definitions"
@@ -172,26 +187,12 @@ def _configure_delivery_flow(flow, repository, write_paths, example, criteria, v
     root["execution"]["budget"] = flow["limits"]["budget"] = budget
 
 
-def publish_delivery(client, project: str, repository_id: str, namespace, profiles: dict, write_paths: list[str], *,
-                     snapshot: BuildSnapshot | None = None) -> dict:
-    """Publish the stand's manual Delivery through the ordinary authoring owner."""
-    import factory_triage_setup as triage
-
-    configuration_id = str(uuid.uuid5(namespace, "configuration/delivery/stand-v1"))
-    try:
-        existing = client.get(f"/api/v1/factory-configurations/{configuration_id}/versions/1")["configuration"]
-    except HttpStatusError as error:
-        if error.status != 404:
-            raise
-    else:
-        if existing["reference"]["project_id"] != project or existing["reference"]["id"] != configuration_id:
-            raise ValueError("Сохранённая конфигурация Delivery принадлежит другой установке")
-        return existing["reference"]
-
+def _delivery_flow_draft(client, project: str, repository_id: str, flow_id: str, namespace,
+                         profiles: dict, write_paths: list[str], permissions: dict,
+                         snapshot: BuildSnapshot | None) -> dict:
     read_text = snapshot.read_text if snapshot else read_utf8
     example = factory_stand_policy.load_delivery_example(snapshot)
     base = f"/api/v1/projects/{project}"
-    flow_id = str(uuid.uuid5(namespace, "flow/delivery/stand-v1"))
     capabilities = client.get(base + "/factory-authoring-capabilities")
     publication, = capabilities["candidate_publications"]
     repository_record = client.get(f"/api/v1/repositories/{repository_id}/versions/1")
@@ -208,9 +209,10 @@ def publish_delivery(client, project: str, repository_id: str, namespace, profil
     version = required_version
     if version is None:
         available = {item["execution"].get("execution_contract", {}).get("identity") for item in capabilities["commands"]}
-        version = next((version for version, identity in candidate_commands.items()
+        neutral_versions = example.get("repository_neutral_presets", candidate_commands)
+        version = next((version for version in neutral_versions
                         if version not in specific_versions and version in presets
-                        and factory_stand_policy.delivery_command_identity(identity, is_octacity) in available), None)
+                        and factory_stand_policy.delivery_command_identity(candidate_commands[version], is_octacity) in available), None)
         if version is None:
             raise ValueError("Не найден выпущенный шаблон Delivery с совместимой командой проверки кандидата")
     preset = presets[version]
@@ -224,12 +226,6 @@ def publish_delivery(client, project: str, repository_id: str, namespace, profil
         )
         for step in editor["steps"] if step["kind"] == "build_command" and step["alias"] in commands
     }
-    policies = base + "/factory-policies"
-    launch = client.get(policies + "/defaults")["defaults"]["launch_policy"]
-    access, = (row["reference"]["reference"] for row in triage.project_policies(client, policies)
-               if row["reference"]["kind"] == "access" and row["name"] == "Delivery")
-    permission_record = client.get(f"{policies}/access/{access['id']}/versions/{access['version']}?digest={access['digest']}")
-    permissions = permission_record["policy"]["policy"]["definition"]["permissions"]
     catalog = client.get(base + "/issue-property-definitions")
     request = {
         "preset": preset["reference"], "flow_id": flow_id, "flow_only": True,
@@ -257,17 +253,52 @@ def publish_delivery(client, project: str, repository_id: str, namespace, profil
         if not any(path.startswith(parent + "/") for parent in scope):
             scope.append(path)
     _configure_delivery_flow(flow, repository, scope, example, criteria, version)
-    body = {"id": flow_id, "project_id": project, "definition": flow}
-    preview = client.post("/api/v1/flow-definitions/validate", f"{namespace}-delivery-flow-review", body)
-    if preview.get("diagnostics", {}).get("errors"):
-        raise ValueError("Сервер отклонил публикацию Flow Delivery")
-    reviewed = {key: preview[key] for key in ("closure", "limits", "data_schemas", "pools", "issue_snapshot") if key in preview}
-    definition = {"flow": reviewed, "enabled": True, "admission_policy": {"project_policy": launch},
-                  "permission_ceiling": {"project_policy": access}, "hard_budget": flow["limits"]["budget"],
-                  "wip_limits": {"max_active_runs": 1, "max_active_nodes": editor["max_active_nodes"]}}
+    return flow
+
+
+def publish_delivery(client, project: str, repository_id: str, namespace, profiles: dict, write_paths: list[str], *,
+                     snapshot: BuildSnapshot | None = None) -> dict:
+    """Publish or finish the stand's manual Delivery through ordinary authoring."""
+    import factory_triage_setup as triage
+
+    configuration_id = str(uuid.uuid5(namespace, "configuration/delivery/stand-v1"))
+    try:
+        existing = client.get(f"/api/v1/factory-configurations/{configuration_id}/versions/1")["configuration"]
+    except HttpStatusError as error:
+        if error.status != 404:
+            raise
+    else:
+        if existing["reference"]["project_id"] != project or existing["reference"]["id"] != configuration_id:
+            raise ValueError("Сохранённая конфигурация Delivery принадлежит другой установке")
+        return existing["reference"]
+
+    flow_id = str(uuid.uuid5(namespace, "flow/delivery/stand-v1"))
+    flow = read_seed_flow(client, project, flow_id)
+    policies = f"/api/v1/projects/{project}/factory-policies"
+    launch = client.get(policies + "/defaults")["defaults"]["launch_policy"]
+    access, = (row["reference"]["reference"] for row in triage.project_policies(client, policies)
+               if row["reference"]["kind"] == "access" and row["name"] == "Delivery")
+    body = None
+    if flow is None:
+        path = f"{policies}/access/{access['id']}/versions/{access['version']}?digest={access['digest']}"
+        permissions = client.get(path)["policy"]["policy"]["definition"]["permissions"]
+        draft = _delivery_flow_draft(client, project, repository_id, flow_id, namespace,
+                                     profiles, write_paths, permissions, snapshot)
+        body = {"id": flow_id, "project_id": project, "definition": draft}
+        preview = client.post("/api/v1/flow-definitions/validate", f"{namespace}-delivery-flow-review", body)
+        if preview.get("diagnostics", {}).get("errors"):
+            raise ValueError("Сервер отклонил публикацию Flow Delivery")
+        flow = {key: preview[key] for key in ("closure", "limits", "data_schemas", "pools", "issue_snapshot")
+                if key in preview}
+
+    limits = flow["limits"]
+    definition = {"flow": flow, "enabled": True, "admission_policy": {"project_policy": launch},
+                  "permission_ceiling": {"project_policy": access}, "hard_budget": limits["budget"],
+                  "wip_limits": {"max_active_runs": 1, "max_active_nodes": limits["max_wip"]}}
     configuration = {"id": configuration_id, "project_id": project, "definition": definition}
     validation = client.post("/api/v1/factory-configurations/validate", f"{namespace}-delivery-configuration-review", configuration)
     if validation.get("diagnostics", {}).get("errors"):
         raise ValueError("Сервер отклонил конфигурацию Delivery")
-    definition["flow"] = client.post("/api/v1/flow-definitions", f"{namespace}-delivery-flow", body)["resource"]["flow"]
+    if body is not None:
+        definition["flow"] = client.post("/api/v1/flow-definitions", f"{namespace}-delivery-flow", body)["resource"]["flow"]
     return client.post("/api/v1/factory-configurations", f"{namespace}-delivery-configuration", configuration)["resource"]["configuration"]["reference"]

@@ -923,6 +923,17 @@ fn resolved_delivery_is_an_editable_ordinary_flow_with_no_implicit_activation() 
       ),
       "an explicit review deadline on a legacy target must come from an accepted review"
     );
+    let gate_key = key("reproduction-needed");
+    let gate = editable
+      .root
+      .nodes
+      .iter_mut()
+      .find(|node| node.key() == &gate_key)
+      .unwrap();
+    let mut gate_wire = serde_json::to_value(&*gate).unwrap();
+    gate_wire["budget"]["max_elapsed_millis"] = serde_json::json!(37_000);
+    *gate = serde_json::from_value(gate_wire).unwrap();
+    let expected_nodes = editable.root.nodes.clone();
     let commands = AuthorizedCommandHandler::new(
       Arc::new(TrustedNetworkManagementPolicy),
       Arc::new(FactoryFlowDefinitionHandlers::new(
@@ -946,7 +957,12 @@ fn resolved_delivery_is_an_editable_ordinary_flow_with_no_implicit_activation() 
     let saved = &published.publication.flow;
     let saved_root = saved.closure.definition(saved.closure.root()).unwrap();
     assert_eq!(saved_root.name().map(FactoryText::as_str), Some("Project delivery"));
-    assert_eq!(saved_root.nodes(), root.nodes());
+    assert_eq!(saved_root.nodes(), expected_nodes);
+    assert_eq!(
+      saved_root.node(&gate_key).unwrap().budget().max_elapsed_millis(),
+      37_000
+    );
+    assert_eq!(root.node(&gate_key).unwrap().budget().max_elapsed_millis(), 1_000);
     assert_eq!(saved_root.transitions(), root.transitions());
     assert_eq!(saved.accepted_predecessor, pinned.accepted_predecessor);
     for published in [&pinned, saved] {
@@ -1360,18 +1376,6 @@ fn preset_discovery_retains_versions_with_lossless_pagination() {
     let page = |after, limit| ListFactoryPresetsQuery {
       page: CurrentDefinitionPageInput::try_new(project, after, limit).unwrap(),
     };
-    let all = queries.handle_query(&context, page(None, 100)).await.unwrap();
-    let versions = all
-      .items
-      .iter()
-      .filter(|item| item.reference.identity() == &key("ticket-delivery"))
-      .map(|item| item.reference.version().as_str())
-      .collect::<Vec<_>>();
-    assert_eq!(
-      versions,
-      ["v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8"],
-      "the usable Console release must remain discoverable alongside the Issue example"
-    );
     let expected = [
       ("ticket-delivery", "v1"),
       ("ticket-delivery", "v2"),
@@ -1381,9 +1385,18 @@ fn preset_discovery_retains_versions_with_lossless_pagination() {
       ("ticket-delivery", "v6"),
       ("ticket-delivery", "v7"),
       ("ticket-delivery", "v8"),
+      ("ticket-delivery", "v9"),
+      ("ticket-delivery", "v10"),
       ("triage", "v4"),
       ("triage", "v5"),
     ];
+    let all = queries.handle_query(&context, page(None, 100)).await.unwrap();
+    let versions = all
+      .items
+      .iter()
+      .map(|item| (item.reference.identity().as_str(), item.reference.version().as_str()))
+      .collect::<Vec<_>>();
+    assert_eq!(versions, expected);
     let mut after = None;
     for (position, (identity, version)) in expected.iter().enumerate() {
       let next = queries.handle_query(&context, page(after, 1)).await.unwrap();

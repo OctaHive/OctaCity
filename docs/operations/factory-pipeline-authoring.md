@@ -773,7 +773,10 @@ publication receipt in the Run. Check the corresponding cards in the Issue's **O
 reproducible test environment, see [ticket delivery qualification](../testing/manual-factory-authoring.md#ticket-delivery-qualification).
 
 To use the optional example, choose **Add pipeline → Start from an example →
-Ticket delivery · OctaCity (v8)** for the OctaCity repository. Select **Ticket delivery · v6** for other repositories. Both open the ordinary graph editor.
+Ticket delivery · OctaCity (v9)** for the OctaCity repository. Select **Ticket delivery · v10** for other repositories. Both open the ordinary graph editor.
+Both examples allow 60 seconds for deterministic gates that had a one-second
+default. Set a different limit on the step before publishing if needed. Published
+Flows and admitted Runs keep their original budgets.
 Choose **Configure Issue snapshot** to inspect the Project definition version
 and required Issue fields. Under **Snapshot admission**, map priority choices to
 scheduling scores, map risk choices, and allow the supported `work_kind` values
@@ -829,7 +832,7 @@ an installed command connects its report contract to downstream typed consumers
 and retains the configured capture policy. Examples start with no code attached. In **Available code sources**,
 add the Project repository and reviewed revision, then set its access ceiling.
 Use **Code scope → Selected paths** to limit the available tree to the task's
-directories for individual agents. The verifier for Delivery v7 and v8 requires read-only
+directories for individual agents. The verifier for Delivery v7 through v9 requires read-only
 **Entire repository** scope on the accepted candidate. Its required Python
 suites import modules from `tools/tests` and can traverse other project paths.
 The verifier's source scope is independent of the Coder's writable paths.
@@ -867,13 +870,13 @@ and set the publisher's **published → Edit result → Show on Issue → Pull r
 to expose the confirmed PR in the Issue's Overview. Save the result, then validate
 and publish. Create a Configuration for this
 exact Flow with **Standard** launch policy and **Delivery** access profile, review
-and explicitly enable it. For v7 and v8 select the OctaCity repository and the installed
+and explicitly enable it. For v7 through v9 select the OctaCity repository and the installed
 candidate verifier with the v3 `factory.base.protected_validation_report`
 contract. The verifier runs the manifest's required repository checks on the
 accepted candidate after review. Publication requires a complete trusted report
 for the same candidate and protected inventory. Version `v3`
 remains available for Flows that pin a predecessor. Previously discovered
-v1–v6 references still resolve their original content. The
+v1–v9 references still resolve their original content. The
 [headless resolver contract](../../config/factory/presets/ticket-delivery/README.md#issue-snapshot-example)
 remains available to API clients.
 

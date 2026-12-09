@@ -39,6 +39,54 @@ fn delivery_v8_extends_only_the_baseline_gate_deadline() {
 }
 
 #[test]
+fn delivery_v9_extends_all_one_second_server_gates() {
+  assert_only_one_second_server_gates_are_extended("v9", ISSUE_DELIVERY_BASELINE_BUDGET);
+}
+
+#[test]
+fn repository_neutral_delivery_extends_all_one_second_server_gates() {
+  assert_only_one_second_server_gates_are_extended("v10", ISSUE_DELIVERY_CHECK_BLOCKERS);
+}
+
+fn assert_only_one_second_server_gates_are_extended(version: &str, previous: Release) {
+  let (mut current, reference) = RELEASES
+    .iter()
+    .find(|release| release.identity == "ticket-delivery" && release.version == version)
+    .unwrap_or_else(|| panic!("Delivery {version} must be available alongside the older releases"))
+    .load()
+    .unwrap();
+  let (previous, previous_reference) = previous.load().unwrap();
+  assert_ne!(reference.digest(), previous_reference.digest());
+
+  let mut extended = Vec::new();
+  for node in &mut current.nodes {
+    let old = previous.nodes.iter().find(|old| old.key == node.key).unwrap();
+    if node.budget != old.budget {
+      assert_eq!(node.kind, FlowNodeKind::DeterministicGate);
+      assert_eq!(old.budget.max_elapsed_millis(), 1_000);
+      assert_eq!(
+        node.budget,
+        BudgetLimit::new(
+          old.budget.max_attempts(),
+          60_000,
+          old.budget.max_tokens(),
+          old.budget.max_cost_micro_units(),
+          old.budget.max_output_bytes(),
+        )
+        .unwrap()
+      );
+      extended.push(node.key.clone());
+      node.budget = old.budget;
+    } else if node.kind == FlowNodeKind::DeterministicGate {
+      assert_ne!(node.budget.max_elapsed_millis(), 1_000, "{}", node.key);
+    }
+  }
+  assert!(extended.iter().any(|key| key.as_str() == "implementation_rework_entry"));
+  assert!(extended.iter().any(|key| key.as_str() == "reproduction-needed"));
+  assert_eq!(current, previous);
+}
+
+#[test]
 fn delivery_v7_manifest_freezes_the_plan_for_the_candidate_verifier() {
   let release = ISSUE_DELIVERY_CHECK_PLAN;
   let direct = FlowDefinitionTemplate::from_manifest(release.manifest.1, |path| {

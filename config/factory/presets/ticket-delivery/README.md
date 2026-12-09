@@ -2,7 +2,7 @@
 
 ## Issue snapshot example
 
-Preset v8 is the current OctaCity-specific Issue-snapshot `ticket-delivery` release. Use v6 for other repositories. Resolve its exact
+Preset v9 is the current OctaCity-specific Issue-snapshot `ticket-delivery` release. Use v10 for other repositories. Resolve its exact
 reference from the Project preset catalog through the resolver API. Select the
 Project's published field-definition version and an explicit admission policy:
 
@@ -71,7 +71,7 @@ selects no comment or document text. Add any required ordinary fields, explicit
 materials/evidence and per-step projections through the generic Flow contract;
 prose grants no evidence or approval authority. The generic Flow editor supports
 Issue field/material selections and explicit admission mappings. Its **Start from
-an example → Ticket delivery · OctaCity (v8)** action opens the ordinary Flow editor
+an example → Ticket delivery · OctaCity (v9)** action opens the ordinary Flow editor
 immediately. Configure Project fields, admission, executors, commands and the
 publication target in that editor. API resolution/publication remains available; see the
 [operator walkthrough](../../../../docs/operations/factory-pipeline-authoring.md#author-ticket-delivery).
@@ -113,12 +113,25 @@ instructions between v7 and v8. The `baseline_result` gate has 60 seconds to
 route the saved baseline report. `tests_on_base` keeps its own command and
 budget. Published Flows and admitted Runs retain their pinned limits.
 
+Releases v9 and v10 use the same `server-gate-budget-v1.json` rule.
+It extends deterministic gates with the one-second default to 60 seconds,
+including `baseline_result` and `implementation_rework_entry`. Version v9
+expands the OctaCity v7 manifest, while v10 expands the repository-neutral v6
+manifest and uses the v6 verifier and task instructions. Server applies the rule
+before it computes the release digest. Published Flows, accepted Runs and manual
+Flow edits retain their own budgets.
+
 The stand's `preset_contract_aliases` map in `factory-delivery-example.json`
 shares the verifier and any `versioned_instructions` from a version declared
 directly in `candidate_commands`. An alias has a single target. A target that
 is itself an alias, a missing target, or a direct entry for the alias in either
 settings section causes a configuration error. Existing examples with direct
 version entries can omit `preset_contract_aliases`.
+`repository_neutral_presets` lists compatible presets in preference order.
+The installer checks this list after expanding aliases. It requires a nonempty
+list of unique versions with a command in `candidate_commands`. Versions listed
+in `octacity_presets` are reserved for that repository. Older examples without
+`repository_neutral_presets` use the order of `candidate_commands`.
 
 Coder reports its own relevant public checks in `public_checks`. After review,
 the verifier runs

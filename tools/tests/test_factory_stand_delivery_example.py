@@ -18,6 +18,7 @@ from test_factory_delivery_ui import git
 
 V7_VERIFIER = "delivery-candidate-repository-checks-isolated-v2-ui-tester-assertions"
 V7_REPORT = {"identity": "factory.base.protected_validation_report", "version": "v3", "digest": "a" * 64}
+CHECK_PLAN_PRESETS = ("v7", "v8", "v9")
 
 
 class DeliveryPresetAliasTests(unittest.TestCase):
@@ -66,6 +67,25 @@ class DeliveryPresetAliasTests(unittest.TestCase):
         }
         self.assertEqual(self._load(document), document)
 
+    def test_rejects_invalid_repository_neutral_presets(self):
+        document = {"candidate_commands": {"v6": "neutral", "v9": "repository-specific"},
+                    "octacity_presets": ["v9"]}
+        for preference, detail in (
+            (None, "list"), ("v6", "list"), ([], "list"), ([6], "list"), ([" "], "list"),
+            (["v6", "v6"], "duplicate"), (["v3", "v6"], "v3.*candidate_commands"),
+            (["v9"], "v9.*octacity_presets"),
+        ):
+            with self.subTest(preference=preference):
+                with self.assertRaisesRegex(ValueError, rf"repository_neutral_presets.*{detail}"):
+                    self._load({**document, "repository_neutral_presets": preference})
+
+    def test_repository_neutral_preferences_use_resolved_aliases_in_order(self):
+        example = self._load({"candidate_commands": {"v6": "neutral"},
+                              "preset_contract_aliases": {"v10": "v6"},
+                              "repository_neutral_presets": ["v10", "v6"]})
+        self.assertEqual(example["repository_neutral_presets"], ["v10", "v6"])
+        self.assertEqual(example["candidate_commands"]["v10"], "neutral")
+
     def _load(self, document: dict) -> dict:
         policy = stand.factory_stand_policy
         with tempfile.TemporaryDirectory() as directory:
@@ -76,6 +96,62 @@ class DeliveryPresetAliasTests(unittest.TestCase):
 
 
 class DeliveryExampleTests(unittest.TestCase):
+    def test_interrupted_install_finishes_configuration_with_the_published_flow(self):
+        project, namespace = str(uuid.uuid4()), uuid.uuid4()
+        flow_id = str(uuid.uuid5(namespace, "flow/delivery/stand-v1"))
+        configuration_id = str(uuid.uuid5(namespace, "configuration/delivery/stand-v1"))
+        flow_ref = {"id": flow_id, "version": 1, "digest": "a" * 64}
+        budget = {"max_attempts": 17, "max_elapsed_millis": 37_000, "max_tokens": 30,
+                  "max_cost_micro_units": 40, "max_output_bytes": 50}
+        flow = {"closure": {"root": flow_ref}, "limits": {"budget": budget, "max_wip": 3},
+                "data_schemas": [], "issue_snapshot": {"fields": {"risk": {}}}}
+        reference = {"id": configuration_id, "project_id": project, "version": 1}
+        access = {"id": "delivery", "version": 2, "digest": "b" * 64}
+        configuration = {"id": configuration_id, "project_id": project, "definition": {
+            "flow": flow, "enabled": True, "admission_policy": {"project_policy": {"id": "launch"}},
+            "permission_ceiling": {"project_policy": access}, "hard_budget": budget,
+            "wip_limits": {"max_active_runs": 1, "max_active_nodes": 3},
+        }}
+        writes = []
+
+        class Client:
+            published = False
+
+            def get(self, path):
+                if path == f"/api/v1/factory-configurations/{configuration_id}/versions/1":
+                    if self.published:
+                        return {"configuration": {"reference": reference}}
+                    raise HttpStatusError(path, 404)
+                if path == f"/api/v1/flow-definitions/{flow_id}/versions/1":
+                    return {"project_id": project, "flow": copy.deepcopy(flow)}
+                if path.endswith("/factory-policies/defaults"):
+                    return {"defaults": {"launch_policy": {"id": "launch"}}}
+                if path.endswith("/factory-policies"):
+                    return {"items": [{"name": "Delivery", "reference": {"kind": "access", "reference": access}}],
+                            "next_cursor": None}
+                raise AssertionError(path)
+
+            def post(self, path, key, body):
+                writes.append((path, copy.deepcopy(body)))
+                if path == "/api/v1/factory-configurations/validate":
+                    return {}
+                if path == "/api/v1/factory-configurations":
+                    self.published = True
+                    return {"resource": {"configuration": {"reference": reference}}}
+                raise AssertionError(path)
+
+        client = Client()
+        with mock.patch.object(stand.factory_stand_policy, "load_delivery_example",
+                               side_effect=AssertionError("recovery must reuse the Flow before selecting a preset")):
+            self.assertEqual(stand.publish_delivery(client, project, "repo", namespace, {}, []), reference)
+            self.assertEqual(stand.publish_delivery(client, project, "repo", namespace, {}, []), reference)
+        self.assertEqual(writes, [("/api/v1/factory-configurations/validate", configuration),
+                                  ("/api/v1/factory-configurations", configuration)])
+
+    def test_prefers_delivery_v9_with_the_same_verifier_as_v7(self):
+        self._check_seed("v9", V7_VERIFIER, earlier="v8", additional="v10",
+                         repository="https://github.com/OctaHive/OctaCity")
+
     def test_prefers_delivery_v8_with_the_same_verifier_as_v7(self):
         self._check_seed("v8", V7_VERIFIER, earlier="v7", repository="https://github.com/OctaHive/OctaCity")
 
@@ -85,7 +161,11 @@ class DeliveryExampleTests(unittest.TestCase):
                 self._check_seed("v7", V7_VERIFIER,
                                  earlier="v6", repository=repository)
 
-    def test_other_repositories_keep_the_repository_neutral_preset(self):
+    def test_other_repositories_prefer_the_new_repository_neutral_preset(self):
+        self._check_seed("v10", "delivery-candidate-diagnostics-isolated-v2-tester-assertions",
+                         earlier="v6", additional="v9")
+
+    def test_other_repositories_can_still_install_v6_on_an_older_server(self):
         self._check_seed("v6", "delivery-candidate-diagnostics-isolated-v2-tester-assertions", earlier="v7")
 
     def test_octacity_v7_requires_its_verifier_before_creating_a_flow(self):
@@ -123,6 +203,7 @@ class DeliveryExampleTests(unittest.TestCase):
             document["candidate_commands"].pop("v8", None)
             document["versioned_instructions"].pop("v8", None)
             document["preset_contract_aliases"] = {"v8": "v7"}
+            document.pop("repository_neutral_presets", None)
             example.write_text(json.dumps(document), encoding="utf-8")
             criteria.write_bytes(policy.DELIVERY_EXAMPLE.with_suffix(".ru.md").read_bytes())
             plan.write_bytes(policy.DELIVERY_CHECK_PLAN.read_bytes())
@@ -143,6 +224,8 @@ class DeliveryExampleTests(unittest.TestCase):
             root = Path(directory).resolve()
             example = root / "example.json"
             older = policy.load_delivery_example()
+            older.pop("repository_neutral_presets")
+            del older["candidate_commands"]["v10"]
             for version in older.pop("octacity_presets"):
                 del older["candidate_commands"][version]
             older["ui_repository"] = "https://github.com/OctaHive/OctaCity"
@@ -166,7 +249,7 @@ class DeliveryExampleTests(unittest.TestCase):
     def test_installs_delivery_with_the_released_v4_verifier(self):
         self._check_seed("v4", "delivery-candidate-isolated-v2-tester-assertions")
 
-    def _check_seed(self, version, candidate_command, *, earlier=None, repository="https://github.com/x/y",
+    def _check_seed(self, version, candidate_command, *, earlier=None, additional=None, repository="https://github.com/x/y",
                     expected_error=None, snapshot=None, verifier_reports=None, verifier_majors=None):
         expected_profiles = {
             "specification_author": "delivery-coder", "implementation": "delivery-coder",
@@ -193,6 +276,8 @@ class DeliveryExampleTests(unittest.TestCase):
                     if self.configuration is None:
                         raise HttpStatusError(path, 404)
                     return {"configuration": self.configuration}
+                if path.startswith('/api/v1/flow-definitions/'):
+                    raise HttpStatusError(path, 404)
                 if path.endswith('/factory-presets'):
                     return {"next_cursor": None, "items": [{
                         "reference": {"identity": "ticket-delivery", "version": available_version},
@@ -202,11 +287,11 @@ class DeliveryExampleTests(unittest.TestCase):
                                    "steps": [{"alias": alias, "kind": "reasoning", "outcome": "observed"}
                                              for alias in expected_profiles] + [
                                              {"alias": alias, "kind": "build_command", "outcome": "observed",
-                                              **({"result": {"reference": V7_REPORT}} if available_version in ("v7", "v8")
+                                              **({"result": {"reference": V7_REPORT}} if available_version in CHECK_PLAN_PRESETS
                                                  and alias == "protected.validation" else {})}
                                              for alias in commands] + [
                                              {"alias": "reproduction", "kind": "build_command", "outcome": "observed"}]},
-                    } for available_version in ([earlier, version] if earlier else [version])]}
+                    } for available_version in (earlier, version, additional) if available_version is not None]}
                 if path.endswith('/issue-property-definitions'):
                     return {"version": 2, "definition": {"priorities": [{"id": "high"}, {"id": "low"}]}}
                 if path.endswith('/factory-authoring-capabilities'):
@@ -244,11 +329,11 @@ class DeliveryExampleTests(unittest.TestCase):
                                    "outcomes": [{"key": "published"}, {"key": "rejected"}]},
                                   {"key": "requirements_needed", "kind": "deterministic_gate", "budget": budget}],
                         "execution": {"budget": budget}, "transitions": [],
-                    }, "limits": {"budget": budget}, "data_schemas": []}}
+                    }, "limits": {"budget": budget, "max_wip": 1}, "data_schemas": []}}
                 if path.endswith('/input-documents'):
                     return {"artifact": {"id": "criteria"}}
                 if path == '/api/v1/flow-definitions/validate':
-                    return {"closure": {"root": {"id": body["id"]}}, "limits": {}, "data_schemas": [],
+                    return {"closure": {"root": {"id": body["id"]}}, "limits": body["definition"]["limits"], "data_schemas": [],
                             "issue_snapshot": {"fields": {"risk": {}}}}
                 if path == '/api/v1/flow-definitions':
                     return {"resource": {"flow": {"closure": {"root": {"id": body["id"]}},
@@ -277,11 +362,13 @@ class DeliveryExampleTests(unittest.TestCase):
         requests = dict(client.writes)
         resolved = requests['/api/v1/projects/project/factory-presets/resolve']
         self.assertEqual(resolved["preset"]["version"], version)
-        if version in ("v7", "v8"):
+        if version in CHECK_PLAN_PRESETS:
             self.assertEqual(resolved["repository"]["id"], "repo")
             verifier = resolved["commands"]["protected.validation"]
             self.assertEqual(verifier["build"]["execution_contract"]["major"], 1)
             self.assertEqual(verifier["result"]["reference"], V7_REPORT)
+        else:
+            self.assertNotIn("repository", resolved)
         self.assertEqual(resolved["issue_snapshot"]["definition_version"], 2)
         self.assertEqual(resolved["issue_snapshot"]["admission"]["allowed"]["work_kind"], ["feature_request", "defect"])
         self.assertEqual({name: row["profile"]["id"] for name, row in resolved["profiles"].items()},
@@ -294,12 +381,12 @@ class DeliveryExampleTests(unittest.TestCase):
         self.assertEqual(flow["root"]["nodes"][0]["build"]["capture_write_paths"], ["ui"])
         self.assertRegex(flow["root"]["nodes"][0]["task"][0], "[А-Яа-я]")
         implementation = " ".join(flow["root"]["nodes"][0]["task"])
-        if version in ("v7", "v8"):
+        if version in CHECK_PLAN_PRESETS:
             self.assertEqual(flow["root"]["nodes"][0]["task"], released_task)
         else:
             self.assertIn("один итоговый результат каждой обязательной проверки конечного кандидата", implementation)
             self.assertIn("ожидаемый TDD Red и предыдущие попытки оставляй в журнале выполнения", implementation)
-        if version == "v6":
+        if version in ("v6", "v10"):
             self.assertIn("blocker_reason", implementation)
             self.assertIn("baseline_failure", implementation)
             self.assertIn("environment_failure", implementation)

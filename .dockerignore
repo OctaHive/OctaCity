@@ -134,6 +134,7 @@ config/factory/presets/triage/*
 !config/factory/presets/ticket-delivery/
 config/factory/presets/ticket-delivery/*
 !config/factory/presets/ticket-delivery/baseline-result-budget-v1.json
+!config/factory/presets/ticket-delivery/server-gate-budget-v1.json
 !config/factory/presets/ticket-delivery/agent-result-gates-v1.json
 !config/factory/presets/ticket-delivery/assignments-v1.json
 !config/factory/presets/ticket-delivery/assignments-v2.json

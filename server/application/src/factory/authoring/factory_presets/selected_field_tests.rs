@@ -450,8 +450,14 @@ fn examples_open_in_the_ordinary_editor_without_execution_selections_or_publicat
     for release in release::RELEASES {
       let (_, preset) = release.load().unwrap();
       let is_delivery = preset.identity().as_str() == "ticket-delivery";
-      let uses_check_plan = is_delivery && matches!(preset.version().as_str(), "v7" | "v8");
-      let classifies_coder_checks = uses_check_plan || (is_delivery && preset.version().as_str() == "v6");
+      let version = preset.version().as_str();
+      let uses_check_plan = is_delivery && matches!(version, "v7" | "v8" | "v9");
+      let classifies_coder_checks = uses_check_plan || (is_delivery && matches!(version, "v6" | "v10"));
+      let rework_budget = match (is_delivery, version) {
+        (true, "v6" | "v7" | "v8") => Some(1_000),
+        (true, "v9" | "v10") => Some(60_000),
+        _ => None,
+      };
       let draft = handler
         .handle_query(
           &context,
@@ -465,6 +471,15 @@ fn examples_open_in_the_ordinary_editor_without_execution_selections_or_publicat
         .unwrap();
       assert!(!draft.root.nodes.is_empty());
       assert!(draft.root.name.is_some());
+      if let Some(expected) = rework_budget {
+        let rework = draft
+          .root
+          .nodes
+          .iter()
+          .find(|node| node.key() == &key("implementation_rework_entry"))
+          .unwrap();
+        assert_eq!(rework.budget().max_elapsed_millis(), expected);
+      }
       assert!(
         draft
           .root

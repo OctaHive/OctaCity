@@ -194,6 +194,20 @@ const ISSUE_DELIVERY_BASELINE_BUDGET: Release = Release {
   ..ISSUE_DELIVERY_CHECK_PLAN
 };
 
+const SERVER_GATE_BUDGET: (&str, &[u8]) = named_asset!("presets/ticket-delivery/server-gate-budget-v1.json");
+
+const ISSUE_DELIVERY_GATE_BUDGET: Release = Release {
+  version: "v9",
+  elapsed_limit: Some(SERVER_GATE_BUDGET),
+  ..ISSUE_DELIVERY_CHECK_PLAN
+};
+
+const REPOSITORY_NEUTRAL_DELIVERY_GATE_BUDGET: Release = Release {
+  version: "v10",
+  elapsed_limit: Some(SERVER_GATE_BUDGET),
+  ..ISSUE_DELIVERY_CHECK_BLOCKERS
+};
+
 #[derive(Clone, Copy)]
 pub(super) struct Release {
   identity: &'static str,
@@ -207,10 +221,36 @@ pub(super) struct Release {
 }
 
 #[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NodeElapsedLimit {
-  node: FactoryKey,
-  max_elapsed_millis: u64,
+#[serde(untagged, deny_unknown_fields)]
+enum ElapsedLimit {
+  Node {
+    node: FactoryKey,
+    max_elapsed_millis: u64,
+  },
+  GateDefault {
+    previous_max_elapsed_millis: u64,
+    max_elapsed_millis: u64,
+  },
+}
+
+impl ElapsedLimit {
+  fn elapsed_for(&self, node: &FlowTemplateNode) -> Option<u64> {
+    match self {
+      Self::Node {
+        node: key,
+        max_elapsed_millis,
+      } if key == &node.key => Some(*max_elapsed_millis),
+      Self::GateDefault {
+        previous_max_elapsed_millis,
+        max_elapsed_millis,
+      } if node.kind == FlowNodeKind::DeterministicGate
+        && node.budget.max_elapsed_millis() == *previous_max_elapsed_millis =>
+      {
+        Some(*max_elapsed_millis)
+      }
+      _ => None,
+    }
+  }
 }
 
 #[derive(Default, serde::Deserialize, serde::Serialize)]
@@ -239,7 +279,7 @@ pub(super) struct Incoming {
 }
 
 // Two explicit consumer input modes and one selected-field producer example.
-pub(super) const RELEASES: [Release; 10] = [
+pub(super) const RELEASES: [Release; 12] = [
   TICKET_DELIVERY,
   ISSUE_DELIVERY,
   PREDECESSOR_DELIVERY_DIAGNOSTICS,
@@ -248,6 +288,8 @@ pub(super) const RELEASES: [Release; 10] = [
   ISSUE_DELIVERY_CHECK_BLOCKERS,
   ISSUE_DELIVERY_CHECK_PLAN,
   ISSUE_DELIVERY_BASELINE_BUDGET,
+  ISSUE_DELIVERY_GATE_BUDGET,
+  REPOSITORY_NEUTRAL_DELIVERY_GATE_BUDGET,
   TRIAGE,
   TRIAGE_RETRY_SEARCH,
 ];
@@ -261,7 +303,7 @@ pub fn delivery_installation_schemas() -> Result<BTreeMap<&'static str, FlowData
   };
   let legacy = load(TICKET_DELIVERY)?;
   let diagnostics = load(ISSUE_DELIVERY_VALIDATION_DIAGNOSTICS)?;
-  let current = load(ISSUE_DELIVERY_BASELINE_BUDGET)?;
+  let current = load(ISSUE_DELIVERY_GATE_BUDGET)?;
   let key = |value| FactoryKey::new(value).map_err(|_| ApplicationError::invalid());
   let mut schemas = [
     ("candidate_capture_facts", "candidate_capture_facts", &current),
@@ -317,21 +359,26 @@ impl Release {
     .map_err(|_| ApplicationError::invalid())?;
     if let Some((_, bytes)) = self.elapsed_limit {
       // Apply the release's elapsed-time adjustment before hashing the expanded template.
-      let limit: NodeElapsedLimit = serde_json::from_slice(bytes).map_err(|_| ApplicationError::invalid())?;
-      let node = template
+      let limit: ElapsedLimit = serde_json::from_slice(bytes).map_err(|_| ApplicationError::invalid())?;
+      let mut nodes = template
         .nodes
         .iter_mut()
-        .find(|node| node.key == limit.node)
-        .ok_or_else(ApplicationError::invalid)?;
-      let budget = node.budget;
-      node.budget = BudgetLimit::new(
-        budget.max_attempts(),
-        limit.max_elapsed_millis,
-        budget.max_tokens(),
-        budget.max_cost_micro_units(),
-        budget.max_output_bytes(),
-      )
-      .map_err(|_| ApplicationError::invalid())?;
+        .filter_map(|node| limit.elapsed_for(node).map(|elapsed| (node, elapsed)))
+        .peekable();
+      if nodes.peek().is_none() {
+        return Err(ApplicationError::invalid());
+      }
+      for (node, elapsed) in nodes {
+        let budget = node.budget;
+        node.budget = BudgetLimit::new(
+          budget.max_attempts(),
+          elapsed,
+          budget.max_tokens(),
+          budget.max_cost_micro_units(),
+          budget.max_output_bytes(),
+        )
+        .map_err(|_| ApplicationError::invalid())?;
+      }
     }
     let completion: serde_json::Value =
       serde_json::from_slice(self.completion).map_err(|_| ApplicationError::invalid())?;

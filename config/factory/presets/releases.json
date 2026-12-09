@@ -11,6 +11,7 @@
     "presets/ticket-delivery/v7.json"
   ],
   "supplemental_assets": [
-    "presets/ticket-delivery/baseline-result-budget-v1.json"
+    "presets/ticket-delivery/baseline-result-budget-v1.json",
+    "presets/ticket-delivery/server-gate-budget-v1.json"
   ]
 }

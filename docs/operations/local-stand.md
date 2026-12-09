@@ -1034,7 +1034,7 @@ Baseline runs, expected TDD Red failures and superseded attempts remain in the
 execution log. Rerun the same check after a fix before reporting its new outcome.
 Only a nonempty all-zero array permits independent review. A required check that
 could not run uses `-1`. A missing or empty array also blocks the branch.
-Delivery v6 through v8 return candidate defects to implementation. A required check with
+Delivery v6 through v10 return candidate defects to implementation. A required check with
 the same failure on the original base, or a confirmed environment failure, ends
 at `implementation_checks_unavailable` before rework or review. A confirmed
 baseline failure appears in the Run summary with the command, exit code and
@@ -1347,12 +1347,14 @@ Version-1/2 toolchain manifests require a rebuilt image for API regeneration.
 Rebuilding the stand supplies these tools for newly resolved Delivery presets.
 Use **Update dependencies** to adopt revisions of the existing logical verifier.
 Delivery v5 and v6 share the verifier with precise environment diagnostics. A
-clean OctaCity stand selects **Ticket delivery · OctaCity (v8)** with the
+clean OctaCity stand selects **Ticket delivery · OctaCity (v9)** with the
 `delivery-candidate-repository-checks-isolated-v2-ui-tester-assertions` verifier.
-It falls back to v7 when that is the latest available OctaCity preset.
-Other repositories use the compatible repository-neutral preset. Stand setup
-registers this verifier only for the OctaCity repository. When Server
-offers v7 or v8 for that repository, setup matches the command identity, its managed
+It falls back to v8 or v7 on older Server versions.
+Other repositories use **Ticket delivery · v10** with the verifier shared by v6.
+If v10 is unavailable, setup selects a compatible v6, v5, or v4.
+Stand setup registers the repository-check verifier used by v7 through v9 only
+for the OctaCity repository. When Server
+offers v7 through v9 for that repository, setup matches the command identity, its managed
 major version and the exact report reference advertised by the preset,
 including its digest.
 If the compatible verifier is missing, setup reports the required command
@@ -1405,10 +1407,25 @@ evidence. The pinned schema still rejects empty target lists and the diagnostic
 preserves any more specific error about missing or repeated checks.
 Close that Run and publish a corrected Flow and Configuration before starting
 a new Run.
-To adopt v7 on a configured OctaCity
-stand, update the installation, open the v7 example, select the OctaCity
-repository and the new verifier, and publish the Flow and its Configuration.
-Startup retains existing Configuration and verifier pins for saved Runs.
+Delivery v9 and v10 raise the elapsed-time limit to 60 seconds for deterministic
+gates with the original one-second default. To apply only that change on a
+configured stand, edit those gate budgets in a new version of the existing Flow,
+then publish a Configuration version that pins it. Keep custom limits and
+executor profiles in that draft.
+
+To adopt the repository check plan on a configured OctaCity stand, rebuild the
+stand and open **Ticket delivery · OctaCity · v9** from the example picker.
+Select the OctaCity repository and the installed verifier with the
+`factory.base.protected_validation_report` v3 contract. Carry over the executor
+profiles and custom limits you need, publish the Flow, then publish a new version
+of the existing Configuration that pins it. Startup retains existing
+Configuration and verifier pins for saved Runs. A retry in an older Run keeps
+its pinned budget.
+
+If stand setup published the initial Delivery Flow and stopped before creating
+its Configuration, rerun setup. It pins the saved Flow version and uses its
+admission budget and concurrency ceiling. The recovery skips preset resolution
+and Flow publication, including after an upgrade that offers newer presets.
 
 When Server stops a Run because it rejected the Codex execution journal, Run
 details shows the reason saved with the failed step. It distinguishes missing
@@ -1881,7 +1898,7 @@ the shared **Standard** launch policy; each step requests its own narrower scope
    priority/type choices and supported custom fields. Retain stable IDs and the
    catalog version. Configure **Sizes** in increasing order (initially
    `small`, `medium`, `large`) and review the Delivery specification threshold. For the complete
-   `ticket-delivery/v8` example, also publish its required semantic fields from
+   `ticket-delivery/v9` example, also publish its required semantic fields from
    the [resolver prerequisites](../../config/factory/presets/ticket-delivery/README.md#issue-snapshot-example).
 2. Prepare requirements/acceptance and classification in Issue **Properties**,
    or explicitly configure
@@ -1897,7 +1914,7 @@ the shared **Standard** launch policy; each step requests its own narrower scope
    [operator walkthrough](factory-pipeline-authoring.md#author-ticket-delivery)
    and [headless sequence](../reference/issues.md#headless-issue-snapshot-sequence).
    The generic editor includes admission controls; **Start from an example →
-   Ticket delivery · OctaCity (v8)** collects the same selections and opens an editable Flow. Keep automatic Source input and
+   Ticket delivery · OctaCity (v9)** collects the same selections and opens an editable Flow. Keep automatic Source input and
    Reporter effects disabled for this manual trial.
 4. In **Documents**, create an Issue-owned publication and a new immutable
    version. Verify they are absent from Project documents/step selectors and

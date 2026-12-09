@@ -557,20 +557,6 @@ def publish_triage_roles(client, project: str, namespace: uuid.UUID, *,
     return selections
 
 
-def _read_seed_flow(client, project: str, identity: str) -> dict | None:
-    try:
-        retained = client.get(f"/api/v1/flow-definitions/{identity}/versions/1")
-    except bootstrap.HttpStatusError as error:
-        if error.status != 404:
-            raise
-        return None
-    flow = retained["flow"]
-    reference = flow["closure"]["root"]
-    if (retained["project_id"], reference["id"], reference["version"]) != (project, identity, 1):
-        raise ValueError("stand Flow differs from its retained identity")
-    return flow
-
-
 def _triage_publication(configuration: dict, source: dict | None) -> dict:
     return {"flow": configuration["flow"]["closure"]["root"], "configuration": configuration["reference"],
             "input": {key: source[key] for key in ("project_id", "id", "version")} if source is not None else None}
@@ -584,7 +570,7 @@ def publish_triage(client, project: str, selection: dict, namespace: uuid.UUID, 
     else:
         flow_id = str(uuid.uuid5(namespace, "flow/triage/manual-v1"))
         configuration_id = _seed_configuration_id(namespace)
-        flow = _read_seed_flow(client, project, flow_id)
+        flow = factory_stand_flow.read_seed_flow(client, project, flow_id)
         body = None
         if flow is None:
             factory_stand_flow.prepare_project_fields(client, project, namespace)

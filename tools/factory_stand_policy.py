@@ -19,14 +19,20 @@ def load_triage_policy() -> dict:
 
 
 def load_delivery_example(snapshot: BuildSnapshot | None = None) -> dict:
-    """Resolve one-level preset aliases against explicit installer settings."""
+    """Read installer settings with resolved aliases and validated neutral preferences."""
     read_text = snapshot.read_text if snapshot else read_utf8
     example = json.loads(read_text(DELIVERY_EXAMPLE))
     aliases = example.pop("preset_contract_aliases", {})
     if not isinstance(aliases, dict):
         raise ValueError("Delivery preset_contract_aliases must be an object mapping versions to versions")
-    if not aliases:
-        return example
+    if aliases:
+        _resolve_preset_aliases(example, aliases)
+    if "repository_neutral_presets" in example:
+        _validate_repository_neutral_presets(example)
+    return example
+
+
+def _resolve_preset_aliases(example: dict, aliases: dict) -> None:
     commands = example.get("candidate_commands", {})
     instructions = example.get("versioned_instructions", {})
     for field, entries in (("candidate_commands", commands), ("versioned_instructions", instructions)):
@@ -45,7 +51,29 @@ def load_delivery_example(snapshot: BuildSnapshot | None = None) -> dict:
             )
     commands.update({version: commands[base] for version, base in aliases.items()})
     instructions.update({version: instructions[base] for version, base in aliases.items() if base in instructions})
-    return example
+
+
+def _validate_repository_neutral_presets(example: dict) -> None:
+    field = "repository_neutral_presets"
+    versions = example[field]
+    if not isinstance(versions, list) or not versions or any(
+        not isinstance(version, str) or not version.strip() or version != version.strip() for version in versions
+    ):
+        raise ValueError(f"Delivery {field} must be a nonempty list of preset versions")
+    if len(set(versions)) != len(versions):
+        raise ValueError(f"Delivery {field} contains duplicate versions")
+    commands = example.get("candidate_commands", {})
+    if not isinstance(commands, dict):
+        raise ValueError(f"Delivery {field} requires an object in candidate_commands")
+    octacity_versions = example.get("octacity_presets", [])
+    if not isinstance(octacity_versions, list):
+        raise ValueError(f"Delivery {field} requires a list in octacity_presets when present")
+    for version in versions:
+        if version in octacity_versions:
+            raise ValueError(f"Delivery {field} contains {version!r}, already listed in octacity_presets")
+        command = commands.get(version)
+        if not isinstance(command, str) or not command.strip():
+            raise ValueError(f"Delivery {field} version {version!r} must have a command in candidate_commands")
 
 
 def load_delivery_check_plan(snapshot: BuildSnapshot | None = None) -> dict:

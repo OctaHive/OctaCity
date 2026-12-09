@@ -364,8 +364,14 @@ the new manifest because the Docker context excluded it.
 The verifier reads `config/factory/presets/releases.json`. Adding a released
 preset requires updating that catalog and the Rust release metadata. The Rust
 parity test detects a missing manifest or supplemental asset entry. The context
-preflight detects omitted files. Delivery v8 reuses the v7 manifest and declares
-its elapsed-time adjustment under `supplemental_assets`.
+preflight detects omitted files. Delivery v8 and v9 reuse the v7 manifest, and
+the repository-neutral v10 reuses the v6 manifest. Versions v9 and v10 share
+the gate budget asset. Preset tests compare each expanded graph with its
+predecessor and verify that the change raises one-second deterministic gate
+defaults to 60 seconds. Installer tests cover choosing v9 for OctaCity and v10
+for other repositories, with compatible fallbacks on older Server versions.
+The HTTP test follows all catalog cursors and checks that every version appears
+once and that the number of results matches the reported total.
 
 ```sh
 python3 tools/verify_local_stand_context.py
