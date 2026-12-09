@@ -904,6 +904,11 @@ timeout either. The retained cause reaches Run details and survives owner recove
 without another provider dispatch or a replacement signal.
 These late refusals create no attempt or Build;
 recovery retains the recorded cause instead of repeating selection.
+Deterministic gates record `node_execution_timed_out` when the owner observes
+them past the frozen attempt deadline. A result observed exactly at the
+deadline can still be accepted. The owner uses the time it observed the timeout
+for the Run update and checkpoint, including when a snapshot read crossed the
+deadline. The Run summary shows the gate and its limit from the checkpoint.
 These details contain no provider output,
 Context bodies or protected test code. No synthetic attempt or Build is created,
 and usage is not charged. A control failure retains the actual owning Flow and

@@ -38,7 +38,7 @@ const metrics = [
 
 /** Summarises recorded facts without reconstructing decisions or execution policy in the browser. */
 export function FactoryRunSummary({ run }: { run: FactoryRun }) {
-  const { t } = usePresentation();
+  const { locale, t } = usePresentation();
   const { diagnostics, id, state } = run;
   const { usage, limit: budgetLimit, usage_incomplete: incompleteUsage } = diagnostics.budget;
   const association = run.issue_association;
@@ -173,9 +173,15 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
                 ? t('factory.flowContextInputInvalid', { input: flowFailure.reason.input })
                 : flowFailure.reason?.kind === 'profile_selection_timed_out'
                   ? t('factory.flowProfileSelectionTimedOut')
-                  : flowFailure.reason?.kind === 'execution_trace_invalid'
-                    ? t(traceFailureMessage)
-                    : t(flowFailureMessages[flowFailure.phase])}
+                  : flowFailure.reason?.kind === 'node_execution_timed_out'
+                    ? t('factory.flowNodeExecutionTimedOut', {
+                        limitMillis: new Intl.NumberFormat(locale).format(
+                          flowFailure.reason.limit_millis,
+                        ),
+                      })
+                    : flowFailure.reason?.kind === 'execution_trace_invalid'
+                      ? t(traceFailureMessage)
+                      : t(flowFailureMessages[flowFailure.phase])}
             </p>
             <Link
               to={`/factory/${encodeURIComponent(run.id)}?${new URLSearchParams({

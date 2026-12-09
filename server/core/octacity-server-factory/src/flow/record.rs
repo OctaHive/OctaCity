@@ -208,7 +208,7 @@ impl FlowNodeRecord {
         .outcome(&self.outcome)
         .is_none_or(|outcome| outcome.schema() != self.payload.schema())
       || self.observed_at < attempt.started_at()
-      || (attempt.node_kind() != crate::FlowNodeKind::HumanGate && self.observed_at > attempt.deadline())
+      || attempt.result_deadline_passed(self.observed_at)
     {
       return Err(invalid());
     }

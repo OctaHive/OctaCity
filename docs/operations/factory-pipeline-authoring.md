@@ -626,6 +626,10 @@ than leaving you at a reporting gate such as `baseline_result` when a closed
 execution-unavailability observation establishes that relationship. Business
 rejections stay attributed to their gate. The server follows only an unambiguous chain of retained input/result digests. Missing or ambiguous
 history keeps the reporting step; no current catalog lookup guesses the producer.
+If the reporting gate itself exceeds its attempt deadline, the Run overview
+shows that gate and its pinned time limit. This reason is persisted in Flow
+diagnostics and is available without a Build for the gate. Older checkpoints
+without a specific reason still display their recorded failure phase.
 
 **Execution resource limits** compares the step request with the actual permissions
 frozen in its accepted Build intent: CPU allocation, memory, disk, processes/threads,

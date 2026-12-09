@@ -211,6 +211,35 @@ it('explains that the configured profile-selection deadline expired', () => {
   );
 });
 
+it('shows which step exceeded its configured deadline before creating a Build', () => {
+  const original = runFixture();
+  const run = {
+    ...original,
+    state: 'stopped' as const,
+    diagnostics: {
+      ...original.diagnostics,
+      flow_failure: {
+        flow_run_id: 'delivery-flow',
+        cycle_id: 'delivery-cycle',
+        node: 'baseline_result',
+        phase: 'node_execution' as const,
+        reason: { kind: 'node_execution_timed_out' as const, limit_millis: 1000 },
+      },
+    },
+  };
+  render(
+    <RouterProvider
+      router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+    />,
+  );
+  const alert = screen.getByRole('alert');
+  expect(alert.textContent).toContain('baseline_result');
+  expect(alert.textContent).toContain(
+    'The step ran out of time. Its configured limit was 1,000 ms.',
+  );
+  expect(screen.queryByText(/Open Build/)).toBeNull();
+});
+
 it('shows an access conflict as blocked with the pinned policy and a configuration repair link', () => {
   const original = runFixture();
   const run = {

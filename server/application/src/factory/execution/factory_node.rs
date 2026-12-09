@@ -454,6 +454,12 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
       let mut append = FactoryRunHistoryAppend::default();
       let mut effects = vec![];
       let (record, usage) = if node.kind() == FlowNodeKind::DeterministicGate {
+        if attempt.result_deadline_passed(at) {
+          return Err(ApplicationError::FactoryNodeExecutionTimedOut {
+            limit_millis: attempt.budget().max_elapsed_millis(),
+            observed_at: at,
+          });
+        }
         let program = FlowGateProgram::from_node(node).map_err(invalid)?;
         let outcome = program.select_at(frozen.payload(), at).map_err(invalid)?;
         let schema = node

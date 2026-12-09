@@ -517,6 +517,26 @@ impl<S: FactoryRunStore + FactoryPhasePoolStore, E: FactoryNodeExecutor, I: Fact
         Ok(FactoryFlowStep::Advanced)
       }
       Err(error) if error.classification() == ApplicationFailure::Invalid => {
+        let (reason, recorded_at) = match error {
+          ApplicationError::FactoryExecutionTraceInvalid(detail) => (
+            Some(FactoryFlowFailureReason::ExecutionTraceInvalid { detail: Some(detail) }),
+            at,
+          ),
+          ApplicationError::FactoryProfileSelectionTimedOut => {
+            (Some(FactoryFlowFailureReason::ProfileSelectionTimedOut), at)
+          }
+          ApplicationError::FactoryNodeExecutionTimedOut {
+            limit_millis,
+            observed_at,
+          } => (
+            Some(FactoryFlowFailureReason::NodeExecutionTimedOut { limit_millis }),
+            observed_at,
+          ),
+          ApplicationError::ContextInputUnavailable { input, .. } => {
+            (Some(FactoryFlowFailureReason::ContextInputInvalid { input }), at)
+          }
+          _ => (None, at),
+        };
         self
           .nodes
           .fail_flow(
@@ -526,20 +546,9 @@ impl<S: FactoryRunStore + FactoryPhasePoolStore, E: FactoryNodeExecutor, I: Fact
               cycle_id: target.cycle_id,
               node: Some(target.node),
               phase,
-              reason: match error {
-                ApplicationError::FactoryExecutionTraceInvalid(detail) => {
-                  Some(FactoryFlowFailureReason::ExecutionTraceInvalid { detail: Some(detail) })
-                }
-                ApplicationError::FactoryProfileSelectionTimedOut => {
-                  Some(FactoryFlowFailureReason::ProfileSelectionTimedOut)
-                }
-                ApplicationError::ContextInputUnavailable { input, .. } => {
-                  Some(FactoryFlowFailureReason::ContextInputInvalid { input })
-                }
-                _ => None,
-              },
+              reason,
             },
-            at,
+            recorded_at,
           )
           .await?;
         Ok(FactoryFlowStep::Advanced)

@@ -656,6 +656,13 @@ impl NodeAttempt {
     self.deadline
   }
 
+  /// A result observed exactly at the deadline is still eligible. Human gates
+  /// use their own response contract and may retain outcomes after this window.
+  #[must_use]
+  pub fn result_deadline_passed(&self, observed_at: Timestamp) -> bool {
+    self.node_kind != FlowNodeKind::HumanGate && observed_at > self.deadline
+  }
+
   /// Returns the exact executor selected before dispatch.
   #[must_use]
   pub const fn execution(&self) -> &NodeExecutionIdentity {

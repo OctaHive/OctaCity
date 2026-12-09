@@ -2928,6 +2928,8 @@ export const enMessages = {
     'The required context input "{input}" failed validation. Review its binding and retained artifact.',
   'factory.flowProfileSelectionTimedOut':
     'The configured profile-selection deadline expired. Cancel this Run, then start a new one and select a profile within the configured time.',
+  'factory.flowNodeExecutionTimedOut':
+    'The step ran out of time. Its configured limit was {limitMillis} ms.',
   'factory.flowControlInvalid':
     'The saved Flow history cannot select the next step. Review its transitions and repeat limits.',
   'factory.flowInputInvalid':

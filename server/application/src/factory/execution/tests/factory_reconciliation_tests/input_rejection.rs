@@ -3,7 +3,7 @@ use super::*;
 use octacity_server_factory::*;
 use octacity_server_store::IdempotencyKey;
 
-fn fixture() -> (octacity_server_store::PublishedFactoryAdmission, FlowDataSchema) {
+fn fixture(accepts_report: bool) -> (octacity_server_store::PublishedFactoryAdmission, FlowDataSchema) {
   let schema = FlowDataSchema::new(
     key("report"),
     key("v1"),
@@ -28,6 +28,7 @@ fn fixture() -> (octacity_server_store::PublishedFactoryAdmission, FlowDataSchem
     }),
   );
   let report = FlowDataSchema::new(key("report"), key("v2"), FlowValueSchema::Object { fields }).unwrap();
+  let schema = if accepts_report { report.clone() } else { schema };
   let original =
     crate::factory::execution::tests::factory_flow_control_tests::human_fixture_with_response(report.clone());
   let root = original.flow.closure().definitions()[0].clone();
@@ -97,7 +98,9 @@ fn fixture() -> (octacity_server_store::PublishedFactoryAdmission, FlowDataSchem
   let flow_run = FlowRun::root(&original.run, definition.reference()).unwrap();
   let cycle = WorkflowCycle::initial(&flow_run).unwrap();
   let mut schemas = original.flow.data_schemas().to_vec();
-  schemas.push(schema);
+  if !accepts_report {
+    schemas.push(schema);
+  }
   let flow = AdmittedFlow::new(
     PinnedFlowDefinitionClosure::new(definition.reference(), vec![definition]).unwrap(),
     original.flow.limits().clone(),
@@ -114,62 +117,75 @@ fn fixture() -> (octacity_server_store::PublishedFactoryAdmission, FlowDataSchem
   )
 }
 
+async fn approve_report(
+  accepts_report: bool,
+) -> (
+  Arc<InMemoryFactoryConfigurationStore>,
+  octacity_server_store::PublishedFactoryAdmission,
+) {
+  let (admission, report) = fixture(accepts_report);
+  let run = admission.run.id();
+  let store = Arc::new(InMemoryFactoryConfigurationStore::new());
+  store
+    .seed_factory_admission(
+      admission.clone(),
+      octacity_server_store::FactoryWorkSourceScope {
+        source: key("manual"),
+        security_scope: octacity_server_store::ManagementSecurityScope::trusted_network(),
+      },
+      digest(41),
+      octacity_server_store::testing::management_mutation_with_request((), "rejected-input").audit(),
+    )
+    .unwrap();
+  let shutdown = FactoryReconciliationShutdown::new();
+  let make_worker = || reconciler(store.clone(), "worker.schema", 1, 1, 11);
+  assert_eq!(
+    make_worker()
+      .run_once(time(10), time(20), &shutdown)
+      .await
+      .unwrap()
+      .actions_committed,
+    1
+  );
+  let snapshot = store.factory_run_snapshot(run).await.unwrap();
+  crate::ManagementCommandUseCase::execute_management_command(
+    &crate::FactoryControlHandlers::new(store.clone()),
+    &crate::factory::admission::tests::factory_admission_tests::context(),
+    &crate::ManagementAuthorizationGrant::new(crate::ManagementVisibility::all()),
+    crate::ResolveFactoryNodeCommand {
+      run_id: run,
+      node_attempt_id: snapshot.flow.attempts[0].id(),
+      expected_version: snapshot.run.version(),
+      outcome: key("approved"),
+      payload: FlowPayload::new(
+        &report,
+        serde_json::json!({"status":"environment_unavailable","preparation_failure":"check_execution_failed"}),
+      )
+      .unwrap(),
+      idempotency_key: IdempotencyKey::new("approved-rejected-report").unwrap(),
+      requested_at: time(11),
+    },
+  )
+  .await
+  .unwrap();
+  assert_eq!(
+    make_worker()
+      .run_once(time(10), time(20), &shutdown)
+      .await
+      .unwrap()
+      .actions_committed,
+    1
+  );
+  (store, admission)
+}
+
 #[test]
 fn reconciler_retains_rejected_input_as_blocked_without_retrying_or_fabricating_an_attempt() {
   run_to_completion(async {
-    let (admission, report) = fixture();
+    let (store, admission) = approve_report(false).await;
     let run = admission.run.id();
-    let store = Arc::new(InMemoryFactoryConfigurationStore::new());
-    store
-      .seed_factory_admission(
-        admission.clone(),
-        octacity_server_store::FactoryWorkSourceScope {
-          source: key("manual"),
-          security_scope: octacity_server_store::ManagementSecurityScope::trusted_network(),
-        },
-        digest(41),
-        octacity_server_store::testing::management_mutation_with_request((), "rejected-input").audit(),
-      )
-      .unwrap();
     let shutdown = FactoryReconciliationShutdown::new();
     let make_worker = || reconciler(store.clone(), "worker.schema", 1, 1, 11);
-    assert_eq!(
-      make_worker()
-        .run_once(time(10), time(20), &shutdown)
-        .await
-        .unwrap()
-        .actions_committed,
-      1
-    );
-    let snapshot = store.factory_run_snapshot(run).await.unwrap();
-    crate::ManagementCommandUseCase::execute_management_command(
-      &crate::FactoryControlHandlers::new(store.clone()),
-      &crate::factory::admission::tests::factory_admission_tests::context(),
-      &crate::ManagementAuthorizationGrant::new(crate::ManagementVisibility::all()),
-      crate::ResolveFactoryNodeCommand {
-        run_id: run,
-        node_attempt_id: snapshot.flow.attempts[0].id(),
-        expected_version: snapshot.run.version(),
-        outcome: key("approved"),
-        payload: FlowPayload::new(
-          &report,
-          serde_json::json!({"status":"environment_unavailable","preparation_failure":"check_execution_failed"}),
-        )
-        .unwrap(),
-        idempotency_key: IdempotencyKey::new("approved-rejected-report").unwrap(),
-        requested_at: time(11),
-      },
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-      make_worker()
-        .run_once(time(10), time(20), &shutdown)
-        .await
-        .unwrap()
-        .actions_committed,
-      1
-    );
     let before = store.factory_run_snapshot(run).await.unwrap();
     let mut forged = octacity_server_store::testing::factory_flow_contract_transition(
       &before,
@@ -293,6 +309,124 @@ fn reconciler_retains_rejected_input_as_blocked_without_retrying_or_fabricating_
         .is_none()
     );
     assert_eq!(cancelled.flow, before.flow);
+  });
+}
+
+async fn start_report_gate() -> (Arc<InMemoryFactoryConfigurationStore>, FactoryRunSnapshot, NodeAttempt) {
+  let (store, admission) = approve_report(true).await;
+  let run_id = admission.run.id();
+  let shutdown = FactoryReconciliationShutdown::new();
+  assert_eq!(
+    reconciler(store.clone(), "worker.schema", 1, 1, 12)
+      .run_once(time(10), time(20), &shutdown)
+      .await
+      .unwrap()
+      .actions_committed,
+    1
+  );
+  let pending = store.factory_run_snapshot(run_id).await.unwrap();
+  let gate = pending
+    .flow
+    .attempts
+    .iter()
+    .find(|attempt| attempt.node_key() == &key("route-report"))
+    .cloned()
+    .unwrap_or_else(|| panic!("the gate must start: {:?}", pending.lifecycle_checkpoints.last()));
+  (store, pending, gate)
+}
+
+#[test]
+fn expired_gate_persists_when_the_timeout_was_observed_in_run_details() {
+  run_to_completion(async {
+    let (store, pending, gate) = start_report_gate().await;
+    let run_id = pending.run.id();
+    let deadline = gate.deadline().unix_millis();
+    let expired = deadline + 1;
+    // The coordinator starts before the deadline. The node sees time advance while loading its snapshot.
+    let worker = FactoryReconciler::with_clock(
+      store.clone(),
+      key("worker.schema"),
+      1,
+      1,
+      Arc::new(FixedClock(time(deadline - 1))),
+      Arc::new(crate::FactoryFlowRunner::new(
+        store.clone(),
+        Arc::new(NoExternalEffects),
+        Arc::new(ConfiguredInputs),
+        Arc::new(FixedClock(time(expired))),
+      )),
+    )
+    .unwrap();
+    assert_eq!(
+      worker
+        .run_once(
+          time(deadline - 1),
+          time(expired + 10),
+          &FactoryReconciliationShutdown::new()
+        )
+        .await
+        .unwrap()
+        .actions_committed,
+      1
+    );
+    let stopped = store.factory_run_snapshot(run_id).await.unwrap();
+    assert_eq!(stopped.run.state(), FactoryRunState::Stopped);
+    assert_eq!(stopped.flow, pending.flow);
+    let checkpoint = stopped
+      .lifecycle_checkpoints
+      .iter()
+      .find(|checkpoint| checkpoint.id == stopped.current.lifecycle_checkpoint_id)
+      .unwrap();
+    assert_eq!(checkpoint.recorded_at, time(expired));
+    let details = crate::AuthorizedQueryHandler::new(
+      Arc::new(crate::TrustedNetworkManagementPolicy),
+      Arc::new(crate::FactoryDiscoveryHandlers::new(store)),
+    )
+    .handle_query(
+      &crate::factory::admission::tests::factory_admission_tests::context(),
+      crate::GetFactoryRunQuery { run_id },
+    )
+    .await
+    .unwrap();
+    assert_eq!(details.updated_at, time(expired));
+    let failure = details.diagnostics.flow_failure.unwrap();
+    let restored: octacity_server_store::FactoryFlowFailure =
+      serde_json::from_slice(&serde_json::to_vec(&failure).unwrap()).unwrap();
+    assert_eq!(
+      serde_json::to_value(restored).unwrap(),
+      serde_json::json!({
+        "flow_run_id": gate.flow_run_id(),
+        "cycle_id": gate.workflow_cycle_id(),
+        "node": "route-report",
+        "phase": "node_execution",
+        "reason": {"kind": "node_execution_timed_out", "limit_millis": 1_000},
+      })
+    );
+  });
+}
+
+#[test]
+fn gate_can_record_its_result_at_the_exact_deadline() {
+  run_to_completion(async {
+    let (store, pending, gate) = start_report_gate().await;
+    let deadline = gate.deadline().unix_millis();
+    let result = reconciler(store.clone(), "worker.schema", 1, 1, deadline)
+      .run_once(
+        time(deadline),
+        time(deadline + 10),
+        &FactoryReconciliationShutdown::new(),
+      )
+      .await
+      .unwrap();
+    assert_eq!(result.actions_committed, 1);
+    let snapshot = store.factory_run_snapshot(pending.run.id()).await.unwrap();
+    assert!(
+      snapshot
+        .flow
+        .completions
+        .iter()
+        .any(|completion| completion.node_attempt_id() == gate.id())
+    );
   });
 }
 

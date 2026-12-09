@@ -165,6 +165,11 @@ pub enum FactoryFlowFailureReason {
   },
   /// The frozen profile-selection/dispatch window has expired.
   ProfileSelectionTimedOut,
+  /// A deterministic gate could not record an outcome within the attempt window.
+  NodeExecutionTimedOut {
+    /// Attempt limit from the admitted Flow.
+    limit_millis: u64,
+  },
   /// A declared Context input failed validation; its logical name is safe to display.
   ContextInputInvalid {
     /// Configured input alias, never an artifact body, path or provider diagnostic.

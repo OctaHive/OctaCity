@@ -38,6 +38,14 @@ pub enum ApplicationError {
   /// The retained profile-selection window expired before node dispatch.
   #[error("the profile selection deadline expired")]
   FactoryProfileSelectionTimedOut,
+  /// A deterministic gate exceeded the deadline frozen for its attempt.
+  #[error("the node execution deadline of {limit_millis} ms expired")]
+  FactoryNodeExecutionTimedOut {
+    /// Attempt limit from the admitted Flow.
+    limit_millis: u64,
+    /// Time used to establish that the attempt's deadline had passed.
+    observed_at: octacity_server_domain::Timestamp,
+  },
   /// An admitted Run cannot resolve its exact retained native implementation.
   #[error("the execution implementation retained by this Run is unavailable")]
   RetainedExecutionUnavailable,
@@ -133,6 +141,7 @@ impl ApplicationError {
       | Self::FactoryPreparationRejected(_)
       | Self::FactoryExecutionTraceInvalid(_)
       | Self::FactoryProfileSelectionTimedOut
+      | Self::FactoryNodeExecutionTimedOut { .. }
       | Self::InvalidInput
       | Self::FactoryValidation(_) => ApplicationFailure::Invalid,
       Self::CapabilityUnavailable => ApplicationFailure::CapabilityUnavailable,

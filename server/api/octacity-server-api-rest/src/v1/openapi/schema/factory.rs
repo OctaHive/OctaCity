@@ -472,6 +472,7 @@ pub(super) fn insert_factory_schemas(schemas: &mut Map<String, Value>) {
           ("reason", nullable(json!({"oneOf":[
             tagged("kind", "context_input_invalid", [("input", key())], &["input"]),
             tagged("kind", "profile_selection_timed_out", [], &[]),
+            tagged("kind", "node_execution_timed_out", [("limit_millis", positive_integer())], &["limit_millis"]),
             tagged("kind", "execution_trace_invalid", [
               ("detail", json!({"type":"string","enum":octacity_server_application::FactoryExecutionTraceFailure::ALL})),
             ], &[]),

@@ -2948,6 +2948,8 @@ export const ruMessages = {
     'Обязательный вход контекста «{input}» не прошёл проверку. Проверьте его привязку и сохранённый артефакт.',
   'factory.flowProfileSelectionTimedOut':
     'Истёк срок выбора профиля. Отмените этот Run, затем создайте новый и выберите профиль в течение настроенного срока.',
+  'factory.flowNodeExecutionTimedOut':
+    'Истекло время выполнения шага. Настроенный лимит — {limitMillis} мс.',
   'factory.flowControlInvalid':
     'История Flow не позволяет выбрать следующий шаг. Проверьте переходы и ограничения повторов.',
   'factory.flowInputInvalid':
