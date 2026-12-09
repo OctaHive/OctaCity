@@ -372,22 +372,20 @@ mod preparation_failure_contract_tests {
       "build_request_invalid",
       "build_configuration_invalid",
       "permissions_mismatch",
-      "dispatch_deadline_exceeded"
+      "dispatch_deadline_exceeded",
+      "repository_verifier_isolation_required"
     ]);
-    assert_eq!(
-      schemas["FactoryRunSummaryDiagnostics"]["properties"]["execution_failure"]["anyOf"][0]["properties"]["preparation_failure"]
-        ["enum"],
-      expected
-    );
-    assert_eq!(
-      schemas["FactoryNodeStopDiagnostic"]["properties"]["preparation_failure"]["enum"],
-      expected
-    );
-    assert!(
-      !schemas["FactoryNodeStopDiagnostic"]["required"]
-        .as_array()
-        .unwrap()
-        .contains(&serde_json::json!("preparation_failure"))
-    );
+    let execution_failure = &schemas["FactoryRunSummaryDiagnostics"]["properties"]["execution_failure"]["anyOf"][0];
+    let node_stop = &schemas["FactoryNodeStopDiagnostic"];
+    for (name, schema) in [("Run summary", execution_failure), ("node stop", node_stop)] {
+      assert_eq!(schema["properties"]["preparation_failure"]["enum"], expected, "{name}");
+      assert!(
+        !schema["required"]
+          .as_array()
+          .unwrap()
+          .contains(&serde_json::json!("preparation_failure")),
+        "{name} must allow older records without a preparation failure"
+      );
+    }
   }
 }
