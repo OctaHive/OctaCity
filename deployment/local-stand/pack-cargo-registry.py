@@ -64,7 +64,7 @@ def pack(registry: Path, lock: Path, destination: Path) -> None:
 
 
 def add_approved(registry: Path, lock: Path, destination: Path) -> None:
-    """Fetch exact approved historical crates during image construction."""
+    """Reuse exact approved historical crates and fetch missing registry data."""
     packages = locked_packages(lock)
     if not packages:
         return
@@ -83,9 +83,13 @@ def add_approved(registry: Path, lock: Path, destination: Path) -> None:
                     or not re.fullmatch(r"[0-9][A-Za-z0-9.+-]*", version)
                     or not re.fullmatch(r"[a-f0-9]{64}", row["checksum"])):
                 raise ValueError("invalid approved registry package")
-            subprocess.run(["cargo", "info", "--registry", "crates-io", f"{name}@{version}"],
-                           cwd=scratch, env={**os.environ, "CARGO_HOME": str(home)},
-                           stdout=subprocess.DEVNULL, check=True, timeout=60)
+            crate = ["--registry", "crates-io", f"{name}@{version}"]
+            options = {"cwd": scratch, "env": {**os.environ, "CARGO_HOME": str(home)},
+                       "stdout": subprocess.DEVNULL, "timeout": 60}
+            cached = subprocess.run(["cargo", "info", "--offline", *crate],
+                                    stderr=subprocess.DEVNULL, **options)
+            if cached.returncode != 0:
+                subprocess.run(["cargo", "info", *crate], check=True, **options)
         pack(registry, lock, packed)
         for row in packages:
             archive = f'{row["name"]}-{row["version"]}.crate'

@@ -150,7 +150,18 @@ writeFileSync('.generated/api/constraints.ts', `export const version = ${schema.
             lock.write_text(f'[[package]]\nname = "probe"\nversion = "1.0.0"\n'
                 f'source = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "{checksum}"\n')
             cargo = root / "cargo"
-            cargo.write_text('#!/bin/sh\ntest "$*" = "info --registry crates-io probe@1.0.0"\n')
+            cargo.write_text('''#!/bin/sh
+set -eu
+entry="$CARGO_HOME/registry/index/registry-id/.cache/pr/ob/probe"
+case "$*" in
+  "info --offline --registry crates-io probe@1.0.0") test -f "$entry" ;;
+  "info --registry crates-io probe@1.0.0")
+    test ! -f "$entry" || exit 6
+    printf 'sparse index metadata' > "$entry"
+    ;;
+  *) exit 2 ;;
+esac
+''')
             cargo.chmod(0o755)
             packed = root / "packed"
             packed.mkdir()
@@ -162,6 +173,10 @@ writeFileSync('.generated/api/constraints.ts', `export const version = ${schema.
             self.assertEqual((packed / "current").read_bytes(), b"current lock snapshot")
             self.assertEqual((packed / archive.relative_to(registry)).read_bytes(), archive.read_bytes())
             self.assertEqual((packed / index.relative_to(registry)).read_bytes(), index.read_bytes())
+            index.unlink()
+            result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(index.read_bytes(), b"sparse index metadata")
             archive.write_bytes(b"incorrect package")
             result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=10)
             self.assertNotEqual(result.returncode, 0)

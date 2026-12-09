@@ -1200,7 +1200,9 @@ source directory and extracts each verified Octa version into its own child
 directory. The current registry
 snapshot also includes the approved packages from
 `deployment/local-stand/delivery-cargo-compat.lock`, verified against their recorded
-Cargo checksums during image construction. To support another historical
+Cargo checksums during image construction. The builder checks the local Cargo
+cache offline first and contacts crates.io only when an approved archive or its
+sparse index data is missing. To support another historical
 revision, retain its Octa snapshot and add any missing registry packages from
 that revision's lockfile before rebuilding the image. Cargo keeps the target
 lockfile intact and verifies offline using one build worker, a private writable
