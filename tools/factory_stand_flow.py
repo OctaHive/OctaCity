@@ -157,6 +157,8 @@ def _configure_delivery_flow(flow, repository, write_paths, example, criteria, v
             if instructions[key] is not None:
                 node["task"] = instructions[key]
             recipients.append(key)
+        if key == "review":
+            node["task"] = [*(node.get("task") or []), factory_stand_policy.DELIVERY_REVIEW_FINAL_CHECKS]
         if key == "publish_pull_request":
             published, = (outcome for outcome in node["outcomes"] if outcome["key"] == "published")
             published["issue_presentation"] = {"kind": "publication_v1"}
@@ -302,3 +304,72 @@ def publish_delivery(client, project: str, repository_id: str, namespace, profil
     if body is not None:
         definition["flow"] = client.post("/api/v1/flow-definitions", f"{namespace}-delivery-flow", body)["resource"]["flow"]
     return client.post("/api/v1/factory-configurations", f"{namespace}-delivery-configuration", configuration)["resource"]["configuration"]["reference"]
+
+
+def _published_flow_draft(flow: dict) -> dict:
+    closure = flow["closure"]
+    root, = (definition for definition in closure["definitions"] if definition["reference"] == closure["root"])
+    draft = copy.deepcopy({**flow, "root": root})
+    del draft["closure"], draft["root"]["reference"]
+    return draft
+
+
+def update_delivery_review(client, configuration_id: str) -> dict:
+    """Publish the review and gate corrections against explicit current versions."""
+    configuration_path = f"/api/v1/factory-configurations/{configuration_id}"
+    configuration = client.get(configuration_path)["configuration"]
+    reference = configuration["reference"]
+    pinned_flow = configuration["flow"]
+    pinned = pinned_flow["closure"]["root"]
+    original = _published_flow_draft(pinned_flow)
+    draft = copy.deepcopy(original)
+    nodes = {node["key"]: node for node in draft["root"]["nodes"]}
+    reviewer = nodes.get("review", {})
+    if reviewer.get("kind") != "reasoning" or nodes.get("implementation_rework_entry", {}).get("kind") != "deterministic_gate":
+        raise ValueError("Выбранная Configuration не содержит шаги ревью и возврата Delivery")
+    instruction = factory_stand_policy.DELIVERY_REVIEW_FINAL_CHECKS
+    tasks = reviewer.get("task") or []
+    if instruction not in tasks:
+        reviewer["task"] = [*tasks, instruction]
+    limit = json.loads(read_utf8(factory_stand_policy.DELIVERY_GATE_BUDGET))
+    for node in nodes.values():
+        if (node["kind"] == "deterministic_gate"
+                and node["budget"]["max_elapsed_millis"] == limit["previous_max_elapsed_millis"]):
+            node["budget"]["max_elapsed_millis"] = limit["max_elapsed_millis"]
+    if original == draft:
+        return reference
+
+    project = reference["project_id"]
+    flow_path = f"/api/v1/flow-definitions/{pinned['id']}"
+    head = client.get(flow_path)
+    flow = head["flow"]
+    key = f"{configuration_id}-delivery-review-v{reference['version']}"
+    if head["project_id"] != project:
+        raise ValueError("Flow Delivery принадлежит другому проекту")
+    publish_flow = flow["closure"]["root"] == pinned
+    if publish_flow:
+        body = {"id": pinned["id"], "project_id": project, "definition": draft}
+        preview = client.post("/api/v1/flow-definitions/validate", key + "-flow-check", body,
+                              expected_version=pinned["version"])
+        if preview["diagnostics"]["errors"]:
+            raise ValueError("Сервер отклонил изменение Flow Delivery")
+        flow = {field: value for field, value in preview.items() if field != "diagnostics"}
+    elif _published_flow_draft(flow) != draft:
+        raise ValueError("У Flow Delivery есть более новая версия с другими настройками")
+
+    definition = {**configuration, "flow": flow}
+    del definition["reference"]
+    body = {"id": configuration_id, "project_id": project, "definition": definition}
+    version = reference["version"]
+    preview = client.post("/api/v1/factory-configurations/validate", key + "-configuration-check", body,
+                          expected_version=version)
+    if preview["diagnostics"]["errors"]:
+        raise ValueError("Сервер отклонил изменение Configuration Delivery")
+    if publish_flow:
+        published = client.post(flow_path + "/versions", key + "-flow", {"definition": draft},
+                                expected_version=pinned["version"])["resource"]["flow"]
+        if published["closure"]["root"] != flow["closure"]["root"]:
+            raise ValueError("Опубликованная версия Flow Delivery отличается от проверенной")
+        definition["flow"] = published
+    return client.post(configuration_path + "/versions", key + "-configuration", {"definition": definition},
+                       expected_version=version)["resource"]["configuration"]["reference"]

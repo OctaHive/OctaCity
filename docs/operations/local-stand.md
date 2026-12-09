@@ -1410,10 +1410,20 @@ preserves any more specific error about missing or repeated checks.
 Close that Run and publish a corrected Flow and Configuration before starting
 a new Run.
 Delivery v9 and v10 raise the elapsed-time limit to 60 seconds for deterministic
-gates with the original one-second default. To apply only that change on a
-configured stand, edit those gate budgets in a new version of the existing Flow,
-then publish a Configuration version that pins it. Keep custom limits and
-executor profiles in that draft.
+gates with the original one-second default. On an already running stand, use
+the existing Delivery Configuration's ID to apply this budget update and the
+Reviewer final-check rule to the existing Flow:
+
+```sh
+tools/factory-stand --update-delivery-review <configuration-id>
+```
+
+The command validates both drafts and publishes new versions under the same
+Flow and Configuration IDs. It changes deterministic gate limits of exactly
+1,000 ms and preserves all other budget values, profile bindings and operator
+instructions. Existing Runs keep their pinned versions. If publication stops
+between saving the Flow and saving the Configuration, rerun the command to
+reuse the exact saved Flow. A different newer Flow requires operator review.
 
 To adopt the repository check plan on a configured OctaCity stand, rebuild the
 stand and open **Ticket delivery · OctaCity · v9** from the example picker.
@@ -1441,11 +1451,14 @@ files and documentation. Server still verifies the resulting journal.
 Reviewer reports may include the optional closed `preparation_failure` field.
 Examples admitted by the review schema are
 `toolchain_unavailable`, `check_dependency_unavailable`,
-`generated_contract_mismatch` and `check_timed_out`. Code, type, lint and assertion
-failures do not set that field: they report their positive exit code in
-`public_check_failures`, set `public_tests` to `violated`, and retain a bounded
-public diagnostic even if the defect predates the candidate or `findings` is
-empty. Unavailable checks use exit code -1 and `indeterminate`.
+`generated_contract_mismatch` and `check_timed_out`. Reviewer reports the final
+outcome of each public check against the same candidate. A corrected rerun that
+verifies the same condition can supersede an earlier failed invocation, which
+stays in the execution journal. An unresolved code, type, lint or assertion
+failure keeps its positive exit code in `public_check_failures`, sets
+`public_tests` to `violated`, and retains a bounded public diagnostic even if the
+defect predates the candidate or `findings` is empty. Unavailable final checks
+use exit code -1 and `indeterminate` with a matching preparation cause.
 
 The current Delivery `review_environment_gate` first validates the exact review
 input, candidate identity and freshness. An explicit environment cause or an

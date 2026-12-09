@@ -10,6 +10,15 @@ STAND_INPUTS = REPOSITORY / "deployment/local-stand"
 TRIAGE_POLICY = STAND_INPUTS / "factory-triage.json"
 DELIVERY_EXAMPLE = STAND_INPUTS / "factory-delivery-example.json"
 DELIVERY_CHECK_PLAN = REPOSITORY / "config/factory/presets/ticket-delivery/public-check-plan-v1.json"
+DELIVERY_GATE_BUDGET = DELIVERY_CHECK_PLAN.with_name("server-gate-budget-v1.json")
+DELIVERY_REVIEW_FINAL_CHECKS = (
+    "Оцени каждую публичную проверку по её окончательному результату на том же сохранённом кандидате. "
+    "Если исправленная проверка прошла и подтверждает то же условие, оставь прежний сбой только в журнале. "
+    "В public_check_failures передавай только окончательные сбои и недоступные проверки. "
+    "Если итоговая проверка по-прежнему выявляет дефект, укажи public_tests=violated. "
+    "При недоступности итоговой проверки укажи indeterminate и подходящий preparation_failure. "
+    "Если все применимые проверки прошли, укажи public_tests=satisfied без устаревших ошибок."
+)
 DELIVERY_COMMAND_MAJOR = 1
 
 

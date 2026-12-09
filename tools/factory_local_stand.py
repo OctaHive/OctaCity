@@ -627,7 +627,21 @@ def main(arguments=None) -> int:
     parser.add_argument("--delivery-target-branch", help="explicit base branch for draft pull requests")
     parser.add_argument("--delivery-token-file", type=Path, help="separate private credential for candidate publication")
     parser.add_argument("--update-factory-installation", action="store_true", help="update an existing installation without resetting stand data")
+    parser.add_argument("--update-delivery-review", type=uuid.UUID, metavar="CONFIGURATION_ID",
+                        help="publish the review and gate fixes for an existing Delivery Configuration")
     args = parser.parse_args(arguments)
+    if args.update_delivery_review is not None:
+        if any(value for name, value in vars(args).items() if name not in {"root", "update_delivery_review"}):
+            parser.error("--update-delivery-review only accepts --root")
+        try:
+            root = state.resolve_safe_root(args.root, launcher.REPOSITORY, Path.home())
+            client = integration.LocalStandClient(root, bootstrap.DEFAULT_ORIGIN)
+            reference = factory_stand_flow.update_delivery_review(client, str(args.update_delivery_review))
+        except (ValueError, OSError, RuntimeError) as error:
+            print(f"Factory stand failed: {error}", file=sys.stderr)
+            return 1
+        print(json.dumps({"delivery": reference}, sort_keys=True))
+        return 0
     if bool(args.delivery_target_branch) != bool(args.delivery_token_file):
         parser.error("--delivery-target-branch and --delivery-token-file must be supplied together")
     delivery_options = args.delivery_test_pack or args.delivery_write_directory or args.delivery_target_branch

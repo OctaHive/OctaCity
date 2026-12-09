@@ -373,6 +373,9 @@ class FactoryDeliverySetupTests(unittest.TestCase):
         self.assertIn("check_process_denied", compiler["instructions"])
         self.assertIn("sequentially", compiler["instructions"])
         self.assertIn("violated", compiler["instructions"])
+        self.assertIn("Если исправленная проверка прошла", compiler["instructions"])
+        self.assertIn("оставь прежний сбой только в журнале", compiler["instructions"])
+        self.assertIn("Если итоговая проверка по-прежнему выявляет дефект", compiler["instructions"])
         self.assertNotIn("Python and ripgrep are not installed", compiler["instructions"])
         self.assertEqual(profiles["delivery-devops"]["ceiling"]["permissions"]["resources"]["process_count"], 64)
 
