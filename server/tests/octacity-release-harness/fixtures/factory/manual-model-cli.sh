@@ -6,6 +6,15 @@ if [ "$#" = 1 ] && [ "$1" = --version ]; then
   exit 0
 fi
 fail() { printf '%s\n' 'manual model fixture rejected its input contract' >&2; exit 64; }
+source_root=/workspace/source
+# Direct fixture tests supply their own projection. The pinned CLI uses the guest path.
+case "${1:-}" in
+  --fixture-source-root=/*)
+    source_root=${1#--fixture-source-root=}
+    [ -d "$source_root" ] || fail
+    shift
+    ;;
+esac
 [ "$#" -ge 7 ] || fail
 [ "$5" = --model=finite-model ] || fail
 if [ "$1" = --ask-for-approval=never ]; then
@@ -46,18 +55,18 @@ if contains 'bulletin-request-canary'; then
   selected_file=
   if contains 'Read only repository A.'; then
     ! contains 'Read only repository B.' && grep -Fq '"translation"' "$schema" || fail
-    selected_file=/workspace/source/README.md
+    selected_file=$source_root/README.md
     expected_code='code-guide-canary: console owns the operator interface'
   elif contains 'Read only repository B.'; then
     grep -Fq '"approved"' "$schema" || fail
-    selected_file=/workspace/source/README.md
+    selected_file=$source_root/README.md
     expected_code='repository-b-canary: approved translation rules'
   fi
   if [ -n "$selected_file" ]; then
     [ -f "$selected_file" ] && [ ! -L "$selected_file" ] && [ ! -w "$selected_file" ] || fail
     grep -Fq "$expected_code" "$selected_file" || fail
   fi
-  for path in /workspace/source/* /workspace/source/.[!.]* /workspace/source/..?*; do
+  for path in "$source_root"/* "$source_root"/.[!.]* "$source_root"/..?*; do
     [ -n "$selected_file" ] && [ "$path" = "$selected_file" ] && continue
     [ ! -e "$path" ] && [ ! -L "$path" ] || fail
   done
@@ -93,15 +102,16 @@ contains 'ticket-request-canary' && contains 'process-criteria-canary' || fail
 # Source access is explicit per assignment. The first worker has no checkout;
 # the second can read exactly the selected, immutable code guide and no Git metadata.
 if contains 'Read the selected code guide.'; then
+  selected_file=$source_root/README.md
   grep -Fq '"component"' "$schema" || fail
-  [ -f /workspace/source/README.md ] && [ ! -L /workspace/source/README.md ] || fail
-  grep -Fq 'code-guide-canary: console owns the operator interface' /workspace/source/README.md || fail
-  [ ! -w /workspace/source/README.md ] || fail
-  for path in /workspace/source/* /workspace/source/.[!.]* /workspace/source/..?*; do
-    [ "$path" = /workspace/source/README.md ] || { [ ! -e "$path" ] && [ ! -L "$path" ]; } || fail
+  [ -f "$selected_file" ] && [ ! -L "$selected_file" ] || fail
+  grep -Fq 'code-guide-canary: console owns the operator interface' "$selected_file" || fail
+  [ ! -w "$selected_file" ] || fail
+  for path in "$source_root"/* "$source_root"/.[!.]* "$source_root"/..?*; do
+    [ "$path" = "$selected_file" ] || { [ ! -e "$path" ] && [ ! -L "$path" ]; } || fail
   done
 else
-  for path in /workspace/source/* /workspace/source/.[!.]* /workspace/source/..?*; do
+  for path in "$source_root"/* "$source_root"/.[!.]* "$source_root"/..?*; do
     [ ! -e "$path" ] && [ ! -L "$path" ] || fail
   done
 fi

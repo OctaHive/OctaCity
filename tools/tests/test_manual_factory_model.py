@@ -11,6 +11,34 @@ MODEL = Path(__file__).resolve().parents[2] / "server/tests/octacity-release-har
 
 @unittest.skipUnless(os.name == "posix", "qualification peer uses the pinned Unix CLI contract")
 class ManualFactoryModelTests(unittest.TestCase):
+    def setUp(self):
+        source = tempfile.TemporaryDirectory()
+        self.addCleanup(source.cleanup)
+        self.source_root = Path(source.name).resolve()
+        self.model_command = ["/bin/sh", str(MODEL), f"--fixture-source-root={self.source_root}"]
+
+    def test_source_free_model_uses_a_private_source_root_with_a_checkout_present(self):
+        prompt = "Assess Project fit. ticket-request-canary process-criteria-canary project-goals-canary"
+        with tempfile.TemporaryDirectory() as temporary:
+            workspace = Path(temporary).resolve()
+            checkout = workspace / "checkout"
+            checkout.mkdir()
+            (checkout / "README.md").write_text("checkout contents\n", encoding="utf-8")
+            schema = workspace / "schema.json"
+            schema.write_text(json.dumps({"type": "object", "properties": {"eligible": {"type": "boolean"}}}))
+            command = [
+                *self.model_command, "--ask-for-approval=never", "exec", "--json", "--sandbox=workspace-write",
+                "--model=finite-model", f"--output-schema={schema}", "-",
+            ]
+            result = subprocess.run(command, cwd=checkout, input=prompt, text=True, capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(json.loads(result.stdout.splitlines()[-1])["result"]["eligible"])
+
+            (self.source_root / ".unexpected").touch()
+            rejected = subprocess.run(command, cwd=checkout, input=prompt, text=True, capture_output=True, timeout=5)
+            self.assertEqual(rejected.returncode, 64)
+            self.assertEqual(rejected.stdout, "")
+
     def test_model_accepts_the_pinned_plugins_workspace_arguments(self):
         with tempfile.TemporaryDirectory() as temporary:
             workspace = Path(temporary).resolve()
@@ -20,7 +48,7 @@ class ManualFactoryModelTests(unittest.TestCase):
             output.mkdir()
             schema = output / "schema.json"
             schema.write_text(json.dumps({"type":"object","properties":{"eligible":{"type":"boolean"}}}))
-            command = ["/bin/sh", str(MODEL), "--ask-for-approval=never", "exec", "--json",
+            command = [*self.model_command, "--ask-for-approval=never", "exec", "--json",
                        "--sandbox=workspace-write", "--model=finite-model", f"--output-schema={schema}",
                        "--ignore-user-config", "--config=mcp_servers={}",
                        f"--cd={scratch}", f"--add-dir={output}", "-"]
@@ -63,7 +91,7 @@ class ManualFactoryModelTests(unittest.TestCase):
                 with self.subTest(step=field):
                     schema.write_text(json.dumps({"type":"object","properties":{field:{}}}))
                     prompt = f"bulletin-request-canary bulletin-criteria-canary {assignment} {document} {handoff}"
-                    command = ["/bin/sh",str(MODEL),"--ask-for-approval=never","exec","--json","--sandbox=workspace-write","--model=finite-model",f"--output-schema={schema}","--ignore-user-config","--config=mcp_servers={}","-"]
+                    command = [*self.model_command,"--ask-for-approval=never","exec","--json","--sandbox=workspace-write","--model=finite-model",f"--output-schema={schema}","--ignore-user-config","--config=mcp_servers={}","-"]
                     result = subprocess.run(command,input=prompt,text=True,capture_output=True,check=False)
                     self.assertEqual(result.returncode,0,result.stderr)
                     self.assertEqual(json.loads(result.stdout.splitlines()[-1])["result"],expected)
@@ -78,7 +106,7 @@ class ManualFactoryModelTests(unittest.TestCase):
             schema = Path(temporary) / "schema.json"
             schema.write_text(json.dumps({"type":"object","properties":{"translation":{}}}))
             prompt = "bulletin-request-canary bulletin-criteria-canary Translate the accepted caption. glossary-canary selected-caption later-document-canary"
-            command = ["/bin/sh",str(MODEL),"--ask-for-approval=never","exec","--json","--sandbox=workspace-write","--model=finite-model",f"--output-schema={schema}","--ignore-user-config","--config=mcp_servers={}","-"]
+            command = [*self.model_command,"--ask-for-approval=never","exec","--json","--sandbox=workspace-write","--model=finite-model",f"--output-schema={schema}","--ignore-user-config","--config=mcp_servers={}","-"]
             result = subprocess.run(command,input=prompt,text=True,capture_output=True,check=False)
             self.assertEqual(result.returncode,64,"recovery must retain only the admitted document content")
 
@@ -87,7 +115,7 @@ class ManualFactoryModelTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             schema = Path(temporary) / "schema.json"
             schema.write_text(json.dumps({"type":"object","properties":{"component":{"type":"string"}}}))
-            command = ["/bin/sh",str(MODEL),"exec","--json","--sandbox=workspace-write","--ask-for-approval=never","--model=finite-model",f"--output-schema={schema}","-"]
+            command = [*self.model_command,"exec","--json","--sandbox=workspace-write","--ask-for-approval=never","--model=finite-model",f"--output-schema={schema}","-"]
             result = subprocess.run(command,input=prompt,text=True,capture_output=True,check=False)
             self.assertEqual(result.returncode,0,result.stderr)
             self.assertEqual(json.loads(result.stdout.splitlines()[-1])["result"],{"component":"console","priority":"normal"})
@@ -107,7 +135,7 @@ class ManualFactoryModelTests(unittest.TestCase):
                 with self.subTest(step=field):
                     schema.write_text(json.dumps({"type":"object","properties":{field:{}}}))
                     prompt = f"bulletin-request-canary bulletin-criteria-canary {assignment}"
-                    command = ["/bin/sh",str(MODEL),"--ask-for-approval=never","exec","--json","--sandbox=workspace-write","--model=finite-model",f"--output-schema={schema}","--ignore-user-config","--config=mcp_servers={}","-"]
+                    command = [*self.model_command,"--ask-for-approval=never","exec","--json","--sandbox=workspace-write","--model=finite-model",f"--output-schema={schema}","--ignore-user-config","--config=mcp_servers={}","-"]
                     result = subprocess.run(command,input=prompt,text=True,capture_output=True,check=False)
                     self.assertEqual(result.returncode,64,"a requested code binding must exist inside the guest")
 
@@ -116,7 +144,7 @@ class ManualFactoryModelTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             schema = Path(temporary) / "schema.json"
             schema.write_text(json.dumps({"type":"object","properties":{"component":{"type":"string"}}}))
-            command = ["/bin/sh",str(MODEL),"exec","--json","--sandbox=workspace-write","--ask-for-approval=never","--model=finite-model",f"--output-schema={schema}","-"]
+            command = [*self.model_command,"exec","--json","--sandbox=workspace-write","--ask-for-approval=never","--model=finite-model",f"--output-schema={schema}","-"]
             result = subprocess.run(command,input=prompt,text=True,capture_output=True,check=False)
             self.assertEqual(result.returncode,64,"an assigned source cannot be silently omitted")
 
@@ -125,7 +153,7 @@ class ManualFactoryModelTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             schema = Path(temporary) / "schema.json"
             schema.write_text(json.dumps({"type":"object","properties":{"eligible":{"type":"boolean"}}}))
-            command = ["/bin/sh",str(MODEL),"--ask-for-approval=never","exec","--json","--sandbox=workspace-write","--model=finite-model",f"--output-schema={schema}","--ignore-user-config","--config=mcp_servers={}","-"]
+            command = [*self.model_command,"--ask-for-approval=never","exec","--json","--sandbox=workspace-write","--model=finite-model",f"--output-schema={schema}","--ignore-user-config","--config=mcp_servers={}","-"]
             result = subprocess.run(command,input=prompt,text=True,capture_output=True,check=False)
             self.assertEqual(result.returncode,0,result.stderr)
             self.assertEqual(json.loads(result.stdout.splitlines()[-1])["result"]["eligible"],True)
@@ -142,7 +170,7 @@ class ManualFactoryModelTests(unittest.TestCase):
                 ["exec", "--json", "--sandbox=workspace-write", "--ask-for-approval=never"],
             ]:
                 with self.subTest(prefix=prefix):
-                    result = subprocess.run(["/bin/sh",str(MODEL),*prefix,"--model=finite-model",f"--output-schema={schema}","-"],input=prompt,text=True,capture_output=True,check=False)
+                    result = subprocess.run([*self.model_command,*prefix,"--model=finite-model",f"--output-schema={schema}","-"],input=prompt,text=True,capture_output=True,check=False)
                     self.assertEqual(result.returncode,0,result.stderr)
                     events = [json.loads(line) for line in result.stdout.splitlines()]
                     self.assertEqual(events[-1]["result"],{"eligible":True,"summary":"eligible-public-summary","duplicate_search":"not_requested"})

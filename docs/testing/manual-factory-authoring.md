@@ -371,6 +371,14 @@ Alpine image as user `65532:65532`, with a read-only filesystem and networking
 disabled. This isolates the reported CLI mismatch; the complete Linux
 Microsandbox release journey must still be rerun in CI on the corrected revision.
 
+Run the same process suite inside a Delivery guest even when its checkout is
+mounted at `/workspace/source`. Each Python test passes a private temporary
+source directory to the model fixture via `--fixture-source-root`. The regression
+checks that a source-free invocation succeeds with a checkout present and still
+rejects an unexpected file in its assigned source directory. The release harness
+uses the ordinary CLI invocation, which checks the real `/workspace/source`
+projection for absent or explicitly selected read-only files.
+
 The first case qualifies headless authoring and isolated execution. The packaged
 Console and recovery cases are described below. Additional compatibility matrices
 retain their separate tasks. A finite peer does not qualify real-model quality,
