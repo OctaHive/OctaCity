@@ -1034,7 +1034,7 @@ Baseline runs, expected TDD Red failures and superseded attempts remain in the
 execution log. Rerun the same check after a fix before reporting its new outcome.
 Only a nonempty all-zero array permits independent review. A required check that
 could not run uses `-1`. A missing or empty array also blocks the branch.
-Delivery v6 and v7 return candidate defects to implementation. A required check with
+Delivery v6 through v8 return candidate defects to implementation. A required check with
 the same failure on the original base, or a confirmed environment failure, ends
 at `implementation_checks_unavailable` before rework or review. A confirmed
 baseline failure appears in the Run summary with the command, exit code and
@@ -1051,7 +1051,7 @@ The rebuilt Delivery guest exposes its pinned Cargo and rustc on the default
 `PATH` from the first Coder command. Both resolve to the installed toolchain
 under `/opt/octacity/ui-verification/rust/bin`. UI preparation still uses that
 toolchain for its offline API export. For an existing Configuration, publish a
-version whose root Flow uses the typed blocker contract from Delivery v6 or v7
+version whose root Flow uses the typed blocker contract from Delivery v6 or later
 and whose Coder profile uses the rebuilt guest. Start a fresh Run from that
 version. Legacy Flow versions keep their original result contract.
 The Coder captures unchanged snapshots as well, allowing an unavailable check
@@ -1347,11 +1347,12 @@ Version-1/2 toolchain manifests require a rebuilt image for API regeneration.
 Rebuilding the stand supplies these tools for newly resolved Delivery presets.
 Use **Update dependencies** to adopt revisions of the existing logical verifier.
 Delivery v5 and v6 share the verifier with precise environment diagnostics. A
-clean OctaCity stand selects **Ticket delivery · OctaCity (v7)** with the
+clean OctaCity stand selects **Ticket delivery · OctaCity (v8)** with the
 `delivery-candidate-repository-checks-isolated-v2-ui-tester-assertions` verifier.
+It falls back to v7 when that is the latest available OctaCity preset.
 Other repositories use the compatible repository-neutral preset. Stand setup
-registers the extra v7 verifier only for the OctaCity repository. When Server
-offers v7 for that repository, setup matches the command identity, its managed
+registers this verifier only for the OctaCity repository. When Server
+offers v7 or v8 for that repository, setup matches the command identity, its managed
 major version and the exact report reference advertised by the preset,
 including its digest.
 If the compatible verifier is missing, setup reports the required command
@@ -1880,7 +1881,7 @@ the shared **Standard** launch policy; each step requests its own narrower scope
    priority/type choices and supported custom fields. Retain stable IDs and the
    catalog version. Configure **Sizes** in increasing order (initially
    `small`, `medium`, `large`) and review the Delivery specification threshold. For the complete
-   `ticket-delivery/v7` example, also publish its required semantic fields from
+   `ticket-delivery/v8` example, also publish its required semantic fields from
    the [resolver prerequisites](../../config/factory/presets/ticket-delivery/README.md#issue-snapshot-example).
 2. Prepare requirements/acceptance and classification in Issue **Properties**,
    or explicitly configure
@@ -1896,7 +1897,7 @@ the shared **Standard** launch policy; each step requests its own narrower scope
    [operator walkthrough](factory-pipeline-authoring.md#author-ticket-delivery)
    and [headless sequence](../reference/issues.md#headless-issue-snapshot-sequence).
    The generic editor includes admission controls; **Start from an example →
-   Ticket delivery · OctaCity (v7)** collects the same selections and opens an editable Flow. Keep automatic Source input and
+   Ticket delivery · OctaCity (v8)** collects the same selections and opens an editable Flow. Keep automatic Source input and
    Reporter effects disabled for this manual trial.
 4. In **Documents**, create an Issue-owned publication and a new immutable
    version. Verify they are absent from Project documents/step selectors and

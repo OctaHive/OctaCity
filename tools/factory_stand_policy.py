@@ -19,8 +19,33 @@ def load_triage_policy() -> dict:
 
 
 def load_delivery_example(snapshot: BuildSnapshot | None = None) -> dict:
+    """Resolve one-level preset aliases against explicit installer settings."""
     read_text = snapshot.read_text if snapshot else read_utf8
-    return json.loads(read_text(DELIVERY_EXAMPLE))
+    example = json.loads(read_text(DELIVERY_EXAMPLE))
+    aliases = example.pop("preset_contract_aliases", {})
+    if not isinstance(aliases, dict):
+        raise ValueError("Delivery preset_contract_aliases must be an object mapping versions to versions")
+    if not aliases:
+        return example
+    commands = example.get("candidate_commands", {})
+    instructions = example.get("versioned_instructions", {})
+    for field, entries in (("candidate_commands", commands), ("versioned_instructions", instructions)):
+        if not isinstance(entries, dict):
+            raise ValueError(f"Delivery {field} must be an object when preset aliases are used")
+        conflicts = aliases.keys() & entries.keys()
+        if conflicts:
+            raise ValueError(f"Delivery preset alias {min(conflicts)!r} conflicts with its direct entry in {field}")
+    for version, base in aliases.items():
+        if not version.strip() or not isinstance(base, str) or not base.strip():
+            raise ValueError(f"Delivery preset_contract_aliases entry {version!r} must map nonempty versions")
+        if base not in commands or base in aliases:
+            raise ValueError(
+                f"Delivery preset alias {version!r} points to {base!r}. "
+                "The target must have a direct entry in candidate_commands."
+            )
+    commands.update({version: commands[base] for version, base in aliases.items()})
+    instructions.update({version: instructions[base] for version, base in aliases.items() if base in instructions})
+    return example
 
 
 def load_delivery_check_plan(snapshot: BuildSnapshot | None = None) -> dict:

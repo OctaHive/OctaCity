@@ -469,9 +469,14 @@ def validate_staging_directory(
 def required_context_paths(repository: Path) -> tuple[str, ...]:
     """Retain current and historical bundled releases without widening the build context."""
     paths = [*REQUIRED_CONTEXT_PATHS, FACTORY_RELEASE_CATALOG]
-    manifests = _load_json(repository / FACTORY_RELEASE_CATALOG, "Factory release catalog").get("manifests")
+    catalog = _load_json(repository / FACTORY_RELEASE_CATALOG, "Factory release catalog")
+    manifests = catalog.get("manifests")
     if not isinstance(manifests, list) or not manifests:
         raise ContextError("invalid Factory release catalog")
+    supplemental = catalog.get("supplemental_assets", [])
+    if not isinstance(supplemental, list):
+        raise ContextError("invalid supplemental assets in Factory release catalog")
+    components = [(FACTORY_RELEASE_CATALOG, supplemental)]
     for relative in manifests:
         if not isinstance(relative, str) or not re.fullmatch(r"presets/[a-zA-Z0-9_-]+/v[1-9][0-9]*\.json", relative):
             raise ContextError("invalid Factory release manifest path")
@@ -481,11 +486,13 @@ def required_context_paths(repository: Path) -> tuple[str, ...]:
         if not isinstance(parts, list) or not parts:
             raise ContextError(f"invalid release parts in {manifest_path}")
         paths.append(manifest_path)
+        components.append((manifest_path, parts))
+    for origin, parts in components:
         for part in parts:
             if not isinstance(part, str) or not re.fullmatch(
                 r"(?:[a-zA-Z0-9_-]+/)+[a-zA-Z0-9_-]+\.json", part
             ):
-                raise ContextError(f"invalid release part path in {manifest_path}")
+                raise ContextError(f"invalid release part path in {origin}")
             paths.append(f"config/factory/{part}")
     return tuple(dict.fromkeys(paths))
 

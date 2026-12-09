@@ -449,9 +449,9 @@ fn examples_open_in_the_ordinary_editor_without_execution_selections_or_publicat
     let before = store.mutation_evidence_counts().await;
     for release in release::RELEASES {
       let (_, preset) = release.load().unwrap();
-      let classifies_coder_checks =
-        preset.identity().as_str() == "ticket-delivery" && matches!(preset.version().as_str(), "v6" | "v7");
-      let uses_check_plan = classifies_coder_checks && preset.version().as_str() == "v7";
+      let is_delivery = preset.identity().as_str() == "ticket-delivery";
+      let uses_check_plan = is_delivery && matches!(preset.version().as_str(), "v7" | "v8");
+      let classifies_coder_checks = uses_check_plan || (is_delivery && preset.version().as_str() == "v6");
       let draft = handler
         .handle_query(
           &context,

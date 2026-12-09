@@ -358,13 +358,14 @@ stderr and exit status and supports a local HTTP check. The proxy returns HTTP
 peer in the enclosing container also fails. The probe makes no model call and
 the enclosing container has external networking disabled.
 
-The stand context verifier and its fixture tests check that the immutable presets
-and their manifest parts reach the packaged build. The verifier first rejected
+The stand context verifier and its fixture tests check that the preset manifests,
+their parts and supplemental release assets reach the packaged build. The verifier first rejected
 the new manifest because the Docker context excluded it.
 The verifier reads `config/factory/presets/releases.json`. Adding a released
 preset requires updating that catalog and the Rust release metadata. The Rust
-parity test detects a missing entry and the context preflight detects omitted
-manifest parts.
+parity test detects a missing manifest or supplemental asset entry. The context
+preflight detects omitted files. Delivery v8 reuses the v7 manifest and declares
+its elapsed-time adjustment under `supplemental_assets`.
 
 ```sh
 python3 tools/verify_local_stand_context.py

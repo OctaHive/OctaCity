@@ -1,6 +1,7 @@
 {
   "preset": "ticket-delivery",
-  "octacity_presets": ["v7"],
+  "octacity_presets": ["v8", "v7"],
+  "preset_contract_aliases": {"v8": "v7"},
   "profiles": {
     "specification_author": "delivery-coder",
     "protected_tests": "delivery-tester-prepare",

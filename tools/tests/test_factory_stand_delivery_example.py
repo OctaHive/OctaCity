@@ -20,7 +20,65 @@ V7_VERIFIER = "delivery-candidate-repository-checks-isolated-v2-ui-tester-assert
 V7_REPORT = {"identity": "factory.base.protected_validation_report", "version": "v3", "digest": "a" * 64}
 
 
+class DeliveryPresetAliasTests(unittest.TestCase):
+    def test_rejects_an_alias_with_a_direct_contract(self):
+        for field, entry in (
+            ("candidate_commands", "custom-candidate"),
+            ("versioned_instructions", {"implementation": ["Custom review"]}),
+        ):
+            with self.subTest(field=field):
+                document = {
+                    "preset_contract_aliases": {"v8": "v7"},
+                    "candidate_commands": {"v7": "shared-candidate"},
+                    "versioned_instructions": {"v7": {"implementation": None}},
+                }
+                document[field]["v8"] = entry
+                with self.assertRaisesRegex(ValueError, rf"v8.*{field}"):
+                    self._load(document)
+
+    def test_rejects_an_unknown_or_indirect_alias_target(self):
+        for aliases, target in (
+            ({"v8": "v77"}, "v77"),
+            ({"v9": "v7", "v8": "v9"}, "v9"),
+            ({"v8": "v8"}, "v8"),
+        ):
+            with self.subTest(aliases=aliases):
+                with self.assertRaisesRegex(ValueError, rf"v8.*{target}.*candidate_commands"):
+                    self._load({"preset_contract_aliases": aliases, "candidate_commands": {"v7": "shared-candidate"}})
+
+    def test_reports_malformed_aliases_as_configuration_errors(self):
+        for aliases in ([], None, {"v8": ["v7"]}, {"v8": ""}, {"": "v7"}):
+            with self.subTest(aliases=aliases), self.assertRaisesRegex(ValueError, "preset_contract_aliases"):
+                self._load({"preset_contract_aliases": aliases, "candidate_commands": {"v7": "shared-candidate"}})
+
+    def test_reports_malformed_contract_sections_when_an_alias_uses_them(self):
+        for field in ("candidate_commands", "versioned_instructions"):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, field):
+                self._load({
+                    "preset_contract_aliases": {"v8": "v7"},
+                    "candidate_commands": {"v7": "shared-candidate"},
+                } | {field: None})
+
+    def test_preserves_legacy_explicit_contracts_without_aliases(self):
+        document = {
+            "candidate_commands": {"v7": "shared-candidate", "v8": "custom-candidate"},
+            "versioned_instructions": {"v7": {"implementation": None}, "v8": {"implementation": ["Custom review"]}},
+        }
+        self.assertEqual(self._load(document), document)
+
+    def _load(self, document: dict) -> dict:
+        policy = stand.factory_stand_policy
+        with tempfile.TemporaryDirectory() as directory:
+            example = Path(directory) / "factory-delivery-example.json"
+            example.write_text(json.dumps(document), encoding="utf-8")
+            with mock.patch.object(policy, "DELIVERY_EXAMPLE", example):
+                return policy.load_delivery_example()
+
+
 class DeliveryExampleTests(unittest.TestCase):
+    def test_prefers_delivery_v8_with_the_same_verifier_as_v7(self):
+        self._check_seed("v8", V7_VERIFIER, earlier="v7", repository="https://github.com/OctaHive/OctaCity")
+
     def test_prefers_delivery_with_checks_assigned_to_their_execution_stage(self):
         for repository in ("https://github.com/OctaHive/OctaCity", "https://github.com/octahive/octacity.git"):
             with self.subTest(repository=repository):
@@ -61,7 +119,11 @@ class DeliveryExampleTests(unittest.TestCase):
             example = root / "example.json"
             criteria = example.with_suffix(".ru.md")
             plan = root / "plan.json"
-            example.write_bytes(policy.DELIVERY_EXAMPLE.read_bytes())
+            document = json.loads(policy.DELIVERY_EXAMPLE.read_text(encoding="utf-8"))
+            document["candidate_commands"].pop("v8", None)
+            document["versioned_instructions"].pop("v8", None)
+            document["preset_contract_aliases"] = {"v8": "v7"}
+            example.write_text(json.dumps(document), encoding="utf-8")
             criteria.write_bytes(policy.DELIVERY_EXAMPLE.with_suffix(".ru.md").read_bytes())
             plan.write_bytes(policy.DELIVERY_CHECK_PLAN.read_bytes())
             git(root, "init", "-q")
@@ -72,7 +134,7 @@ class DeliveryExampleTests(unittest.TestCase):
             example.write_text("{}", encoding="utf-8")
             criteria.write_text("edited after capture", encoding="utf-8")
             with mock.patch.object(policy, "DELIVERY_EXAMPLE", example), mock.patch.object(policy, "DELIVERY_CHECK_PLAN", plan):
-                self._check_seed("v7", V7_VERIFIER,
+                self._check_seed("v8", V7_VERIFIER, earlier="v7",
                     repository="https://github.com/OctaHive/OctaCity", snapshot=snapshot)
 
     def test_seed_uses_the_legacy_snapshot_without_a_v7_plan(self):
@@ -81,7 +143,8 @@ class DeliveryExampleTests(unittest.TestCase):
             root = Path(directory).resolve()
             example = root / "example.json"
             older = policy.load_delivery_example()
-            del older["octacity_presets"], older["candidate_commands"]["v7"]
+            for version in older.pop("octacity_presets"):
+                del older["candidate_commands"][version]
             older["ui_repository"] = "https://github.com/OctaHive/OctaCity"
             example.write_text(json.dumps(older), encoding="utf-8")
             example.with_suffix(".ru.md").write_bytes(policy.DELIVERY_EXAMPLE.with_suffix(".ru.md").read_bytes())
@@ -139,7 +202,7 @@ class DeliveryExampleTests(unittest.TestCase):
                                    "steps": [{"alias": alias, "kind": "reasoning", "outcome": "observed"}
                                              for alias in expected_profiles] + [
                                              {"alias": alias, "kind": "build_command", "outcome": "observed",
-                                              **({"result": {"reference": V7_REPORT}} if available_version == "v7"
+                                              **({"result": {"reference": V7_REPORT}} if available_version in ("v7", "v8")
                                                  and alias == "protected.validation" else {})}
                                              for alias in commands] + [
                                              {"alias": "reproduction", "kind": "build_command", "outcome": "observed"}]},
@@ -214,7 +277,7 @@ class DeliveryExampleTests(unittest.TestCase):
         requests = dict(client.writes)
         resolved = requests['/api/v1/projects/project/factory-presets/resolve']
         self.assertEqual(resolved["preset"]["version"], version)
-        if version == "v7":
+        if version in ("v7", "v8"):
             self.assertEqual(resolved["repository"]["id"], "repo")
             verifier = resolved["commands"]["protected.validation"]
             self.assertEqual(verifier["build"]["execution_contract"]["major"], 1)
@@ -231,7 +294,7 @@ class DeliveryExampleTests(unittest.TestCase):
         self.assertEqual(flow["root"]["nodes"][0]["build"]["capture_write_paths"], ["ui"])
         self.assertRegex(flow["root"]["nodes"][0]["task"][0], "[А-Яа-я]")
         implementation = " ".join(flow["root"]["nodes"][0]["task"])
-        if version == "v7":
+        if version in ("v7", "v8"):
             self.assertEqual(flow["root"]["nodes"][0]["task"], released_task)
         else:
             self.assertIn("один итоговый результат каждой обязательной проверки конечного кандидата", implementation)

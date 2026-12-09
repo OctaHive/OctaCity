@@ -196,12 +196,32 @@ class LocalStandContextTests(unittest.TestCase):
         rules = VERIFY.validate_dockerignore(REPOSITORY / ".dockerignore")
         for version in ("v2", "v6", "v7"):
             manifest = f"config/factory/presets/ticket-delivery/{version}.json"
+            self.assertIn(manifest, required)
             document = json.loads((REPOSITORY / manifest).read_text(encoding="utf-8"))
             for path in (manifest, *(f"config/factory/{part}" for part in document["parts"])):
                 with self.subTest(version=version, path=path):
                     self.assertIn(path, required)
                     self.assertTrue(VERIFY.docker_path_included(path, rules))
         self.assertFalse(VERIFY.docker_path_included("config/factory/presets/ticket-delivery/private.json", rules))
+
+    def test_delivery_v8_budget_asset_is_required_in_the_build_context(self):
+        asset = "config/factory/presets/ticket-delivery/baseline-result-budget-v1.json"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for relative in (".dockerignore", *VERIFY.required_context_paths(REPOSITORY)):
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(REPOSITORY / relative, path)
+            VERIFY.validate_repository(root)
+            (root / asset).unlink()
+            with self.assertRaisesRegex(VERIFY.ContextError, "baseline-result-budget-v1.json"):
+                VERIFY.validate_repository(root)
+
+            catalog = root / VERIFY.FACTORY_RELEASE_CATALOG
+            previous = json.loads(catalog.read_text(encoding="utf-8"))
+            previous.pop("supplemental_assets", None)
+            catalog.write_text(json.dumps(previous), encoding="utf-8")
+            VERIFY.validate_repository(root)
 
     def test_context_preflight_checks_parts_declared_by_ticket_delivery_manifest(self):
         manifest = "config/factory/presets/ticket-delivery/v1.json"

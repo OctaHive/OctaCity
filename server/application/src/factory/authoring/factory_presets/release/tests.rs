@@ -1,6 +1,44 @@
 use super::*;
 
 #[test]
+fn delivery_v8_extends_only_the_baseline_gate_deadline() {
+  let (mut previous, previous_reference) = ISSUE_DELIVERY_CHECK_PLAN.load().unwrap();
+  let release = RELEASES
+    .iter()
+    .find(|release| release.identity == "ticket-delivery" && release.version == "v8")
+    .expect("Delivery v8 must be available alongside v7");
+  let (mut current, current_reference) = release.load().unwrap();
+  assert_eq!(
+    previous_reference.digest().to_string(),
+    "9ed254f9dec934b8c62c533471a4422c13bd5e82cba4090da00c8032bc47a226"
+  );
+  assert_eq!(
+    current_reference.digest().to_string(),
+    "ef51c23c69fae8eb99635320760e796fad0262dacc445ade627309dc0b2f2809"
+  );
+  fn baseline(template: &mut FlowDefinitionTemplate) -> &mut FlowTemplateNode {
+    template
+      .nodes
+      .iter_mut()
+      .find(|node| node.key.as_str() == "baseline_result")
+      .unwrap()
+  }
+  let previous_budget = baseline(&mut previous).budget;
+  assert_eq!(previous_budget.max_elapsed_millis(), 1_000);
+  let current_budget = &mut baseline(&mut current).budget;
+  assert_eq!(current_budget.max_elapsed_millis(), 60_000);
+  assert_eq!(current_budget.max_attempts(), previous_budget.max_attempts());
+  assert_eq!(current_budget.max_tokens(), previous_budget.max_tokens());
+  assert_eq!(
+    current_budget.max_cost_micro_units(),
+    previous_budget.max_cost_micro_units()
+  );
+  assert_eq!(current_budget.max_output_bytes(), previous_budget.max_output_bytes());
+  *current_budget = previous_budget;
+  assert_eq!(current, previous);
+}
+
+#[test]
 fn delivery_v7_manifest_freezes_the_plan_for_the_candidate_verifier() {
   let release = ISSUE_DELIVERY_CHECK_PLAN;
   let direct = FlowDefinitionTemplate::from_manifest(release.manifest.1, |path| {
@@ -68,7 +106,17 @@ fn factory_context_catalog_covers_every_bundled_release() {
   let mut bundled: Vec<&str> = RELEASES.iter().map(|release| release.manifest.0).collect();
   listed.sort_unstable();
   bundled.sort_unstable();
+  bundled.dedup();
   assert_eq!(listed, bundled);
+  let mut listed_assets: Vec<String> = serde_json::from_value(catalog["supplemental_assets"].clone()).unwrap();
+  let mut bundled_assets: Vec<&str> = RELEASES
+    .iter()
+    .filter_map(|release| release.elapsed_limit.map(|asset| asset.0))
+    .collect();
+  listed_assets.sort_unstable();
+  bundled_assets.sort_unstable();
+  bundled_assets.dedup();
+  assert_eq!(listed_assets, bundled_assets);
 }
 
 #[test]

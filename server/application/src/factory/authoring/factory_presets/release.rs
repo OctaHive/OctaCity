@@ -9,7 +9,7 @@ macro_rules! asset {
   };
 }
 
-macro_rules! manifest {
+macro_rules! named_asset {
   ($path:literal) => {
     ($path, asset!($path))
   };
@@ -123,66 +123,75 @@ bundled_parts!(
 pub(super) const TRIAGE: Release = Release {
   identity: "triage",
   version: "v4",
-  manifest: manifest!("presets/triage/v4.json"),
+  manifest: named_asset!("presets/triage/v4.json"),
   completion: asset!("presets/triage/completion-v3.json"),
   name: Some("Triage"),
   issue_snapshot: false,
   parameters: Some(asset!("presets/triage/parameters-v1.json")),
+  elapsed_limit: None,
 };
 const TRIAGE_RETRY_SEARCH: Release = Release {
   version: "v5",
-  manifest: manifest!("presets/triage/v5.json"),
+  manifest: named_asset!("presets/triage/v5.json"),
   ..TRIAGE
 };
 pub(super) const TICKET_DELIVERY: Release = Release {
   identity: "ticket-delivery",
   version: "v1",
-  manifest: manifest!("presets/ticket-delivery/v1.json"),
+  manifest: named_asset!("presets/ticket-delivery/v1.json"),
   completion: asset!("presets/ticket-delivery/completion-v1.json"),
   name: Some("Ticket delivery"),
   issue_snapshot: false,
   parameters: Some(asset!("presets/ticket-delivery/setup-v1.json")),
+  elapsed_limit: None,
 };
 
 const ISSUE_DELIVERY: Release = Release {
   identity: "ticket-delivery",
   version: "v2",
-  manifest: manifest!("presets/ticket-delivery/v2.json"),
+  manifest: named_asset!("presets/ticket-delivery/v2.json"),
   completion: asset!("presets/ticket-delivery/completion-v1.json"),
   name: Some("Ticket delivery"),
   issue_snapshot: true,
   parameters: Some(asset!("presets/ticket-delivery/setup-v1.json")),
+  elapsed_limit: None,
 };
 
 const PREDECESSOR_DELIVERY_DIAGNOSTICS: Release = Release {
   version: "v3",
-  manifest: manifest!("presets/ticket-delivery/v3.json"),
+  manifest: named_asset!("presets/ticket-delivery/v3.json"),
   ..TICKET_DELIVERY
 };
 
 const ISSUE_DELIVERY_DIAGNOSTICS: Release = Release {
   version: "v4",
-  manifest: manifest!("presets/ticket-delivery/v4.json"),
+  manifest: named_asset!("presets/ticket-delivery/v4.json"),
   ..ISSUE_DELIVERY
 };
 
 const ISSUE_DELIVERY_VALIDATION_DIAGNOSTICS: Release = Release {
   version: "v5",
-  manifest: manifest!("presets/ticket-delivery/v5.json"),
+  manifest: named_asset!("presets/ticket-delivery/v5.json"),
   ..ISSUE_DELIVERY_DIAGNOSTICS
 };
 
 const ISSUE_DELIVERY_CHECK_BLOCKERS: Release = Release {
   version: "v6",
-  manifest: manifest!("presets/ticket-delivery/v6.json"),
+  manifest: named_asset!("presets/ticket-delivery/v6.json"),
   ..ISSUE_DELIVERY_VALIDATION_DIAGNOSTICS
 };
 
 pub(super) const ISSUE_DELIVERY_CHECK_PLAN: Release = Release {
   version: "v7",
-  manifest: manifest!("presets/ticket-delivery/v7.json"),
+  manifest: named_asset!("presets/ticket-delivery/v7.json"),
   name: Some("Ticket delivery · OctaCity"),
   ..ISSUE_DELIVERY_CHECK_BLOCKERS
+};
+
+const ISSUE_DELIVERY_BASELINE_BUDGET: Release = Release {
+  version: "v8",
+  elapsed_limit: Some(named_asset!("presets/ticket-delivery/baseline-result-budget-v1.json")),
+  ..ISSUE_DELIVERY_CHECK_PLAN
 };
 
 #[derive(Clone, Copy)]
@@ -194,6 +203,14 @@ pub(super) struct Release {
   pub(super) name: Option<&'static str>,
   pub(super) issue_snapshot: bool,
   parameters: Option<&'static [u8]>,
+  elapsed_limit: Option<(&'static str, &'static [u8])>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NodeElapsedLimit {
+  node: FactoryKey,
+  max_elapsed_millis: u64,
 }
 
 #[derive(Default, serde::Deserialize, serde::Serialize)]
@@ -222,7 +239,7 @@ pub(super) struct Incoming {
 }
 
 // Two explicit consumer input modes and one selected-field producer example.
-pub(super) const RELEASES: [Release; 9] = [
+pub(super) const RELEASES: [Release; 10] = [
   TICKET_DELIVERY,
   ISSUE_DELIVERY,
   PREDECESSOR_DELIVERY_DIAGNOSTICS,
@@ -230,6 +247,7 @@ pub(super) const RELEASES: [Release; 9] = [
   ISSUE_DELIVERY_VALIDATION_DIAGNOSTICS,
   ISSUE_DELIVERY_CHECK_BLOCKERS,
   ISSUE_DELIVERY_CHECK_PLAN,
+  ISSUE_DELIVERY_BASELINE_BUDGET,
   TRIAGE,
   TRIAGE_RETRY_SEARCH,
 ];
@@ -243,7 +261,7 @@ pub fn delivery_installation_schemas() -> Result<BTreeMap<&'static str, FlowData
   };
   let legacy = load(TICKET_DELIVERY)?;
   let diagnostics = load(ISSUE_DELIVERY_VALIDATION_DIAGNOSTICS)?;
-  let current = load(ISSUE_DELIVERY_CHECK_PLAN)?;
+  let current = load(ISSUE_DELIVERY_BASELINE_BUDGET)?;
   let key = |value| FactoryKey::new(value).map_err(|_| ApplicationError::invalid());
   let mut schemas = [
     ("candidate_capture_facts", "candidate_capture_facts", &current),
@@ -289,7 +307,7 @@ impl Release {
   }
 
   pub(super) fn load(self) -> Result<(FlowDefinitionTemplate, ImmutableReference), ApplicationError> {
-    let template = FlowDefinitionTemplate::from_manifest(self.manifest.1, |path| {
+    let mut template = FlowDefinitionTemplate::from_manifest(self.manifest.1, |path| {
       bundled_part(path.as_str())
         .map(<[u8]>::to_vec)
         .ok_or(FactoryError::InvalidConfiguration {
@@ -297,6 +315,24 @@ impl Release {
         })
     })
     .map_err(|_| ApplicationError::invalid())?;
+    if let Some((_, bytes)) = self.elapsed_limit {
+      // Apply the release's elapsed-time adjustment before hashing the expanded template.
+      let limit: NodeElapsedLimit = serde_json::from_slice(bytes).map_err(|_| ApplicationError::invalid())?;
+      let node = template
+        .nodes
+        .iter_mut()
+        .find(|node| node.key == limit.node)
+        .ok_or_else(ApplicationError::invalid)?;
+      let budget = node.budget;
+      node.budget = BudgetLimit::new(
+        budget.max_attempts(),
+        limit.max_elapsed_millis,
+        budget.max_tokens(),
+        budget.max_cost_micro_units(),
+        budget.max_output_bytes(),
+      )
+      .map_err(|_| ApplicationError::invalid())?;
+    }
     let completion: serde_json::Value =
       serde_json::from_slice(self.completion).map_err(|_| ApplicationError::invalid())?;
     let mut content = serde_json::json!({"template":template,"completion":completion});

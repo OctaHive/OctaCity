@@ -2,7 +2,7 @@
 
 ## Issue snapshot example
 
-`v7.json` is the OctaCity-specific Issue-snapshot `ticket-delivery` release. Use v6 for other repositories. Resolve its exact
+Preset v8 is the current OctaCity-specific Issue-snapshot `ticket-delivery` release. Use v6 for other repositories. Resolve its exact
 reference from the Project preset catalog through the resolver API. Select the
 Project's published field-definition version and an explicit admission policy:
 
@@ -71,7 +71,7 @@ selects no comment or document text. Add any required ordinary fields, explicit
 materials/evidence and per-step projections through the generic Flow contract;
 prose grants no evidence or approval authority. The generic Flow editor supports
 Issue field/material selections and explicit admission mappings. Its **Start from
-an example → Ticket delivery · OctaCity (v7)** action opens the ordinary Flow editor
+an example → Ticket delivery · OctaCity (v8)** action opens the ordinary Flow editor
 immediately. Configure Project fields, admission, executors, commands and the
 publication target in that editor. API resolution/publication remains available; see the
 [operator walkthrough](../../../../docs/operations/factory-pipeline-authoring.md#author-ticket-delivery).
@@ -105,6 +105,20 @@ URL. Ordinary Flow validation requires the full accepted candidate tree as the
 verifier's source. New Flows reject repeated check class names and commands that
 the installed unittest driver cannot run during configuration validation.
 Narrow writable paths independently for Coder.
+
+Release v8 expands the same `v7.json` manifest with the elapsed-time limit in
+`baseline-result-budget-v1.json`. The release includes the adjusted template
+in its content digest. The stand shares the verifier selection and task
+instructions between v7 and v8. The `baseline_result` gate has 60 seconds to
+route the saved baseline report. `tests_on_base` keeps its own command and
+budget. Published Flows and admitted Runs retain their pinned limits.
+
+The stand's `preset_contract_aliases` map in `factory-delivery-example.json`
+shares the verifier and any `versioned_instructions` from a version declared
+directly in `candidate_commands`. An alias has a single target. A target that
+is itself an alias, a missing target, or a direct entry for the alias in either
+settings section causes a configuration error. Existing examples with direct
+version entries can omit `preset_contract_aliases`.
 
 Coder reports its own relevant public checks in `public_checks`. After review,
 the verifier runs
