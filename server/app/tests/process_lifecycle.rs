@@ -929,10 +929,11 @@ from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0, sys.argv[1])
 from factory_delivery_setup import archive_runtime_catalog, current_runtime_catalog, recover_retained_command_contracts
-from factory_execution_contracts import declare, retain_available
+from factory_execution_contracts import declare, logical_declaration, retain_available
 
 request = json.load(sys.stdin)
 catalog = request['catalog']
+declaration = logical_declaration('delivery-check', 1, request['input'])
 root, scenario = Path(sys.argv[2]), sys.argv[4]
 assert not (root / 'evidence').exists()
 run = subprocess.run
@@ -960,14 +961,14 @@ with patch.object(subprocess, 'run', side_effect=offline_server):
         assert recover_retained_command_contracts(catalog, catalog['projects'][0], root)
     elif scenario == 'extend_verifier':
         compiler = request['addition']['command']
-        declare(catalog, 'delivery-check', 1, compiler, request['input'], retain_contract=True)
+        declare(catalog, declaration, compiler, retain_contract=True)
         catalog['commands'].append(compiler)
     elif scenario.startswith('project_'):
         catalog = current_runtime_catalog(catalog, [catalog['commands'][0]['plugin']])
     else:
         if scenario != 'two_verifiers':
             assert not recover_retained_command_contracts(catalog, catalog['projects'][0], root)
-        declare(catalog, 'delivery-check', 1, catalog['commands'][0], request['input'], retain_contract=True)
+        declare(catalog, declaration, catalog['commands'][0], retain_contract=True)
     if not scenario.startswith('project_'):
         retain_available(catalog)
 json.dump(catalog, sys.stdout)
