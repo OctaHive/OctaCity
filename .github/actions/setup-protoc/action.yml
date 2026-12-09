@@ -1,0 +1,20 @@
+name: Set up protobuf compiler
+description: Install protoc and its includes for the build runner
+
+runs:
+  using: composite
+  steps:
+    - name: Install protobuf compiler on Unix
+      if: runner.os != 'Windows'
+      uses: taiki-e/install-action@83ac0ad63c0167e6f06796fab0fce28db1bf3db0 # v2.87.22
+      with:
+        tool: protoc
+        fallback: none
+    - name: Install pinned protobuf compiler on Windows
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $stager = Join-Path $env:GITHUB_ACTION_PATH '../../../tools/stage_windows_protoc.py'
+        $protoc = python $stager
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        & $protoc --version

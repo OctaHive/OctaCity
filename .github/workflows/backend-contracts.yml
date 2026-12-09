@@ -126,10 +126,8 @@ jobs:
           toolchain: 1.99.0
       - name: Set up Microsandbox guest agent for the Agent build
         uses: ./octacity/.github/actions/setup-microsandbox-agentd
-      - uses: taiki-e/install-action@83ac0ad63c0167e6f06796fab0fce28db1bf3db0 # v2.87.22
-        with:
-          tool: protoc
-          fallback: none
+      - name: Install protobuf compiler
+        uses: ./octacity/.github/actions/setup-protoc
       - name: Install Linux Agent build dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install --yes libcap-ng-dev
@@ -666,10 +664,8 @@ jobs:
           toolchain: 1.99.0
       - name: Set up Microsandbox guest agent
         uses: ./octacity/.github/actions/setup-microsandbox-agentd
-      - uses: taiki-e/install-action@83ac0ad63c0167e6f06796fab0fce28db1bf3db0 # v2.87.22
-        with:
-          tool: protoc
-          fallback: none
+      - name: Install protobuf compiler
+        uses: ./octacity/.github/actions/setup-protoc
       - name: Prepare pinned Windows WHP Microsandbox environment
         shell: pwsh
         working-directory: octacity

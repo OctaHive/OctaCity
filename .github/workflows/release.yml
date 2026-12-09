@@ -73,10 +73,7 @@ jobs:
       - name: Set up Microsandbox guest agent
         uses: ./octacity/.github/actions/setup-microsandbox-agentd
       - name: Install protobuf compiler
-        uses: taiki-e/install-action@83ac0ad63c0167e6f06796fab0fce28db1bf3db0 # v2.87.22
-        with:
-          tool: protoc
-          fallback: none
+        uses: ./octacity/.github/actions/setup-protoc
       - name: Install Linux system dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install --yes libcap-ng-dev
