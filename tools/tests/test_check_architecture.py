@@ -114,9 +114,10 @@ class ArchitecturePolicyTests(unittest.TestCase):
             {d["name"] for d in packages[registry]["dependencies"]}
         ), "the registry must remain transport neutral")
 
-    def test_windows_git_path_support_is_specific_to_changeset_capture(self):
+    def test_windows_path_support_is_specific_to_changeset_and_microsandbox_adapters(self):
         for name, expected in (
             ("octacity-changeset", []),
+            ("octacity-execution-microsandbox", []),
             ("octacity-source", ["ARCH012_UNREVIEWED_EXTERNAL_DEPENDENCY"]),
         ):
             with self.subTest(package=name):

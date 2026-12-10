@@ -89,10 +89,9 @@ ROLE_ALLOWED_EXTERNAL_DEPENDENCIES = {
 # depending on the same libraries.
 PACKAGE_ALLOWED_EXTERNAL_DEPENDENCIES = {
     # The execution adapter maps the pinned SDK's typed image errors to
-    # provider-neutral preparation causes; SDK types stay inside this package.
-    "octacity-execution-microsandbox": frozenset({"microsandbox-image"}),
-    # Only trusted Git capture needs semantics-preserving Windows path spelling;
-    # this filesystem helper grants no provider or transport capability.
+    # provider-neutral preparation causes and adapts Windows mount paths to the SDK.
+    "octacity-execution-microsandbox": frozenset({"dunce", "microsandbox-image"}),
+    # Trusted Git capture needs semantics-preserving Windows path spelling.
     "octacity-changeset": frozenset({"dunce"}),
     # The single GitHub provider owns its SDK and bounded HTTP body handling.
     # Delivery/Source/Reporter contracts and the general engine remain neutral.

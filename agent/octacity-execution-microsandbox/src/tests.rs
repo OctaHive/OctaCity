@@ -854,7 +854,8 @@ async fn a_missing_pinned_image_refuses_locally_before_any_vm_or_registry_access
   };
   assert_eq!(
     error.preparation_failure(),
-    Some(octacity_execution::ExecutionPreparationFailure::ImageNotCached)
+    Some(octacity_execution::ExecutionPreparationFailure::ImageNotCached),
+    "expected a local cache miss from the SDK, got {error}"
   );
   assert!(
     format!("{error}").contains("image not cached"),

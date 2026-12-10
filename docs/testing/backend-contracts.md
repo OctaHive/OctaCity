@@ -2687,7 +2687,13 @@ Additional coverage reads the real durable Job-event shape through the
 preparation-aware Build adapter without model artifacts. Browser fixtures open
 and reload the public Run route with `image_not_cached`; the specific cause and
 failed-step navigation remain visible. The pinned SDK cache-miss test starts no
-VM and no pipeline. Archive-restoration unit tests supply finite local command
+VM and no pipeline. On Windows, the test uses paths returned by `canonicalize`.
+Microsandbox 0.7.15 rejects the drive colon in a verbatim bind path before image
+lookup. The execution adapter simplifies equivalent paths at the SDK boundary
+while retaining canonical paths for host-side checks. The test requires the
+typed cache miss and prints the underlying error on failure.
+
+Archive-restoration unit tests supply finite local command
 peers; they do not claim a successful live Delivery qualification. No stand
 Pipeline was dispatched during this work.
 

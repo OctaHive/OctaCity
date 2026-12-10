@@ -320,8 +320,7 @@ impl OciEngine for MicrosandboxEngine {
           .metrics_sample_interval(self.metrics_sample_interval)
           .label(OWNER_LABEL, &self.agent_id)
           .volume(&plan.guest_release, |mount| {
-            factory_mount_owner(mount, factory_owner)
-              .bind(&runner.release_root)
+            bind_host_path(mount, &runner.release_root, factory_owner)
               .readonly()
               .nosuid()
               .nodev()
@@ -343,8 +342,7 @@ impl OciEngine for MicrosandboxEngine {
           // read-only anchor supplies only their empty destination directories,
           // keeping the rest of the job root outside the guest.
           builder = builder.volume(&plan.guest_job_root, |mount| {
-            factory_mount_owner(mount, factory_owner)
-              .bind(workspace_anchor)
+            bind_host_path(mount, workspace_anchor, factory_owner)
               .readonly()
               .noexec()
               .nosuid()
@@ -353,8 +351,7 @@ impl OciEngine for MicrosandboxEngine {
         }
         for writable in &plan.writable_mounts {
           builder = builder.volume(&writable.guest, |mount| {
-            factory_mount_owner(mount, factory_owner)
-              .bind(&writable.host)
+            bind_host_path(mount, &writable.host, factory_owner)
               .quota(writable.quota_mib)
               .nosuid()
               .nodev()
@@ -362,8 +359,7 @@ impl OciEngine for MicrosandboxEngine {
         }
         for readonly in &plan.read_only_mounts {
           builder = builder.volume(&readonly.guest, |mount| {
-            factory_mount_owner(mount, factory_owner)
-              .bind(&readonly.host)
+            bind_host_path(mount, &readonly.host, factory_owner)
               .readonly()
               .nosuid()
               .nodev()
@@ -371,8 +367,7 @@ impl OciEngine for MicrosandboxEngine {
         }
         if let Some(identity) = &plan.workload_identity {
           builder = builder.volume(WORKLOAD_IDENTITY_PATH, |mount| {
-            factory_mount_owner(mount, factory_owner)
-              .bind(identity)
+            bind_host_path(mount, identity, factory_owner)
               .readonly()
               .nosuid()
               .nodev()
@@ -380,8 +375,7 @@ impl OciEngine for MicrosandboxEngine {
         }
         if let Some(protected_inputs) = &plan.protected_inputs {
           builder = builder.volume(FACTORY_PROTECTED_INPUT_ROOT, |mount| {
-            factory_mount_owner(mount, factory_owner)
-              .bind(protected_inputs)
+            bind_host_path(mount, protected_inputs, factory_owner)
               .readonly()
               .noexec()
               .nosuid()
@@ -390,8 +384,7 @@ impl OciEngine for MicrosandboxEngine {
         }
         for (_, executable, guest_path) in &plan.external_executables {
           builder = builder.volume(guest_path, |mount| {
-            factory_mount_owner(mount, factory_owner)
-              .bind(executable)
+            bind_host_path(mount, executable, factory_owner)
               .readonly()
               .nosuid()
               .nodev()
@@ -404,25 +397,19 @@ impl OciEngine for MicrosandboxEngine {
         }
         if let Some(cache) = &plan.cache {
           builder = builder.volume(CACHE_DIRECTORY_PATH, |mount| {
-            factory_mount_owner(mount, factory_owner)
-              .bind(&cache.mounts.local_directory)
+            bind_host_path(mount, &cache.mounts.local_directory, factory_owner)
               .quota(cache.quota_mib)
               .nosuid()
               .nodev()
           });
           if let Some(token) = &cache.mounts.token_file {
             builder = builder.volume(CACHE_TOKEN_PATH, |mount| {
-              factory_mount_owner(mount, factory_owner)
-                .bind(token)
-                .readonly()
-                .nosuid()
-                .nodev()
+              bind_host_path(mount, token, factory_owner).readonly().nosuid().nodev()
             });
           }
           if let Some(certificate) = &cache.mounts.ca_certificate_file {
             builder = builder.volume(CACHE_CA_CERTIFICATE_PATH, |mount| {
-              factory_mount_owner(mount, factory_owner)
-                .bind(certificate)
+              bind_host_path(mount, certificate, factory_owner)
                 .readonly()
                 .nosuid()
                 .nodev()
@@ -573,9 +560,11 @@ impl OciEngine for MicrosandboxEngine {
   }
 }
 
-// Preserve private host permissions while presenting Factory bind files to the
-// same non-root guest owner used for exec. Ordinary jobs retain SDK defaults.
-fn factory_mount_owner(mount: MountBuilder, owner: Option<(u32, u32)>) -> MountBuilder {
+fn bind_host_path(mount: MountBuilder, host: &Path, owner: Option<(u32, u32)>) -> MountBuilder {
+  // The SDK's mount wire format accepts ordinary drive paths on Windows.
+  // Keep the canonical path for host-side checks and simplify only the SDK argument.
+  let mount = mount.bind(dunce::simplified(host));
+  // Present Factory bind files to the same non-root guest owner used for exec.
   match owner {
     Some((uid, gid)) => mount.owner(uid, gid),
     None => mount,

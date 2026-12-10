@@ -9,6 +9,7 @@ description = "Microsandbox OCI hypervisor engine for OctaCity"
 
 [dependencies]
 async-trait.workspace = true
+dunce.workspace = true
 microsandbox.workspace = true
 microsandbox-image.workspace = true
 octacity-execution = { path = "../octacity-execution" }
