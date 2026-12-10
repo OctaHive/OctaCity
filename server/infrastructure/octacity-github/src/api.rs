@@ -277,6 +277,12 @@ fn text<'a>(value: &'a Value, path: &str) -> Result<&'a str, FailureClass> {
     .and_then(Value::as_str)
     .ok_or(FailureClass::ProtocolFault)
 }
+pub(crate) fn same_api_origin(expected: &url::Url, target: &url::Url) -> bool {
+  target.origin() == expected.origin()
+    && target.username().is_empty()
+    && target.password().is_none()
+    && target.fragment().is_none()
+}
 pub(crate) fn object_id(value: &str) -> bool {
   value.len() == 40 && value.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }

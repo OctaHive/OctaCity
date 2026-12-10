@@ -420,3 +420,72 @@ The provider endpoints follow GitHub's
 [PR read](https://docs.github.com/en/rest/pulls/pulls#get-a-pull-request) and
 [commit check-runs read](https://docs.github.com/en/rest/checks/runs#list-check-runs-for-a-git-reference)
 contracts.
+
+## Head-scoped review reader v2
+
+An installation that supports head-scoped feedback advertises `max = 2` in
+`[protocol.review]`. It can keep `min = 1` for existing metadata and check reads.
+Before dispatch the host verifies the executable, advertised version and
+profile. The GitHub adapter resolves and checks the installed `vcs_read` grant
+inside the process before any provider I/O. Use a credential scoped to the
+repository with read permissions for **Metadata**, **Pull requests** and
+**Checks**. Current Issue inspection uses version 1.
+
+Version 2 `reviews` and `checks` require an exact commit SHA. The GitHub adapter
+verifies that the PR is open and both sides belong to the installed repository.
+It checks the PR identity and head before and after each page. A changed head,
+closed PR or mismatched repository yields `conflict`. Continuations are tied to
+the operation, read, repository, PR, head and page bounds. The adapter issues
+requests through the installed API path. It accepts equivalent GitHub
+repository-ID paths and case differences in the owner and repository names of
+links and review records. The API origin, prefix and operation path must still
+match. When a `last` link establishes the final page, the v2 cursor carries
+that bound across subsequent requests. A missing `next` before the bound or
+a contradictory `last` yields `protocol_fault`. Version 1 keeps its existing
+cursor format and pagination rules.
+
+`reviews` returns submitted change requests, approvals and dismissals for the
+exact head. Each record carries the stable review ID, account ID, submission
+time in Unix microseconds and currently observed repository permission. The
+adapter verifies the account's identity against the repository permission
+endpoint. Plain comments, pending reviews, known bot accounts and historical
+commits carry no review decision in the response. A review or inline comment
+with an explicit `user: null` is skipped. A missing `user` field or malformed
+author identity in an otherwise eligible record yields `protocol_fault`.
+For each authorized change request the reader requests up to 100 inline
+comments in one page, even when the summary is empty or the outer review page
+contains a single review. It keeps findings from the submitting reviewer on
+the original PR, review and commit.
+Findings carry a repository-relative path, optional line and diff side, and
+reference text. Thread replies and diff hunks stay outside the result. Each
+summary or finding body is limited to 4096 UTF-8 bytes. The reader examines at
+most 100 inline comments across one response page, including comments that
+are filtered out. A continuation or a response that exceeds this budget
+yields `protocol_fault`.
+[GitHub pull request reviews](https://docs.github.com/en/rest/pulls/reviews#list-reviews-for-a-pull-request)
+[GitHub inline review comments](https://docs.github.com/en/rest/pulls/reviews#list-comments-for-a-pull-request-review)
+[GitHub repository permissions](https://docs.github.com/en/rest/collaborators/collaborators#get-repository-permissions-for-a-user)
+
+`checks` requests all attempts for the exact SHA. A record carries the GitHub App
+ID, check suite ID and start and completion times in Unix microseconds when
+available. The App slug is display metadata. Missing or tied times can leave
+attempt order unknown. When GitHub reports completion before the start, the
+adapter omits both times for that attempt. Its conclusion, including
+`skipped`, and the other results on the page remain available. GitHub caps
+this endpoint at the latest 1000 check suites.
+The adapter samples the first suite with a page size of one and returns
+`unsupported` when the suite count exceeds the cap. The suite count must agree
+with the presence of a next page and any advertised last page. The number of
+distinct suite IDs seen in the check page and suite sample together cannot
+exceed the reported count. A nonzero check count with zero suites or other
+contradictory suite evidence yields `protocol_fault`. `coverage` carries the
+one-based page number and provider `total_count`. The protocol verifies their consistency with the page
+size and continuation. A completed check without a verified producer remains an
+observation. The response excludes raw check output, logs and annotations.
+[GitHub check runs](https://docs.github.com/en/rest/checks/runs#list-check-runs-for-a-git-reference)
+[GitHub check suites](https://docs.github.com/en/rest/checks/suites#list-check-suites-for-a-git-reference)
+
+Consumers must finish the bounded paging pass and reconcile counts and
+duplicate IDs across pages before applying any policy. The read protocol
+supplies scoped evidence. The caller owns reviewer and producer eligibility,
+retry reconciliation and any decision to start rework.

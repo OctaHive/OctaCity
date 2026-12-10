@@ -177,10 +177,20 @@ impl GithubWorkProvider {
               .await
               .map(review::Outcome::Observed)
           }
-          review::Command::Checks(_) => {
-            crate::review_reader::checks(&self.api, &repository.owner, &repository.name, &access.credential, read)
+          review::Command::Checks(_) => crate::review_reader::checks(
+            &self.api,
+            &repository.owner,
+            &repository.name,
+            &access.credential,
+            read,
+            intent.protocol_version == review::HEAD_SCOPED_PROTOCOL_VERSION,
+          )
+          .await
+          .map(review::Outcome::Checks),
+          review::Command::Reviews(_) => {
+            crate::review_reader::reviews(&self.api, &repository.owner, &repository.name, &access.credential, read)
               .await
-              .map(review::Outcome::Checks)
+              .map(review::Outcome::Reviews)
           }
           _ => Err(FailureClass::Unsupported.into()),
         }

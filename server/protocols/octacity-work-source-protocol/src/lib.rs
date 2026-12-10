@@ -151,10 +151,8 @@ pub fn decode_response(bytes: &[u8], request: &Request) -> Result<Response, Prot
   {
     common::require_message_size(bytes, intent.max_page_bytes as usize).map_err(|_| ProtocolError::LimitExceeded)?;
   }
-  if let Request::Review(review::Request {
-    command: review::Command::Observe(intent) | review::Command::Checks(intent) | review::Command::Authorize(intent),
-    ..
-  }) = request
+  if let Request::Review(request) = request
+    && let Some(intent) = request.command.intent()
   {
     common::require_message_size(bytes, intent.max_page_bytes as usize).map_err(|_| ProtocolError::LimitExceeded)?;
   }

@@ -75,3 +75,65 @@ fn authorization_and_cancellation_are_correlated_without_observation_authority()
   response["message"]["outcome"]["payload"]["read_id"] = json!("c".repeat(64));
   assert!(decode_response(&serde_json::to_vec(&response).unwrap(), &request).is_err());
 }
+
+#[test]
+fn submitted_reviews_require_v2_and_reject_unbound_or_malformed_pages() {
+  let mut wire = request();
+  wire["message"]["command"]["operation"] = json!("reviews");
+  wire["message"]["command"]["payload"]["head"] = json!("original-head");
+  assert!(decode_request(&serde_json::to_vec(&wire).unwrap()).is_err());
+  wire["message"]["protocol_version"] = json!(2);
+  let request = decode_request(&serde_json::to_vec(&wire).unwrap()).unwrap();
+  let response = json!({"family":"review","message":{"protocol_version":2,"request_id":"review-read",
+    "outcome":{"status":"reviews","payload":{
+      "subject":{"read_id":"a".repeat(64),"configuration_digest":"b".repeat(64),"resource_id":"code-repository","item_id":"native-review"},
+      "head":"original-head","items":[{"id":"41","reviewer_id":"7","permission":"write",
+        "state":"changes_requested","submitted_at_micros":1792139400000000_u64,"body":"Fix the null case.\nAdd coverage.","findings":[]}],
+      "next_cursor":null}}}});
+  assert!(decode_response(&serde_json::to_vec(&response).unwrap(), &request).is_ok());
+  for (path, value) in [
+    ("/head", json!("different-head")),
+    ("/subject/item_id", json!("different-review")),
+    ("/items/0/body", json!("x".repeat(4097))),
+    ("/items/0/body", json!("a\0b")),
+    ("/items/0/state", json!("approved")),
+    ("/items/0/permission", json!("none")),
+    ("/items/0/submitted_at_micros", json!("yesterday")),
+    (
+      "/items/0/findings",
+      json!([{"id":"51","path":"../outside","line":1,"side":"right","body":"Wrong path"}]),
+    ),
+  ] {
+    let mut invalid = response.clone();
+    *invalid["message"]["outcome"]["payload"].pointer_mut(path).unwrap() = value;
+    assert!(
+      decode_response(&serde_json::to_vec(&invalid).unwrap(), &request).is_err(),
+      "{path}"
+    );
+  }
+}
+
+#[test]
+fn head_scoped_check_decoder_rejects_an_incomplete_first_page() {
+  let mut wire = request();
+  wire["message"]["protocol_version"] = json!(2);
+  wire["message"]["command"]["operation"] = json!("checks");
+  wire["message"]["command"]["payload"]["head"] = json!("original-head");
+  let request = decode_request(&serde_json::to_vec(&wire).unwrap()).unwrap();
+  let mut response = json!({"family":"review","message":{"protocol_version":2,"request_id":"review-read",
+    "outcome":{"status":"checks","payload":{
+      "subject":{"read_id":"a".repeat(64),"configuration_digest":"b".repeat(64),"resource_id":"code-repository","item_id":"native-review"},
+      "head":"original-head","items":[{"id":"7","name":"unit tests","producer":null,"producer_id":"19",
+        "attempt":{"suite_id":"4","started_at_micros":100,"completed_at_micros":200},"state":"completed","conclusion":"failure","url":null}],
+      "coverage":{"page":1,"total_count":1},"next_cursor":null}}}});
+  assert!(decode_response(&serde_json::to_vec(&response).unwrap(), &request).is_ok());
+  response["message"]["outcome"]["payload"]["coverage"]["total_count"] = json!(2);
+  assert!(decode_response(&serde_json::to_vec(&response).unwrap(), &request).is_err());
+  response["message"]["outcome"]["payload"]["coverage"] = json!({"page":2,"total_count":51});
+  assert!(decode_response(&serde_json::to_vec(&response).unwrap(), &request).is_err());
+  wire["message"]["command"]["payload"]["cursor"] = json!("opaque-continuation");
+  let continued = decode_request(&serde_json::to_vec(&wire).unwrap()).unwrap();
+  assert!(decode_response(&serde_json::to_vec(&response).unwrap(), &continued).is_ok());
+  response["message"]["outcome"]["payload"]["coverage"]["total_count"] = json!(52);
+  assert!(decode_response(&serde_json::to_vec(&response).unwrap(), &continued).is_err());
+}

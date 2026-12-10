@@ -1,8 +1,18 @@
 //! Independently authorized, read-only code review observations.
 use crate::*;
+use std::{
+  collections::BTreeSet,
+  num::{NonZeroU32, NonZeroU64},
+};
 
-/// Supported review reader protocol, independent of ticket and Delivery roles.
+/// Original metadata and display-only check protocol.
 pub const PROTOCOL_VERSION: u16 = 1;
+/// Head-scoped human reviews and check provenance protocol.
+pub const HEAD_SCOPED_PROTOCOL_VERSION: u16 = 2;
+/// Maximum UTF-8 bytes retained from a submitted review body.
+pub const MAX_REVIEW_BODY_BYTES: usize = 4096;
+/// Maximum inline findings in one human review page.
+pub const MAX_REVIEW_FINDINGS: u16 = 100;
 /// One bounded read or cancellation, without publication or merge operations.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -27,6 +37,8 @@ pub enum Command {
   Observe(Box<Intent>),
   /// Read one bounded page of checks for the original head.
   Checks(Box<Intent>),
+  /// Read one bounded page of submitted human decisions for the exact current head.
+  Reviews(Box<Intent>),
   /// Resolve only current installed repository read authority, without provider I/O.
   Authorize(Box<Intent>),
   /// Stop only the original read.
@@ -192,6 +204,8 @@ pub enum Outcome {
   Observed(Observation),
   /// One original-head check page; continuation means incomplete facts.
   Checks(CheckPage),
+  /// One current-head human review page; continuation means incomplete facts.
+  Reviews(ReviewPage),
   /// Current installed repository read grant.
   Authorized(Subject),
   /// Same-read cancellation acknowledgement.
@@ -205,7 +219,9 @@ pub enum Outcome {
 impl Request {
   /// Checks the closed role and input scope.
   pub fn validate(&self) -> Result<(), ProtocolError> {
-    if self.protocol_version != PROTOCOL_VERSION {
+    if !matches!(self.protocol_version, PROTOCOL_VERSION | HEAD_SCOPED_PROTOCOL_VERSION)
+      || (matches!(self.command, Command::Reviews(_)) && self.protocol_version != HEAD_SCOPED_PROTOCOL_VERSION)
+    {
       return Err(ProtocolError::IncompatibleVersion);
     }
     field(&self.request_id)?;
@@ -217,7 +233,7 @@ impl Request {
         }
         Ok(())
       }
-      Command::Checks(intent) => {
+      Command::Checks(intent) | Command::Reviews(intent) => {
         intent.validate()?;
         field(intent.head.as_deref().ok_or(ProtocolError::Invalid)?)
       }
@@ -242,31 +258,214 @@ impl Response {
       }
       (Outcome::Authorized(subject), Command::Authorize(intent)) if *subject == intent.subject() => Ok(()),
       (Outcome::Acknowledged { read_id }, Command::Cancel { target_read_id }) if read_id == target_read_id => Ok(()),
-      (Outcome::Checks(page), Command::Checks(intent))
-        if page.subject == intent.subject() && Some(&page.head) == intent.head.as_ref() =>
-      {
-        if page.items.len() > intent.max_items as usize {
-          return Err(ProtocolError::LimitExceeded);
+      (Outcome::Checks(page), Command::Checks(intent)) => {
+        validate_page(
+          intent,
+          &page.subject,
+          &page.head,
+          page.items.len(),
+          page.next_cursor.as_deref(),
+        )?;
+        let head_scoped = request.protocol_version == HEAD_SCOPED_PROTOCOL_VERSION;
+        if head_scoped != page.coverage.is_some() {
+          return Err(ProtocolError::Invalid);
         }
-        let mut ids = std::collections::BTreeSet::new();
+        if let Some(coverage) = &page.coverage {
+          coverage.validate(intent, page.items.len(), page.next_cursor.is_some())?;
+        }
+        let mut ids = BTreeSet::new();
         for check in &page.items {
           field(&check.id)?;
           field(&check.name)?;
-          for value in [&check.producer, &check.url].into_iter().flatten() {
+          for value in [&check.producer, &check.producer_id, &check.url].into_iter().flatten() {
             field(value)?;
           }
-          if !ids.insert(&check.id) || (check.state != CheckState::Completed && check.conclusion.is_some()) {
+          if !ids.insert(&check.id)
+            || (check.state != CheckState::Completed && check.conclusion.is_some())
+            || (!head_scoped && check.producer_id.is_some())
+            || (head_scoped != check.attempt.is_some())
+          {
             return Err(ProtocolError::Invalid);
           }
+          if let Some(attempt) = &check.attempt {
+            if let Some(suite) = &attempt.suite_id {
+              field(suite)?;
+            }
+            if let Some((started, completed)) = attempt.started_at_micros.zip(attempt.completed_at_micros)
+              && completed < started
+            {
+              return Err(ProtocolError::Invalid);
+            }
+          }
         }
-        if let Some(cursor) = &page.next_cursor {
-          common::require_bounded_text(cursor, source::MAX_CURSOR_BYTES).map_err(|_| ProtocolError::Invalid)?;
+        Ok(())
+      }
+      (Outcome::Reviews(page), Command::Reviews(intent)) => {
+        validate_page(
+          intent,
+          &page.subject,
+          &page.head,
+          page.items.len(),
+          page.next_cursor.as_deref(),
+        )?;
+        let mut ids = BTreeSet::new();
+        let mut findings = BTreeSet::new();
+        for item in &page.items {
+          field(&item.id)?;
+          field(&item.reviewer_id)?;
+          if !ids.insert(&item.id) {
+            return Err(ProtocolError::Invalid);
+          }
+          if item.state != ReviewState::ChangesRequested && (item.body.is_some() || !item.findings.is_empty()) {
+            return Err(ProtocolError::Invalid);
+          }
+          if let Some(body) = &item.body {
+            validate_review_body(body)?;
+          }
+          for finding in &item.findings {
+            finding.validate()?;
+            if !findings.insert(&finding.id) {
+              return Err(ProtocolError::Invalid);
+            }
+            if findings.len() > usize::from(MAX_REVIEW_FINDINGS) {
+              return Err(ProtocolError::LimitExceeded);
+            }
+          }
         }
         Ok(())
       }
       _ => Err(ProtocolError::Invalid),
     }
   }
+}
+
+fn validate_page(
+  intent: &Intent,
+  subject: &Subject,
+  head: &str,
+  count: usize,
+  next_cursor: Option<&str>,
+) -> Result<(), ProtocolError> {
+  if *subject != intent.subject() || Some(head) != intent.head.as_deref() {
+    return Err(ProtocolError::Invalid);
+  }
+  if count > usize::from(intent.max_items) {
+    return Err(ProtocolError::LimitExceeded);
+  }
+  if let Some(cursor) = next_cursor {
+    common::require_bounded_text(cursor, source::MAX_CURSOR_BYTES).map_err(|_| ProtocolError::Invalid)?;
+  }
+  Ok(())
+}
+
+/// Bounded multiline reference text from an authorized submitted review.
+pub fn validate_review_body(body: &str) -> Result<(), ProtocolError> {
+  if body.len() > MAX_REVIEW_BODY_BYTES {
+    return Err(ProtocolError::LimitExceeded);
+  }
+  if body.is_empty() || body.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t')) {
+    return Err(ProtocolError::Invalid);
+  }
+  Ok(())
+}
+
+/// Repository permission independently observed after reading a review.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewPermission {
+  /// The provider confirmed repository read access.
+  Read,
+  /// The provider confirmed repository write access.
+  Write,
+  /// The provider confirmed repository administration access.
+  Admin,
+}
+
+/// Closed submitted human review state. Review policy is owned by the caller.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewState {
+  /// Human reviewer requested changes.
+  ChangesRequested,
+  /// Human reviewer approved the head.
+  Approved,
+  /// Provider dismissed a submitted review.
+  Dismissed,
+}
+
+/// One submitted human review observed for the page's original head.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HumanReview {
+  /// Stable native review identity.
+  pub id: String,
+  /// Stable native human account identity.
+  pub reviewer_id: String,
+  /// Current provider-reported repository access, before caller policy.
+  pub permission: ReviewPermission,
+  /// Submitted review state.
+  pub state: ReviewState,
+  /// Provider submission time in microseconds since the Unix epoch.
+  pub submitted_at_micros: u64,
+  /// Bounded change-request text for reference.
+  pub body: Option<String>,
+  /// Bounded inline comments authored as part of this submitted review.
+  pub findings: Vec<ReviewFinding>,
+}
+
+/// One inline finding on a repository-relative path in the reviewed diff.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewFinding {
+  /// Stable native comment identity.
+  pub id: String,
+  /// Repository-relative file path.
+  pub path: String,
+  /// Line number when available, counted from one.
+  pub line: Option<NonZeroU64>,
+  /// The side of the diff containing the line, when available.
+  pub side: Option<ReviewSide>,
+  /// Bounded comment text for reference.
+  pub body: String,
+}
+
+impl ReviewFinding {
+  fn validate(&self) -> Result<(), ProtocolError> {
+    field(&self.id)?;
+    field(&self.path)?;
+    if self.path.contains('\\')
+      || self.path.as_bytes().get(1) == Some(&b':')
+      || self.path.split('/').any(|part| matches!(part, "" | "." | ".."))
+      || self.side.is_some() && self.line.is_none()
+    {
+      return Err(ProtocolError::Invalid);
+    }
+    validate_review_body(&self.body)
+  }
+}
+
+/// Side of a diff containing a review finding.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewSide {
+  /// Base side of the diff.
+  Left,
+  /// Candidate side of the diff.
+  Right,
+}
+
+/// One bounded page of human reviews, correlated to the original read and head.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewPage {
+  /// Original scope.
+  pub subject: Subject,
+  /// Exact current head verified for this read.
+  pub head: String,
+  /// Human decisions with verified scope and current repository access.
+  pub items: Vec<HumanReview>,
+  /// Opaque continuation; a page alone does not establish full review coverage.
+  pub next_cursor: Option<String>,
 }
 
 /// Normalized check lifecycle; unknown facts never imply success.
@@ -292,12 +491,29 @@ pub struct Check {
   pub name: String,
   /// Visible producer, if supported.
   pub producer: Option<String>,
+  /// Stable producer identity from the provider, available in the head-scoped protocol.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub producer_id: Option<String>,
+  /// Provider chronology for the exact attempt, available in the head-scoped protocol.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub attempt: Option<CheckAttempt>,
   /// Normalized lifecycle.
   pub state: CheckState,
   /// Supported terminal conclusion; absence remains unknown.
   pub conclusion: Option<Conclusion>,
   /// Safe navigation hint, never read authority.
   pub url: Option<String>,
+}
+/// Native check attempt facts. Missing times provide no relative order.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckAttempt {
+  /// Provider identity of the check suite when available.
+  pub suite_id: Option<String>,
+  /// Start time in microseconds since the Unix epoch.
+  pub started_at_micros: Option<u64>,
+  /// Completion time in microseconds since the Unix epoch.
+  pub completed_at_micros: Option<u64>,
 }
 /// Closed supported conclusions; none is an OctaCity acceptance decision.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -330,14 +546,42 @@ pub struct CheckPage {
   pub head: String,
   /// One bounded page, potentially incomplete.
   pub items: Vec<Check>,
+  /// Page position and provider-reported attempt count, available in the head-scoped protocol.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub coverage: Option<CheckCoverage>,
   /// Opaque continuation; absence means this pass ended, not acceptance.
   pub next_cursor: Option<String>,
+}
+/// Pagination facts for the verified head-scoped check result.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckCoverage {
+  /// One-based position of this page.
+  pub page: NonZeroU32,
+  /// Provider-reported count of check attempts in the uncapped result.
+  pub total_count: u64,
+}
+
+impl CheckCoverage {
+  fn validate(&self, intent: &Intent, count: usize, has_next: bool) -> Result<(), ProtocolError> {
+    let page = self.page.get();
+    let through_page = u64::from(page - 1) * u64::from(intent.max_items) + count as u64;
+    if (page == 1) != intent.cursor.is_none()
+      || through_page > self.total_count
+      || (through_page < self.total_count) != has_next
+      || (has_next && count != usize::from(intent.max_items))
+      || (page > 1 && count == 0)
+    {
+      return Err(ProtocolError::Invalid);
+    }
+    Ok(())
+  }
 }
 impl Command {
   /// Read intent, absent for same-read cancellation.
   pub fn intent(&self) -> Option<&Intent> {
     match self {
-      Self::Observe(intent) | Self::Checks(intent) | Self::Authorize(intent) => Some(intent),
+      Self::Observe(intent) | Self::Checks(intent) | Self::Reviews(intent) | Self::Authorize(intent) => Some(intent),
       Self::Cancel { .. } => None,
     }
   }

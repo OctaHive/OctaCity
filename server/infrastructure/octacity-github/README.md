@@ -123,6 +123,13 @@ is made by `GithubWorkProvider::prepare`. Cancellation requires no Work grant.
 Reporter outbox composition is an explicit trusted runtime installation;
 ordinary manual Factory intake remains independent of these installations.
 
+### Repository review reads
+
+Enable review reads by adding installed aliases to `capabilities.review_repositories`.
+Use a separate `vcs_read` grant for those aliases. See the [review reader v2
+contract](../../../docs/reference/protocols/work-source-reporter-v1.md#head-scoped-review-reader-v2)
+for GitHub permissions, manifest versions and response bounds.
+
 ### Read-only connection checks
 
 Source and Reporter advertise `check = true` independently in their verified

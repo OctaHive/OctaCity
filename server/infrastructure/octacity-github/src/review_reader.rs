@@ -1,11 +1,16 @@
-//! Read-only review normalization; provider DTOs and bodies never leave this adapter.
+//! Read-only PR and check observations. Only normalized facts and bounded review findings cross the adapter boundary.
 use crate::{
   api,
   config::{ApiSettings, Credential},
+  issue_pagination::{Page, PaginationMode},
   work_api::{WorkApiFailure, read},
 };
 use octacity_work_source_protocol::{FailureClass, review};
 use serde_json::Value;
+use std::{collections::BTreeSet, num::NonZeroU32};
+
+mod feedback;
+pub(crate) use feedback::reviews;
 
 pub(crate) async fn observe(
   settings: &ApiSettings,
@@ -15,31 +20,8 @@ pub(crate) async fn observe(
   intent: &review::Intent,
 ) -> Result<review::Observation, WorkApiFailure> {
   let number = review_number(&intent.item_id)?;
-  let client = api::client(
-    &settings.base,
-    &settings.version,
-    &settings.root_certificates,
-    credential,
-  )
-  .map_err(|_| FailureClass::Permanent)?;
-  let repository = crate::work_api::repository(&client, settings, owner, name, &intent.resource.resource_id).await?;
-  let mut url = repository;
-  url
-    .path_segments_mut()
-    .map_err(|_| FailureClass::Permanent)?
-    .extend(["pulls", &number.to_string()]);
-  let (value, _) = read(&client, &url, &settings.version).await?;
-  if value.get("id").and_then(Value::as_u64).filter(|id| *id > 0).is_none()
-    || value.get("number").and_then(Value::as_u64) != Some(number)
-    || value
-      .pointer("/base/repo/id")
-      .and_then(Value::as_u64)
-      .map(|id| id.to_string())
-      .as_deref()
-      != Some(&intent.resource.resource_id)
-  {
-    return Err(FailureClass::Conflict.into());
-  }
+  let connection = ReviewRead::connect(settings, owner, name, credential, intent).await?;
+  let (_, value) = connection.pull(number).await?;
   Ok(review::Observation {
     subject: intent.subject(),
     facts: review::Facts {
@@ -66,6 +48,127 @@ pub(crate) async fn observe(
       checks: None,
     },
   })
+}
+
+struct ReviewRead<'a> {
+  client: octocrab::Octocrab,
+  repository: url::Url,
+  settings: &'a ApiSettings,
+  intent: &'a review::Intent,
+}
+
+impl<'a> ReviewRead<'a> {
+  async fn connect(
+    settings: &'a ApiSettings,
+    owner: &str,
+    name: &str,
+    credential: &Credential,
+    intent: &'a review::Intent,
+  ) -> Result<Self, WorkApiFailure> {
+    let client = api::client(
+      &settings.base,
+      &settings.version,
+      &settings.root_certificates,
+      credential,
+    )
+    .map_err(|_| FailureClass::Permanent)?;
+    let repository = crate::work_api::repository(&client, settings, owner, name, &intent.resource.resource_id).await?;
+    Ok(Self {
+      client,
+      repository,
+      settings,
+      intent,
+    })
+  }
+
+  fn url(&self, path: &[&str]) -> Result<url::Url, FailureClass> {
+    let mut url = self.repository.clone();
+    url
+      .path_segments_mut()
+      .map_err(|_| FailureClass::Permanent)?
+      .extend(path);
+    Ok(url)
+  }
+
+  async fn pull(&self, number: u64) -> Result<(u64, Value), WorkApiFailure> {
+    let url = self.url(&["pulls", &number.to_string()])?;
+    let (value, _) = read(&self.client, &url, &self.settings.version).await?;
+    let id = native_id(value.get("id")).ok_or(FailureClass::Conflict)?;
+    if value.get("number").and_then(Value::as_u64) != Some(number)
+      || !self.is_repository(value.pointer("/base/repo/id"))
+    {
+      return Err(FailureClass::Conflict.into());
+    }
+    Ok((id, value))
+  }
+
+  async fn current_head(&self, number: u64, head: &str) -> Result<u64, WorkApiFailure> {
+    let (id, value) = self.pull(number).await?;
+    if value.pointer("/head/sha").and_then(Value::as_str) != Some(head)
+      || !self.is_repository(value.pointer("/head/repo/id"))
+      || value.get("state").and_then(Value::as_str) != Some("open")
+      || value.get("merged").and_then(Value::as_bool) != Some(false)
+    {
+      return Err(FailureClass::Conflict.into());
+    }
+    Ok(id)
+  }
+
+  fn is_repository(&self, value: Option<&Value>) -> bool {
+    native_id(value).is_some_and(|id| id.to_string() == self.intent.resource.resource_id)
+  }
+
+  fn matches_repository_path(&self, expected: &str, actual: &str) -> bool {
+    let repository = self.repository.path();
+    let Some(suffix) = expected
+      .strip_prefix(repository)
+      .filter(|suffix| suffix.starts_with('/'))
+    else {
+      return false;
+    };
+    let Some(actual_repository) = actual.strip_suffix(suffix) else {
+      return false;
+    };
+    let base = self.settings.base.path().trim_end_matches('/');
+    let id_prefix = format!("{base}/repositories/");
+    if let Some(id) = actual_repository.strip_prefix(&id_prefix) {
+      return id == self.intent.resource.resource_id;
+    }
+    // GitHub treats owner and repository names as case-insensitive.
+    let slug_prefix = format!("{base}/repos/");
+    actual_repository
+      .strip_prefix(&slug_prefix)
+      .zip(repository.strip_prefix(&slug_prefix))
+      .is_some_and(|(actual, expected)| actual.eq_ignore_ascii_case(expected))
+  }
+
+  async fn page(&self, mut url: url::Url, page: Page, per_page: u16) -> Result<(Value, Option<Page>), WorkApiFailure> {
+    url
+      .query_pairs_mut()
+      .append_pair("per_page", &per_page.to_string())
+      .append_pair("page", &page.number.to_string());
+    let (value, headers) = read(&self.client, &url, &self.settings.version).await?;
+    let next = crate::issue_pagination::next_page(&headers, &url, page, |path| {
+      path == url.path() || (page.is_strict() && self.matches_repository_path(url.path(), path))
+    })?;
+    Ok((value, next))
+  }
+}
+
+fn native_id(value: Option<&Value>) -> Option<u64> {
+  value.and_then(Value::as_u64).filter(|id| *id > 0)
+}
+
+fn timestamp_micros(value: Option<&Value>) -> Result<Option<u64>, FailureClass> {
+  match value {
+    None | Some(Value::Null) => Ok(None),
+    Some(value) => value
+      .as_str()
+      .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+      .and_then(|value| u64::try_from(value.timestamp_micros()).ok())
+      .map(Some)
+      .ok_or(FailureClass::ProtocolFault),
+  }
 }
 fn text(value: Option<&Value>) -> Option<String> {
   value
@@ -98,61 +201,42 @@ pub(crate) async fn checks(
   name: &str,
   credential: &Credential,
   intent: &review::Intent,
+  head_scoped: bool,
 ) -> Result<review::CheckPage, WorkApiFailure> {
-  review_number(&intent.item_id)?;
-  let head = intent
-    .head
-    .as_deref()
-    .filter(|head| api::object_id(head))
-    .ok_or(FailureClass::InvalidRequest)?;
-  let context = serde_json::to_vec(&(
-    &intent.read_id,
-    &intent.configuration_digest,
-    &intent.resource.resource_id,
-    &intent.resource.resource_locator,
-    &intent.item_id,
-    head,
-    intent.max_items,
-    intent.max_page_bytes,
-  ))
-  .map_err(|_| FailureClass::InvalidRequest)?;
-  let (page, context) = crate::issue_pagination::current_for(intent.cursor.as_deref(), &context)?;
-  let client = api::client(
-    &settings.base,
-    &settings.version,
-    &settings.root_certificates,
-    credential,
-  )
-  .map_err(|_| FailureClass::Permanent)?;
-  let mut url = crate::work_api::repository(&client, settings, owner, name, &intent.resource.resource_id).await?;
-  url
-    .path_segments_mut()
-    .map_err(|_| FailureClass::Permanent)?
-    .extend(["commits", head, "check-runs"]);
-  url
-    .query_pairs_mut()
-    .append_pair("per_page", &intent.max_items.to_string())
-    .append_pair("page", &page.to_string());
-  let (value, headers) = read(&client, &url, &settings.version).await?;
-  let next_cursor = crate::issue_pagination::next(&headers, &url, page, context)?;
+  let number = review_number(&intent.item_id)?;
+  let head = review_head(intent)?;
+  let (page, context) = page_cursor(intent, head, head_scoped.then_some("head-checks"))?;
+  let connection = ReviewRead::connect(settings, owner, name, credential, intent).await?;
+  let mut url = connection.url(&["commits", head, "check-runs"])?;
+  let pull = if head_scoped {
+    url.query_pairs_mut().append_pair("filter", "all");
+    Some(connection.current_head(number, head).await?)
+  } else {
+    None
+  };
+  let (value, next) = connection.page(url, page, intent.max_items).await?;
   let runs = value
     .get("check_runs")
     .and_then(Value::as_array)
+    .filter(|runs| runs.len() <= usize::from(intent.max_items))
     .ok_or(FailureClass::ProtocolFault)?;
-  if runs.len() > intent.max_items as usize {
-    return Err(FailureClass::ProtocolFault.into());
-  }
+  let coverage = if head_scoped {
+    Some(review::CheckCoverage {
+      page: NonZeroU32::new(page.number).ok_or(FailureClass::InvalidRequest)?,
+      total_count: value
+        .get("total_count")
+        .and_then(Value::as_u64)
+        .ok_or(FailureClass::ProtocolFault)?,
+    })
+  } else {
+    None
+  };
   let mut items = Vec::new();
   for run in runs {
     if run.get("head_sha").and_then(Value::as_str) != Some(head) {
       return Err(FailureClass::Conflict.into());
     }
-    let id = run
-      .get("id")
-      .and_then(Value::as_u64)
-      .filter(|id| *id > 0)
-      .ok_or(FailureClass::ProtocolFault)?
-      .to_string();
+    let id = native_id(run.get("id")).ok_or(FailureClass::ProtocolFault)?.to_string();
     let name = text(run.get("name")).ok_or(FailureClass::ProtocolFault)?;
     let state = match run.get("status").and_then(Value::as_str) {
       Some("queued" | "waiting" | "pending" | "requested") => review::CheckState::Pending,
@@ -179,17 +263,117 @@ pub(crate) async fn checks(
       id,
       name,
       producer: text(run.pointer("/app/slug")),
+      producer_id: head_scoped
+        .then(|| native_id(run.pointer("/app/id")))
+        .flatten()
+        .map(|id| id.to_string()),
+      attempt: if head_scoped {
+        let times = (
+          timestamp_micros(run.get("started_at"))?,
+          timestamp_micros(run.get("completed_at"))?,
+        );
+        // GitHub can report reversed times for a skipped job.
+        let (started_at_micros, completed_at_micros) = match times {
+          (Some(started), Some(completed)) if completed < started => (None, None),
+          _ => times,
+        };
+        Some(review::CheckAttempt {
+          suite_id: native_id(run.pointer("/check_suite/id")).map(|id| id.to_string()),
+          started_at_micros,
+          completed_at_micros,
+        })
+      } else {
+        None
+      },
       state,
       conclusion,
       url: navigation(run.get("html_url")),
     });
   }
+  if let (Some(pull), Some(coverage)) = (pull, &coverage) {
+    verify_uncapped_check_suites(&connection, head, coverage.total_count, &items).await?;
+    if connection.current_head(number, head).await? != pull {
+      return Err(FailureClass::Conflict.into());
+    }
+  }
   Ok(review::CheckPage {
     subject: intent.subject(),
     head: head.to_owned(),
     items,
-    next_cursor,
+    coverage,
+    next_cursor: crate::issue_pagination::continuation(next, context)?,
   })
+}
+
+async fn verify_uncapped_check_suites(
+  connection: &ReviewRead<'_>,
+  head: &str,
+  check_count: u64,
+  items: &[review::Check],
+) -> Result<(), WorkApiFailure> {
+  // GitHub caps commit check-run results to this many suites even with filter=all.
+  // https://docs.github.com/en/rest/checks/runs#list-check-runs-for-a-git-reference
+  const MAX_COMMIT_CHECK_SUITES: u64 = 1000;
+  let url = connection.url(&["commits", head, "check-suites"])?;
+  let (value, next) = connection.page(url, Page::first(PaginationMode::Strict), 1).await?;
+  let total = value
+    .get("total_count")
+    .and_then(Value::as_u64)
+    .ok_or(FailureClass::ProtocolFault)?;
+  let suites = value
+    .get("check_suites")
+    .and_then(Value::as_array)
+    .filter(|items| items.len() == usize::from(total > 0))
+    .ok_or(FailureClass::ProtocolFault)?;
+  let sampled_suite = if let Some(suite) = suites.first() {
+    if suite.get("head_sha").and_then(Value::as_str) != Some(head) {
+      return Err(FailureClass::Conflict.into());
+    }
+    Some(
+      native_id(suite.get("id"))
+        .ok_or(FailureClass::ProtocolFault)?
+        .to_string(),
+    )
+  } else {
+    None
+  };
+  if total > MAX_COMMIT_CHECK_SUITES {
+    return Err(FailureClass::Unsupported.into());
+  }
+  // The probe samples one suite per page, so a known last page equals the suite count.
+  if (total > 1) != next.is_some() || next.and_then(Page::last).is_some_and(|last| u64::from(last) != total) {
+    return Err(FailureClass::ProtocolFault.into());
+  }
+  let known_suites: BTreeSet<_> = items
+    .iter()
+    .filter_map(|check| check.attempt.as_ref()?.suite_id.as_deref())
+    .chain(sampled_suite.as_deref())
+    .collect();
+  if (total == 0 && check_count > 0) || known_suites.len() as u64 > total {
+    return Err(FailureClass::ProtocolFault.into());
+  }
+  Ok(())
+}
+
+fn page_cursor(intent: &review::Intent, head: &str, operation: Option<&str>) -> Result<(Page, String), FailureClass> {
+  let mut context = serde_json::to_vec(&(
+    &intent.read_id,
+    &intent.configuration_digest,
+    &intent.resource.resource_id,
+    &intent.resource.resource_locator,
+    &intent.item_id,
+    head,
+    intent.max_items,
+    intent.max_page_bytes,
+  ))
+  .map_err(|_| FailureClass::InvalidRequest)?;
+  let mode = if let Some(operation) = operation {
+    context.extend_from_slice(operation.as_bytes());
+    PaginationMode::Strict
+  } else {
+    PaginationMode::Legacy
+  };
+  crate::issue_pagination::current_for(intent.cursor.as_deref(), &context, mode)
 }
 
 fn review_number(value: &str) -> Result<u64, FailureClass> {
@@ -197,5 +381,13 @@ fn review_number(value: &str) -> Result<u64, FailureClass> {
     .parse::<u64>()
     .ok()
     .filter(|number| *number > 0 && number.to_string() == value)
+    .ok_or(FailureClass::InvalidRequest)
+}
+
+fn review_head(intent: &review::Intent) -> Result<&str, FailureClass> {
+  intent
+    .head
+    .as_deref()
+    .filter(|head| api::object_id(head))
     .ok_or(FailureClass::InvalidRequest)
 }

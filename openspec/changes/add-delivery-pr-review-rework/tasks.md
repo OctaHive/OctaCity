@@ -1,6 +1,6 @@
 ## 1. Observe the exact PR head
 
-- [ ] 1.1 Add GitHub review-reader contract tests for scoped human review, check producer identity, pagination and stale heads. Extend the installed reader and verify that unbound, unauthorized, malformed and incomplete feedback carries no authority.
+- [x] 1.1 Add GitHub review-reader contract tests for scoped human review, check producer identity, pagination and stale heads. Extend the installed reader and verify that unbound, unauthorized, malformed and incomplete feedback carries no authority.
 - [ ] 1.2 Implement policy-based check reconciliation with Red/Green cases for a required test failure, a successful retry on the same SHA, a spoofed or optional check, and infrastructure or unknown outcomes.
 
 ## 2. Poll and admit recoverably

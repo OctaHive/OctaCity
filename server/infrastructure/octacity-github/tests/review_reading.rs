@@ -7,6 +7,9 @@ use octacity_work_source_protocol::{FailureClass, Request, Response, decode_requ
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
+#[path = "review_reading/head_scoped.rs"]
+mod head_scoped;
+
 fn installed(forge: &Forge) -> Installation {
   let installation = Installation::new(forge, selector());
   let path = installation.root.path().join("github-work.toml");
@@ -169,6 +172,7 @@ fn check_request(installation: &Installation) -> Request {
   read.command = review::Command::Checks(Box::new(intent));
   request
 }
+
 fn check(id: u64, state: &str, conclusion: Option<&str>) -> Value {
   json!({"id":id,"name":"unit tests","head_sha":"a".repeat(40),"status":state,"conclusion":conclusion,
     "html_url":"https://github.example/owner/tickets/runs/1","app":{"slug":"ci"},
@@ -204,7 +208,12 @@ async fn check_pages_use_fixed_repository_and_original_head_without_following_pr
     .execute(&request, CancellationToken::new())
     .await;
   response.validate_for(&request).unwrap();
-  assert!(!serde_json::to_string(&response).unwrap().contains("PRIVATE-CHECK"));
+  let wire = serde_json::to_value(&response).unwrap();
+  assert!(!wire.to_string().contains("PRIVATE-CHECK"));
+  let page = &wire["message"]["outcome"]["payload"];
+  assert!(page.get("coverage").is_none());
+  assert!(page["items"][0].get("producer_id").is_none());
+  assert!(page["items"][0].get("attempt").is_none());
   let first = checks(response);
   assert_eq!(first.head, "a".repeat(40));
   assert_eq!(first.items[0].state, review::CheckState::Completed);
@@ -258,34 +267,33 @@ fn spawn_reader(directory: &std::path::Path) -> tokio::process::Child {
     .unwrap()
 }
 
+async fn exchange_reader(directory: &std::path::Path, request: &Request) -> Response {
+  use tokio::io::AsyncWriteExt as _;
+  let mut child = spawn_reader(directory);
+  let mut frame = serde_json::to_vec(request).unwrap();
+  frame.push(b'\n');
+  child.stdin.take().unwrap().write_all(&frame).await.unwrap();
+  let output = tokio::time::timeout(std::time::Duration::from_secs(10), child.wait_with_output())
+    .await
+    .unwrap()
+    .unwrap();
+  assert!(output.status.success());
+  assert!(output.stderr.is_empty());
+  octacity_work_source_protocol::decode_response(&output.stdout, request).unwrap()
+}
+
 #[tokio::test]
 async fn native_process_uses_installed_authority_and_preserves_cancellation_and_failures() {
-  use tokio::io::AsyncWriteExt as _;
   let forge = Forge::start().await;
   let installation = installed(&forge);
-  let exchange = |request: Request| {
-    let directory = installation.root.path().to_owned();
-    async move {
-      let mut child = spawn_reader(&directory);
-      let mut frame = serde_json::to_vec(&request).unwrap();
-      frame.push(b'\n');
-      child.stdin.take().unwrap().write_all(&frame).await.unwrap();
-      let output = tokio::time::timeout(std::time::Duration::from_secs(10), child.wait_with_output())
-        .await
-        .unwrap()
-        .unwrap();
-      assert!(output.status.success());
-      assert!(output.stderr.is_empty());
-      octacity_work_source_protocol::decode_response(&output.stdout, &request).unwrap()
-    }
-  };
+  let exchange = |request| exchange_reader(installation.root.path(), request);
   forge.replies.lock().await.push_back(Reply::json(native_review()));
   let original = request(&installation);
-  let retained = observed(exchange(original.clone()).await);
+  let retained = observed(exchange(&original).await);
   assert_eq!(retained.facts.head, Some("a".repeat(40)));
   let cancel = decode_request(&serde_json::to_vec(&json!({"family":"review","message":{"protocol_version":1,"request_id":"cancel","command":{"operation":"cancel","payload":{"target_read_id":"a".repeat(64)}}}})).unwrap()).unwrap();
   assert!(matches!(
-    exchange(cancel).await,
+    exchange(&cancel).await,
     Response::Review(review::Response {
       outcome: review::Outcome::Acknowledged { .. },
       ..
@@ -299,7 +307,7 @@ async fn native_process_uses_installed_authority_and_preserves_cancellation_and_
       .join(hashed("independent-code-reader")),
   )
   .unwrap();
-  failure(exchange(original).await, FailureClass::Permanent);
+  failure(exchange(&original).await, FailureClass::Permanent);
   assert_eq!(
     forge.requests.lock().await.len(),
     2,
