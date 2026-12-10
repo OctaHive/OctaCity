@@ -37,6 +37,10 @@ pub enum Command {
   Observe(Box<Intent>),
   /// Read one bounded page of checks for the original head.
   Checks(Box<Intent>),
+  /// Enumerate checks for a workflow evidence pass.
+  WorkflowChecks(Box<Intent>),
+  /// Read one page of jobs in a suite from the same workflow evidence pass.
+  WorkflowJobs(Box<WorkflowJobsIntent>),
   /// Read one bounded page of submitted human decisions for the exact current head.
   Reviews(Box<Intent>),
   /// Resolve only current installed repository read authority, without provider I/O.
@@ -101,6 +105,16 @@ impl Intent {
     }
   }
 }
+/// Repository-scoped request for jobs in one check suite.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowJobsIntent {
+  /// Original repository, review, head and read bounds.
+  pub read: Intent,
+  /// Native suite observed during the same check pass.
+  pub suite_id: String,
+}
+
 /// Correlation binding facts to their original installed repository and native review.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -204,6 +218,8 @@ pub enum Outcome {
   Observed(Observation),
   /// One original-head check page; continuation means incomplete facts.
   Checks(CheckPage),
+  /// One bounded page of workflow job facts.
+  WorkflowJobs(WorkflowJobsPage),
   /// One current-head human review page; continuation means incomplete facts.
   Reviews(ReviewPage),
   /// Current installed repository read grant.
@@ -220,7 +236,10 @@ impl Request {
   /// Checks the closed role and input scope.
   pub fn validate(&self) -> Result<(), ProtocolError> {
     if !matches!(self.protocol_version, PROTOCOL_VERSION | HEAD_SCOPED_PROTOCOL_VERSION)
-      || (matches!(self.command, Command::Reviews(_)) && self.protocol_version != HEAD_SCOPED_PROTOCOL_VERSION)
+      || (matches!(
+        self.command,
+        Command::Reviews(_) | Command::WorkflowChecks(_) | Command::WorkflowJobs(_)
+      ) && self.protocol_version != HEAD_SCOPED_PROTOCOL_VERSION)
     {
       return Err(ProtocolError::IncompatibleVersion);
     }
@@ -233,9 +252,14 @@ impl Request {
         }
         Ok(())
       }
-      Command::Checks(intent) | Command::Reviews(intent) => {
+      Command::Checks(intent) | Command::WorkflowChecks(intent) | Command::Reviews(intent) => {
         intent.validate()?;
         field(intent.head.as_deref().ok_or(ProtocolError::Invalid)?)
+      }
+      Command::WorkflowJobs(intent) => {
+        intent.read.validate()?;
+        field(intent.read.head.as_deref().ok_or(ProtocolError::Invalid)?)?;
+        field(&intent.suite_id)
       }
       Command::Cancel { target_read_id } => digest(target_read_id),
     }
@@ -258,7 +282,7 @@ impl Response {
       }
       (Outcome::Authorized(subject), Command::Authorize(intent)) if *subject == intent.subject() => Ok(()),
       (Outcome::Acknowledged { read_id }, Command::Cancel { target_read_id }) if read_id == target_read_id => Ok(()),
-      (Outcome::Checks(page), Command::Checks(intent)) => {
+      (Outcome::Checks(page), Command::Checks(intent) | Command::WorkflowChecks(intent)) => {
         validate_page(
           intent,
           &page.subject,
@@ -294,6 +318,42 @@ impl Response {
             if let Some((started, completed)) = attempt.started_at_micros.zip(attempt.completed_at_micros)
               && completed < started
             {
+              return Err(ProtocolError::Invalid);
+            }
+          }
+        }
+        Ok(())
+      }
+      (Outcome::WorkflowJobs(page), Command::WorkflowJobs(intent)) => {
+        validate_page(
+          &intent.read,
+          &page.subject,
+          &page.head,
+          page.items.len(),
+          page.next_cursor.as_deref(),
+        )?;
+        if page.suite_id != intent.suite_id {
+          return Err(ProtocolError::Invalid);
+        }
+        page
+          .coverage
+          .validate(&intent.read, page.items.len(), page.next_cursor.is_some())?;
+        if let Some(run) = &page.run {
+          field(&run.workflow_id)?;
+          field(&run.event)?;
+        } else if page.coverage.total_count != 0 {
+          return Err(ProtocolError::Invalid);
+        }
+        let mut ids = BTreeSet::new();
+        let mut check_ids = BTreeSet::new();
+        for job in &page.items {
+          if !ids.insert(job.id) {
+            return Err(ProtocolError::Invalid);
+          }
+          if let Some(check) = &job.check {
+            field(&check.id)?;
+            field(&check.name)?;
+            if !check_ids.insert(&check.id) {
               return Err(ProtocolError::Invalid);
             }
           }
@@ -515,6 +575,75 @@ pub struct CheckAttempt {
   /// Completion time in microseconds since the Unix epoch.
   pub completed_at_micros: Option<u64>,
 }
+/// One bounded workflow jobs page, including jobs without matching check proof.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowJobsPage {
+  /// Original read scope.
+  pub subject: Subject,
+  /// Exact original review head.
+  pub head: String,
+  /// Native suite chosen by the caller.
+  pub suite_id: String,
+  /// Confirmed run for this suite, when one exists.
+  pub run: Option<CheckWorkflowRun>,
+  /// Normalized jobs in this page, before filtering by check ID.
+  pub items: Vec<WorkflowJob>,
+  /// One-based page and the provider's total job count.
+  pub coverage: CheckCoverage,
+  /// Opaque continuation within this suite.
+  pub next_cursor: Option<String>,
+}
+
+/// One provider job in the confirmed run.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowJob {
+  /// Native job identity used to detect duplicate records.
+  pub id: NonZeroU64,
+  /// Exact check reported for this job, if verified.
+  pub check: Option<WorkflowJobCheck>,
+}
+
+/// Normalized identity needed to bind a check to a workflow job.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowJobCheck {
+  /// Exact native check run identity.
+  pub id: String,
+  /// Name from the Jobs API.
+  pub name: String,
+  /// Provider-assigned attempt number of the exact job, when available.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub attempt: Option<NonZeroU32>,
+}
+/// Verified scope and sequence of a workflow run.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckWorkflowRun {
+  /// Stable native run identity across job pages.
+  pub id: NonZeroU64,
+  /// Stable workflow identity within the native repository.
+  pub workflow_id: String,
+  /// Native event that triggered the workflow.
+  pub event: String,
+  /// Provider association with the exact review.
+  pub review: WorkflowReview,
+  /// Provider-assigned run number within the workflow.
+  pub number: NonZeroU64,
+}
+
+/// Scope of a workflow run relative to the review being read.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowReview {
+  /// The provider lists the exact review.
+  Current,
+  /// The provider lists other reviews and the exact review is absent.
+  Other,
+  /// The provider has not established the review association.
+  Unknown,
+}
 /// Closed supported conclusions; none is an OctaCity acceptance decision.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -581,7 +710,12 @@ impl Command {
   /// Read intent, absent for same-read cancellation.
   pub fn intent(&self) -> Option<&Intent> {
     match self {
-      Self::Observe(intent) | Self::Checks(intent) | Self::Reviews(intent) | Self::Authorize(intent) => Some(intent),
+      Self::Observe(intent)
+      | Self::Checks(intent)
+      | Self::WorkflowChecks(intent)
+      | Self::Reviews(intent)
+      | Self::Authorize(intent) => Some(intent),
+      Self::WorkflowJobs(intent) => Some(&intent.read),
       Self::Cancel { .. } => None,
     }
   }

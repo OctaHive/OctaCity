@@ -87,6 +87,9 @@ pub struct ReporterCapabilities {
 pub struct ReviewCapabilities {
   /// Explicit support for bounded head-specific check pages.
   pub checks: bool,
+  /// Explicit opt-in for v2 checks with verified workflow job provenance.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub workflow_checks: bool,
   /// Same-read cooperative cancellation.
   pub cancel: bool,
   /// Required independently scoped repository read class.

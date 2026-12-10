@@ -1,11 +1,12 @@
 //! Optional installed review reads; no store, task intake or background poller.
+use super::pr_check_reconciliation::{PrCheckCoverageError, PrCheckJobs, PrCheckPass, PrCheckReconciliation};
 use octacity_server_application::*;
 use octacity_server_domain::{ProjectId, RepositoryId};
 use octacity_server_factory::*;
 use octacity_server_store::IssueCodeReviewRepositoryVisibility;
 use octacity_server_work_source::WorkAdapterRegistry;
 use octacity_work_source_protocol::{Request, ResourceAccess, Response, review};
-use std::{sync::Arc, time::Duration};
+use std::{num::NonZeroU16, sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 /// Explicit repository reader, independently pinned and granted through existing connections.
@@ -53,6 +54,21 @@ pub struct ReadIssueCodeReviewChecks {
   /// Caller-narrowed records per page.
   pub limit: u16,
 }
+
+/// Failure to establish the required checks for one exact head.
+#[derive(Debug, thiserror::Error)]
+pub enum PrCheckReadError {
+  /// Repository authorization, provider or process-host failure.
+  #[error(transparent)]
+  Read(#[from] ApplicationError),
+  /// The available pages disagree or do not cover the whole check pass.
+  #[error(transparent)]
+  Coverage(#[from] PrCheckCoverageError),
+  /// The bounded pass ended while the reader still advertised another page.
+  #[error("pull request check page budget exhausted")]
+  PageBudgetExhausted,
+}
+
 /// Bounded explicit observations over the common verified Work adapter process host.
 /// Construction and retained-data queries never dispatch a process or start a worker.
 pub struct HostedIssueCodeReviewObservations {
@@ -118,6 +134,75 @@ impl HostedIssueCodeReviewObservations {
       .read_checks_until(context, request, tokio::time::Instant::now() + self.timeout)
       .await
   }
+
+  /// Reads one bounded v2 pass and assesses the configured required checks for its exact head.
+  pub async fn read_rework_checks(
+    &self,
+    context: &ManagementRequestContext,
+    request: ReadIssueCodeReviewChecks,
+    policy: &RequiredPrChecks,
+    max_pages: NonZeroU16,
+  ) -> Result<PrCheckReconciliation, PrCheckReadError> {
+    if request.limit == 0 || request.continuation.is_some() {
+      return Err(ApplicationError::invalid().into());
+    }
+    let deadline = tokio::time::Instant::now() + self.timeout;
+    let profile = self.profile(context, request.project_id, &request.selection)?;
+    let mut intent = profile.checks_intent(request);
+    let mut pass = PrCheckPass::new(&intent)?;
+    for _ in 0..max_pages.get() {
+      let page = self
+        .check_page(
+          profile,
+          review::Command::WorkflowChecks(Box::new(intent.clone())),
+          review::HEAD_SCOPED_PROTOCOL_VERSION,
+          deadline,
+        )
+        .await?;
+      let Some(next) = pass.push(page)? else {
+        intent.cursor = None;
+        for suite_id in pass.suites() {
+          let jobs = self
+            .read_workflow_jobs(profile, intent.clone(), suite_id, &mut pass, deadline)
+            .await?;
+          pass.add_jobs(jobs)?;
+        }
+        return Ok(pass.finish(policy)?);
+      };
+      intent.cursor = Some(next);
+    }
+    Err(PrCheckReadError::PageBudgetExhausted)
+  }
+
+  async fn read_workflow_jobs(
+    &self,
+    profile: &IssueCodeReviewReadProfile,
+    read: review::Intent,
+    suite_id: String,
+    pass: &mut PrCheckPass,
+    deadline: tokio::time::Instant,
+  ) -> Result<PrCheckJobs, PrCheckReadError> {
+    let mut jobs = PrCheckJobs::new(&read, suite_id.clone())?;
+    let mut intent = review::WorkflowJobsIntent { read, suite_id };
+    loop {
+      let review::Outcome::WorkflowJobs(page) = self
+        .execute(
+          profile,
+          review::Command::WorkflowJobs(Box::new(intent.clone())),
+          review::HEAD_SCOPED_PROTOCOL_VERSION,
+          deadline,
+        )
+        .await?
+      else {
+        return Err(ApplicationError::capability_unavailable().into());
+      };
+      let Some(next) = pass.push_jobs(&mut jobs, page)? else {
+        return Ok(jobs);
+      };
+      intent.read.cursor = Some(next);
+    }
+  }
+
   async fn read_checks_until(
     &self,
     context: &ManagementRequestContext,
@@ -128,14 +213,23 @@ impl HostedIssueCodeReviewObservations {
       return Err(ApplicationError::invalid());
     }
     let profile = self.profile(context, request.project_id, &request.selection)?;
-    let mut intent = profile.intent(request.selection.item.item.as_str(), request.read_id);
-    intent.head = Some(request.head.as_str().to_owned());
-    intent.cursor = request.continuation;
-    intent.max_items = request.limit.min(profile.page_items);
-    match self
-      .execute(profile, review::Command::Checks(Box::new(intent)), deadline)
-      .await?
-    {
+    self
+      .check_page(
+        profile,
+        review::Command::Checks(Box::new(profile.checks_intent(request))),
+        review::PROTOCOL_VERSION,
+        deadline,
+      )
+      .await
+  }
+  async fn check_page(
+    &self,
+    profile: &IssueCodeReviewReadProfile,
+    command: review::Command,
+    protocol_version: u16,
+    deadline: tokio::time::Instant,
+  ) -> Result<review::CheckPage, ApplicationError> {
+    match self.execute(profile, command, protocol_version, deadline).await? {
       review::Outcome::Checks(page) => Ok(page),
       _ => Err(ApplicationError::capability_unavailable()),
     }
@@ -172,6 +266,7 @@ impl HostedIssueCodeReviewObservations {
     &self,
     profile: &IssueCodeReviewReadProfile,
     command: review::Command,
+    protocol_version: u16,
     deadline: tokio::time::Instant,
   ) -> Result<review::Outcome, ApplicationError> {
     self.authorize_until(profile, deadline).await?;
@@ -179,7 +274,7 @@ impl HostedIssueCodeReviewObservations {
       &self.registry,
       &profile.plugin,
       Request::Review(review::Request {
-        protocol_version: review::PROTOCOL_VERSION,
+        protocol_version,
         request_id: uuid::Uuid::new_v4().to_string(),
         command,
       }),
@@ -196,6 +291,14 @@ impl HostedIssueCodeReviewObservations {
   }
 }
 impl IssueCodeReviewReadProfile {
+  fn checks_intent(&self, request: ReadIssueCodeReviewChecks) -> review::Intent {
+    let mut intent = self.intent(request.selection.item.item.as_str(), request.read_id);
+    intent.head = Some(request.head.as_str().to_owned());
+    intent.cursor = request.continuation;
+    intent.max_items = request.limit.min(self.page_items);
+    intent
+  }
+
   fn intent(&self, item_id: &str, read_id: FactoryDigest) -> review::Intent {
     review::Intent {
       read_id: read_id.to_string(),
@@ -292,6 +395,7 @@ impl IssueCodeReviewObservations for HostedIssueCodeReviewObservations {
       .execute(
         profile,
         review::Command::Observe(Box::new(profile.intent(selection.item.item.as_str(), read_id))),
+        review::PROTOCOL_VERSION,
         deadline,
       )
       .await?

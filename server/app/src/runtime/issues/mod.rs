@@ -4,3 +4,4 @@ pub(in crate::runtime) mod issue_mcp;
 pub(in crate::runtime) mod issue_tests;
 #[cfg(test)]
 pub(in crate::runtime) mod issue_workflow_tests;
+pub(in crate::runtime) mod pr_check_reconciliation;

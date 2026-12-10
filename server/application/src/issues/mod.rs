@@ -16,6 +16,7 @@ pub(crate) mod issue_source;
 #[cfg(any(test, feature = "test-support"))]
 pub mod issue_test_support;
 pub(crate) mod issue_workflow;
+pub(crate) mod pr_check_policy;
 #[cfg(test)]
 pub(crate) mod tests;
 

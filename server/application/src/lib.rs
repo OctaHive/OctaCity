@@ -55,6 +55,7 @@ pub use issues::issue_execution_publication::*;
 pub use issues::issue_material::*;
 pub use issues::issue_outcome_links::*;
 pub use issues::issue_source::*;
+pub use issues::pr_check_policy::*;
 pub use management::project_text_intake::*;
 pub use octacity_protocol::{MAX_AGENT_HOST_TEXT_BYTES, MAX_AGENT_IP_ADDRESSES};
 pub use octacity_server_store::AgentResources;

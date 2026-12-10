@@ -10,7 +10,9 @@ use serde_json::Value;
 use std::{collections::BTreeSet, num::NonZeroU32};
 
 mod feedback;
+mod workflow_checks;
 pub(crate) use feedback::reviews;
+pub(crate) use workflow_checks::workflow_jobs;
 
 pub(crate) async fn observe(
   settings: &ApiSettings,
@@ -195,17 +197,45 @@ fn navigation(value: Option<&Value>) -> Option<String> {
   .then_some(value)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CheckScope {
+  Display,
+  ExactHead,
+  Workflow,
+}
+
+impl CheckScope {
+  pub(crate) fn for_request(request: &review::Request) -> Self {
+    if matches!(request.command, review::Command::WorkflowChecks(_)) {
+      Self::Workflow
+    } else if request.protocol_version == review::HEAD_SCOPED_PROTOCOL_VERSION {
+      Self::ExactHead
+    } else {
+      Self::Display
+    }
+  }
+
+  fn cursor_operation(self) -> Option<&'static str> {
+    match self {
+      Self::Display => None,
+      Self::ExactHead => Some("head-checks"),
+      Self::Workflow => Some("workflow-checks"),
+    }
+  }
+}
+
 pub(crate) async fn checks(
   settings: &ApiSettings,
   owner: &str,
   name: &str,
   credential: &Credential,
   intent: &review::Intent,
-  head_scoped: bool,
+  scope: CheckScope,
 ) -> Result<review::CheckPage, WorkApiFailure> {
   let number = review_number(&intent.item_id)?;
   let head = review_head(intent)?;
-  let (page, context) = page_cursor(intent, head, head_scoped.then_some("head-checks"))?;
+  let (page, context) = page_cursor(intent, head, scope.cursor_operation())?;
+  let head_scoped = scope != CheckScope::Display;
   let connection = ReviewRead::connect(settings, owner, name, credential, intent).await?;
   let mut url = connection.url(&["commits", head, "check-runs"])?;
   let pull = if head_scoped {

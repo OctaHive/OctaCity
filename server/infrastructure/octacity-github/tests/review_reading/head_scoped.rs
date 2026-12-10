@@ -875,3 +875,218 @@ async fn head_scoped_checks_reject_stale_pulls_and_unproven_pagination() {
     );
   }
 }
+
+fn actions_run(suite: u64, workflow: u64, event: &str, reviews: Value) -> Value {
+  json!({"id":suite + 100, "check_suite_id":suite, "workflow_id":workflow,
+    "run_number":suite, "event":event, "head_sha":"a".repeat(40),
+    "repository":{"id":1234}, "head_repository":{"id":1234}, "pull_requests":reviews})
+}
+
+fn actions_job(forge: &Forge, run: u64, check: u64, attempt: u32) -> Value {
+  json!({"id":check + 1000, "run_id":run, "run_attempt":attempt, "name":"unit tests", "head_sha":"a".repeat(40),
+    "check_run_url":format!("{}repos/owner/tickets/check-runs/{check}", forge.endpoint)})
+}
+
+fn actions_records(key: &str, records: Vec<Value>) -> Reply {
+  Reply::json(json!({"total_count":records.len(), (key):records}))
+}
+
+fn workflow_jobs_request(installation: &Installation, suite: u64, cursor: Option<&str>) -> Request {
+  let mut wire = serde_json::to_value(feedback_request(installation, "checks", cursor)).unwrap();
+  let command = &mut wire["message"]["command"];
+  let read = command["payload"].take();
+  *command = json!({"operation":"workflow_jobs","payload":{"suite_id":suite.to_string(),"read":read}});
+  decode_request(&serde_json::to_vec(&wire).unwrap()).unwrap()
+}
+
+fn jobs(response: Response) -> review::WorkflowJobsPage {
+  match response {
+    Response::Review(review::Response {
+      outcome: review::Outcome::WorkflowJobs(page),
+      ..
+    }) => page,
+    other => panic!("workflow jobs page: {other:?}"),
+  }
+}
+
+#[tokio::test]
+async fn workflow_jobs_preserve_the_jobs_name_and_exact_check_identity() {
+  let forge = Forge::start().await;
+  let installation = installed(&forge);
+  let mut lint = actions_job(&forge, 117, 18, 2);
+  lint["name"] = json!("lint");
+  let mut wrong_repository = actions_job(&forge, 117, 25, 2);
+  wrong_repository["check_run_url"] = json!(format!("{}repos/owner/other/check-runs/25", forge.endpoint));
+  for (reviews, expected) in [
+    (json!([{"id":9001}]), review::WorkflowReview::Current),
+    (json!([{"id":9002}]), review::WorkflowReview::Other),
+    (json!([{"id":9002},{}]), review::WorkflowReview::Unknown),
+  ] {
+    forge.replies.lock().await.extend([
+      Reply::json(current_pull()),
+      actions_records("workflow_runs", vec![actions_run(17, 72, "pull_request", reviews)]),
+      actions_records("jobs", vec![lint.clone(), wrong_repository.clone()]),
+      Reply::json(current_pull()),
+    ]);
+    let request = workflow_jobs_request(&installation, 17, None);
+    let page = jobs(
+      installation
+        .provider()
+        .execute(&request, CancellationToken::new())
+        .await,
+    );
+    assert_eq!(page.suite_id, "17");
+    let run = page.run.unwrap();
+    assert_eq!(run.id.get(), 117);
+    assert_eq!(run.workflow_id, "72");
+    assert_eq!(run.event, "pull_request");
+    assert_eq!(run.review, expected);
+    let job = &page.items[0];
+    assert_eq!(job.id.get(), 1018);
+    let check = job.check.as_ref().unwrap();
+    assert_eq!(check.id, "18");
+    assert_eq!(check.name, "lint");
+    assert_eq!(check.attempt.unwrap().get(), 2);
+    assert!(
+      page.items[1].check.is_none(),
+      "a foreign repository link supplies no provenance"
+    );
+    let mut legacy = serde_json::to_value(&request).unwrap();
+    legacy["message"]["protocol_version"] = json!(1);
+    assert!(decode_request(&serde_json::to_vec(&legacy).unwrap()).is_err());
+  }
+}
+
+#[tokio::test]
+async fn workflow_jobs_preserve_check_identity_without_attempt_number() {
+  let forge = Forge::start().await;
+  let installation = installed(&forge);
+  let mut job = actions_job(&forge, 117, 18, 2);
+  job.as_object_mut().unwrap().remove("run_attempt");
+  forge.replies.lock().await.extend([
+    Reply::json(current_pull()),
+    actions_records(
+      "workflow_runs",
+      vec![actions_run(17, 72, "pull_request", json!([{"id":9001}]))],
+    ),
+    actions_records("jobs", vec![job]),
+    Reply::json(current_pull()),
+  ]);
+  let request = workflow_jobs_request(&installation, 17, None);
+  let page = jobs(
+    installation
+      .provider()
+      .execute(&request, CancellationToken::new())
+      .await,
+  );
+  let check = page.items[0]
+    .check
+    .as_ref()
+    .expect("job has a verified check link and name");
+  assert_eq!(check.id, "18");
+  assert_eq!(check.name, "unit tests");
+  assert!(check.attempt.is_none());
+}
+
+#[tokio::test]
+async fn workflow_jobs_leave_unverified_suites_without_evidence() {
+  let forge = Forge::start().await;
+  let installation = installed(&forge);
+  let run = actions_run(17, 72, "pull_request", json!([{"id":9001}]));
+  let mut wrong_head = run.clone();
+  wrong_head["head_sha"] = json!("b".repeat(40));
+  let mut wrong_repo = run.clone();
+  wrong_repo["repository"]["id"] = json!(9999);
+  for runs in [vec![wrong_head], vec![wrong_repo], vec![run.clone(), run], vec![]] {
+    forge.replies.lock().await.extend([
+      Reply::json(current_pull()),
+      actions_records("workflow_runs", runs),
+      Reply::json(current_pull()),
+    ]);
+    let response = installation
+      .provider()
+      .execute(
+        &workflow_jobs_request(&installation, 17, None),
+        CancellationToken::new(),
+      )
+      .await;
+    let page = jobs(response);
+    assert!(page.run.is_none());
+    assert!(page.items.is_empty());
+    assert!(page.next_cursor.is_none());
+  }
+}
+
+#[tokio::test]
+async fn workflow_job_continuation_reads_its_next_page_and_is_bound_to_the_suite() {
+  let forge = Forge::start().await;
+  let installation = installed(&forge);
+  let head = "a".repeat(40);
+  let run = actions_run(17, 72, "pull_request", json!([{"id":9001}]));
+  let mut first = Reply::json(json!({"total_count":3, "jobs":[
+    actions_job(&forge, 117, 2, 1), actions_job(&forge, 117, 3, 1)
+  ]}));
+  first.headers.push((
+    "link".into(),
+    format!(
+      "<{}repos/owner/tickets/actions/runs/117/jobs?filter=all&per_page=2&page=2>; rel=\"next\"",
+      forge.endpoint
+    ),
+  ));
+  forge.replies.lock().await.extend([
+    Reply::json(current_pull()),
+    actions_records("workflow_runs", vec![run.clone()]),
+    first,
+    Reply::json(current_pull()),
+    Reply::json(current_pull()),
+    actions_records("workflow_runs", vec![run]),
+    Reply::json(json!({"total_count":3,"jobs":[actions_job(&forge, 117, 1, 2)]})),
+    Reply::json(current_pull()),
+  ]);
+  let page = jobs(
+    installation
+      .provider()
+      .execute(
+        &workflow_jobs_request(&installation, 17, None),
+        CancellationToken::new(),
+      )
+      .await,
+  );
+  let cursor = page.next_cursor.as_deref();
+  assert!(cursor.is_some());
+  failure(
+    installation
+      .provider()
+      .execute(
+        &workflow_jobs_request(&installation, 18, cursor),
+        CancellationToken::new(),
+      )
+      .await,
+    FailureClass::InvalidRequest,
+  );
+  let second = jobs(
+    installation
+      .provider()
+      .execute(
+        &workflow_jobs_request(&installation, 17, cursor),
+        CancellationToken::new(),
+      )
+      .await,
+  );
+  assert_eq!(second.coverage.page.get(), 2);
+  assert_eq!(second.run, page.run);
+  let check = second.items[0].check.as_ref().unwrap();
+  assert_eq!(check.attempt.unwrap().get(), 2);
+  assert!(second.next_cursor.is_none());
+  let requests = forge.requests.lock().await;
+  assert!(requests[2].starts_with(&format!(
+    "GET /api/v3/repos/owner/tickets/actions/runs?head_sha={head}&check_suite_id=17&per_page=1&page=1 HTTP/"
+  )));
+  let job_reads: Vec<_> = requests
+    .iter()
+    .filter(|request| request.contains("/runs/117/jobs?"))
+    .collect();
+  assert_eq!(job_reads.len(), 2);
+  assert!(job_reads[0].contains("&page=1 HTTP/"));
+  assert!(job_reads[1].contains("&page=2 HTTP/"));
+}

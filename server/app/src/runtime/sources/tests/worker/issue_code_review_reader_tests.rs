@@ -173,6 +173,304 @@ async fn installed_check_reads_keep_original_head_and_return_one_page_with_retry
 }
 
 #[tokio::test]
+async fn rework_check_read_reconciles_verified_v2_pages_within_the_pass_budget() {
+  use crate::{PrCheckReadError, ReadIssueCodeReviewChecks};
+  use octacity_server_application::{CheckFailureMeaning, PrCheckIdentity, PrCheckStatus};
+  use std::num::NonZeroU16;
+
+  let (fixture, profile, _, selection) = installed().await;
+  let directory = fixture.root.path().join("merge-request-forge");
+  let manifest = directory.join("adapter.toml");
+  let content = std::fs::read_to_string(&manifest)
+    .unwrap()
+    .replace("[protocol.review]\nmin=1\nmax=1", "[protocol.review]\nmin=1\nmax=2")
+    .replace("[capabilities.review]", "[capabilities.review]\nworkflow_checks=true");
+  std::fs::write(manifest, content).unwrap();
+  let check = |id, name, conclusion, (start, end)| {
+    serde_json::json!({
+      "id":id, "name":name, "producer":"ci", "producer_id":"17",
+      "attempt":{"suite_id":"27","started_at_micros":start,"completed_at_micros":end},
+      "state":"completed", "conclusion":conclusion, "url":null
+    })
+  };
+  let job =
+    |id, check_id, name, attempt| serde_json::json!({"id":id,"check":{"id":check_id,"name":name,"attempt":attempt}});
+  let run = serde_json::json!({"id":72,"workflow_id":"72","event":"pull_request","review":"current","number":1});
+  let mode = serde_json::json!({
+    "check_pages":{
+      "":{"checks":[check("90","test","failure",(31,40)),check("30","lint","failure",(10,20))],
+          "coverage":{"page":1,"total_count":3},"next_cursor":"opaque-next"},
+      "opaque-next":{"checks":[check("3","test","success",(21,30))],
+                     "coverage":{"page":2,"total_count":3}}
+    },
+    "job_pages":{"27":{"":{
+      "items":[job(900,"90","test",1),job(901,"3","test",2)], "run":run,
+      "coverage":{"page":1,"total_count":2},"next_cursor":null
+    }}}
+  });
+  std::fs::write(directory.join("review-mode.json"), serde_json::to_vec(&mode).unwrap()).unwrap();
+
+  let reader = reader(&fixture, profile, CancellationToken::new());
+  let context = &fixture.profile.read.context;
+  let request = ReadIssueCodeReviewChecks {
+    project_id: fixture.input.project_id(),
+    selection,
+    head: ImmutableRevision::new("a".repeat(40)).unwrap(),
+    read_id: FactoryDigest::from_bytes([82; 32]),
+    continuation: None,
+    limit: 50,
+  };
+  let identity = PrCheckIdentity {
+    name: "test".parse().unwrap(),
+    producer_id: "17".parse().unwrap(),
+    workflow_id: "72".parse().unwrap(),
+    event: "pull_request".parse().unwrap(),
+  };
+  let policy = [(identity.clone(), CheckFailureMeaning::TestDefect)].into();
+  assert!(matches!(
+    reader
+      .read_rework_checks(context, request.clone(), &policy, NonZeroU16::new(1).unwrap())
+      .await,
+    Err(PrCheckReadError::PageBudgetExhausted)
+  ));
+  let result = reader
+    .read_rework_checks(context, request.clone(), &policy, NonZeroU16::new(2).unwrap())
+    .await
+    .unwrap();
+  assert_eq!(result.required[&identity].status, PrCheckStatus::Passed);
+  assert_eq!(result.required[&identity].attempt_id.as_ref().unwrap().as_str(), "3");
+  assert_eq!(result.subject.item_id, "native-mr-42");
+  assert_eq!(result.head, "a".repeat(40));
+  let log = std::fs::read_to_string(directory.join("review-requests.jsonl")).unwrap();
+  let requests: Vec<serde_json::Value> = log.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+  assert_eq!(requests.len(), 4);
+  for request in &requests[..3] {
+    assert_eq!(request["message"]["protocol_version"], 2);
+    assert_eq!(request["message"]["command"]["operation"], "workflow_checks");
+    assert_eq!(request["message"]["command"]["payload"]["read_id"], "52".repeat(32));
+    assert_eq!(request["message"]["command"]["payload"]["max_items"], 2);
+  }
+  assert_eq!(requests[2]["message"]["command"]["payload"]["cursor"], "opaque-next");
+  let jobs = &requests[3]["message"]["command"];
+  assert_eq!(jobs["operation"], "workflow_jobs");
+  assert_eq!(jobs["payload"]["suite_id"], "27");
+  assert_eq!(jobs["payload"]["read"]["read_id"], "52".repeat(32));
+  assert!(jobs["payload"]["read"]["cursor"].is_null());
+
+  let mode_path = directory.join("review-mode.json");
+  let calls = directory.join("review-requests.jsonl");
+  for (second_total, first_id, next_cursor) in
+    [(6, "3", "third-page"), (5, "90", "third-page"), (5, "3", "opaque-next")]
+  {
+    let mut invalid = mode.clone();
+    invalid["check_pages"][""]["coverage"]["total_count"] = serde_json::json!(5);
+    invalid["check_pages"]["opaque-next"] = serde_json::json!({
+      "checks":[check(first_id,"test","success",(21,30)),check("4","lint","success",(21,30))],
+      "coverage":{"page":2,"total_count":second_total},"next_cursor":next_cursor
+    });
+    std::fs::write(&mode_path, serde_json::to_vec(&invalid).unwrap()).unwrap();
+    std::fs::remove_file(&calls).unwrap();
+    let error = reader
+      .read_rework_checks(context, request.clone(), &policy, NonZeroU16::new(3).unwrap())
+      .await
+      .unwrap_err();
+    assert!(
+      matches!(
+        error,
+        PrCheckReadError::Coverage(crate::PrCheckCoverageError::Incomplete)
+      ),
+      "{error:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 2);
+  }
+
+  let mut retry_between_reads = mode.clone();
+  retry_between_reads["check_pages"] = serde_json::json!({
+    "":{"checks":[check("90","test","failure",(31,40))],
+        "coverage":{"page":1,"total_count":1}}
+  });
+  let mut newer_run = retry_between_reads.clone();
+  let mut lint = check("30", "lint", "success", (41, 50));
+  lint["attempt"]["suite_id"] = serde_json::json!("28");
+  newer_run["check_pages"][""]["checks"]
+    .as_array_mut()
+    .unwrap()
+    .push(lint);
+  newer_run["check_pages"][""]["coverage"]["total_count"] = serde_json::json!(2);
+  newer_run["job_pages"]["27"][""]["items"] = serde_json::json!([job(900, "90", "test", 1)]);
+  newer_run["job_pages"]["27"][""]["coverage"]["total_count"] = serde_json::json!(1);
+  newer_run["job_pages"]["28"] = serde_json::json!({"":{
+    "items":[{"id":902,"check":null}],
+    "run":{"id":73,"workflow_id":"72","event":"pull_request","review":"current","number":2},
+    "coverage":{"page":1,"total_count":1},"next_cursor":null
+  }});
+  let mut historical_job = mode.clone();
+  historical_job["check_pages"] = serde_json::json!({
+    "":{"checks":[check("3","test","success",(21,30))],
+        "coverage":{"page":1,"total_count":1}}
+  });
+  let mut partial_retry = retry_between_reads.clone();
+  partial_retry["job_pages"]["27"][""]["items"][1]["check"]["name"] = serde_json::json!("lint");
+  let mut other_pr = newer_run.clone();
+  other_pr["job_pages"]["28"][""]["run"]["review"] = serde_json::json!("other");
+  let mut unordered_job = mode.clone();
+  unordered_job["job_pages"]["27"][""]["items"][1]["check"]
+    .as_object_mut()
+    .unwrap()
+    .remove("attempt");
+  let mut unordered_job_between_reads = unordered_job.clone();
+  unordered_job_between_reads["check_pages"] = retry_between_reads["check_pages"].clone();
+  let mut unordered_other_job = unordered_job_between_reads.clone();
+  unordered_other_job["job_pages"]["27"][""]["items"][1]["check"]["name"] = serde_json::json!("lint");
+
+  use PrCheckStatus::{Indeterminate, Missing, Passed, TestDefect};
+  for (case, changed, expected) in [
+    ("retry between reads", &retry_between_reads, (Indeterminate, None)),
+    ("newer run without the required job", &newer_run, (Missing, None)),
+    ("historical job", &historical_job, (Passed, Some("3"))),
+    ("partial retry", &partial_retry, (TestDefect, Some("90"))),
+    ("different PR", &other_pr, (TestDefect, Some("90"))),
+    ("required job with unknown order", &unordered_job, (Indeterminate, None)),
+    (
+      "required job with unknown order absent from Checks",
+      &unordered_job_between_reads,
+      (Indeterminate, None),
+    ),
+    ("optional unordered job", &unordered_other_job, (TestDefect, Some("90"))),
+  ] {
+    std::fs::write(&mode_path, serde_json::to_vec(changed).unwrap()).unwrap();
+    let result = reader
+      .read_rework_checks(context, request.clone(), &policy, NonZeroU16::new(2).unwrap())
+      .await
+      .unwrap_or_else(|error| panic!("{case}: {error:?}"));
+    let check = &result.required[&identity];
+    assert_eq!(
+      (check.status, check.attempt_id.as_ref().map(|id| id.as_str())),
+      expected,
+      "{case}"
+    );
+  }
+
+  let mut cross_suite = newer_run;
+  cross_suite["check_pages"][""]["checks"][1]["name"] = serde_json::json!("test");
+  cross_suite["job_pages"]["27"][""]["items"] = serde_json::json!([job(900, "90", "test", 1), {"id":902,"check":null}]);
+  cross_suite["job_pages"]["27"][""]["coverage"]["total_count"] = serde_json::json!(2);
+  let latest_jobs = &mut cross_suite["job_pages"]["28"];
+  let latest_run = latest_jobs[""]["run"].clone();
+  *latest_jobs = serde_json::json!({
+    "":{"items":[job(901,"30","test",1), {"id":903,"check":null}], "run":latest_run,
+        "coverage":{"page":1,"total_count":3},"next_cursor":"more-jobs"},
+    "more-jobs":{"items":[{"id":904,"check":null}], "run":latest_run,
+                 "coverage":{"page":2,"total_count":3},"next_cursor":null}
+  });
+  std::fs::write(&mode_path, serde_json::to_vec(&cross_suite).unwrap()).unwrap();
+  let result = reader
+    .read_rework_checks(context, request.clone(), &policy, NonZeroU16::new(2).unwrap())
+    .await
+    .unwrap();
+  assert_eq!(result.required[&identity].status, Passed);
+  assert_eq!(result.required[&identity].attempt_id.as_ref().unwrap().as_str(), "30");
+
+  let mut duplicate_job_with_check = cross_suite.clone();
+  duplicate_job_with_check["job_pages"]["28"][""]["items"][0]["id"] = serde_json::json!(900);
+  let mut duplicate_job_without_check = cross_suite.clone();
+  duplicate_job_without_check["job_pages"]["28"][""]["items"][1]["id"] = serde_json::json!(902);
+  let mut duplicate_check_link = cross_suite;
+  let check_link = serde_json::json!({"id":"31","name":"lint","attempt":1});
+  duplicate_check_link["job_pages"]["27"][""]["items"][1]["check"] = check_link.clone();
+  duplicate_check_link["job_pages"]["28"][""]["items"][1]["check"] = check_link;
+  for (case, invalid) in [
+    ("duplicate job ID with a check", duplicate_job_with_check),
+    ("duplicate job ID without a check", duplicate_job_without_check),
+    ("duplicate linked check ID with distinct job IDs", duplicate_check_link),
+  ] {
+    std::fs::write(&mode_path, serde_json::to_vec(&invalid).unwrap()).unwrap();
+    std::fs::remove_file(&calls).unwrap();
+    let result = reader
+      .read_rework_checks(context, request.clone(), &policy, NonZeroU16::new(2).unwrap())
+      .await;
+    assert!(
+      matches!(
+        result,
+        Err(PrCheckReadError::Coverage(crate::PrCheckCoverageError::Incomplete))
+      ),
+      "{case}: {result:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 3, "{case}");
+  }
+
+  let mut misnamed = mode.clone();
+  misnamed["job_pages"]["27"][""]["items"][0]["check"]["name"] = serde_json::json!("lint");
+  std::fs::write(&mode_path, serde_json::to_vec(&misnamed).unwrap()).unwrap();
+  let result = reader
+    .read_rework_checks(context, request.clone(), &policy, NonZeroU16::new(2).unwrap())
+    .await
+    .unwrap();
+  assert_eq!(result.required[&identity].status, PrCheckStatus::Indeterminate);
+  assert!(result.required[&identity].attempt_id.is_none());
+
+  let mut paged = mode.clone();
+  let unrelated = serde_json::json!({"id":902,"check":null});
+  paged["job_pages"]["27"] = serde_json::json!({
+    "":{"items":[job(900,"90","test",1), unrelated], "run":run,
+        "coverage":{"page":1,"total_count":4},"next_cursor":"more-jobs"},
+    "more-jobs":{"items":[job(901,"3","test",2), {"id":903,"check":null}], "run":run,
+                 "coverage":{"page":2,"total_count":4},"next_cursor":null}
+  });
+  std::fs::write(&mode_path, serde_json::to_vec(&paged).unwrap()).unwrap();
+  std::fs::remove_file(&calls).unwrap();
+  let result = reader
+    .read_rework_checks(context, request.clone(), &policy, NonZeroU16::new(2).unwrap())
+    .await
+    .unwrap();
+  assert_eq!(result.required[&identity].status, PrCheckStatus::Passed);
+  let log = std::fs::read_to_string(&calls).unwrap();
+  let requests: Vec<serde_json::Value> = log.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+  assert_eq!(requests.len(), 4);
+  assert_eq!(
+    requests[3]["message"]["command"]["payload"]["read"]["cursor"],
+    "more-jobs"
+  );
+
+  let mut duplicate = paged.clone();
+  duplicate["job_pages"]["27"]["more-jobs"]["items"][1] = unrelated;
+  let mut duplicate_check = paged.clone();
+  duplicate_check["job_pages"]["27"]["more-jobs"]["items"][1]["check"] =
+    paged["job_pages"]["27"][""]["items"][0]["check"].clone();
+  let mut changed_run = paged;
+  changed_run["job_pages"]["27"]["more-jobs"]["run"]["id"] = serde_json::json!(73);
+  for invalid in [duplicate, duplicate_check, changed_run] {
+    std::fs::write(&mode_path, serde_json::to_vec(&invalid).unwrap()).unwrap();
+    let error = reader
+      .read_rework_checks(context, request.clone(), &policy, NonZeroU16::new(2).unwrap())
+      .await
+      .unwrap_err();
+    assert!(
+      matches!(
+        error,
+        PrCheckReadError::Coverage(crate::PrCheckCoverageError::Incomplete)
+      ),
+      "{error:?}"
+    );
+  }
+  std::fs::write(
+    directory.join("review-mode.json"),
+    br#"{"failure":{"class":"transient","retry_after_millis":2000}}"#,
+  )
+  .unwrap();
+  assert!(matches!(
+    reader
+      .read_rework_checks(context, request, &policy, NonZeroU16::new(2).unwrap())
+      .await,
+    Err(PrCheckReadError::Read(ApplicationError::SourceDependency {
+      class: WorkSourceFailure::RateLimited,
+      retry_after_millis: Some(2000)
+    }))
+  ));
+  assert!(fixture.runs().await.is_empty());
+}
+
+#[tokio::test]
 async fn lineage_requires_an_explicit_local_repository_and_exact_publication_policy_mapping() {
   let (fixture, mut profile, _, selection) = installed().await;
   let repository = RepositoryId::generate();

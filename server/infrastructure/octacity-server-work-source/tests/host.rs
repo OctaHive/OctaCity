@@ -678,3 +678,69 @@ async fn review_role_requires_its_own_installation_and_preserves_a_second_vocabu
   let captured: Value = serde_json::from_slice(&fs::read(dir.join("captured-request.json")).unwrap()).unwrap();
   assert_eq!(captured, serde_json::to_value(request).unwrap());
 }
+
+#[tokio::test]
+async fn legacy_check_capability_does_not_dispatch_workflow_checks() {
+  let (root, digest) = installed("merge-request-forge");
+  let directory = root.path().join("merge-request-forge");
+  let manifest = directory.join("adapter.toml");
+  let mut installed = fs::read_to_string(&manifest).unwrap();
+  installed.push_str(&format!(
+    "\n[protocol.review]\nmin = 1\nmax = 2\n[capabilities.review]\nchecks = true\ncancel = false\ncredential_class = \"vcs_read\"\nconfiguration_digest = {:?}\n",
+    "e".repeat(64)
+  ));
+  fs::write(manifest, installed).unwrap();
+  let registry = WorkAdapterRegistry::discover(root.path()).unwrap();
+  let adapter = registry.resolve("merge-request-forge", &digest).unwrap();
+  let mut wire: Value = serde_json::from_slice(include_bytes!(
+    "../../../protocols/octacity-work-source-protocol/fixtures/review-v1.json"
+  ))
+  .unwrap();
+  wire["message"]["command"]["operation"] = json!("checks");
+  wire["message"]["command"]["payload"]["head"] = json!("a".repeat(40));
+  let mut response = json!({"family":"review","message":{"request_id":"review-read","outcome":{"status":"checks","payload":{
+    "subject":{"read_id":"a".repeat(64),"configuration_digest":"e".repeat(64),"resource_id":"native-code-repository","item_id":"23"},
+    "head":"a".repeat(40), "items":[], "next_cursor":null
+  }}}});
+  let captured = directory.join("captured-request.json");
+  for version in [1, 2] {
+    wire["message"]["protocol_version"] = json!(version);
+    response["message"]["protocol_version"] = json!(version);
+    if version == 2 {
+      response["message"]["outcome"]["payload"]["coverage"] = json!({"page":1,"total_count":0});
+    }
+    fs::write(directory.join("response.json"), serde_json::to_vec(&response).unwrap()).unwrap();
+    let result = adapter
+      .execute(
+        decode_request(&serde_json::to_vec(&wire).unwrap()).unwrap(),
+        Duration::from_secs(10),
+        Duration::from_secs(1),
+        CancellationToken::new(),
+      )
+      .await
+      .unwrap();
+    assert_eq!(serde_json::to_value(result).unwrap(), response);
+    fs::remove_file(&captured).unwrap();
+  }
+  let read = wire["message"]["command"]["payload"].clone();
+  for command in [
+    json!({"operation":"workflow_checks","payload":read}),
+    json!({"operation":"workflow_jobs","payload":{"suite_id":"123","read":read}}),
+  ] {
+    wire["message"]["command"] = command;
+    let error = adapter
+      .execute(
+        decode_request(&serde_json::to_vec(&wire).unwrap()).unwrap(),
+        Duration::from_secs(10),
+        Duration::from_secs(1),
+        CancellationToken::new(),
+      )
+      .await
+      .unwrap_err();
+    assert_eq!(
+      error.class(),
+      octacity_server_work_source::HostFailureClass::Unsupported
+    );
+    assert!(!captured.exists());
+  }
+}

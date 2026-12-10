@@ -177,16 +177,25 @@ impl GithubWorkProvider {
               .await
               .map(review::Outcome::Observed)
           }
-          review::Command::Checks(_) => crate::review_reader::checks(
+          review::Command::Checks(_) | review::Command::WorkflowChecks(_) => crate::review_reader::checks(
             &self.api,
             &repository.owner,
             &repository.name,
             &access.credential,
             read,
-            intent.protocol_version == review::HEAD_SCOPED_PROTOCOL_VERSION,
+            crate::review_reader::CheckScope::for_request(intent),
           )
           .await
           .map(review::Outcome::Checks),
+          review::Command::WorkflowJobs(jobs) => crate::review_reader::workflow_jobs(
+            &self.api,
+            &repository.owner,
+            &repository.name,
+            &access.credential,
+            jobs,
+          )
+          .await
+          .map(review::Outcome::WorkflowJobs),
           review::Command::Reviews(_) => {
             crate::review_reader::reviews(&self.api, &repository.owner, &repository.name, &access.credential, read)
               .await

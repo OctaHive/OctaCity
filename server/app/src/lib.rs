@@ -40,5 +40,6 @@ pub use runtime::{
 
 pub use runtime::{
   HostedIntegrationConnectionChecker, HostedIssueCodeReviewObservations, IntegrationCheckProfile,
-  IssueCodeReviewReadProfile, ReadIssueCodeReviewChecks,
+  IssueCodeReviewReadProfile, PrCheckReadError, ReadIssueCodeReviewChecks,
 };
+pub use runtime::{PrCheckCoverageError, PrCheckReconciliation};

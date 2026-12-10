@@ -51,9 +51,15 @@ Use the verified repository, PR identity and exact observed head for all
 reads. Normalize submitted human change requests with stable review identities
 and bounded authorized findings. The continuation policy selects reviewers
 with current authority and matches required checks by configured producer and
-check identity. Resolve retries to the latest observation before classifying a
-test failure. Require checks or review events to carry the relevant head.
-Deduplicate provider pages and treat incomplete coverage as unknown.
+check identity. For GitHub Actions, collect the check pages and then read each
+referenced suite's jobs once within the same deadline. Verify the exact check
+ID and job name on the relevant PR head. Retain the confirmed run and job
+ordering as evidence when the check read has no corresponding verdict.
+Select the latest confirmed workflow run before selecting the latest
+attempt of the required job. A partial retry keeps the previous results for
+jobs that did not rerun. Require checks or review events to carry the
+relevant head. Reject duplicate provider records and treat incomplete
+coverage as unknown.
 A failure without enough evidence to classify a code defect is visible as a
 diagnostic. Free-text comments and raw logs stay reference data and confer no
 execution authority.

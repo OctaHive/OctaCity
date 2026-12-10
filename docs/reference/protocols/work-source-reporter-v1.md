@@ -489,3 +489,67 @@ Consumers must finish the bounded paging pass and reconcile counts and
 duplicate IDs across pages before applying any policy. The read protocol
 supplies scoped evidence. The caller owns reviewer and producer eligibility,
 retry reconciliation and any decision to start rework.
+
+### Server reconciliation of required checks
+
+The Server uses the v2 `workflow_checks` and `workflow_jobs` operations for
+the exact installed repository, open PR, and head. The adapter manifest
+explicitly enables these operations with `workflow_checks = true` in
+`[capabilities.review]` and advertises v2 in `[protocol.review]`. The host
+rejects unsupported operations before starting the adapter process. Existing
+v1 and v2 `checks` installations can omit the new capability.
+
+The Server validates the complete check pass before requesting job evidence.
+It reads the jobs of each distinct suite once per pass, even when that suite
+spans several check pages. Job continuations are scoped to one suite. The
+GitHub adapter verifies the suite's workflow run, repository, head repository
+and SHA on each job page. It verifies the job scope and the original API
+origin of its check link without following the link. The server requires the
+exact check ID and identical names from the Checks and Jobs APIs before
+attributing a result to a workflow job. The operation requires repository
+Actions read permission in addition to the existing repository read access.
+Provider failures retain their classification and retry hint.
+[GitHub workflow runs](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-repository)
+[GitHub workflow jobs](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run)
+
+The check and job reads share one deadline. The caller also sets a check
+page limit. The Server verifies each page's scope, position, item count and
+continuation before proceeding. Repeated check IDs in Checks and repeated
+cursors within a page sequence invalidate the pass. Across all suites and Jobs
+pages, each native job ID must be unique, including jobs without a check link.
+Each linked check ID must also be unique in Jobs, including links to checks
+absent from the Checks read. One Checks record can still match one Jobs record
+for the same check ID. The Server rejects the page containing a duplicate before
+following its continuation. The verified workflow run must agree across the job
+pages for its suite. Exhausting the check page limit with a valid continuation
+yields a distinct diagnostic.
+
+The application policy selects the latest confirmed run for the configured
+workflow, event and PR. Confirmed runs contribute to that choice even when
+their jobs have no matching check. The policy requires the configured check
+producer for a verdict. If the required job is absent in the latest run,
+the outcome is missing.
+
+In that run, the highest provider attempt number wins for the required job.
+A partial retry preserves results for jobs it did not rerun. When Jobs already
+reports the latest attempt and the matching check is absent from the Checks
+read, the result stays indeterminate. When GitHub omits `run_attempt`, the
+`workflow_jobs` response keeps the verified check ID and name and omits the
+optional `attempt` field. If a matching job in the latest confirmed run has no
+attempt number, its order is unknown and the result is indeterminate, even if
+the check is absent from the Checks read. An earlier unpaired attempt with a
+known number does not displace a verified later one.
+Checks from other PRs and known identity mismatches are ignored. A potentially
+matching check with unverified job identity or PR association leaves the
+outcome indeterminate. Multiple matching checks at the same latest attempt
+are also indeterminate.
+
+A completed `failure` establishes a test defect only when the configured
+check reserves that conclusion for test defects. A check that uses
+`failure` for both test and infrastructure failures uses the unclassified
+policy. The infrastructure policy and timeouts provide a separate
+diagnostic. Pending, cancelled, skipped and indeterminate results, as well as
+a verified passing retry, supply no test-defect signal. Assessments retain
+the exact head and selected native attempt identity. Existing Issue
+inspection continues to use v1, and the original v2 `checks` operation
+retains its existing response shape and permissions.

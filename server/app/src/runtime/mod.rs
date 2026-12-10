@@ -47,8 +47,9 @@ pub use factory::{
 };
 pub use integrations::integration_check::{HostedIntegrationConnectionChecker, IntegrationCheckProfile};
 pub use issues::issue_code_review_reader::{
-  HostedIssueCodeReviewObservations, IssueCodeReviewReadProfile, ReadIssueCodeReviewChecks,
+  HostedIssueCodeReviewObservations, IssueCodeReviewReadProfile, PrCheckReadError, ReadIssueCodeReviewChecks,
 };
+pub use issues::pr_check_reconciliation::{PrCheckCoverageError, PrCheckReconciliation};
 pub use maintenance::{
   LogSearchMaintenanceError, RestoreMaintenanceError, RestoredStateSummary, rebuild_log_search,
   reconcile_restored_state,

@@ -107,8 +107,12 @@ impl InstalledWorkAdapter {
         }
         .negotiate(protocol)
         .map_err(|_| self.unsupported("review"))?;
-        if matches!(request.command, review::Command::Checks(_)) && !capabilities.checks {
-          return Err(self.unsupported("review checks"));
+        match request.command {
+          review::Command::Checks(_) if !capabilities.checks => return Err(self.unsupported("review checks")),
+          review::Command::WorkflowChecks(_) | review::Command::WorkflowJobs(_) if !capabilities.workflow_checks => {
+            return Err(self.unsupported("review workflow checks"));
+          }
+          _ => {}
         }
         let Some(intent) = request.command.intent() else {
           return if capabilities.cancel {

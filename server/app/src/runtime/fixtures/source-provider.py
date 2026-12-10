@@ -15,7 +15,9 @@ def event(kind, request_id):
 request = json.loads(sys.stdin.readline())
 if request['family'] == 'review':
     message = request['message']
-    intent = message['command']['payload']
+    operation = message['command']['operation']
+    payload = message['command']['payload']
+    intent = payload['read'] if operation == 'workflow_jobs' else payload
     with open('review-requests.jsonl', 'a', encoding='utf-8') as calls:
         calls.write(json.dumps(request) + '\n')
     mode = json.load(open('review-mode.json', encoding='utf-8'))
@@ -29,10 +31,17 @@ if request['family'] == 'review':
     outcome = {'status': 'observed', 'payload': {'subject': subject, 'facts': mode.get('facts')}}
     if 'failure' in mode:
         outcome = {'status': 'failure', 'payload': mode['failure']}
-    elif message['command']['operation'] == 'checks':
+    elif operation == 'workflow_jobs':
+        page = mode['job_pages'][payload['suite_id']][intent.get('cursor') or '']
+        outcome = {'status': 'workflow_jobs', 'payload': {
+            **page, 'subject': subject, 'head': intent['head'], 'suite_id': payload['suite_id']}}
+    elif operation in ('checks', 'workflow_checks'):
+        page = mode.get('check_pages', {}).get(intent.get('cursor') or '', mode)
         outcome = {'status': 'checks', 'payload': {'subject': subject, 'head': intent['head'],
-            'items': mode.get('checks', []), 'next_cursor': mode.get('next_cursor')}}
-    json.dump({'family': 'review', 'message': {'protocol_version': 1,
+            'items': page.get('checks', []), 'next_cursor': page.get('next_cursor')}}
+        if 'coverage' in page:
+            outcome['payload']['coverage'] = page['coverage']
+    json.dump({'family': 'review', 'message': {'protocol_version': message['protocol_version'],
         'request_id': message['request_id'], 'outcome': outcome}}, sys.stdout)
     sys.stdout.write('\n')
     sys.exit(0)
