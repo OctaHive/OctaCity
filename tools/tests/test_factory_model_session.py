@@ -35,6 +35,36 @@ class FactoryModelSessionTests(unittest.TestCase):
         program.chmod(0o700)
         return program
 
+    def test_login_cli_explains_missing_path_lookup(self):
+        result = subprocess.run([sys.executable, str(Path(session.__file__).with_name("factory-stand-login")),
+            "--root", str(self.root)], env={**os.environ, "PATH": str(self.base)},
+            capture_output=True, text=True, timeout=3)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("not found in PATH", result.stderr)
+        self.assertIn("tools/factory-stand-login --codex /path/to/codex", result.stderr)
+        self.assertFalse(self.root.exists())
+
+    def test_login_cli_explains_invalid_selected_binary(self):
+        program = self.base / "selected-codex"
+        for kind, diagnosis in (("missing", "does not exist"),
+                ("file", "not executable"), ("directory", "not a regular file")):
+            with self.subTest(kind=kind):
+                if kind == "file":
+                    program.write_text("not executable")
+                    program.chmod(0o600)
+                elif kind == "directory":
+                    program.unlink()
+                    program.mkdir()
+                result = subprocess.run([sys.executable,
+                    str(Path(session.__file__).with_name("factory-stand-login")),
+                    "--root", str(self.root), "--codex", str(program)],
+                    capture_output=True, text=True, timeout=3)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(diagnosis, result.stderr)
+                self.assertIn("--codex /path/to/codex", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertFalse(self.root.exists())
+
     def owned_session(self):
         home = session.session_directory(self.root)
         with state.private_umask():
@@ -217,6 +247,15 @@ for line in sys.stdin:
         session.login(self.root, executable=native)
         with patch.dict(os.environ, {"PATH": str(self.base / "no-executables")}):
             self.assertEqual(session.check_access(self.root), ["fixture-model"])
+        for selection in ([], ["--codex", str(native)]):
+            with self.subTest(selection=selection):
+                result = subprocess.run([sys.executable,
+                    str(Path(session.__file__).with_name("factory-stand-login")),
+                    "--root", str(self.root), *selection],
+                    env={**os.environ, "PATH": str(self.base)},
+                    capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("Stand model session is ready", result.stdout)
 
     def test_credential_reference_runs_the_check_for_the_selected_stand(self):
         self.owned_session()

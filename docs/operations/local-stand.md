@@ -636,7 +636,13 @@ Build, Work or Run.
 
 On an initialized Apple Silicon host, create the stand's own ChatGPT session
 with the installed native Codex CLI. Put the GitHub PAT in an owner-only regular
-file outside the repository, then use an empty disposable stand root:
+file outside the repository, then use an empty disposable stand root.
+
+Without `--codex`, login searches for `codex` in `PATH`. If your CLI is bundled
+inside ChatGPT.app or installed elsewhere outside `PATH`, pass its executable
+path explicitly as in the example below. A missing path or a file without
+execute permission is reported before login starts; correct the path or its
+permissions and rerun the command.
 
 ```shell
 chmod 0600 /absolute/private/github-token
