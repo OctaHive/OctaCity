@@ -1965,10 +1965,10 @@ Record revision/component/image/CLI identities, Configuration and Issue versions
 safe provenance, request/snapshot digests, ordinary Build results, publication
 receipt and negative-case diagnostics. UI visibility alone is not execution
 evidence. The packaged classification/manual/replacement journeys were observed
-in [tasks 7.1–7.2](../../openspec/changes/add-issue-classification-snapshots/verification-7.1-7.2-review-fixes.md);
-broader regressions are in [7.3](../../openspec/changes/add-issue-classification-snapshots/verification-7.3.md).
+in [tasks 7.1–7.2](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-7.1-7.2-review-fixes.md);
+broader regressions are in [7.3](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-7.3.md).
 The packaged document/comment journey and a fresh exact producer-result control
-passed in [task 7.5](../../openspec/changes/add-issue-classification-snapshots/verification-7.5.md).
+passed in [task 7.5](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-7.5.md).
 Run the [packaged material qualification](../testing/backend-contracts.md#packaged-issue-material-snapshots)
 to reproduce its Console, native Job, owner-isolation and restart checks.
 Do not enable real provider effects merely to reproduce a documentation check. For an upgrade or rollback,

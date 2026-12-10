@@ -722,7 +722,7 @@ controls. The aggregate JavaScript/static budgets gain 8 KiB for this workspace,
 1,576/1,664 KiB respectively; the 450 KiB entry, CSS and file-count ceilings are unchanged. Boundary tests reject
 an additional KiB near the aggregate ceilings. EN/RU and 390/1280 px qualification,
 Red/Green evidence and environment limits are recorded in
-[task 6.9 verification](../../openspec/changes/add-issue-classification-snapshots/verification-6.9.md).
+[task 6.9 verification](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-6.9.md).
 
 Exact eligibility reads for Run close actions use the existing action endpoint
 when the bounded Run summary omits the selected gate. Recorded decisions remain
@@ -762,7 +762,7 @@ set, original Issue version and idempotency key. Discussion drafts are discarded
 when changing sections, leaving the Issue or reloading, under the existing
 comment-form lifecycle. Neither selection review nor generic notifications copy
 the comment body. EN/RU keyboard and 390/1280 px checks are recorded in
-[task 6.10 verification](../../openspec/changes/add-issue-classification-snapshots/verification-6.10.md).
+[task 6.10 verification](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-6.10.md).
 
 ## Legacy tasks and unavailable requirements
 

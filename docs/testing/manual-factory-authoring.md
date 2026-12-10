@@ -676,7 +676,7 @@ browser; never point that test adapter at an operator's retained stand. Native
 inputs and one authorized draft-PR target are still the prerequisites below.
 
 For the actual task 12.5 execution and ABI Red/Green evidence, see
-[the qualification report](../../openspec/changes/add-issue-classification-snapshots/verification-12.5.md).
+[the qualification report](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-12.5.md).
 The first ordinary-stand attempt admitted both Runs of the unchanged
 Configuration but exposed a runner ABI mismatch before inference. The pinned
 official Node/Trixie base now runs the same packaged executable and returns its
@@ -753,7 +753,7 @@ OCTACITY_TEST_FACTORY_STAND_UI_INPUT=/absolute/private/ui-input.json \
 The historical tasks 7.1–7.5 below establish packaged execution and material
 behavior from harness-authored definitions; they do not establish full UI
 pipeline authoring. Section 8's report records the earlier explicit-apply journey;
-[task 10.10](../../openspec/changes/add-issue-classification-snapshots/verification-10.10.md)
+[task 10.10](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-10.10.md)
 qualifies the current selected-field path, applied receipts, frozen policy pins,
 independent native Builds and actual draft PR without a user-authored apply node.
 
@@ -761,19 +761,19 @@ independent native Builds and actual draft PR without a user-authored apply node
 For new Issue-based consumers, use the
 [snapshot stand checklist](../operations/local-stand.md#qualify-issue-snapshot-delivery)
 and the [current authoring walkthrough](../operations/factory-pipeline-authoring.md#author-ticket-delivery).
-Tasks [7.1](../../openspec/changes/add-issue-classification-snapshots/verification-7.1.md)
-and [7.2](../../openspec/changes/add-issue-classification-snapshots/verification-7.2.md)
+Tasks [7.1](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-7.1.md)
+and [7.2](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-7.2.md)
 qualified triage application, independent snapshot delivery, manual classification
 and replacement triage through real packaged Jobs and a disposable HTTPS/Git
 peer. They reuse one delivery Configuration without a predecessor selector and
 retain exact source attribution across publication/restart. The complete
 selected Issue-/Project-document/comment packaged journey, scoped native Jobs,
 owner guards and fresh producer-result control passed in
-[7.5](../../openspec/changes/add-issue-classification-snapshots/verification-7.5.md).
+[7.5](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-7.5.md).
 Its environment/commands are documented in
 [packaged material snapshots](backend-contracts.md#packaged-issue-material-snapshots).
 The broader API/Console regressions and actual limits are recorded in
-[7.3](../../openspec/changes/add-issue-classification-snapshots/verification-7.3.md).
+[7.3](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-7.3.md).
 
 The hermetic retained-snapshot verifier runs without the packaged services:
 `cargo test --locked -p octacity-release-harness --test factory_pilot workflow_issue_snapshot::tests`.
@@ -2482,7 +2482,7 @@ and 1,747,065 total static bytes. This feature's reviewed allowance adds only
 still rejects an additional KiB; entry, CSS, asset-count and dependency limits are
 unchanged. No new REST endpoint, wire field, package or storage owner is added by
 12.4; the generated discovery references from 12.3 are reused. The live ordinary
-stand integration is recorded in [task 12.5's report](../../openspec/changes/add-issue-classification-snapshots/verification-12.5.md). Documentation-only updates have no
+stand integration is recorded in [task 12.5's report](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-12.5.md). Documentation-only updates have no
 executable TDD behavior and use the architecture/OpenSpec/whitespace checks.
 
 Observed 12.4 verification: **17 dependency-editor regressions**, the affected

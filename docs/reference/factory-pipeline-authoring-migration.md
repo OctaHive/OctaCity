@@ -166,7 +166,7 @@ OpenSpec synchronization is ordered independently of deployment:
    with **Development consumes an accepted triage handoff** and **Triage size
    selects conditional OpenSpec authoring** as the predecessor baseline.
 2. Only after that baseline is present, synchronize the completed
-   [`add-issue-classification-snapshots` delta](../../openspec/changes/add-issue-classification-snapshots/specs/server/factory-ticket-delivery-preset/spec.md).
+   [`add-issue-classification-snapshots` delta](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/specs/server/factory-ticket-delivery-preset/spec.md).
    Apply its `RENAMED` requirements before their `MODIFIED` definitions:
    **Development consumes a frozen Issue snapshot** and **Issue size selects
    conditional OpenSpec authoring**. Synchronize its related Issue/Factory/REST/

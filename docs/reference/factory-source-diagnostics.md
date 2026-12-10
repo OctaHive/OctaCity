@@ -120,8 +120,8 @@ prose, or expands permissions to satisfy a prerequisite. Unrelated authorization
 storage and provider errors keep their existing failure handling. Once admitted,
 the original Work/Run continues to use its frozen inputs.
 
-Verification: [task 4.3](../../openspec/changes/add-issue-classification-snapshots/verification-4.3.md).
-Material policy qualification: [task 4.4](../../openspec/changes/add-issue-classification-snapshots/verification-4.4.md).
+Verification: [task 4.3](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-4.3.md).
+Material policy qualification: [task 4.4](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-4.4.md).
 
 ## Stage and action provenance
 

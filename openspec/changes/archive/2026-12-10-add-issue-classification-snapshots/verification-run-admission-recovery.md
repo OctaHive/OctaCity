@@ -170,7 +170,7 @@ new owner's actual diagnostic across restart.
 The implementation shares the existing journal reservation lock with diagnostic
 writes. It adds neither schema migrations nor public response fields. Detailed
 scenarios and reproducible Red/Green commands are recorded in the
-[testing guide](../../../docs/testing/manual-factory-authoring.md#preparation-generation-fencing--2026-11-21).
+[testing guide](../../../../docs/testing/manual-factory-authoring.md#preparation-generation-fencing--2026-11-21).
 
 Validation passed: 29 HTTP, 109 application Issue and 29 Project text tests;
 Clippy with all features/all targets for affected crates and server; Rustfmt and
@@ -189,7 +189,7 @@ Unknown, Absent, Observed and Owned; the initial scoped observation precedes
 background execution, and both storage adapters apply the same pure fence policy.
 The scoped journal read adds no mutation, new table or public response field.
 
-The [testing guide](../../../docs/testing/manual-factory-authoring.md#early-failure-during-resumed-preparation--2026-11-21)
+The [testing guide](../../../../docs/testing/manual-factory-authoring.md#early-failure-during-resumed-preparation--2026-11-21)
 contains the scenario and reproducible Red/Green command. The operator guide and
 technical recovery contract describe early failures and lost local continuation.
 

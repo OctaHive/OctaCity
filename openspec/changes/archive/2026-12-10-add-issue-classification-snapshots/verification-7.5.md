@@ -125,7 +125,7 @@ were not weakened.
 ## Reproduction and evidence
 
 Use the qualified environment documented in
-[backend contracts](../../../docs/testing/backend-contracts.md#packaged-issue-material-snapshots).
+[backend contracts](../../../../docs/testing/backend-contracts.md#packaged-issue-material-snapshots).
 Server, Agent and Console must have compatible checksummed release manifests;
 Server/Console share an installation parent and source identity. Provide the
 released Console, UI root, pinned Node/pnpm, nginx and MIME table in addition to

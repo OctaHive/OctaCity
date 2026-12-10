@@ -12,7 +12,7 @@ Configuration. Ниже также описана ручная настройк�
 реализации с настраиваемым Project-каталогом Size. Раздел настройки агента
 обновлён для **Fill Issue fields** и универсальных форм шаблонов.
 Полный путь через UI до реального draft PR подтверждён в
-[отчёте сквозной проверки](../../openspec/changes/add-issue-classification-snapshots/verification-10.10.md).
+[отчёте сквозной проверки](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-10.10.md).
 
 ## 1. Проверить стенд
 
@@ -1027,7 +1027,7 @@ Reporter-эффекты выключенными. Их включение — о
 
 Подробности: [общий редактор Factory](factory-pipeline-authoring.md),
 [контракт Delivery v4](../../config/factory/presets/ticket-delivery/README.md),
-[проверки настраиваемого Size](../../openspec/changes/add-issue-classification-snapshots/verification-9.md).
+[проверки настраиваемого Size](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-9.md).
 
 ## 9. Удалить ненужный pipeline или конфигурацию
 

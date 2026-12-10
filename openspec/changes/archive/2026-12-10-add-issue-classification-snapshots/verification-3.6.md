@@ -30,7 +30,7 @@ Earlier contracts omit the new optional fields, retaining original serialization
 snapshot digests, caller-reviewed classification and replay fingerprints. A new
 policy requires an explicit new publication. Automatic Source integration,
 delivery example authoring and HTTP/Console review remain their subsequent tasks.
-See [the application contract](../../../docs/reference/issues.md#pinned-issue-admission-mapping).
+See [the application contract](../../../../docs/reference/issues.md#pinned-issue-admission-mapping).
 
 ## Test-first evidence
 

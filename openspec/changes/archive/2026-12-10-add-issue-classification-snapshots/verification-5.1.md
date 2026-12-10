@@ -40,7 +40,7 @@ introduced. Reproduction choice values do not establish independent evidence.
 The additive OpenAPI contract documents the optional field contract; locally
 generated client declarations and TypeScript checks consume it. Console controls
 for selecting these typed fields remain task 6.4. API authoring is documented in
-[the operating guide](../../../docs/operations/factory-pipeline-authoring.md#apply-triage-classification-to-the-issue).
+[the operating guide](../../../../docs/operations/factory-pipeline-authoring.md#apply-triage-classification-to-the-issue).
 
 ## Observed Red/Green
 

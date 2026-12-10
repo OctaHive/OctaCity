@@ -2489,7 +2489,7 @@ retain mode-0600 browser phase logs and `issue-materials-<run-id>.json` with the
 execution, frozen snapshot and ordinary probe Build/report references. These
 contain synthetic private text, not reusable production inputs. The observed
 Red/Green results and platform identities are recorded in
-[task 7.5](../../openspec/changes/add-issue-classification-snapshots/verification-7.5.md).
+[task 7.5](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-7.5.md).
 Material HTTP mutation controls only check observed data: they do not write
 qualification proof, even when this release environment variable is set. Native
 proof persistence is an explicit step of the packaged journey after its ordinary

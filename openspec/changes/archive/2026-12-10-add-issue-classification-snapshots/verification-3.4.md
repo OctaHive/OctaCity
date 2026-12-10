@@ -99,5 +99,6 @@ local Cargo cache under the sandbox network restrictions. They stopped before
 running tests. Restoring cache access and fetching only locked dependencies
 allowed all commands above to pass without a lockfile or dependency change.
 
-Snapshot-specific per-step access, admission/scheduling policy, ordinary property
-qualification and material-body consumption remain tasks 3.5–3.9.
+Tasks 3.5–3.9 cover step permissions for Issue snapshots, admission and
+scheduling policies, qualification of ordinary properties, and use of material
+bodies.

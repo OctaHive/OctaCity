@@ -894,7 +894,7 @@ Changed reuse of a result or form conflicts; an exact retry returns its original
 receipt before checking newer definitions or an expired runtime claim. Development
 fixtures include the required current form pin, without an old-format reader.
 
-See the [task 10.2 verification report](../../openspec/changes/add-issue-classification-snapshots/verification-selected-field-persistence.md)
+See the [task 10.2 verification report](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-selected-field-persistence.md)
 for persistence Red/Green and disposable-PostgreSQL commands.
 
 Task 10.3 connects an ordinary successful agent outcome to this writer through its
@@ -961,7 +961,7 @@ MCP write tool or local-effect timing configuration is introduced. The outbox
 contains the accepted record digest, not another copy of private result values.
 REST/Console now expose this contract through the ordinary **Fill Issue fields**
 selector and configured template forms (tasks 10.6–10.8).
-See the [task 10.3 verification report](../../openspec/changes/add-issue-classification-snapshots/verification-automatic-issue-fields.md)
+See the [task 10.3 verification report](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-automatic-issue-fields.md)
 for application, installation and PostgreSQL recovery tests.
 
 Selected-field conflicts inspect intermediate Issue revisions, so changing a field
@@ -1347,7 +1347,7 @@ projections; neither mechanism writes Issue fields by itself. Accepted
 producer-result input remains supported. This adds no provider adapter, live-model
 qualification, mapping editor or new rules language.
 
-See [task 10.4 verification](../../openspec/changes/add-issue-classification-snapshots/verification-direct-issue-consumers.md).
+See [task 10.4 verification](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-direct-issue-consumers.md).
 
 ### Configured examples and stand installation
 
@@ -1383,7 +1383,7 @@ Template resolution never publishes, launches a model or enables provider writes
 REST/Console selectors use these configured forms and direct consumer inputs
 (tasks 10.6–10.8).
 
-See [task 10.5 verification](../../openspec/changes/add-issue-classification-snapshots/verification-template-configuration.md).
+See [task 10.5 verification](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-template-configuration.md).
 
 ## Shared Project text publication
 
@@ -1828,7 +1828,7 @@ background admission worker or second Work journal is introduced.
 Console Red/Green, browser and bundle qualification is recorded in
 [task 3.5 verification](../../openspec/changes/archive/2026-10-22-add-factory-work-card/verification-3.5.md).
 Issue snapshot start/detail qualification is recorded in
-[task 6.5 verification](../../openspec/changes/add-issue-classification-snapshots/verification-6.5.md).
+[task 6.5 verification](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-6.5.md).
 
 ## Console Project Issue field settings
 
@@ -1881,7 +1881,7 @@ Existing labels survive full-catalog publication and current labels are retained
 when resolving a concurrent update. No provider or execution operation is implied.
 
 EN/RU, keyboard, 390px, conflict, replay and immutable-ID qualification is recorded
-in [task 6.6 verification](../../openspec/changes/add-issue-classification-snapshots/verification-6.6.md).
+in [task 6.6 verification](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-6.6.md).
 
 ## Explicit accepted pipeline status actions
 
@@ -2292,8 +2292,8 @@ bodies, an admitted retry returns its original association without reopening
 sources, restoring text or starting another Run. Automatic material intake remains
 task 4.4; HTTP and Console authoring/review exposure remains section 6.
 
-Verification: [task 3.8](../../openspec/changes/add-issue-classification-snapshots/verification-3.8.md)
-and [task 3.9](../../openspec/changes/add-issue-classification-snapshots/verification-3.9.md).
+Verification: [task 3.8](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-3.8.md)
+and [task 3.9](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-3.9.md).
 
 ## Automatic Source intake from a canonical Issue
 
@@ -2376,12 +2376,12 @@ for recovery actions. A wait never searches for a substitute producing Run or
 grants additional access. Required evidence without an independently qualifying
 reader remains unavailable; its existence or a field's prose cannot qualify it.
 
-Verification: [task 4.1](../../openspec/changes/add-issue-classification-snapshots/verification-4.1.md)
-and [task 4.2](../../openspec/changes/add-issue-classification-snapshots/verification-4.2.md),
-with [review fixes](../../openspec/changes/add-issue-classification-snapshots/verification-4.2-review.md).
-Readiness qualification is recorded in [task 4.3](../../openspec/changes/add-issue-classification-snapshots/verification-4.3.md).
-Automatic material qualification is recorded in [task 4.4](../../openspec/changes/add-issue-classification-snapshots/verification-4.4.md).
-Encoded-size handling and Source fairness are qualified in [the review fixes](../../openspec/changes/add-issue-classification-snapshots/verification-4.4-review.md).
+Verification: [task 4.1](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-4.1.md)
+and [task 4.2](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-4.2.md),
+with [review fixes](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-4.2-review.md).
+Readiness qualification is recorded in [task 4.3](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-4.3.md).
+Automatic material qualification is recorded in [task 4.4](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-4.4.md).
+Encoded-size handling and Source fairness are qualified in [the review fixes](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-4.4-review.md).
 
 ## Explicit Issue material selections
 
@@ -3371,7 +3371,7 @@ records Red/Green, PostgreSQL/browser pilots and remaining live-adapter limits.
 
 
 Review corrections for tasks 10.3–10.4, with regressions and observed Red/Green:
-[verification report](../../openspec/changes/add-issue-classification-snapshots/verification-10.3-10.4-review.md).
+[verification report](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-10.3-10.4-review.md).
 
 ## Selected Issue fields in Factory REST authoring
 
@@ -3434,7 +3434,7 @@ template forms use the same selector. `FactoryPresetEditor.issue_fields` adverti
 the configured node's default canonical field selections, without a duplicate
 result schema. The resolver accepts each reviewed form in `issue_fields` and
 derives both the accepted result and save declaration. Existing editor bindings
-have been aligned with the canonical REST contract. See the [task 10.6 verification report](../../openspec/changes/add-issue-classification-snapshots/verification-selected-fields-rest.md).
+have been aligned with the canonical REST contract. See the [task 10.6 verification report](../../openspec/changes/archive/2026-12-10-add-issue-classification-snapshots/verification-selected-fields-rest.md).
 
 Preset discovery and resolution agree on optional Project Context:
 `/context/{alias}` is advertised with `required: false`; callers may omit the

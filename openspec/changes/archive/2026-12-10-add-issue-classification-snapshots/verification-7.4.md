@@ -2,17 +2,17 @@
 
 ## Updated procedures
 
-- [Factory authoring](../../../docs/operations/factory-pipeline-authoring.md#prepare-canonical-issue-inputs)
+- [Factory authoring](../../../../docs/operations/factory-pipeline-authoring.md#prepare-canonical-issue-inputs)
   now starts with Project field administration and canonical Issue data. It
   distinguishes optional triage application from assessment display, explicit
   material membership from publication/append, and per-step snapshot selection
   from exact producer-result input. Delivery's main walkthrough no longer
   requires a triage Run. It also explains validation/explicit target activation
   and independent Source/Reporter configuration.
-- [Console operations](../../../docs/operations/operator-console.md#prepare-an-issue-for-independent-delivery)
+- [Console operations](../../../../docs/operations/operator-console.md#prepare-an-issue-for-independent-delivery)
   links the complete Issue preparation, review/start and historical snapshot
   journey, including separate administration, Issue and source-body permissions.
-- [Headless examples](../../../docs/reference/issues.md#headless-issue-snapshot-sequence)
+- [Headless examples](../../../../docs/reference/issues.md#headless-issue-snapshot-sequence)
   cover a fresh Project catalog, manual built-in/custom values, Issue-document
   publication/versioning, ordinary comment append, complete exact material
   selection and reviewed snapshot admission. The selection example includes all
@@ -21,21 +21,21 @@
   A separately prepared producer-result request shows its unchanged selector
   and scheduling-classification contract; sample IDs/digests/sizes are explicitly
   illustrative, not fabricated producer/source identities.
-- [Stand qualification](../../../docs/operations/local-stand.md#qualify-issue-snapshot-delivery)
+- [Stand qualification](../../../../docs/operations/local-stand.md#qualify-issue-snapshot-delivery)
   now has an ordered manual checklist for field administration, local action
   installation, independent delivery, Issue versus Project documents, explicit
   comment/material selection, source-owner isolation, per-step projections,
   stale inputs, restart/replay and reusable delivery. It preserves Triage/Delivery
   access ceilings and the shared Standard launch policy.
-- [Qualification commands](../../../docs/testing/manual-factory-authoring.md#ticket-delivery-qualification)
+- [Qualification commands](../../../../docs/testing/manual-factory-authoring.md#ticket-delivery-qualification)
   distinguish the observed 7.1–7.2 packaged journeys and 7.3 regressions from
   historical producer-result evidence and the still-pending material journey.
-- [Cutover and rollback](../../../docs/reference/factory-pipeline-authoring-migration.md#issue-snapshot-cutover-and-spec-order)
+- [Cutover and rollback](../../../../docs/reference/factory-pipeline-authoring-migration.md#issue-snapshot-cutover-and-spec-order)
   preserve existing definitions, numeric receipts, exact producer-result inputs,
   retention and admitted snapshots. Definition rollback uses a new Configuration
   selecting the compatible previous Flow; binary/schema rollback still uses a
   matched pre-upgrade consistency-unit restore.
-- The [v2 example README](../../../config/factory/presets/ticket-delivery/README.md#current-v2-issue-snapshot-example)
+- The [v2 example README](../../../../config/factory/presets/ticket-delivery/README.md#current-v2-issue-snapshot-example)
   now distinguishes the generic editor's working simple snapshot controls from
   the example-opening form's unsupported required admission parameters. The
   complete v2 example still uses API resolution/publication; no new UI capability
