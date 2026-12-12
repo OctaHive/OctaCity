@@ -6,7 +6,8 @@ use std::{
 };
 
 /// Exact required check within a repository-scoped workflow and producer.
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct PrCheckIdentity {
   /// Configured name, compared verbatim.
   pub name: FactorySafeText,
@@ -19,7 +20,8 @@ pub struct PrCheckIdentity {
 }
 
 /// Local interpretation of the ordinary failure conclusion for a required check.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CheckFailureMeaning {
   /// The configured check reserves its failure conclusion for test defects.
   TestDefect,

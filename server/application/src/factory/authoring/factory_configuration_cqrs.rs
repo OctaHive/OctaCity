@@ -805,6 +805,7 @@ where
         self.verification_inputs.as_deref(),
         crate::FactoryExecutionClock::now(&crate::SystemFactoryExecutionClock)?,
         Some((self.policy.as_ref(), context)),
+        Default::default(),
       )
       .await?;
       crate::factory::execution::factory_code_sources::validate_sources(
@@ -813,6 +814,7 @@ where
         self.repositories.as_deref(),
         self.policy.as_ref(),
         context,
+        Default::default(),
       )
       .await?;
       crate::factory::sources::factory_stage_source_update::validate_flow_source_updates(

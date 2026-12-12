@@ -17,10 +17,12 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument as _;
 use tracing::{info, warn};
 
+use super::issues::pr_monitor_worker::{PR_MONITOR_REGISTRATION_WORKER_NAME, PR_MONITOR_WORKER_NAME, PrMonitorWorker};
 use crate::{DurableWorkerError, ServerConfig, config::RetentionWorkerPolicy, readiness::WorkerHealth};
 
 pub(super) struct DurableWorkers {
   pub(super) source_reads: Option<crate::runtime::sources::issue_source_worker::IssueSourceWorker>,
+  pub(super) pr_monitor: Option<PrMonitorWorker>,
   pub(super) managed_factory_source: Option<super::factory::InstalledFactorySource>,
   pub(super) source_reporting: Option<crate::runtime::reporting::source_reporting::InstalledSourceReporting>,
   pub(super) factory: Option<super::factory::InstalledFactoryWorker>,
@@ -243,6 +245,54 @@ pub(super) fn spawn_durable_workers(
   }
   if let Some(task) = source_reads {
     tasks.push(("issue-source-read", task));
+  }
+  if let Some(worker) = workers.pr_monitor {
+    let worker = Arc::new(worker);
+    let child = cancellation.child_token();
+    let poll_worker = worker.clone();
+    let poll_cancellation = child.clone();
+    let task = spawn_worker_loop(
+      WorkerIdentity::new(PR_MONITOR_WORKER_NAME, WorkerKind::Factory),
+      worker.health.clone(),
+      worker.scheduling.poll_interval(),
+      worker.scheduling.claim_lifetime(),
+      child.clone(),
+      move |at, until| {
+        let worker = poll_worker.clone();
+        let child = poll_cancellation.clone();
+        async move { worker.run_once(at, until, child).await }
+      },
+      |_| {},
+    );
+    let rework_owner = worker.clone();
+    tasks.push((
+      PR_MONITOR_WORKER_NAME,
+      tokio::spawn(async move {
+        let result = task.await;
+        child.cancel();
+        rework_owner.drain_reworks().await;
+        result.expect("Delivery PR monitor poll worker failed");
+      }),
+    ));
+    let child = cancellation.child_token();
+    let scheduling = worker.scheduling;
+    let registration = spawn_worker_loop(
+      WorkerIdentity::new(PR_MONITOR_REGISTRATION_WORKER_NAME, WorkerKind::Factory),
+      Arc::new(WorkerHealth::new(
+        PR_MONITOR_REGISTRATION_WORKER_NAME,
+        scheduling.claim_lifetime().saturating_add(scheduling.poll_interval()),
+      )),
+      scheduling.poll_interval(),
+      scheduling.claim_lifetime(),
+      child.clone(),
+      move |_, _| {
+        let worker = worker.clone();
+        let child = child.clone();
+        async move { worker.register_once(&child).await }
+      },
+      |_| {},
+    );
+    tasks.push((PR_MONITOR_REGISTRATION_WORKER_NAME, registration));
   }
   if let Some(task) = source_task {
     tasks.push(("factory-source", task));

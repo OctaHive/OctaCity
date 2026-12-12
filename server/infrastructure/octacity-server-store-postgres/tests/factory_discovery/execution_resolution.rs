@@ -306,3 +306,763 @@ async fn missing_execution_checkpoint_survives_restart_and_reaches_run_summary()
   assert_eq!(restarted.factory_run_snapshot(run.id()).await.unwrap(), after_control);
   database.cleanup().await;
 }
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn pr_rework_admission_is_atomic_per_pr_and_recovers_lost_acknowledgement() {
+  Box::pin(pr_rework_admission_with_optional_blocker(false)).await;
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn fresh_pr_rework_admission_waiting_for_configuration_cannot_use_an_expired_lease() {
+  Box::pin(pr_rework_admission_with_optional_blocker(true)).await;
+}
+
+async fn pr_rework_admission_with_optional_blocker(block_admission: bool) {
+  use octacity_server_store::*;
+  let database = TestDatabase::migrated().await;
+  let time = database.future_monitor_times().await;
+  let mut origin = admission();
+  let flow = &origin.flow;
+  let root = flow.closure().definition(flow.closure().root()).unwrap();
+  let input = PrReworkIntent::schema();
+  let binding = serde_json::from_value(serde_json::json!({
+    "sources": {"rework": {"source":"incoming","schema":input.reference(),"path":"/head"}},
+    "mapping": {"value":{"mapping":"constant","value":{"count":1}}}
+  }))
+  .unwrap();
+  let definition = FlowDefinition::new(FlowDefinitionInput {
+    id: root.reference().id(),
+    version: root.reference().version(),
+    input_schema: root.input_schema().cloned(),
+    entry: root.entry().clone(),
+    nodes: vec![root.nodes()[0].clone().with_input_binding(binding).unwrap()],
+    transitions: root.transitions().to_vec(),
+    terminals: root.terminals().to_vec(),
+    context_projections: vec![],
+    data_projections: vec![],
+    execution: root.execution().clone(),
+  })
+  .unwrap();
+  let root = FlowRun::root(&origin.run, definition.reference()).unwrap();
+  let cycle = WorkflowCycle::initial(&root).unwrap();
+  let mut schemas = flow.data_schemas().to_vec();
+  schemas.push(input);
+  let flow = AdmittedFlow::new(
+    PinnedFlowDefinitionClosure::new(definition.reference(), vec![definition]).unwrap(),
+    flow.limits().clone(),
+    root,
+    cycle,
+    flow.wip_limits(),
+  )
+  .unwrap()
+  .with_data_schemas(schemas)
+  .unwrap();
+  let mut pins = flow.execution_requirements();
+  pins[0].binding.task_digest = digest(83);
+  origin.flow = flow.with_execution_bindings(pins).unwrap();
+  let (store, repository) = seed_projection_admission(&database, &origin).await;
+  let project = origin.work.subject().project_id();
+  let issue = store
+    .create_issue(management_mutation_with_request(
+      CreateIssue {
+        assignees: Default::default(),
+        id: octacity_server_domain::IssueId::generate(),
+        intent: CreateIssueIntent {
+          planning: Default::default(),
+          project_id: project,
+          content: IssueContent {
+            title: "PR follow-up".into(),
+            description: String::new(),
+            acceptance: None,
+            priority: None,
+          },
+        },
+        idempotency_key: idempotency("rework-issue"),
+        created_at: time(2),
+      },
+      "create-rework-issue",
+    ))
+    .await
+    .unwrap()
+    .issue;
+  let selection: IssueCodeReviewSelection = serde_json::from_value(serde_json::json!({
+    "source": {
+      "installation":{"identity":"forge","version":"v1","digest":digest(1)},
+      "capability":{"identity":"reviews","version":"v1","digest":digest(2)},
+      "configuration":{"identity":"review-config","version":"v1","digest":digest(3)},
+      "resource":{"identity":"review-repository","version":"v1","digest":digest(4)}
+    }, "item":{"resource":"native-repository","item":"42"}
+  }))
+  .unwrap();
+  let observation = IssueCodeReviewObservation {
+    selection: selection.clone(),
+    observed_at: if block_admission { super::time(10) } else { time(10) },
+    title: None,
+    number: None,
+    url: None,
+    author: None,
+    state: Some(IssueCodeReviewState::Open),
+    draft: Some(false),
+    head: Some("reviewed-head".parse().unwrap()),
+    base: None,
+    changed_files: None,
+    additions: None,
+    deletions: None,
+    review: None,
+    checks: None,
+    check_details: None,
+  };
+  let association = store
+    .attach_issue_code_review(management_mutation_with_request(
+      AttachIssueCodeReview {
+        intent: AttachIssueCodeReviewIntent {
+          project_id: project,
+          issue_id: issue.id,
+          expected_version: issue.version,
+          selection,
+          binding: Some(IssueCodeReviewBinding {
+            association: IssueWorkAssociation {
+              project_id: project,
+              issue_id: issue.id,
+              request_id: None,
+              requirements_version: Some(issue.version),
+              work_id: origin.work.id(),
+              run_id: origin.run.id(),
+            },
+            record: digest(70),
+            candidate: CandidateSubject::new(
+              origin.work.subject().repository().unwrap().clone(),
+              observation.head.clone().unwrap(),
+              digest(71),
+            ),
+          }),
+        },
+        observation: observation.clone(),
+        provenance: IssueCodeReviewProvenance::Delivery { receipt: digest(72) },
+        idempotency_key: idempotency("attach-rework"),
+        attached_at: time(10),
+      },
+      "attach-rework",
+    ))
+    .await
+    .unwrap()
+    .association;
+  let scope = ManagementSecurityScope::trusted_network();
+  store
+    .enroll_pr_monitor(
+      &scope,
+      &association,
+      digest(73),
+      &"refs/heads/delivery".parse().unwrap(),
+      std::num::NonZeroU16::new(2),
+      super::time(10),
+    )
+    .await
+    .unwrap();
+  let (claimed_at, expires, observed_at) = if block_admission {
+    let now = database.database_time_millis().await;
+    (super::time(now), super::time(now + 3_000), super::time(now))
+  } else {
+    (time(10), time(20), time(11))
+  };
+  let claim = store
+    .claim_pr_monitors(&scope, claimed_at, expires, 1)
+    .await
+    .unwrap()
+    .pop()
+    .unwrap();
+  let trigger = |id| PrReworkTrigger::HumanReview { id };
+  let failed_check = PrReworkTrigger::RequiredCheck {
+    id: "200".parse().unwrap(),
+  };
+  let mut observation = observation;
+  observation.observed_at = observed_at;
+  observation.review = Some("changes_requested".parse().unwrap());
+  observation.checks = Some("failed".parse().unwrap());
+  let PrReworkDecision::Ready(intent) = store
+    .reconcile_pr_rework(
+      &scope,
+      &claim,
+      &observation,
+      &[trigger(100), failed_check.clone()],
+      observed_at,
+    )
+    .await
+    .unwrap()
+  else {
+    panic!("both triggers should yield one admission intent")
+  };
+  assert_eq!(
+    store
+      .latest_issue_code_review_observation(&association, &scope)
+      .await
+      .unwrap(),
+    Some(observation.clone()),
+    "the evidence must be durable before starting background preparation"
+  );
+  let later = PrReworkIntent::new(&claim, &observation, [trigger(101)]).unwrap();
+  let request = |intent: &PrReworkIntent, label: &str, admitted_at: Timestamp| {
+    let probe = intent.probe(&scope).unwrap();
+    let mut work = serde_json::to_value(&origin.work).unwrap();
+    work["id"] = serde_json::json!(WorkEnvelopeId::generate());
+    work["external_identity"] = serde_json::json!(&probe.external_identity);
+    work["subject"] = serde_json::json!(WorkSubject::from(ExactSubject::new(
+      project,
+      repository.id,
+      intent.head().clone()
+    )));
+    let work = serde_json::from_value(work).unwrap();
+    let run = FactoryRun::admitted(FactoryRunId::generate(), &work);
+    let root = FlowRun::root(&run, origin.flow.closure().root()).unwrap();
+    let cycle = WorkflowCycle::initial(&root).unwrap();
+    let flow = AdmittedFlow::new(
+      origin.flow.closure().clone(),
+      origin.flow.limits().clone(),
+      root,
+      cycle,
+      origin.flow.wip_limits(),
+    )
+    .unwrap()
+    .with_data_schemas(origin.flow.data_schemas().to_vec())
+    .unwrap()
+    .with_execution_bindings(origin.flow.execution_bindings().to_vec())
+    .unwrap();
+    management_mutation_with_request(
+      AdmitFactoryWork {
+        probe,
+        repository_version: Some(repository.version),
+        work,
+        run,
+        flow,
+        incoming: None,
+        admitted_at,
+      },
+      label,
+    )
+  };
+  if block_admission {
+    let mut blocker = database.pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM factory_configurations WHERE id=$1 FOR UPDATE")
+      .bind(origin.work.configuration().id().as_uuid())
+      .execute(&mut *blocker)
+      .await
+      .unwrap();
+    let admission = request(&intent, "expired-admission", observed_at);
+    let run = admission.mutation().run.id();
+    let probe = admission.mutation().probe.clone();
+    let (result, ()) = tokio::join!(
+      Box::pin(store.admit_pr_rework(&claim, &intent, observed_at, admission)),
+      database.release_blocker_at(blocker, expires.unix_millis()),
+    );
+    assert!(
+      matches!(result, Err(StoreError::Conflict { .. })),
+      "expired lease must reject fresh admission: {result:?}"
+    );
+    assert!(store.factory_run_snapshot(run).await.is_err());
+    assert!(store.replay_factory_admission(&probe).await.unwrap().is_none());
+    let pending: bool = sqlx::query_scalar("SELECT pending_rework IS NOT NULL FROM delivery_pr_monitors WHERE id=$1")
+      .bind(claim.id)
+      .fetch_one(&database.pool)
+      .await
+      .unwrap();
+    assert!(pending, "a rejected admission must preserve the prepared reasons");
+    database.cleanup().await;
+    return;
+  }
+  let first = request(&intent, "first", time(11));
+  let second = request(&intent, "second", time(11));
+  let first_run = first.mutation().run.id();
+  let second_run = second.mutation().run.id();
+  assert!(
+    store.admit_factory_work(first.clone()).await.is_err(),
+    "ordinary clients cannot bypass the PR guard"
+  );
+  sqlx::query(
+    "INSERT INTO repository_versions \
+     (repository_id, version, vcs_integration_id, repository_locator, selection_policy, published_at) \
+     SELECT repository_id, version+1, vcs_integration_id, 'https://example.test/other.git', selection_policy, published_at \
+     FROM repository_versions WHERE repository_id=$1 AND version=1",
+  )
+  .bind(repository.id.as_uuid())
+  .execute(&database.pool)
+  .await
+  .unwrap();
+  let (mut retargeted, audit) = first.clone().into_parts();
+  retargeted.repository_version = Some(RepositoryVersion::new(2).unwrap());
+  assert!(
+    store
+      .admit_pr_rework(&claim, &intent, time(11), ManagementMutation::new(retargeted, audit))
+      .await
+      .is_err(),
+    "a newer Repository version must not retarget a published PR's rework"
+  );
+
+  sqlx::query("ALTER TABLE delivery_pr_rework_triggers ADD CONSTRAINT reject_trigger CHECK (FALSE) NOT VALID")
+    .execute(&database.pool)
+    .await
+    .unwrap();
+  assert!(
+    store
+      .admit_pr_rework(&claim, &intent, time(11), first.clone())
+      .await
+      .is_err(),
+    "a failure after inserting ordinary Work must abort the complete admission"
+  );
+  assert!(store.factory_run_snapshot(first_run).await.is_err());
+  assert!(
+    store
+      .replay_factory_admission(&first.mutation().probe)
+      .await
+      .unwrap()
+      .is_none()
+  );
+  sqlx::query("ALTER TABLE delivery_pr_rework_triggers DROP CONSTRAINT reject_trigger")
+    .execute(&database.pool)
+    .await
+    .unwrap();
+  let (a, b) = tokio::join!(
+    store.admit_pr_rework(&claim, &intent, time(11), first),
+    store.admit_pr_rework(&claim, &intent, time(11), second),
+  );
+  let (a, b) = (a.unwrap(), b.unwrap());
+  assert_ne!(a.disposition, b.disposition);
+  assert_eq!(a.admission, b.admission);
+  let winner = a.admission.run.id();
+  let loser = if winner == first_run { second_run } else { first_run };
+  assert!(store.factory_run_snapshot(loser).await.is_err());
+  assert!(
+    store
+      .admit_pr_rework(&claim, &later, time(11), request(&later, "later", time(11)))
+      .await
+      .is_err()
+  );
+
+  let new_pool = sqlx::PgPool::connect_with((*database.pool.connect_options()).clone())
+    .await
+    .unwrap();
+  let restarted = PostgresStore::new(new_pool.clone());
+  assert_eq!(
+    restarted
+      .latest_issue_code_review_observation(&association, &scope)
+      .await
+      .unwrap(),
+    Some(observation.clone()),
+    "accepted admission and restart must retain the originating observation even without finishing the poll"
+  );
+  let mut recovered_claim = restarted
+    .claim_pr_monitors(&scope, time(20), time(30), 1)
+    .await
+    .unwrap()
+    .pop()
+    .unwrap();
+  assert_ne!(claim.fence, recovered_claim.fence);
+  let canonical_policy = digest(74);
+  assert!(
+    restarted
+      .rekey_pr_monitor_policy(&scope, &recovered_claim, canonical_policy, time(21))
+      .await
+      .unwrap()
+  );
+  recovered_claim.policy = canonical_policy;
+  let recorded_replay = restarted
+    .admit_pr_rework(
+      &recovered_claim,
+      &intent,
+      time(21),
+      request(&intent, "recorded-retry", time(21)),
+    )
+    .await
+    .expect("an accepted intent must replay after an equivalent policy is rekeyed");
+  assert_eq!(recorded_replay.disposition, MutationDisposition::Replayed);
+  assert_eq!(recorded_replay.admission.run.id(), winner);
+  let removed = sqlx::query("DELETE FROM idempotency_records WHERE scope='admit-factory-work' AND idempotency_key=$1")
+    .bind(intent.probe(&scope).unwrap().idempotency_key.as_str())
+    .execute(&database.pool)
+    .await
+    .unwrap();
+  assert_eq!(removed.rows_affected(), 1);
+  let original_claim_replay = restarted
+    .admit_pr_rework(
+      &claim,
+      &intent,
+      time(21),
+      request(&intent, "original-claim-retry", time(21)),
+    )
+    .await
+    .expect("an accepted intent's receipt outlives the original lease and policy pin");
+  assert_eq!(original_claim_replay.disposition, MutationDisposition::Replayed);
+  assert_eq!(original_claim_replay.admission.run.id(), winner);
+  let replay = restarted
+    .admit_pr_rework(&recovered_claim, &intent, time(21), request(&intent, "retry", time(21)))
+    .await
+    .unwrap();
+  assert_eq!(replay.disposition, MutationDisposition::Replayed);
+  assert_eq!(replay.admission.run.id(), winner);
+  let snapshot = restarted.factory_run_snapshot(winner).await.unwrap();
+  assert_eq!(snapshot.flow.data.incoming.len(), 1);
+  assert_eq!(
+    snapshot.flow.data.incoming[0].payload().value()["head"],
+    "reviewed-head"
+  );
+  let retained_triggers = snapshot.flow.data.incoming[0].payload().value()["triggers"]
+    .as_array()
+    .unwrap()
+    .as_slice();
+  assert_eq!(
+    retained_triggers,
+    &[
+      serde_json::json!(trigger(100).digest()),
+      serde_json::json!(failed_check.digest())
+    ]
+  );
+  let mut later_observation = observation.clone();
+  later_observation.observed_at = time(21);
+  assert!(matches!(
+    restarted
+      .reconcile_pr_rework(
+        &scope,
+        &recovered_claim,
+        &later_observation,
+        &[trigger(100), trigger(101)],
+        time(21),
+      )
+      .await
+      .unwrap(),
+    PrReworkDecision::Pending
+  ));
+  let pending: serde_json::Value = sqlx::query_scalar("SELECT pending_rework FROM delivery_pr_monitors WHERE id=$1")
+    .bind(claim.id)
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+  assert_eq!(pending["intent"]["head"], "reviewed-head");
+  assert_eq!(pending["intent"]["triggers"], serde_json::json!([trigger(101)]));
+  let link = restarted
+    .issue_work_association(project, replay.admission.work.id())
+    .await
+    .unwrap();
+  assert_eq!(link.unwrap().requirements_version, Some(issue.version));
+
+  sqlx::query("UPDATE factory_runs SET state='cancelled' WHERE id=$1")
+    .bind(winner.as_uuid())
+    .execute(&database.pool)
+    .await
+    .unwrap();
+  assert!(
+    restarted
+      .admit_pr_rework(
+        &recovered_claim,
+        &later,
+        time(21),
+        request(&later, "old-poll", time(21))
+      )
+      .await
+      .is_err(),
+    "a previous lease's unaccepted observation cannot fill a newly available slot"
+  );
+  let mut fresh_observation = observation.clone();
+  fresh_observation.observed_at = time(22);
+  fresh_observation.head = Some("amended-head".parse().unwrap());
+  let PrReworkDecision::Ready(reassessed) = restarted
+    .reconcile_pr_rework(
+      &scope,
+      &recovered_claim,
+      &fresh_observation,
+      &[trigger(100), trigger(103)],
+      time(22),
+    )
+    .await
+    .unwrap()
+  else {
+    panic!("a new head should have one round left");
+  };
+  assert_eq!(
+    reassessed.trigger_digests().collect::<Vec<_>>(),
+    [trigger(103).digest()]
+  );
+
+  let mut passed = fresh_observation.clone();
+  passed.checks = Some("passed".parse().unwrap());
+  assert!(matches!(
+    restarted
+      .reconcile_pr_rework(&scope, &recovered_claim, &passed, &[], time(22))
+      .await
+      .unwrap(),
+    PrReworkDecision::Idle
+  ));
+  assert_eq!(
+    restarted
+      .latest_issue_code_review_observation(&association, &scope)
+      .await
+      .unwrap(),
+    Some(passed),
+    "clearing the final trigger must retain the passing result before settling the poll"
+  );
+  assert!(
+    restarted
+      .admit_pr_rework(
+        &recovered_claim,
+        &reassessed,
+        time(22),
+        request(&reassessed, "cleared", time(22))
+      )
+      .await
+      .is_err()
+  );
+
+  // JSON escaping can double the encoded width of a valid native identity.
+  let latest = (0..MAX_REWORK_TRIGGERS)
+    .map(|index| PrReworkTrigger::RequiredCheck {
+      id: format!("{index:02}{}", "\\".repeat(MAX_EXTERNAL_WORK_IDENTITY_BYTES - 2))
+        .parse()
+        .unwrap(),
+    })
+    .collect::<Vec<_>>();
+  let PrReworkDecision::Ready(distinct) = restarted
+    .reconcile_pr_rework(&scope, &recovered_claim, &fresh_observation, &latest, time(22))
+    .await
+    .unwrap()
+  else {
+    panic!("the maximum supported set should yield one intent");
+  };
+  assert!(
+    restarted
+      .admit_pr_rework(
+        &recovered_claim,
+        &reassessed,
+        time(22),
+        request(&reassessed, "superseded", time(22))
+      )
+      .await
+      .is_err(),
+    "a newer reconciliation supersedes a previously ready intent"
+  );
+  let mut verified_observation = fresh_observation.clone();
+  verified_observation.checks = Some("verified checks".parse().unwrap());
+  let PrReworkDecision::Ready(verified) = restarted
+    .reconcile_pr_rework(&scope, &recovered_claim, &verified_observation, &latest, time(22))
+    .await
+    .unwrap()
+  else {
+    panic!("unchanged signals must remain eligible after verification");
+  };
+  assert_eq!(verified.probe(&scope).unwrap(), distinct.probe(&scope).unwrap());
+  sqlx::query("ALTER TABLE delivery_pr_rework_intents ADD CONSTRAINT refuse_admission CHECK (false) NOT VALID")
+    .execute(&database.pool)
+    .await
+    .unwrap();
+  assert_eq!(
+    restarted
+      .admit_pr_rework(
+        &recovered_claim,
+        &distinct,
+        time(22),
+        request(&distinct, "refused", time(22))
+      )
+      .await
+      .unwrap_err(),
+    StoreError::Unavailable
+  );
+  assert_eq!(
+    restarted
+      .latest_issue_code_review_observation(&association, &scope)
+      .await
+      .unwrap(),
+    Some(verified_observation),
+    "admission failure must preserve the recently verified checks"
+  );
+  sqlx::query("ALTER TABLE delivery_pr_rework_intents DROP CONSTRAINT refuse_admission")
+    .execute(&database.pool)
+    .await
+    .unwrap();
+  let next_run = restarted
+    .admit_pr_rework(
+      &recovered_claim,
+      &distinct,
+      time(22),
+      request(&distinct, "amended", time(22)),
+    )
+    .await
+    .unwrap()
+    .admission
+    .run
+    .id();
+  assert_ne!(next_run, winner);
+  let second_snapshot = restarted.factory_run_snapshot(next_run).await.unwrap();
+  assert_eq!(
+    second_snapshot.flow.data.incoming[0].payload().value()["triggers"],
+    serde_json::json!(latest.iter().map(PrReworkTrigger::digest).collect::<Vec<_>>())
+  );
+  sqlx::query("UPDATE factory_runs SET state='completed' WHERE id=$1")
+    .bind(next_run.as_uuid())
+    .execute(&database.pool)
+    .await
+    .unwrap();
+  fresh_observation.observed_at = time(23);
+  fresh_observation.head = Some("third-head".parse().unwrap());
+  assert!(matches!(
+    restarted
+      .reconcile_pr_rework(&scope, &recovered_claim, &fresh_observation, &[trigger(105)], time(23),)
+      .await
+      .unwrap(),
+    PrReworkDecision::LimitReached
+  ));
+  let pending: serde_json::Value = sqlx::query_scalar("SELECT pending_rework FROM delivery_pr_monitors WHERE id=$1")
+    .bind(claim.id)
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+  assert_eq!(pending["intent"]["head"], "third-head");
+  assert_eq!(pending["reason"], "round_limit");
+  let excess = PrReworkIntent::new(&recovered_claim, &fresh_observation, [trigger(105)]).unwrap();
+  assert!(
+    restarted
+      .admit_pr_rework(
+        &recovered_claim,
+        &excess,
+        time(23),
+        request(&excess, "excess", time(23))
+      )
+      .await
+      .is_err()
+  );
+  let mut current = fresh_observation.clone();
+  current.head = Some("fourth-head".parse().unwrap());
+  current.observed_at = time(24);
+  assert!(
+    restarted
+      .finish_pr_monitor(
+        &scope,
+        &recovered_claim,
+        time(24),
+        time(25),
+        PrMonitorPoll::Rechecked {
+          earlier: Box::new(fresh_observation),
+          current: Box::new(current.clone()),
+        }
+      )
+      .await
+      .unwrap()
+  );
+  let cleared: bool = sqlx::query_scalar("SELECT pending_rework IS NULL FROM delivery_pr_monitors WHERE id=$1")
+    .bind(claim.id)
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+  assert!(cleared, "the previous head's intent must be cleared during settlement");
+  let claims = restarted
+    .claim_pr_monitors(&scope, time(25), time(35), 1)
+    .await
+    .unwrap();
+  current.state = Some(IssueCodeReviewState::Closed);
+  current.observed_at = time(26);
+  assert!(
+    restarted
+      .finish_pr_monitor(
+        &scope,
+        &claims[0],
+        time(26),
+        time(31),
+        PrMonitorPoll::Observed(Box::new(current))
+      )
+      .await
+      .unwrap()
+  );
+  assert!(
+    restarted
+      .claim_pr_monitors(&scope, time(40), time(50), 1)
+      .await
+      .unwrap()
+      .is_empty()
+  );
+  let run_count: i64 = sqlx::query_scalar("SELECT count(*) FROM factory_runs WHERE project_id=$1")
+    .bind(project.as_uuid())
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+  assert_eq!(run_count, 3, "the original Run and exactly two follow-ups");
+  new_pool.close().await;
+  database.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn discovery_remembers_terminal_runs_without_a_publication_for_the_same_policy() {
+  use octacity_server_store::*;
+  let database = TestDatabase::migrated().await;
+  let original = admission();
+  let (store, _) = seed_projection_admission(&database, &original).await;
+  let configuration = original.work.configuration().clone();
+  let project_id = configuration.project_id();
+  let issue = store
+    .create_issue(management_mutation_with_request(
+      CreateIssue {
+        assignees: Default::default(),
+        id: octacity_server_domain::IssueId::generate(),
+        intent: CreateIssueIntent {
+          planning: Default::default(),
+          project_id,
+          content: IssueContent {
+            title: "No publication".into(),
+            description: String::new(),
+            acceptance: None,
+            priority: None,
+          },
+        },
+        idempotency_key: idempotency("rework-ineligible-issue"),
+        created_at: time(2),
+      },
+      "create-issue",
+    ))
+    .await
+    .unwrap()
+    .issue;
+  let run = original.run.id();
+  store
+    .associate_issue_work(management_mutation_with_request(
+      AssociateIssueWork {
+        project_id,
+        issue_id: issue.id,
+        request_id: None,
+        admission: original,
+      },
+      "link-issue",
+    ))
+    .await
+    .unwrap();
+  sqlx::query("UPDATE factory_runs SET state='completed' WHERE id=$1")
+    .bind(run.as_uuid())
+    .execute(&database.pool)
+    .await
+    .unwrap();
+  let scope = ManagementSecurityScope::trusted_network();
+  let policy = digest(90);
+  assert_eq!(
+    store
+      .pr_monitor_sources(&scope, &configuration, policy, None, 5)
+      .await
+      .unwrap()[0]
+      .run_id,
+    run
+  );
+  store.record_pr_monitor_ineligible(&scope, policy, run).await.unwrap();
+  let restarted = PostgresStore::new(database.pool.clone());
+  assert!(
+    restarted
+      .pr_monitor_sources(&scope, &configuration, policy, None, 5)
+      .await
+      .unwrap()
+      .is_empty()
+  );
+  assert_eq!(
+    restarted
+      .pr_monitor_sources(&scope, &configuration, digest(91), None, 5)
+      .await
+      .unwrap()[0]
+      .run_id,
+    run
+  );
+  database.cleanup().await;
+}

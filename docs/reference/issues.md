@@ -2841,6 +2841,16 @@ Catalog readers serve the Issue API through the verified local management
 socket. The profile is optional and uses the existing protected connection and
 Project grant owners.
 
+An explicitly enabled Delivery continuation can update the same retained review
+history with the [PR monitor](protocols/work-source-reporter-v1.md#polling-a-confirmed-delivery-publication).
+Its polling lease is independent of Factory execution capacity.
+Review and check results that trigger rework remain visible in Issue history
+while the Server prepares admission, including after a restart or a failed
+final PR read. External CI labels check results with their original
+observation time. Migration `0146_pr_feedback_observation_order.sql` keeps
+earlier feedback in history while letting confirmed PR metadata take
+precedence when both observations have the same timestamp.
+
 Existing `start_with_issue_sources` delegates to the same composition. An absent
 review reader exposes no installed repository metadata and starts no provider
 operation; manual tasks and an empty review collection remain usable. An installed

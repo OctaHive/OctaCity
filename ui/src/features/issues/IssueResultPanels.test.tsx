@@ -269,7 +269,7 @@ it('shows historical external CI on a manual task independently of Factory and p
         checks: {
           source: 'external_ci',
           head: 'head-one',
-          observed_at: 1700000000000,
+          observed_at: 1699999980000,
           has_more: true,
           items: [
             {
@@ -301,6 +301,8 @@ it('shows historical external CI on a manual task independently of Factory and p
   });
   const section = await screen.findByRole('region', { name: 'External CI · MR-42' });
   expect(await within(section).findByText('External lint')).toBeTruthy();
+  expect(within(section).getByText(new Date(1699999980000).toLocaleString('en'))).toBeTruthy();
+  expect(within(section).queryByText(new Date(1700000000000).toLocaleString('en'))).toBeNull();
   expect(within(section).getByText('Skipped')).toBeTruthy();
   expect(within(section).getByText('Required policy not reported')).toBeTruthy();
   expect(within(section).getByText('Historical observation for a different head.')).toBeTruthy();

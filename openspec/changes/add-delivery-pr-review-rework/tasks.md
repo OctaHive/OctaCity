@@ -5,9 +5,9 @@
 
 ## 2. Poll and admit recoverably
 
-- [ ] 2.1 Enroll one monitor from a confirmed Delivery receipt with an enabled policy and qualify restart, bounded polling, provider backoff and revoked access. Assert that waiting allocates no Run slot, Build, Agent or model tokens.
-- [ ] 2.2 Persist trigger identities and the rework intent through ordinary Work admission. Use PostgreSQL concurrency and restart tests to prove one active Run per PR and one Run per accepted intent, including lost admission acknowledgements.
-- [ ] 2.3 Verify that a mixed observation yields one frozen input, later signals remain pending for reassessment, closure or merge stops polling, and automatic rounds are bounded across head updates.
+- [x] 2.1 Enroll one monitor from a confirmed Delivery receipt with an enabled policy and qualify restart, bounded polling, provider backoff and revoked access. Assert that waiting allocates no Run slot, Build, Agent or model tokens.
+- [x] 2.2 Persist trigger identities and the rework intent through ordinary Work admission. Use PostgreSQL concurrency and restart tests to prove one active Run per PR and one Run per accepted intent, including lost admission acknowledgements.
+- [x] 2.3 Verify that a mixed observation yields one frozen input, later signals remain pending for reassessment, closure or merge stops polling, and automatic rounds are bounded across head updates.
 
 ## 3. Execute within Delivery
 

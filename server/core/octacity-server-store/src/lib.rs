@@ -50,6 +50,7 @@ pub use issues::issue_source_refresh::*;
 pub use issues::issue_source_resolution::*;
 pub use issues::issue_source_status::*;
 pub use issues::issue_workflow::*;
+pub use issues::pr_monitor::*;
 
 pub use cicd::agents::agent_model::{SetAgentEnabled, SetAgentEnabledOutcome};
 pub use cicd::agents::agent_resources::{AgentResourceObservation, AgentResourceStore, AgentResources};

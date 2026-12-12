@@ -1,9 +1,12 @@
 //! Code availability is an authorized projection of existing Repository definitions.
-use crate::{ApplicationError, FactoryValidationDiagnostics, ManagementAuthorizationPolicy, ManagementRequestContext};
+use crate::{
+  ApplicationError, FactoryAdmissionDeadline, FactoryValidationDiagnostics, ManagementAuthorizationPolicy,
+  ManagementRequestContext,
+};
 use octacity_server_domain::ProjectId;
 use octacity_server_factory::{
   FactoryDigest, FactoryFlowConfiguration, FactoryKey, FactoryRepositoryRef, FlowCodeBinding, FlowCodeRevision,
-  FlowCodeScope, FlowInputBinding, FlowNodeKind, FlowValueMapping, ImmutableReference, MountMode,
+  FlowCodeScope, FlowDefinition, FlowInputBinding, FlowNodeKind, FlowValueMapping, ImmutableReference, MountMode,
 };
 use octacity_server_store::{ConfigurationStore, PublishedRepository};
 use serde::{Deserialize, Serialize};
@@ -149,6 +152,7 @@ pub(crate) async fn validate_sources(
   repositories: Option<&dyn ConfigurationStore>,
   policy: &dyn ManagementAuthorizationPolicy,
   context: &ManagementRequestContext,
+  deadline: FactoryAdmissionDeadline<'_>,
 ) -> Result<(), ApplicationError> {
   let source_root = octacity_server_factory::FactoryPath::new(octacity_protocol::FACTORY_SOURCE_ROOT)
     .map_err(|_| ApplicationError::invalid())?;
@@ -197,16 +201,19 @@ pub(crate) async fn validate_sources(
         return Err(FactoryValidationDiagnostics::invalid(&field));
       }
       let repositories = repositories.ok_or_else(|| FactoryValidationDiagnostics::unavailable(&field))?;
-      crate::factory::authoring::factory_configuration_choices::require_visible_reference(
-        policy,
-        context,
-        crate::ManagementResourceKind::Repository,
-        reference.id,
-      )
-      .await
-      .map_err(|_| FactoryValidationDiagnostics::unavailable(&field))?;
-      let repository = repositories
-        .repository_version(reference.id, reference.version)
+      deadline
+        .run(
+          crate::factory::authoring::factory_configuration_choices::require_visible_reference(
+            policy,
+            context,
+            crate::ManagementResourceKind::Repository,
+            reference.id,
+          ),
+        )
+        .await
+        .map_err(|_| FactoryValidationDiagnostics::unavailable(&field))?;
+      let repository = deadline
+        .run(repositories.repository_version(reference.id, reference.version))
         .await
         .map_err(|_| FactoryValidationDiagnostics::unavailable(&field))?;
       if repository_reference(&repository)? != *reference {
@@ -263,30 +270,19 @@ pub(crate) async fn resolve_used_sources(
   flow: &FactoryFlowConfiguration,
   repositories: Option<&dyn ConfigurationStore>,
   revisions: &dyn crate::RevisionResolver,
+  deadline: FactoryAdmissionDeadline<'_>,
 ) -> Result<Vec<octacity_server_factory::FlowCodePin>, ApplicationError> {
-  use octacity_server_factory::{ExactSubject, FlowCodeBinding, FlowCodePin};
+  use octacity_server_factory::{ExactSubject, FlowCodePin};
   let mut pins = vec![];
   for definition in flow.closure.definitions() {
-    let used = definition
-      .nodes()
-      .iter()
-      .filter_map(|node| match node.code() {
-        Some(FlowCodeBinding::Source {
-          source,
-          revision: octacity_server_factory::FlowCodeRevision::AdmittedBase,
-          ..
-        }) => Some(source.clone()),
-        _ => None,
-      })
-      .collect::<std::collections::BTreeSet<_>>();
-    for alias in used {
+    for alias in admitted_base_sources(definition) {
       let source = definition
         .code_sources()
-        .and_then(|sources| sources.get(&alias))
+        .and_then(|sources| sources.get(alias))
         .ok_or_else(ApplicationError::invalid)?;
-      let repository = repositories
-        .ok_or_else(ApplicationError::invalid)?
-        .repository_version(source.repository.id, source.repository.version)
+      let repositories = repositories.ok_or_else(ApplicationError::invalid)?;
+      let repository = deadline
+        .run(repositories.repository_version(source.repository.id, source.repository.version))
         .await?;
       let selection = crate::triggers::manual_trigger::select_source(&source.selection, &repository)
         .map_err(|_| ApplicationError::invalid())?;
@@ -296,10 +292,25 @@ pub(crate) async fn resolve_used_sources(
         .map_err(crate::factory::admission::factory_admission::map_revision_error)?;
       pins.push(FlowCodePin {
         definition: definition.reference(),
-        source: alias,
+        source: alias.clone(),
         subject: ExactSubject::new(source.repository.project_id, source.repository.id, revision),
       });
     }
   }
   Ok(pins)
+}
+
+fn admitted_base_sources(definition: &FlowDefinition) -> BTreeSet<&FactoryKey> {
+  definition
+    .nodes()
+    .iter()
+    .filter_map(|node| match node.code() {
+      Some(FlowCodeBinding::Source {
+        source,
+        revision: FlowCodeRevision::AdmittedBase,
+        ..
+      }) => Some(source),
+      _ => None,
+    })
+    .collect()
 }

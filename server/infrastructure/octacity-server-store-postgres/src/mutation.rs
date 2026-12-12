@@ -1101,9 +1101,20 @@ pub(crate) async fn commit(
   facts: MutationFacts,
   outcome: Value,
 ) -> Result<(), StoreError> {
+  record_acceptance(&mut transaction, identity, facts, outcome).await?;
+  transaction.commit().await.map_err(unavailable)
+}
+
+/// Writes the audit, outbox and replay result within the caller's transaction.
+pub(crate) async fn record_acceptance(
+  transaction: &mut Transaction<'_, Postgres>,
+  identity: &MutationIdentity,
+  facts: MutationFacts,
+  outcome: Value,
+) -> Result<(), StoreError> {
   if let Some(change) = facts.attention.as_ref() {
     crate::operations::operator_attention::apply_change(
-      &mut transaction,
+      transaction,
       stable_record_id("operator-attention", identity),
       identity.occurred_at,
       change,
@@ -1128,7 +1139,7 @@ pub(crate) async fn commit(
   .bind(&identity.key)
   .bind(Json(safe_metadata.as_value()))
   .bind(identity.occurred_at.unix_millis())
-  .execute(&mut *transaction)
+  .execute(&mut **transaction)
   .await
   .map_err(unavailable)?;
 
@@ -1144,17 +1155,26 @@ pub(crate) async fn commit(
   .bind(&facts.target_identity)
   .bind(Json(facts.outbox_payload))
   .bind(identity.occurred_at.unix_millis())
-  .execute(&mut *transaction)
+  .execute(&mut **transaction)
   .await
   .map_err(unavailable)?;
 
-  complete_record(transaction, identity, outcome).await
+  record_outcome(transaction, identity, outcome).await
 }
 
 /// Completes the existing replay record, preserving any sealed command for recovery.
 /// Rejection uses this without business mutation, audit or outbox publication.
 pub(crate) async fn complete_record(
   mut transaction: Transaction<'_, Postgres>,
+  identity: &MutationIdentity,
+  outcome: Value,
+) -> Result<(), StoreError> {
+  record_outcome(&mut transaction, identity, outcome).await?;
+  transaction.commit().await.map_err(unavailable)
+}
+
+async fn record_outcome(
+  transaction: &mut Transaction<'_, Postgres>,
   identity: &MutationIdentity,
   outcome: Value,
 ) -> Result<(), StoreError> {
@@ -1168,7 +1188,7 @@ pub(crate) async fn complete_record(
   .bind(identity.kind.scope())
   .bind(identity.persisted_security_scope())
   .bind(&identity.key)
-  .execute(&mut *transaction)
+  .execute(&mut **transaction)
   .await
   .map_err(unavailable)?;
   if updated.rows_affected() != 1 {
@@ -1180,7 +1200,7 @@ pub(crate) async fn complete_record(
   {
     return Err(StoreError::Unavailable);
   }
-  transaction.commit().await.map_err(unavailable)
+  Ok(())
 }
 
 /// Commits evidence for a mutation whose domain-specific uniqueness record was

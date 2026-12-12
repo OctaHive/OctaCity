@@ -31,10 +31,21 @@ if request['family'] == 'review':
     outcome = {'status': 'observed', 'payload': {'subject': subject, 'facts': mode.get('facts')}}
     if 'failure' in mode:
         outcome = {'status': 'failure', 'payload': mode['failure']}
+    elif operation == 'reviews':
+        page = mode['review_pages'][intent.get('cursor') or '']
+        outcome = {'status': 'reviews', 'payload': {**page, 'subject': subject, 'head': intent['head']}}
+        if mode.pop('draft_after_review_read', False):
+            mode['facts']['draft'] = True
+            with open('review-mode.json', 'w', encoding='utf-8') as updated:
+                json.dump(mode, updated)
     elif operation == 'workflow_jobs':
         page = mode['job_pages'][payload['suite_id']][intent.get('cursor') or '']
         outcome = {'status': 'workflow_jobs', 'payload': {
             **page, 'subject': subject, 'head': intent['head'], 'suite_id': payload['suite_id']}}
+        if facts := mode.pop('facts_after_workflow_jobs', None):
+            mode['facts'].update(facts)
+            with open('review-mode.json', 'w', encoding='utf-8') as updated:
+                json.dump(mode, updated)
     elif operation in ('checks', 'workflow_checks'):
         page = mode.get('check_pages', {}).get(intent.get('cursor') or '', mode)
         outcome = {'status': 'checks', 'payload': {'subject': subject, 'head': intent['head'],

@@ -198,12 +198,18 @@ impl ServerRuntime {
       retention_policy.retrying().maximum_retry_milliseconds(),
     )
     .map_err(|_| ServerRuntimeError::InvalidManagementPolicy)?;
-    let (integrations, source_reads, managed_issue_sources, source_management) =
-      installed_integrations.map_or((None, None, None, None), |i| {
+    let (integrations, source_reads, managed_issue_sources, source_management, pr_monitor) = installed_integrations
+      .map_or((None, None, None, None, None), |i| {
         if issue_integrations.code_reviews.is_none() {
           issue_integrations.code_reviews = i.code_reviews;
         }
-        (Some(i.application), i.source_reads, i.issues, i.source_management)
+        (
+          Some(i.application),
+          i.source_reads,
+          i.issues,
+          i.source_management,
+          i.pr_monitor,
+        )
       });
     let source_reporting = if let Some(sources) = &source_management {
       let mut empty = vec![];
@@ -239,6 +245,11 @@ impl ServerRuntime {
       .transpose()
       .map_err(|_| ServerRuntimeError::InvalidManagementPolicy)?
       .map(|worker| super::factory::install_source(worker, &mut resources.readiness));
+    let management_policy = crate::runtime::integrations::integration_management::management_policy(
+      config.integration_management().map(|local| local.principal.as_str()),
+    );
+    let pr_monitor =
+      pr_monitor.map(|monitor| monitor.with_admission(revision_resolver.clone(), management_policy.clone()));
     let ApplicationComponents {
       management: management_application,
       trigger_service,
@@ -247,9 +258,7 @@ impl ServerRuntime {
       webhook_verifier,
       webhook_provider,
     } = management_application(ApplicationAssembly {
-      management_policy: crate::runtime::integrations::integration_management::management_policy(
-        config.integration_management().map(|local| local.principal.as_str()),
-      ),
+      management_policy,
       issue_integrations,
       managed_issue_sources,
       source_management,
@@ -487,6 +496,7 @@ impl ServerRuntime {
         webhook_router,
         workers: Some(DurableWorkers {
           source_reads,
+          pr_monitor,
           managed_factory_source,
           source_reporting,
           factory,

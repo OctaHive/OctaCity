@@ -62,15 +62,296 @@ fn reader(
   profile: IssueCodeReviewReadProfile,
   cancellation: CancellationToken,
 ) -> HostedIssueCodeReviewObservations {
+  reader_with_clock(fixture, profile, cancellation, fixture.clock.clone())
+}
+
+fn reader_with_clock(
+  fixture: &Fixture,
+  profile: IssueCodeReviewReadProfile,
+  cancellation: CancellationToken,
+  clock: Arc<dyn FactoryExecutionClock>,
+) -> HostedIssueCodeReviewObservations {
   HostedIssueCodeReviewObservations::new(
     Arc::new(WorkAdapterRegistry::discover(fixture.root.path()).unwrap()),
     vec![profile],
-    fixture.clock.clone(),
+    clock,
     settings().operation_timeout,
     settings().cancellation_grace,
     cancellation,
   )
   .unwrap()
+}
+
+#[tokio::test]
+async fn delivery_monitor_observes_authorized_feedback_and_stops_reading_when_closed() {
+  use octacity_server_application::{CheckFailureMeaning, PrCheckIdentity};
+  use std::num::NonZeroU16;
+
+  struct AdvancingClock(AtomicI64);
+  impl FactoryExecutionClock for AdvancingClock {
+    fn now(&self) -> Result<Timestamp, ApplicationError> {
+      Ok(time(self.0.fetch_add(1, Ordering::Relaxed)))
+    }
+  }
+
+  let (fixture, profile, connection, selection) = installed().await;
+  let directory = fixture.root.path().join("merge-request-forge");
+  let manifest = directory.join("adapter.toml");
+  let content = std::fs::read_to_string(&manifest)
+    .unwrap()
+    .replace("[protocol.review]\nmin=1\nmax=1", "[protocol.review]\nmin=2\nmax=2")
+    .replace("[capabilities.review]", "[capabilities.review]\nworkflow_checks=true");
+  std::fs::write(manifest, content).unwrap();
+  let mode_path = directory.join("review-mode.json");
+  let mut mode: serde_json::Value = serde_json::from_slice(&std::fs::read(&mode_path).unwrap()).unwrap();
+  mode["facts"]["head"] = serde_json::json!("a".repeat(40));
+  mode["review_pages"] = serde_json::json!({"":{"items":[{"id":"50","reviewer_id":"11","permission":"write",
+    "state":"approved","submitted_at_micros":1,"body":null,"findings":[]}],"next_cursor":null}});
+  mode["check_pages"] = serde_json::json!({"":{"checks":[],"coverage":{"page":1,"total_count":0}}});
+  std::fs::write(&mode_path, serde_json::to_vec(&mode).unwrap()).unwrap();
+  let context = &fixture.profile.read.context;
+  let clock = Arc::new(AdvancingClock(AtomicI64::new(100)));
+  let reader = reader_with_clock(&fixture, profile, CancellationToken::new(), clock.clone());
+  let required = [(
+    PrCheckIdentity {
+      name: "test".parse().unwrap(),
+      producer_id: "17".parse().unwrap(),
+      workflow_id: "72".parse().unwrap(),
+      event: "pull_request".parse().unwrap(),
+    },
+    CheckFailureMeaning::TestDefect,
+  )]
+  .into();
+  let budget = NonZeroU16::new(2).unwrap();
+  let reviewers = ["11".parse().unwrap(), "13".parse().unwrap()].into();
+  let observed = reader
+    .poll_delivery_review(
+      context,
+      fixture.input.project_id(),
+      &selection,
+      &required,
+      &reviewers,
+      budget,
+    )
+    .await
+    .unwrap();
+  assert!(observed.triggers.is_empty());
+  let observed = observed.observation;
+  assert_eq!(observed.review.as_ref().unwrap().as_str(), "approved");
+  let checks = observed.check_details.as_ref().unwrap();
+  assert!(!checks.has_more, "the reconciled policy is complete");
+  assert_eq!(checks.items.len(), 1);
+  assert_eq!(checks.items[0].name.as_str(), "test");
+  assert_eq!(checks.items[0].state, IssueCheckState::Missing);
+
+  assert_eq!(observed.head.as_ref().unwrap().as_str(), "a".repeat(40));
+  let calls = directory.join("review-requests.jsonl");
+  let log = std::fs::read_to_string(&calls).unwrap();
+  let operations = log
+    .lines()
+    .map(|line| {
+      serde_json::from_str::<serde_json::Value>(line).unwrap()["message"]["command"]["operation"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+    })
+    .collect::<Vec<_>>();
+  assert_eq!(operations, ["observe", "reviews", "workflow_checks"]);
+
+  mode["facts"]["draft"] = serde_json::json!(false);
+  mode["review_pages"] = serde_json::json!({
+    "":{"items":[
+      {"id":"50","reviewer_id":"11","permission":"write","state":"changes_requested","submitted_at_micros":1,"body":null,"findings":[]},
+      {"id":"51","reviewer_id":"12","permission":"admin","state":"changes_requested","submitted_at_micros":2,"body":null,"findings":[]}
+    ],"next_cursor":"reviews-two"},
+    "reviews-two":{"items":[
+      {"id":"52","reviewer_id":"13","permission":"read","state":"changes_requested","submitted_at_micros":3,"body":null,"findings":[]}
+    ],"next_cursor":null}
+  });
+  mode["check_pages"] = serde_json::json!({"":{"checks":[{
+    "id":"90","name":"test","producer":"ci","producer_id":"17","attempt":{"suite_id":"27","started_at_micros":20,"completed_at_micros":30},
+    "state":"completed","conclusion":"failure","url":null
+  }],"coverage":{"page":1,"total_count":1}}});
+  mode["job_pages"] = serde_json::json!({"27":{"":{
+    "items":[{"id":900,"check":{"id":"90","name":"test","attempt":1}}],
+    "run":{"id":72,"workflow_id":"72","event":"pull_request","review":"current","number":1},
+    "coverage":{"page":1,"total_count":1},"next_cursor":null
+  }}});
+  std::fs::write(&mode_path, serde_json::to_vec(&mode).unwrap()).unwrap();
+  let mixed = reader
+    .poll_delivery_review(
+      context,
+      fixture.input.project_id(),
+      &selection,
+      &required,
+      &reviewers,
+      budget,
+    )
+    .await
+    .unwrap();
+  assert_eq!(mixed.observation.head.as_ref().unwrap().as_str(), "a".repeat(40));
+  assert!(mixed.observation.check_details.as_ref().unwrap().observed_at < mixed.observation.observed_at);
+  assert_eq!(
+    mixed.triggers,
+    [
+      octacity_server_store::PrReworkTrigger::HumanReview { id: 50 },
+      octacity_server_store::PrReworkTrigger::RequiredCheck {
+        id: "90".parse().unwrap()
+      },
+    ]
+  );
+
+  let head = mixed.observation.head.as_ref().unwrap();
+  mode["facts_after_workflow_jobs"] = serde_json::json!({"head": null});
+  std::fs::write(&mode_path, serde_json::to_vec(&mode).unwrap()).unwrap();
+  assert!(
+    matches!(
+      reader
+        .poll_delivery_review(
+          context,
+          fixture.input.project_id(),
+          &selection,
+          &required,
+          &reviewers,
+          budget
+        )
+        .await,
+      Err(crate::PrCheckReadError::Read(ApplicationError::SourceDependency {
+        class: WorkSourceFailure::ProtocolFault,
+        ..
+      }))
+    ),
+    "an open PR without a head must be retried without treating its previous head as replaced"
+  );
+
+  let started_at = time(clock.0.load(Ordering::Relaxed));
+  mode["facts_after_workflow_jobs"] = serde_json::json!({"head": "b".repeat(40)});
+  std::fs::write(&mode_path, serde_json::to_vec(&mode).unwrap()).unwrap();
+  let moved = reader
+    .poll_delivery_review(
+      context,
+      fixture.input.project_id(),
+      &selection,
+      &required,
+      &reviewers,
+      budget,
+    )
+    .await
+    .unwrap();
+  assert_eq!(moved.observation.head.as_ref().unwrap().as_str(), "b".repeat(40));
+  assert!(moved.observation.observed_at > started_at);
+  assert!(moved.observation.check_details.is_none());
+  assert!(moved.triggers.is_empty());
+  let earlier = moved.earlier.unwrap();
+  assert_eq!(earlier.head.as_ref(), Some(head));
+  assert_eq!(earlier.observed_at, started_at);
+  let checks = earlier.check_details.unwrap();
+  assert_eq!(&checks.head, head);
+  assert_eq!(checks.observed_at, started_at);
+  assert_eq!(checks.items[0].state, IssueCheckState::Fail);
+  mode.as_object_mut().unwrap().remove("facts_after_workflow_jobs");
+
+  mode["draft_after_review_read"] = serde_json::json!(true);
+  std::fs::write(&mode_path, serde_json::to_vec(&mode).unwrap()).unwrap();
+  let drafted = reader
+    .poll_delivery_review(
+      context,
+      fixture.input.project_id(),
+      &selection,
+      &required,
+      &reviewers,
+      budget,
+    )
+    .await
+    .unwrap();
+  assert_eq!(drafted.observation.head.as_ref(), Some(head));
+  assert_eq!(drafted.observation.draft, Some(true));
+  assert!(drafted.triggers.is_empty());
+  mode.as_object_mut().unwrap().remove("draft_after_review_read");
+
+  mode["check_pages"][""]["checks"][0]["conclusion"] = serde_json::json!("success");
+  std::fs::write(&mode_path, serde_json::to_vec(&mode).unwrap()).unwrap();
+  let passed = reader
+    .poll_delivery_review(
+      context,
+      fixture.input.project_id(),
+      &selection,
+      &required,
+      &reviewers,
+      budget,
+    )
+    .await
+    .unwrap();
+  assert_eq!(passed.observation.head.as_ref(), Some(head));
+  assert_eq!(passed.triggers, mixed.triggers[..1]);
+
+  mode["review_pages"][""]["items"][0]["state"] = serde_json::json!("dismissed");
+  std::fs::write(&mode_path, serde_json::to_vec(&mode).unwrap()).unwrap();
+  let dismissed = reader
+    .poll_delivery_review(
+      context,
+      fixture.input.project_id(),
+      &selection,
+      &required,
+      &reviewers,
+      budget,
+    )
+    .await
+    .unwrap();
+  assert_eq!(dismissed.observation.head.as_ref(), Some(head));
+  assert!(dismissed.triggers.is_empty());
+
+  mode["facts"]["state"] = serde_json::json!("closed");
+  mode["facts"]["head"] = serde_json::Value::Null;
+  std::fs::write(&mode_path, serde_json::to_vec(&mode).unwrap()).unwrap();
+  std::fs::remove_file(&calls).unwrap();
+  let closed = reader
+    .poll_delivery_review(
+      context,
+      fixture.input.project_id(),
+      &selection,
+      &required,
+      &reviewers,
+      budget,
+    )
+    .await
+    .unwrap();
+  assert_eq!(closed.observation.state, Some(IssueCodeReviewState::Closed));
+  assert!(closed.triggers.is_empty());
+  let prior = std::fs::read_to_string(&calls).unwrap();
+  assert_eq!(prior.lines().count(), 1);
+  fixture
+    .store
+    .publish_integration_project_access(octacity_server_store::testing::management_mutation(
+      PublishIntegrationProjectAccess {
+        intent: IntegrationProjectAccessIntent {
+          connection_id: connection,
+          connection_version: IntegrationVersion::INITIAL,
+          project_id: fixture.input.project_id(),
+          expected_current_version: Some(IntegrationVersion::INITIAL),
+          resources: vec![],
+        },
+        idempotency_key: "revoke-monitor-grant".parse().unwrap(),
+        published_at: time(101),
+      },
+    ))
+    .await
+    .unwrap();
+  assert!(matches!(
+    reader
+      .poll_delivery_review(
+        context,
+        fixture.input.project_id(),
+        &selection,
+        &required,
+        &reviewers,
+        budget
+      )
+      .await,
+    Err(crate::PrCheckReadError::Read(ApplicationError::CapabilityUnavailable))
+  ));
+  assert_eq!(std::fs::read_to_string(&calls).unwrap(), prior);
+  assert!(fixture.runs().await.is_empty());
 }
 
 #[tokio::test]

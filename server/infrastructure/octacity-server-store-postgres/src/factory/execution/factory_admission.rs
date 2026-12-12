@@ -16,6 +16,7 @@ use sqlx::{FromRow, PgPool, Postgres, Transaction, types::Json};
 use crate::{
   database::{classify, unavailable},
   discovery::timestamp,
+  issues::pr_rework,
   mutation::{
     MutationFacts, MutationIdentity, MutationKind, MutationStart, decode_outcome, encode_outcome, stable_record_id,
   },
@@ -170,7 +171,7 @@ pub(crate) async fn admit(
   request: ManagementMutation<AdmitFactoryWork>,
 ) -> Result<FactoryAdmissionMutationOutcome, StoreError> {
   let probe = request.mutation().probe.clone();
-  match admit_once(pool, request, None, None).await {
+  match admit_once(pool, request, AdmissionGuard::None).await {
     Err(error @ (StoreError::Duplicate { .. } | StoreError::Conflict { .. })) => {
       // Another observer may have won the existing unique admission identity.
       // Compare the original intent, never substitute the loser's prepared Work.
@@ -183,30 +184,81 @@ pub(crate) async fn admit(
   }
 }
 
+enum AdmissionGuard<'a> {
+  None,
+  PreparedSource(&'a octacity_server_store::AdmitPreparedWorkSource),
+  ProjectText(&'a octacity_server_store::ProjectTextGuard),
+  PrRework(pr_rework::Guard<'a>),
+}
+
+pub(crate) async fn admit_pr_rework(
+  pool: &PgPool,
+  request: ManagementMutation<AdmitFactoryWork>,
+  guard: pr_rework::Guard<'_>,
+) -> Result<FactoryAdmissionMutationOutcome, StoreError> {
+  admit_once(pool, request, AdmissionGuard::PrRework(guard)).await
+}
+
 async fn admit_once(
   pool: &PgPool,
   request: ManagementMutation<AdmitFactoryWork>,
-  guard: Option<octacity_server_store::AdmitPreparedWorkSource>,
-  project_guard: Option<octacity_server_store::ProjectTextGuard>,
+  admission_guard: AdmissionGuard<'_>,
 ) -> Result<FactoryAdmissionMutationOutcome, StoreError> {
   let (request, audit) = request.into_parts();
+  let (guard, project_guard, pr_rework) = match admission_guard {
+    AdmissionGuard::None => (None, None, None),
+    AdmissionGuard::PreparedSource(guard) => (Some(guard), None, None),
+    AdmissionGuard::ProjectText(guard) => (None, Some(guard), None),
+    AdmissionGuard::PrRework(ref guard) => (None, None, Some(guard)),
+  };
+  let reserved = request.probe.source_scope.source.as_str() == octacity_server_store::PR_REWORK_SOURCE;
+  let reserved_input = request
+    .incoming
+    .as_ref()
+    .is_some_and(|input| input.payload().schema().identity().as_str() == octacity_server_store::PR_REWORK_SOURCE);
+  if reserved != pr_rework.is_some() || reserved_input != reserved {
+    return Err(StoreError::InvalidInput {
+      operation: StoreOperation::AdmitFactoryWork,
+      source: StoreInputError::InvalidFactoryAdmission,
+    });
+  }
   validate_admission(&request, &audit)?;
   let identity = mutation_identity(&request.probe, request.admitted_at, &audit)?;
   let mut transaction = match crate::mutation::begin(pool, &identity).await? {
     MutationStart::Fresh(transaction) => transaction,
     MutationStart::Replay(outcome) => {
       let outcome = replay_outcome(outcome)?;
-      if let Some(guard) = &guard {
+      if let Some(guard) = guard {
         crate::factory::sources::factory_source::correlate_replay(pool, guard, &request, &outcome.admission).await?;
       }
-      if let Some(guard) = &project_guard {
+      if let Some(guard) = project_guard {
         crate::projects::project_text_input::correlate_replay(pool, guard, &request, &audit, &outcome.admission)
           .await?;
+      }
+      if let Some(guard) = pr_rework
+        && guard.receipt(pool, &request).await? != Some(outcome.admission.run.id())
+      {
+        return Err(pr_rework::conflict());
       }
       return Ok(outcome);
     }
   };
-  let mut project_preparation = if let Some(guard) = &project_guard {
+  let rework_lease = if let Some(guard) = pr_rework {
+    match guard.lock(&mut transaction, &request).await? {
+      pr_rework::LockedReworkAdmission::Fresh(monitor) => Some((guard.at, monitor)),
+      pr_rework::LockedReworkAdmission::Replay(run) => {
+        let outcome = replay_admission_identity(&mut *transaction, &request.probe)
+          .await?
+          .filter(|outcome| outcome.admission.run.id() == run)
+          .ok_or_else(pr_rework::conflict)?;
+        transaction.rollback().await.map_err(unavailable)?;
+        return Ok(outcome);
+      }
+    }
+  } else {
+    None
+  };
+  let mut project_preparation = if let Some(guard) = project_guard {
     let preparation = crate::projects::project_text_input::load(&mut transaction, guard.id).await?;
     preparation.validate_admission(
       guard,
@@ -221,7 +273,7 @@ async fn admit_once(
   } else {
     None
   };
-  let mut preparation = if let Some(guard) = &guard {
+  let mut preparation = if let Some(guard) = guard {
     let preparation =
       crate::factory::sources::factory_source::lock_preparation(&mut transaction, guard, &request).await?;
     // A receipt published before correlation (or by another observer) remains the
@@ -398,6 +450,16 @@ async fn admit_once(
   insert_factory_outbox(&mut transaction, &outbox).await?;
   insert_audit_link(&mut transaction, &request, &audit, &identity).await?;
 
+  if let Some(guard) = pr_rework {
+    guard
+      .insert(
+        &mut transaction,
+        request.run.id(),
+        &request.work,
+        request.probe.intent_digest,
+      )
+      .await?;
+  }
   let admission = PublishedFactoryAdmission {
     work: request.work,
     run: request.run,
@@ -415,8 +477,8 @@ async fn admit_once(
     preparation.admission = Some(outcome.admission.clone());
     crate::projects::project_text_input::save(&mut transaction, preparation).await?;
   }
-  crate::mutation::commit(
-    transaction,
+  crate::mutation::record_acceptance(
+    &mut transaction,
     &identity,
     MutationFacts::management(
       &audit,
@@ -435,6 +497,12 @@ async fn admit_once(
     encode_outcome(&outcome)?,
   )
   .await?;
+  if let Some((at, monitor)) = rework_lease
+    && monitor.checked_at(&mut transaction, at).await?.is_none()
+  {
+    return Err(pr_rework::conflict());
+  }
+  transaction.commit().await.map_err(unavailable)?;
   Ok(outcome)
 }
 
@@ -917,7 +985,7 @@ pub(crate) async fn admit_prepared(
   request: ManagementMutation<AdmitFactoryWork>,
 ) -> Result<FactoryAdmissionMutationOutcome, StoreError> {
   let original = request.mutation().clone();
-  match admit_once(pool, request, Some(guard.clone()), None).await {
+  match admit_once(pool, request, AdmissionGuard::PreparedSource(&guard)).await {
     Err(error @ (StoreError::Duplicate { .. } | StoreError::Conflict { .. })) => {
       if let Some(receipt) = replay(pool, &original.probe).await? {
         crate::factory::sources::factory_source::correlate_replay(pool, &guard, &original, &receipt.admission).await?;
@@ -937,7 +1005,7 @@ pub(crate) async fn admit_project_text(
 ) -> Result<FactoryAdmissionMutationOutcome, StoreError> {
   let original = request.mutation().clone();
   let audit = request.audit().clone();
-  match admit_once(pool, request, None, Some(guard.clone())).await {
+  match admit_once(pool, request, AdmissionGuard::ProjectText(&guard)).await {
     Err(error @ (StoreError::Duplicate { .. } | StoreError::Conflict { .. })) => {
       if let Some(receipt) = replay(pool, &original.probe).await? {
         crate::projects::project_text_input::correlate_replay(pool, &guard, &original, &audit, &receipt.admission)

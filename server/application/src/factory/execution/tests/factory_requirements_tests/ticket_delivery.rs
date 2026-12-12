@@ -2319,6 +2319,17 @@ async fn assert_v7_selected_verifier(include_checks: bool, selection: VerifierSe
     true,
   )
   .await;
+  let issue = octacity_server_store::IssueWorkAssociation {
+    project_id: snapshot.run.subject().project_id(),
+    issue_id: octacity_server_domain::IssueId::generate(),
+    request_id: None,
+    requirements_version: None,
+    work_id: snapshot.work.id(),
+    run_id: snapshot.run.id(),
+  };
+  let configuration = snapshot.run.configuration();
+  let flow = snapshot.admitted_flow.root_run().definition();
+  let monitor = crate::confirmed_pr_monitor_publication(&snapshot, &issue, configuration, flow).unwrap();
   for (verifier, expected) in [("previous_verifier", "failed"), ("protected_validation", "passed")] {
     assert!(snapshot.flow.data.records.iter().any(|row| {
       row.input().node() == &key(verifier)
@@ -2330,6 +2341,7 @@ async fn assert_v7_selected_verifier(include_checks: bool, selection: VerifierSe
     }));
   }
   if selection != VerifierSelection::Current {
+    assert!(monitor.is_none(), "a stopped publication supplies no monitor receipt");
     assert_eq!(terminal, key("publication_blocked"), "{selection:?}");
     let publication = snapshot
       .flow
@@ -2350,6 +2362,22 @@ async fn assert_v7_selected_verifier(include_checks: bool, selection: VerifierSe
   let [request] = requests.as_slice() else {
     panic!("expected one publication")
   };
+  let monitor = monitor.expect("the completed Delivery terminal supplies a monitor receipt");
+  assert_eq!(monitor.review_id.as_str(), "23");
+  assert_eq!(monitor.branch.as_str(), "refs/heads/reviewed-candidate");
+  assert_eq!(monitor.binding.candidate, request.candidate);
+  assert_eq!(monitor.publication.receipt, request.operation_id);
+  let other_configuration = FactoryConfigurationRef::new(
+    configuration.id(),
+    configuration.version(),
+    configuration.project_id(),
+    FactoryDigest::from_bytes([250; 32]),
+  );
+  assert!(
+    crate::confirmed_pr_monitor_publication(&snapshot, &issue, &other_configuration, flow)
+      .unwrap()
+      .is_none()
+  );
   let summary = request
     .review_metadata
     .as_ref()

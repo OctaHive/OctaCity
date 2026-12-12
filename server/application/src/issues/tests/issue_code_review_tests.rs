@@ -477,6 +477,20 @@ fn issue_external_checks_are_bounded_original_head_observations_and_never_factor
     serde_json::to_value(&observation).unwrap()["check_details"],
     value["check_details"]
   );
+  value["observed_at"] = serde_json::json!(21);
+  serde_json::from_value::<IssueCodeReviewObservation>(value.clone())
+    .unwrap()
+    .validate()
+    .unwrap();
+  value["observed_at"] = serde_json::json!(19);
+  assert!(
+    serde_json::from_value::<IssueCodeReviewObservation>(value.clone())
+      .unwrap()
+      .validate()
+      .is_err(),
+    "check details cannot come from a later observation"
+  );
+  value["observed_at"] = serde_json::json!(20);
   value["check_details"]["head"] = serde_json::json!("new-head");
   assert!(
     serde_json::from_value::<IssueCodeReviewObservation>(value.clone())

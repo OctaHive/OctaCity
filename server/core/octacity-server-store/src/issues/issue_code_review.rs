@@ -58,7 +58,7 @@ pub enum IssueCodeReviewState {
 pub struct IssueCodeReviewObservation {
   /// Exact originally authorized repository/review.
   pub selection: IssueCodeReviewSelection,
-  /// Provider observation time.
+  /// Time the PR metadata was observed.
   pub observed_at: Timestamp,
   /// Visible title only, without body/transcript/private metadata.
   pub title: Option<FactorySafeText>,
@@ -95,7 +95,7 @@ impl IssueCodeReviewObservation {
   pub fn validate(&self) -> Result<(), StoreError> {
     if let Some(checks) = &self.check_details {
       checks.validate()?;
-      if self.head.as_ref() != Some(&checks.head) || self.observed_at != checks.observed_at {
+      if self.head.as_ref() != Some(&checks.head) || checks.observed_at > self.observed_at {
         return Err(invalid_issue_code_review());
       }
     }
@@ -328,24 +328,106 @@ pub struct IssueCodeReviewObservationRecord {
   pub observation: IssueCodeReviewObservation,
 }
 impl IssueCodeReviewObservationRecord {
-  /// Canonical original bytes, independent of acknowledgement time or replay key.
+  /// Canonical retained facts, independent of acknowledgement time or replay key.
   pub fn new(
     association_id: FactoryDigest,
     sequence: u64,
     observation: IssueCodeReviewObservation,
   ) -> Result<Self, StoreError> {
     observation.validate()?;
-    let bytes = serde_json::to_vec(&observation).map_err(|_| StoreError::Unavailable)?;
-    Ok(Self {
-      id: FactoryDigest::sha256(
-        "octacity.issue-code-review-observation.v1",
-        &[&association_id.as_bytes(), &bytes],
-      ),
+    let mut record = Self {
+      id: observation_id(
+        "octacity.issue-code-review-observation.v2",
+        association_id,
+        &observation,
+      )?,
       sequence,
       association_id,
       observation,
-    })
+    };
+    record.bound_check_details()?;
+    Ok(record)
   }
+
+  /// Looks up a v1 record that retained this complete observation.
+  pub fn legacy_id(
+    association_id: FactoryDigest,
+    observation: &IssueCodeReviewObservation,
+  ) -> Result<FactoryDigest, StoreError> {
+    observation_id("octacity.issue-code-review-observation.v1", association_id, observation)
+  }
+
+  /// Matches canonically identified observations and older rows keyed by their retained prefix.
+  pub fn replays(&self, original: &IssueCodeReviewObservation, proposed: &Self) -> Result<bool, StoreError> {
+    if self.id == proposed.id {
+      return Ok(true);
+    }
+    if self.association_id != proposed.association_id || self.observation.observed_at != original.observed_at {
+      return Ok(false);
+    }
+    if self.id == Self::legacy_id(self.association_id, original)? {
+      return Ok(true);
+    }
+    if &proposed.observation == original {
+      return Ok(false);
+    }
+    // Older rows hashed the prefix that fit at their own sequence number.
+    let mut legacy = Self {
+      id: self.id,
+      sequence: self.sequence,
+      association_id: self.association_id,
+      observation: original.clone(),
+    };
+    legacy.bound_check_details()?;
+    Ok(self.id == Self::legacy_id(self.association_id, &legacy.observation)?)
+  }
+
+  fn bound_check_details(&mut self) -> Result<(), StoreError> {
+    let Some(checks) = &mut self.observation.check_details else {
+      return Ok(());
+    };
+    // Keep this ceiling aligned with the observation journal in migration 0090.
+    const MAX_OBSERVATION_BYTES: usize = 32 * 1024;
+    let items = std::mem::take(&mut checks.items);
+    let mut remaining = MAX_OBSERVATION_BYTES
+      .checked_sub(observation_json_size(self)?)
+      .ok_or(StoreError::Unavailable)?;
+    let checks = self
+      .observation
+      .check_details
+      .as_mut()
+      .expect("check details were retained");
+    for item in items {
+      // In the unindented pretty form each array item adds two separator bytes.
+      let size = observation_json_size(&item)? + 2;
+      if size > remaining {
+        checks.has_more = true;
+        break;
+      }
+      remaining -= size;
+      checks.items.push(item);
+    }
+    Ok(())
+  }
+}
+
+fn observation_id(
+  domain: &str,
+  association_id: FactoryDigest,
+  observation: &IssueCodeReviewObservation,
+) -> Result<FactoryDigest, StoreError> {
+  let bytes = serde_json::to_vec(observation).map_err(|_| StoreError::Unavailable)?;
+  Ok(FactoryDigest::sha256(domain, &[&association_id.as_bytes(), &bytes]))
+}
+
+// For this schema's JSON values, unindented pretty JSON upper-bounds PostgreSQL's JSONB text.
+fn observation_json_size(value: &impl Serialize) -> Result<usize, StoreError> {
+  let mut bytes = Vec::new();
+  let formatter = serde_json::ser::PrettyFormatter::with_indent(b"");
+  value
+    .serialize(&mut serde_json::Serializer::with_formatter(&mut bytes, formatter))
+    .map_err(|_| StoreError::Unavailable)?;
+  Ok(bytes.len())
 }
 /// Original append-only observation receipt.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

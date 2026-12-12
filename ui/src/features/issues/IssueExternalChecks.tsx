@@ -155,7 +155,11 @@ function ExternalReviewChecks({
                 observation.head !== review.observation.head ? (
                   <p>{t('issueReviews.historicalObservation')}</p>
                 ) : null}
-                <p>{new Date(observation.observed_at).toLocaleString(locale)}</p>
+                <p>
+                  {new Date(
+                    observation.checks?.observed_at ?? observation.observed_at,
+                  ).toLocaleString(locale)}
+                </p>
                 <p>{t('issueReviews.retained')}</p>
                 {observation.checks ? (
                   <>

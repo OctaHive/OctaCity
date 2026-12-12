@@ -210,6 +210,7 @@ impl<S: ProjectTextInputStore + 'static, B: ArtifactBytePublisher + ArtifactByte
       self.repositories.as_deref(),
       self.policy.as_ref(),
       context,
+      Default::default(),
     )
     .await?;
     let source = crate::triggers::manual_trigger::select_source(
@@ -224,6 +225,7 @@ impl<S: ProjectTextInputStore + 'static, B: ArtifactBytePublisher + ArtifactByte
       Some(self.store.as_ref()),
       now,
       None,
+      Default::default(),
     )
     .await?;
     let documents = submission.documents.clone();
@@ -269,6 +271,7 @@ impl<S: ProjectTextInputStore + 'static, B: ArtifactBytePublisher + ArtifactByte
         selected.configuration.configuration.flow(),
         self.repositories.as_deref(),
         self.revisions.as_ref(),
+        Default::default(),
       )
       .await?;
       record = self

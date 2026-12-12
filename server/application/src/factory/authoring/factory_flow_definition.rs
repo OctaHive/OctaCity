@@ -483,6 +483,7 @@ impl<S: FactoryFlowDefinitionStore + octacity_server_store::FactoryConfiguration
       self.verification_inputs.as_deref(),
       crate::FactoryExecutionClock::now(&crate::SystemFactoryExecutionClock)?,
       Some((self.policy.as_ref(), context)),
+      Default::default(),
     )
     .await?;
     crate::factory::execution::factory_code_sources::validate_sources(
@@ -491,6 +492,7 @@ impl<S: FactoryFlowDefinitionStore + octacity_server_store::FactoryConfiguration
       self.repositories.as_deref(),
       self.policy.as_ref(),
       context,
+      Default::default(),
     )
     .await?;
 

@@ -379,6 +379,12 @@ const COLLABORATION_TABLES: [&str; 24] = [
 ];
 const ISSUE_WORKFLOW_TABLES: [&str; 3] = ["issue_workflows", "issue_workflow_versions", "issue_workflow_defaults"];
 const FACTORY_RETENTION_TABLES: [&str; 2] = ["factory_artifact_references", "factory_retention_work"];
+const DELIVERY_PR_TABLES: [&str; 4] = [
+  "delivery_pr_monitors",
+  "delivery_pr_monitor_ineligible",
+  "delivery_pr_rework_intents",
+  "delivery_pr_rework_triggers",
+];
 const LEGACY_OPERATION_SCOPES: [(&str, &str, &str); 5] = [
   ("create-project", "legacy-management", "trusted-network"),
   ("claim-ready-job", "legacy-agent", "legacy-agent-data-plane"),
@@ -468,6 +474,7 @@ async fn verify_schema_rehearsal() -> Result<(), Box<dyn std::error::Error>> {
     .chain(INTEGRATION_TABLES)
     .chain(ISSUE_WORKFLOW_TABLES)
     .chain(COLLABORATION_TABLES)
+    .chain(DELIVERY_PR_TABLES)
   {
     assert!(!table_exists(&previous.pool, table).await?);
   }
@@ -533,6 +540,7 @@ async fn verify_schema_rehearsal() -> Result<(), Box<dyn std::error::Error>> {
     .chain(INTEGRATION_TABLES)
     .chain(ISSUE_WORKFLOW_TABLES)
     .chain(COLLABORATION_TABLES)
+    .chain(DELIVERY_PR_TABLES)
   {
     assert!(!table_exists(&rollback.pool, table).await?);
   }
@@ -825,6 +833,7 @@ async fn verify_migration(pool: &sqlx::PgPool) -> Result<(), Box<dyn std::error:
   .chain(INTEGRATION_TABLES)
   .chain(ISSUE_WORKFLOW_TABLES)
   .chain(COLLABORATION_TABLES)
+  .chain(DELIVERY_PR_TABLES)
   .map(str::to_owned)
   .collect();
   if actual != expected {

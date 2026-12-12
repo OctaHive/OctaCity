@@ -3,8 +3,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use octacity_server_domain::{ProjectId, RepositoryId, Timestamp};
 use octacity_server_factory::{
-  FactoryConfigurationId, FactoryDigest, FactoryKey, FactoryRun, FactoryRunId, WorkArtifacts, WorkEnvelope,
-  WorkEnvelopeId,
+  FactoryConfigurationId, FactoryConfigurationRef, FactoryDigest, FactoryKey, FactoryRun, FactoryRunId, WorkArtifacts,
+  WorkEnvelope, WorkEnvelopeId,
 };
 use octacity_server_store::{
   AdmitFactoryWork, FactoryAdmissionMutationOutcome, FactoryAdmissionProbe, FactoryAdmissionStore,
@@ -12,9 +12,9 @@ use octacity_server_store::{
 };
 
 use crate::{
-  ApplicationError, Command, ManagementAction, ManagementAuthorizationMapping, ManagementAuthorizationTarget,
-  ManagementResourceKind, ManagementResourceResult, MutationDisposition, RevisionResolutionError,
-  RevisionResolutionRequest, RevisionResolver,
+  ApplicationError, Command, FactoryAdmissionDeadline, ManagementAction, ManagementAuthorizationMapping,
+  ManagementAuthorizationTarget, ManagementResourceKind, ManagementResourceResult, MutationDisposition,
+  RevisionResolutionError, RevisionResolutionRequest, RevisionResolver,
   management_security::{audited_mutation, owned_collection_resource},
   triggers::manual_trigger::select_source,
 };
@@ -223,7 +223,9 @@ impl<S: FactoryAdmissionStore + 'static> FactoryAdmissionHandlers<S> {
     command: &FactoryWorkAdmissionIntent,
   ) -> Result<(), ApplicationError> {
     self.authorize_source_project(context, command.project_id).await?;
-    self.require_visible_dependencies(context, command).await
+    self
+      .require_visible_dependencies(context, command, Default::default())
+      .await
   }
 
   pub(crate) async fn authorize_source_project(
@@ -238,6 +240,7 @@ impl<S: FactoryAdmissionStore + 'static> FactoryAdmissionHandlers<S> {
     &self,
     context: &crate::ManagementRequestContext,
     command: &FactoryWorkAdmissionIntent,
+    deadline: FactoryAdmissionDeadline<'_>,
   ) -> Result<(), ApplicationError> {
     self
       .require_visible_work_references(
@@ -245,6 +248,7 @@ impl<S: FactoryAdmissionStore + 'static> FactoryAdmissionHandlers<S> {
         command.configuration_id,
         command.repository_id,
         &command.artifacts,
+        deadline,
       )
       .await
   }
@@ -255,34 +259,39 @@ impl<S: FactoryAdmissionStore + 'static> FactoryAdmissionHandlers<S> {
     configuration_id: FactoryConfigurationId,
     repository_id: Option<RepositoryId>,
     artifacts: &WorkArtifacts,
+    deadline: FactoryAdmissionDeadline<'_>,
   ) -> Result<(), ApplicationError> {
-    crate::factory::authoring::factory_configuration_choices::require_visible_reference(
-      self.policy.as_ref(),
-      context,
-      ManagementResourceKind::FactoryConfiguration,
-      configuration_id,
-    )
-    .await?;
-    if let Some(repository_id) = repository_id {
-      crate::factory::authoring::factory_configuration_choices::require_visible_reference(
+    use crate::factory::authoring::factory_configuration_choices::require_visible_reference;
+    deadline
+      .run(require_visible_reference(
         self.policy.as_ref(),
         context,
-        ManagementResourceKind::Repository,
-        repository_id,
-      )
+        ManagementResourceKind::FactoryConfiguration,
+        configuration_id,
+      ))
       .await?;
+    if let Some(repository_id) = repository_id {
+      deadline
+        .run(require_visible_reference(
+          self.policy.as_ref(),
+          context,
+          ManagementResourceKind::Repository,
+          repository_id,
+        ))
+        .await?;
     }
     for artifact in std::iter::once(artifacts.task())
       .chain(std::iter::once(artifacts.acceptance()))
       .chain(artifacts.specifications())
     {
-      crate::factory::authoring::factory_configuration_choices::require_visible_reference(
-        self.policy.as_ref(),
-        context,
-        ManagementResourceKind::Artifact,
-        artifact.artifact_id(),
-      )
-      .await?;
+      deadline
+        .run(require_visible_reference(
+          self.policy.as_ref(),
+          context,
+          ManagementResourceKind::Artifact,
+          artifact.artifact_id(),
+        ))
+        .await?;
     }
     Ok(())
   }
@@ -311,6 +320,7 @@ impl<S: FactoryAdmissionStore + 'static> FactoryAdmissionHandlers<S> {
           .ok()
           .map(|subject| subject.repository_id()),
         receipt.work.artifacts(),
+        Default::default(),
       )
       .await?;
     crate::factory::execution::factory_code_sources::validate_sources(
@@ -319,6 +329,7 @@ impl<S: FactoryAdmissionStore + 'static> FactoryAdmissionHandlers<S> {
       self.repositories.as_deref(),
       self.policy.as_ref(),
       context,
+      Default::default(),
     )
     .await?;
     Ok(Some(receipt))
@@ -333,13 +344,16 @@ impl<S: FactoryAdmissionStore + 'static> FactoryAdmissionHandlers<S> {
     origin: octacity_server_factory::FactoryAdmissionOrigin,
   ) -> Result<FactoryAdmissionOutcome, ApplicationError> {
     if let Some(outcome) = self.store.replay_factory_admission(&probe).await? {
-      self.require_visible_dependencies(context, &command).await?;
+      self
+        .require_visible_dependencies(context, &command, Default::default())
+        .await?;
       crate::factory::execution::factory_code_sources::validate_sources(
         outcome.admission.flow.closure(),
         command.project_id,
         self.repositories.as_deref(),
         self.policy.as_ref(),
         context,
+        Default::default(),
       )
       .await?;
       return Ok(outcome.into());
@@ -355,6 +369,39 @@ impl<S: FactoryAdmissionStore + 'static> FactoryAdmissionHandlers<S> {
       .map_err(Into::into)
   }
 
+  /// Prepares an exact PR head for the fenced Delivery rework admission operation.
+  pub async fn prepare_pr_rework(
+    &self,
+    context: &crate::ManagementRequestContext,
+    command: FactoryWorkAdmissionIntent,
+    probe: FactoryAdmissionProbe,
+    configuration: &FactoryConfigurationRef,
+    deadline: FactoryAdmissionDeadline<'_>,
+  ) -> Result<AdmitFactoryWork, ApplicationError> {
+    if probe.source_scope.source.as_str() != octacity_server_store::PR_REWORK_SOURCE
+      || probe.source_scope.security_scope != context.security_scope().to_store()
+      || probe.external_identity != command.external_identity
+      || probe.idempotency_key != command.idempotency_key
+      || !matches!(
+        command.source.repository()?,
+        octacity_server_domain::RepositorySourceSelection::ExactRevision(_)
+      )
+    {
+      return Err(ApplicationError::invalid());
+    }
+    authorize_project_admission_with_deadline(self.policy.as_ref(), context, command.project_id, deadline).await?;
+    self
+      .prepare_with_input(
+        context,
+        command,
+        probe,
+        None,
+        octacity_server_factory::FactoryAdmissionOrigin::AutomaticSource,
+        Some((configuration, deadline)),
+      )
+      .await
+  }
+
   /// Shared visibility, immutable pin and Repository resolution gates for fresh admission.
   pub(crate) async fn prepare_fresh_intent(
     &self,
@@ -364,27 +411,55 @@ impl<S: FactoryAdmissionStore + 'static> FactoryAdmissionHandlers<S> {
     source: Option<SourceAdmissionSelection<'_>>,
     origin: octacity_server_factory::FactoryAdmissionOrigin,
   ) -> Result<AdmitFactoryWork, ApplicationError> {
+    self
+      .prepare_with_input(context, command, probe, source, origin, None)
+      .await
+  }
+
+  async fn prepare_with_input(
+    &self,
+    context: &crate::ManagementRequestContext,
+    command: FactoryWorkAdmissionIntent,
+    probe: FactoryAdmissionProbe,
+    source: Option<SourceAdmissionSelection<'_>>,
+    origin: octacity_server_factory::FactoryAdmissionOrigin,
+    rework: Option<(&FactoryConfigurationRef, FactoryAdmissionDeadline<'_>)>,
+  ) -> Result<AdmitFactoryWork, ApplicationError> {
+    let deadline = rework.map_or_else(FactoryAdmissionDeadline::default, |(_, deadline)| deadline);
     command.validate_source()?;
-    self.require_visible_dependencies(context, &command).await?;
-    let admission_context = self
-      .store
-      .factory_admission_context(ReadFactoryAdmissionContext {
+    self.require_visible_dependencies(context, &command, deadline).await?;
+    let admission_context = deadline
+      .run(self.store.factory_admission_context(ReadFactoryAdmissionContext {
         project_id: command.project_id,
         configuration_id: command.configuration_id,
         configuration_version: command.configuration_version,
         repository_id: command.repository_id,
         repository_version: command.repository_version,
-      })
+      }))
       .await?;
     let configuration = &admission_context.configuration.configuration;
     validate_admission_project(&admission_context, command.project_id)?;
     validate_launch_policy(&admission_context, origin)?;
+    if let Some((expected, _)) = rework {
+      if configuration.reference() != expected {
+        return Err(ApplicationError::invalid());
+      }
+      let schema = octacity_server_store::PrReworkIntent::schema();
+      if !configuration
+        .flow()
+        .incoming_schemas()
+        .any(|configured| configured == schema.reference())
+      {
+        return Err(ApplicationError::capability_unavailable());
+      }
+    }
     crate::factory::validation::factory_verification_supplement::validate_verification_selections(
       configuration.flow(),
       command.project_id,
       self.verification_inputs.as_deref(),
       command.admitted_at,
       None,
+      deadline,
     )
     .await?;
     let handoff = source.as_ref().and_then(|selected| selected.handoff);
@@ -403,7 +478,7 @@ impl<S: FactoryAdmissionStore + 'static> FactoryAdmissionHandlers<S> {
           "incoming_result_stale",
         ));
       }
-    } else {
+    } else if rework.is_none() {
       reject_missing_incoming_result(configuration.flow())?;
     }
     command
@@ -416,6 +491,7 @@ impl<S: FactoryAdmissionStore + 'static> FactoryAdmissionHandlers<S> {
       self.repositories.as_deref(),
       self.policy.as_ref(),
       context,
+      deadline,
     )
     .await?;
     if let Some(selection) = source {
@@ -457,12 +533,18 @@ impl<S: FactoryAdmissionStore + 'static> FactoryAdmissionHandlers<S> {
       configuration.flow(),
       self.repositories.as_deref(),
       self.revisions.as_ref(),
+      deadline,
     )
     .await?;
     let project = command.project_id;
     let mut admission = materialize_subject_admission(command, probe, admission_context, subject)?;
-    admission.flow =
-      super::resolve_execution_dependencies(admission.flow, self.execution_catalog.as_deref(), project).await?;
+    admission.flow = deadline
+      .run(super::resolve_execution_dependencies(
+        admission.flow,
+        self.execution_catalog.as_deref(),
+        project,
+      ))
+      .await?;
     admission.flow = admission
       .flow
       .with_code_pins(pins, project)
@@ -615,23 +697,39 @@ pub(crate) async fn authorize_project_admission(
   context: &crate::ManagementRequestContext,
   project_id: ProjectId,
 ) -> Result<(), ApplicationError> {
-  crate::factory::authoring::factory_configuration_choices::require_visible_reference(
-    policy,
-    context,
-    ManagementResourceKind::Project,
-    project_id,
-  )
-  .await?;
+  authorize_project_admission_with_deadline(policy, context, project_id, Default::default()).await
+}
+
+async fn authorize_project_admission_with_deadline(
+  policy: &dyn crate::ManagementAuthorizationPolicy,
+  context: &crate::ManagementRequestContext,
+  project_id: ProjectId,
+  deadline: FactoryAdmissionDeadline<'_>,
+) -> Result<(), ApplicationError> {
+  deadline
+    .run(
+      crate::factory::authoring::factory_configuration_choices::require_visible_reference(
+        policy,
+        context,
+        ManagementResourceKind::Project,
+        project_id,
+      ),
+    )
+    .await?;
   let resource = owned_collection_resource(
     ManagementResourceKind::FactoryRun,
     ManagementResourceKind::Project,
     project_id,
   )
   .map_err(|_| ApplicationError::invalid())?;
-  let grant = policy
-    .authorize(context, ManagementAction::Execute, &resource)
-    .await
-    .map_err(|_| ApplicationError::invalid())?;
+  let grant = deadline
+    .run(async {
+      policy
+        .authorize(context, ManagementAction::Execute, &resource)
+        .await
+        .map_err(|_| ApplicationError::invalid())
+    })
+    .await?;
   if matches!(grant.visibility().view(), crate::ManagementVisibilityView::None) {
     return Err(ApplicationError::invalid());
   }

@@ -407,9 +407,9 @@ existing retained observation port. [Console review cards](../issues.md#console-
 use those retained reads and explicit commands. The [typed Checks inspection](../issues.md#subject-bound-checks-and-artifacts-http-inspection)
 reads retained original-head facts without provider dispatch; its
 [Console pane](../issues.md#console-checks-and-artifacts) uses the same bounded
-observations and preserves historical heads. Construction,
-server startup and retained-data queries do not create a poller, provider call,
-Factory target, Work or Run. Manual tasks require none of these optional profiles.
+observations and preserves historical heads. Retained-data queries stay passive.
+Ordinary reader profiles and manual tasks require no monitor. A deployment can
+enable the independent Delivery PR monitor described below.
 
 Qualification covers the native GitHub adapter against a controlled HTTPS peer
 and its real JSONL process, plus a fake MR vocabulary through the same protocol,
@@ -553,3 +553,149 @@ a verified passing retry, supply no test-defect signal. Assessments retain
 the exact head and selected native attempt identity. Existing Issue
 inspection continues to use v1, and the original v2 `checks` operation
 retains its existing response shape and permissions.
+
+### Polling a confirmed Delivery publication
+
+To enable polling, add `review_polling` to the private integration catalog and
+`continuation` to the matching `review_readers` entry. The installed read-only
+adapter must support v2 with `workflow_checks = true`. The monitor uses v2
+for metadata, reviews and checks. Existing Issue inspection still uses v1.
+`review_polling` defines `poll_milliseconds`, `maximum_backoff_milliseconds`,
+`batch_size` and `check_pages`. The page limit applies to review decisions
+and checks.
+`store_timeout_milliseconds` optionally sets the PostgreSQL deadline per
+monitor operation. It defaults to 5000 and accepts 1–60000 milliseconds
+independently of the integration and VCS timeouts.
+
+`batch_size` bounds each polling batch and, separately, concurrent rework
+preparations. Polling continues while a rework slot is occupied. A ready
+observation without a free slot is retained for reassessment at a later poll.
+The initial lease covers the integration read and its database work.
+During rework preparation, the Server renews the fenced lease once per store
+timeout for up to four store timeouts at a time. A Server failure leaves that
+short recovery window regardless of the total VCS budget. Losing the lease
+stops preparation. The Server renews the lease before committing Work.
+
+During rework admission, each authorization check and storage call gets
+its own store timeout. This includes the admission context, each distinct
+verification input, Repository lookups and the installed execution catalog.
+Each used VCS reference resolves under the VCS timeout and cancellation grace.
+The PR head and pinned SHAs use their known revisions directly. The final
+provider read gets its own full integration timeout and cancellation grace.
+A timeout in that read uses the provider backoff.
+
+`continuation` selects these immutable inputs:
+
+| Field | Value |
+| --- | --- |
+| `configuration` | Published Configuration reference with `id`, `version`, `project_id` and `definition_digest` |
+| `flow` | Exact published root Flow reference with `id`, `version` and `digest` |
+| `repository` | Local code Repository UUID mapped to this installed reader |
+| `publication_target` | Admission's frozen publication policy reference with `identity`, `version` and `digest` |
+| `required_checks` | Optional list of `{ "identity": { "name", "producer_id", "workflow_id", "event" }, "failure": "test_defect" }` records. Other failure meanings are `infrastructure` and `unclassified`. |
+
+The worker recovers registration from the exact successful publication terminal
+of a completed Issue Run. It verifies the original PR, candidate and frozen
+publication policy before enrolling the native PR once. If an operator already
+attached the same PR, the monitor records the verified Delivery receipt and
+lineage alongside the original attachment and keeps its history. A manual
+attachment by itself confers no execution authority. Discovery remembers
+completed Runs rejected by the immutable publication check under that policy.
+Temporary read failures remain eligible for rediscovery. Registration runs in
+its own bounded batches at the configured polling interval. Each registration
+storage call gets a fresh PostgreSQL timeout. Authorization uses the integration
+read timeout. Waiting for registration does not delay polling enrolled PRs.
+
+The durable monitor pins the original receipt, head branch, scoped Issue
+association, policy and read grant. Reordering required checks or the
+reader's `network_hosts` leaves the canonical policy fingerprint unchanged.
+An existing monitor with an older ordered fingerprint is upgraded under its
+lease when the catalog still matches that fingerprint. Keep the ordering
+used by the previous deployment through the first successful claim after
+upgrade. A change to check policy or to the set of permitted hosts changes
+the pin.
+
+The worker claims only due monitors with expiring, fenced leases. A restart can
+resume expired claims and continued polling respects the existing due time.
+Transient failures preserve the last accepted observation and pending rework.
+An open response must contain a usable head both on the initial poll and on
+the final provider read. A missing head uses the same backoff as other
+incomplete responses. A confirmed merge or closure can omit the head.
+Both reads honor a longer validated Retry-After. Revoked grants and removed policy selections block
+further provider reads under the original pin. A confirmed merge or closure retires the monitor. Approved
+open PRs remain eligible for periodic observations while awaiting manual merge.
+Polling updates the retained Issue observation journal. If the check list
+would exceed the journal's 32 KiB limit, the record keeps the prefix that fits
+and sets `has_more`. Rework policy still evaluates the complete check read.
+The monitor saves authorized rework observations in the same transaction that
+sets or clears pending signals. The initial result survives a failed
+preflight. Rechecked feedback for an open PR stays in the journal even if
+Work admission fails or the Server restarts before settling the poll. A
+manual refresh and a poll that record the same observation reuse the journal
+entry. New IDs use the full normalized observation in a separate digest
+namespace. Replays
+recognize older entries identified by their retained check prefix.
+A registered PR waiting for feedback, available execution capacity or manual
+merge consumes no additional Run slot, Build, Agent or model tokens.
+
+### Durable admission of a Delivery rework intent
+
+The admission operation accepts an exact open, non-draft PR observation with
+native IDs for eligible human reviews or required check attempts. It binds
+the observation to its monitor lease and freezes the head, branch, original
+publication, accepted Issue revision and policy fingerprint. The new Work
+uses the observed head as its repository revision and retains the original
+repository definition version, task and acceptance artifacts. Both pending
+and accepted intents use a 64 KiB JSON storage ceiling. The Flow must consume
+the exact `delivery-pr-rework` input schema.
+
+PostgreSQL claims the native events and publishes the intent, Work, Run and
+Issue association in one ordinary admission transaction. Each native event
+can authorize one accepted intent per PR. A second intent waits while a
+rework Run is active. Fresh admission requires an observation from the
+current lease and policy. A retry of the original accepted intent returns the
+same Work and Run after a lost response, lease expiry or a policy fingerprint
+upgrade. Receipt lookup uses the original intent digest and scoped monitor
+identity.
+
+The optional `continuation.rework` policy sets `max_rounds` and the
+`reviewer_ids` allowlist of native numeric account IDs. Only the latest
+unambiguous change request of an allowed reviewer with current write or
+admin access can supply a review trigger. A required check supplies a
+trigger when its latest verified attempt is classified as a test defect.
+Both reasons enter one frozen input when observed together. The retained
+check list also shows required checks whose attempt or outcome is unknown.
+Their display keys come from the configured check identity.
+
+A full later poll records the latest unconsumed signals for its head even
+when a rework Run owns the slot. Before committing Work, the worker reads
+the PR and re-evaluates reviews and required checks under the same policy.
+If the feedback could trigger rework, the worker reads PR metadata again
+under the same integration deadline. The PR must still be open on the same
+head and out of Draft. Work uses the frozen intent only while the current
+unconsumed signals still produce that same intent. A successful check retry,
+a withdrawn change request or a new signal can replace the pending intent
+for reassessment on a later poll. The final metadata records its own read time.
+If the head stays open and unchanged, the observation includes checks with
+their original read time. The Issue's External CI view uses that time for
+check results and the metadata time for entries without checks.
+If the head moves or the PR closes or merges, the
+monitor writes the previously collected feedback and fresh metadata as two
+journal entries and clears pending signals in the same transaction. When
+both records share a timestamp and the final record is replayed, the Issue
+still projects that final state. History keeps the original timestamps and
+record order. An open PR with a new head remains due for a later poll.
+Renewal, policy rekey, reconciliation, settlement and fresh Work admission
+check the original lease against the PostgreSQL clock after staging their
+changes, just before commit. Waiting on a database lock cannot extend a
+claim's authority. On expiry the transaction rolls back the renewal or any
+changes to policy, observations, pending rework or new Work. The worker
+renews the lease before admitting Work. Previously accepted receipts remain
+replayable.
+The allowance counts accepted rounds across all heads, including cancelled
+rounds. Exhaustion retains the pending reasons and keeps polling for PR
+closure or merge.
+
+A continuation with no `rework` policy only observes the PR. Automatic
+admission also requires the ordinary automatic launch policy and the
+published rework input binding.

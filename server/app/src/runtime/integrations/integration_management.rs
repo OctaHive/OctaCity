@@ -1,5 +1,8 @@
 //! Deployment-owned integration services. Browser metadata cannot install adapters or grant authority.
 use crate::runtime::ServerRuntimeError;
+use crate::runtime::issues::pr_monitor_worker::{
+  InstalledPrMonitorPolicy, PrMonitorBudget, PrMonitorDefinition, PrMonitorSettings, PrMonitorWorker,
+};
 use octacity_server_api_rest::integrations::IntegrationManagementApplication;
 use octacity_server_application::*;
 use octacity_server_secrets::{CredentialPublication, ProviderCredentialError, ProviderCredentialPublisher};
@@ -52,6 +55,8 @@ struct Catalog {
   source_profiles_file: Option<PathBuf>,
   #[serde(default)]
   review_readers: Vec<ReviewReader>,
+  #[serde(default)]
+  review_polling: Option<PrMonitorSettings>,
 }
 
 /// One explicitly installed reader with an exact connection and Project boundary.
@@ -62,6 +67,8 @@ struct ReviewReader {
   connection_id: octacity_server_domain::IntegrationId,
   connection_version: octacity_server_domain::IntegrationVersion,
   read: crate::runtime::IntegrationCheckProfile,
+  #[serde(default)]
+  continuation: Option<PrMonitorDefinition>,
 }
 
 impl ReviewReader {
@@ -301,6 +308,7 @@ pub(in crate::runtime) struct InstalledIntegrationManagement {
   pub(in crate::runtime) source_reads: Option<crate::runtime::sources::issue_source_worker::IssueSourceWorker>,
   pub(in crate::runtime) source_management: Option<Arc<crate::runtime::sources::source_management::SourceManagement>>,
   pub(in crate::runtime) code_reviews: Option<Arc<dyn IssueCodeReviewObservations>>,
+  pub(in crate::runtime) pr_monitor: Option<PrMonitorWorker>,
 }
 #[cfg(all(test, unix))]
 pub(in crate::runtime) async fn install(
@@ -351,6 +359,7 @@ pub(in crate::runtime) async fn install_with_factory(
       }
     }
   }
+  let mut pr_monitor = None;
   let code_reviews: Option<Arc<dyn IssueCodeReviewObservations>> = if catalog.review_readers.is_empty() {
     None
   } else {
@@ -363,11 +372,38 @@ pub(in crate::runtime) async fn install_with_factory(
       )
       .map_err(|_| invalid())?;
     }
-    let profiles = std::mem::take(&mut catalog.review_readers)
-      .into_iter()
-      .map(|reader| reader.bind(store.clone(), &local.principal))
-      .collect();
-    Some(Arc::new(
+    let mut profiles = Vec::new();
+    let mut policies = Vec::new();
+    for mut reader in std::mem::take(&mut catalog.review_readers) {
+      let continuation = reader.continuation.take();
+      let grant = (reader.connection_id, reader.connection_version, reader.read.clone());
+      let mut profile = reader.bind(store.clone(), &local.principal);
+      if let Some(definition) = continuation {
+        let installed = registry
+          .resolve(profile.plugin.identity().as_str(), &profile.plugin.digest().to_string())
+          .map_err(|_| invalid())?;
+        let version = octacity_work_source_protocol::review::HEAD_SCOPED_PROTOCOL_VERSION;
+        if !installed
+          .manifest
+          .protocol
+          .review
+          .is_some_and(|range| (range.min..=range.max).contains(&version))
+          || !installed
+            .manifest
+            .capabilities
+            .review
+            .as_ref()
+            .is_some_and(|capability| capability.workflow_checks)
+        {
+          return Err(invalid());
+        }
+        profile.repository = Some(definition.repository);
+        profile.publication_targets.push(definition.publication_target.clone());
+        policies.push(InstalledPrMonitorPolicy::new(definition, &grant, &profile).map_err(|_| invalid())?);
+      }
+      profiles.push(profile);
+    }
+    let reader = Arc::new(
       crate::runtime::HostedIssueCodeReviewObservations::new(
         registry.clone(),
         profiles,
@@ -377,7 +413,24 @@ pub(in crate::runtime) async fn install_with_factory(
         cancellation.clone(),
       )
       .map_err(|_| invalid())?,
-    ))
+    );
+    if !policies.is_empty() {
+      pr_monitor = Some(
+        PrMonitorWorker::new(
+          store.clone(),
+          reader.clone(),
+          policies,
+          catalog.review_polling.ok_or_else(invalid)?,
+          &local.principal,
+          PrMonitorBudget::new(
+            std::time::Duration::from_millis(local.operation_timeout_milliseconds)
+              .saturating_add(std::time::Duration::from_millis(local.cancellation_grace_milliseconds)),
+          ),
+        )
+        .map_err(|_| invalid())?,
+      );
+    }
+    Some(reader)
   };
   let policy: Arc<dyn ManagementAuthorizationPolicy> = Arc::new(LocalIntegrationPolicy {
     principal: local.principal.clone(),
@@ -509,5 +562,6 @@ pub(in crate::runtime) async fn install_with_factory(
     source_management,
     issues,
     code_reviews,
+    pr_monitor,
   }))
 }

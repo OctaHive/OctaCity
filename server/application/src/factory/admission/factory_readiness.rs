@@ -334,6 +334,7 @@ impl<S: FactoryConfigurationStore + FactoryRuntimeSettingsStore> ManagementQuery
           self.verification_inputs.as_deref(),
           now,
           None,
+          Default::default(),
         )
         .await
         {

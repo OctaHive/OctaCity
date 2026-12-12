@@ -38,7 +38,8 @@ pub enum IssueExternalCheckSource {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IssueExternalCheck {
-  /// Original provider-scoped identity, safe display only.
+  /// Stable display identity. It uses the native attempt ID when available
+  /// and the configured check identity when no attempt is established.
   pub id: FactorySafeText,
   /// Original visible check name.
   pub name: FactorySafeText,

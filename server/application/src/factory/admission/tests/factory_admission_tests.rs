@@ -1407,3 +1407,155 @@ fn legacy_repository_admission_retains_its_v1_replay_fingerprint() {
 
 #[path = "factory_code_admission_tests.rs"]
 mod code_admission;
+
+#[test]
+fn pr_rework_preparation_requires_automatic_authority_and_a_published_input_binding() {
+  use octacity_server_store::FactoryConfigurationStore as _;
+  run_ready(async {
+    use crate::{ApplicationError, factory::admission::factory_admission::admission_probe};
+    let project = ProjectId::generate();
+    let configuration_id = FactoryConfigurationId::generate();
+    let repository_id = RepositoryId::generate();
+    for automatic in [false, true] {
+      let store = seeded_store_with_launch_rules(
+        project,
+        configuration_id,
+        repository(project, repository_id, Some("refs/heads/main".parse().unwrap())),
+        true,
+        automatic,
+      );
+      let resolver = Arc::new(RecordingResolver::default());
+      let handlers = FactoryAdmissionHandlers::new(store.clone(), resolver.clone());
+      let context = context();
+      let mut command = command(project, configuration_id, repository_id);
+      command.source = RepositorySourceSelection::ExactRevision("reviewed-head".parse().unwrap()).into();
+      let mut probe = admission_probe(&context, &command).unwrap();
+      probe.source_scope.source = octacity_server_store::PR_REWORK_SOURCE.parse().unwrap();
+      let pinned = store
+        .factory_configuration_version(configuration_id, command.configuration_version)
+        .await
+        .unwrap();
+      let result = handlers
+        .prepare_pr_rework(
+          &context,
+          command,
+          probe,
+          pinned.configuration.reference(),
+          Default::default(),
+        )
+        .await;
+      if automatic {
+        assert!(matches!(result, Err(ApplicationError::CapabilityUnavailable)));
+      } else {
+        let ApplicationError::FactoryValidation(report) = result.unwrap_err() else {
+          panic!("disabled automatic intake must retain its launch policy diagnostic");
+        };
+        assert_eq!(report.errors[0].code, "launch_policy_denied");
+      }
+      assert_eq!(resolver.call_count(), 0);
+      assert_eq!(store.mutation_evidence_counts().await.idempotency, 0);
+    }
+  });
+}
+
+#[test]
+fn pr_rework_gives_each_dependency_its_own_deadline_and_abandons_a_stalled_read() {
+  use crate::{ApplicationError, FactoryAdmissionDeadline, factory::admission::factory_admission::admission_probe};
+  use octacity_server_store::FactoryConfigurationStore as _;
+  use std::{
+    future::poll_fn,
+    sync::atomic::{AtomicUsize, Ordering::Relaxed},
+  };
+
+  struct DelayedPolicy {
+    ticks: Arc<AtomicUsize>,
+    calls: AtomicUsize,
+    delay: usize,
+  }
+
+  #[async_trait]
+  impl ManagementAuthorizationPolicy for DelayedPolicy {
+    async fn authorize(
+      &self,
+      _context: &ManagementRequestContext,
+      _action: ManagementAction,
+      _resource: &ManagementResource,
+    ) -> Result<ManagementAuthorizationGrant, ManagementAuthorizationDenial> {
+      self.calls.fetch_add(1, Relaxed);
+      let mut remaining = self.delay;
+      poll_fn(|cx| {
+        if remaining == 0 {
+          return Poll::Ready(());
+        }
+        remaining -= 1;
+        self.ticks.fetch_add(1, Relaxed);
+        cx.waker().wake_by_ref();
+        Poll::Pending
+      })
+      .await;
+      Ok(ManagementAuthorizationGrant::new(ManagementVisibility::all()))
+    }
+  }
+
+  for delay in [2, 4] {
+    let project = ProjectId::generate();
+    let configuration_id = FactoryConfigurationId::generate();
+    let repository_id = RepositoryId::generate();
+    let store = seeded_store(
+      project,
+      configuration_id,
+      repository(project, repository_id, Some("refs/heads/main".parse().unwrap())),
+    );
+    let ticks = Arc::new(AtomicUsize::new(0));
+    let policy = Arc::new(DelayedPolicy {
+      ticks: ticks.clone(),
+      calls: AtomicUsize::new(0),
+      delay,
+    });
+    let resolver = Arc::new(RecordingResolver::default());
+    let handlers = FactoryAdmissionHandlers::with_policy(store.clone(), resolver.clone(), policy.clone());
+    let context = context();
+    let mut command = command(project, configuration_id, repository_id);
+    command.source = RepositorySourceSelection::ExactRevision("reviewed-head".parse().unwrap()).into();
+    let mut probe = admission_probe(&context, &command).unwrap();
+    probe.source_scope.source = octacity_server_store::PR_REWORK_SOURCE.parse().unwrap();
+    let timer = || {
+      let ticks = ticks.clone();
+      let expires = ticks.load(Relaxed) + 3;
+      Box::pin(poll_fn(move |_| {
+        if ticks.load(Relaxed) >= expires {
+          Poll::Ready(())
+        } else {
+          Poll::Pending
+        }
+      })) as std::pin::Pin<Box<dyn Future<Output = ()> + Send>>
+    };
+    let pinned =
+      run_ready(store.factory_configuration_version(configuration_id, command.configuration_version)).unwrap();
+    let mut prepare = std::pin::pin!(handlers.prepare_pr_rework(
+      &context,
+      command,
+      probe,
+      pinned.configuration.reference(),
+      FactoryAdmissionDeadline::new(&timer),
+    ));
+    let mut cx = Context::from_waker(Waker::noop());
+    let error = (0..20)
+      .find_map(|_| match prepare.as_mut().poll(&mut cx) {
+        Poll::Pending => None,
+        Poll::Ready(result) => Some(result.unwrap_err()),
+      })
+      .expect("preparation must complete or time out");
+    if delay == 2 {
+      assert!(matches!(error, ApplicationError::CapabilityUnavailable));
+      assert!(
+        ticks.load(Relaxed) > 3,
+        "the preparation outlives one dependency window"
+      );
+    } else {
+      assert_eq!(error.classification(), ApplicationFailure::Unavailable);
+      assert_eq!(policy.calls.load(Relaxed), 1, "the stalled read stops preparation");
+    }
+    assert_eq!(resolver.call_count(), 0);
+  }
+}

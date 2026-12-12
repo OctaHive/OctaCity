@@ -237,15 +237,24 @@ impl IssueCodeReviewStore for crate::testing::InMemoryProjectStore {
       .max()
       .unwrap_or(0)
       + 1;
-    let observation = IssueCodeReviewObservationRecord::new(intent.association_id, sequence, request.observation)?;
-    let existing = state
+    let original = request.observation;
+    let observation = IssueCodeReviewObservationRecord::new(intent.association_id, sequence, original.clone())?;
+    let candidates = state
       .issues
       .code_reviews
       .observations
       .iter()
-      .filter(|((scope, _, _), _)| scope == audit.security_scope())
-      .map(|(_, r)| r)
-      .find(|r| r.id == observation.id);
+      .filter(|((scope, id, _), _)| scope == audit.security_scope() && *id == intent.association_id)
+      .map(|(_, record)| record);
+    let mut existing = candidates.clone().find(|record| record.id == observation.id);
+    if existing.is_none() {
+      for candidate in candidates {
+        if candidate.replays(&original, &observation)? {
+          existing = Some(candidate);
+          break;
+        }
+      }
+    }
     let outcome = IssueCodeReviewObservationOutcome {
       disposition: if existing.is_some() {
         MutationDisposition::Replayed

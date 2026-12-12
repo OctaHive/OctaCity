@@ -450,6 +450,7 @@ pub(crate) async fn validate_verification_selections(
     &dyn crate::ManagementAuthorizationPolicy,
     &crate::ManagementRequestContext,
   )>,
+  deadline: crate::FactoryAdmissionDeadline<'_>,
 ) -> Result<(), ApplicationError> {
   use crate::factory::authoring::factory_configuration_choices::require_authorized_reference;
   use std::collections::btree_map::Entry;
@@ -481,10 +482,10 @@ pub(crate) async fn validate_verification_selections(
           .await
           .map_err(|_| unavailable())?;
         }
+        let inputs = inputs.ok_or_else(unavailable)?;
         entry.insert(
-          inputs
-            .ok_or_else(unavailable)?
-            .project_input_artifact(project, reference.artifact_id())
+          deadline
+            .run(inputs.project_input_artifact(project, reference.artifact_id()))
             .await?
             .ok_or_else(unavailable)?,
         )

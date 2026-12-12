@@ -1,3 +1,4 @@
+pub(crate) mod deadline;
 pub(crate) mod factory_admission;
 mod factory_execution_resolution;
 pub(crate) use factory_execution_resolution::resolve_installed as resolve_execution_dependencies;

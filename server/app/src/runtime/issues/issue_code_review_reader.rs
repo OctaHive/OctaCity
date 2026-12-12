@@ -1,12 +1,17 @@
 //! Optional installed review reads; no store, task intake or background poller.
 use super::pr_check_reconciliation::{PrCheckCoverageError, PrCheckJobs, PrCheckPass, PrCheckReconciliation};
 use octacity_server_application::*;
-use octacity_server_domain::{ProjectId, RepositoryId};
+use octacity_server_domain::{ImmutableRevision, ProjectId, RepositoryId};
 use octacity_server_factory::*;
-use octacity_server_store::IssueCodeReviewRepositoryVisibility;
+use octacity_server_store::{IssueCodeReviewRepositoryVisibility, PrReworkTrigger};
 use octacity_server_work_source::WorkAdapterRegistry;
 use octacity_work_source_protocol::{Request, ResourceAccess, Response, review};
-use std::{num::NonZeroU16, sync::Arc, time::Duration};
+use std::{
+  collections::{BTreeMap, BTreeSet},
+  num::NonZeroU16,
+  sync::Arc,
+  time::Duration,
+};
 use tokio_util::sync::CancellationToken;
 
 /// Explicit repository reader, independently pinned and granted through existing connections.
@@ -67,6 +72,20 @@ pub enum PrCheckReadError {
   /// The bounded pass ended while the reader still advertised another page.
   #[error("pull request check page budget exhausted")]
   PageBudgetExhausted,
+}
+
+/// One fully reconciled observation and its eligible native event identities.
+pub(in crate::runtime) struct DeliveryPrPoll {
+  pub(in crate::runtime) observation: IssueCodeReviewObservation,
+  /// Feedback collected before the closing or replacement metadata read.
+  pub(in crate::runtime) earlier: Option<Box<IssueCodeReviewObservation>>,
+  pub(in crate::runtime) triggers: Vec<PrReworkTrigger>,
+}
+
+struct LatestReview {
+  submitted_at_micros: u64,
+  state: Option<review::ReviewState>,
+  rework_id: Option<u64>,
 }
 
 /// Bounded explicit observations over the common verified Work adapter process host.
@@ -143,10 +162,28 @@ impl HostedIssueCodeReviewObservations {
     policy: &RequiredPrChecks,
     max_pages: NonZeroU16,
   ) -> Result<PrCheckReconciliation, PrCheckReadError> {
+    self
+      .read_rework_checks_until(
+        context,
+        request,
+        policy,
+        max_pages,
+        tokio::time::Instant::now() + self.timeout,
+      )
+      .await
+  }
+
+  async fn read_rework_checks_until(
+    &self,
+    context: &ManagementRequestContext,
+    request: ReadIssueCodeReviewChecks,
+    policy: &RequiredPrChecks,
+    max_pages: NonZeroU16,
+    deadline: tokio::time::Instant,
+  ) -> Result<PrCheckReconciliation, PrCheckReadError> {
     if request.limit == 0 || request.continuation.is_some() {
       return Err(ApplicationError::invalid().into());
     }
-    let deadline = tokio::time::Instant::now() + self.timeout;
     let profile = self.profile(context, request.project_id, &request.selection)?;
     let mut intent = profile.checks_intent(request);
     let mut pass = PrCheckPass::new(&intent)?;
@@ -169,6 +206,238 @@ impl HostedIssueCodeReviewObservations {
         }
         return Ok(pass.finish(policy)?);
       };
+      intent.cursor = Some(next);
+    }
+    Err(PrCheckReadError::PageBudgetExhausted)
+  }
+
+  pub(in crate::runtime) async fn poll_delivery_review(
+    &self,
+    context: &ManagementRequestContext,
+    project: ProjectId,
+    selection: &IssueCodeReviewSelection,
+    policy: &RequiredPrChecks,
+    reviewers: &BTreeSet<u64>,
+    max_pages: NonZeroU16,
+  ) -> Result<DeliveryPrPoll, PrCheckReadError> {
+    let deadline = tokio::time::Instant::now() + self.timeout;
+    let profile = self.profile(context, project, selection)?;
+    let read_id = FactoryDigest::content_sha256(uuid::Uuid::new_v4().as_bytes());
+    let observed_at = self.clock.now()?;
+    let mut observation = self
+      .read_metadata(
+        profile,
+        selection,
+        read_id,
+        Some(observed_at),
+        review::HEAD_SCOPED_PROTOCOL_VERSION,
+        deadline,
+      )
+      .await?;
+    let Some(head) = open_pr_head(&observation)?.cloned() else {
+      return Ok(DeliveryPrPoll {
+        observation,
+        earlier: None,
+        triggers: vec![],
+      });
+    };
+    let mut intent = profile.intent(selection.item.item.as_str(), read_id);
+    intent.head = Some(head.as_str().to_owned());
+    let (review, mut triggers) = self
+      .read_review_summary(profile, intent, reviewers, max_pages, deadline)
+      .await?;
+    observation.review = Some(review);
+    if !policy.is_empty() {
+      let reconciled = self
+        .read_rework_checks_until(
+          context,
+          ReadIssueCodeReviewChecks {
+            project_id: project,
+            selection: selection.clone(),
+            head: head.clone(),
+            read_id,
+            continuation: None,
+            limit: MAX_FACTORY_DIAGNOSTIC_PAGE_SIZE,
+          },
+          policy,
+          max_pages,
+          deadline,
+        )
+        .await?;
+      triggers.extend(reconciled.required.values().filter_map(|result| {
+        if result.status == PrCheckStatus::TestDefect {
+          Some(PrReworkTrigger::RequiredCheck {
+            id: result.attempt_id.clone()?,
+          })
+        } else {
+          None
+        }
+      }));
+      let items = reconciled
+        .required
+        .iter()
+        .map(|(identity, result)| {
+          let id = result.attempt_id.as_ref().map(ToString::to_string).unwrap_or_else(|| {
+            let check = FactoryDigest::sha256(
+              "octacity.required-pr-check-display.v1",
+              &[
+                identity.name.as_str().as_bytes(),
+                identity.producer_id.as_str().as_bytes(),
+                identity.workflow_id.as_str().as_bytes(),
+                identity.event.as_str().as_bytes(),
+              ],
+            );
+            format!("required/{check}")
+          });
+          Ok(IssueExternalCheck {
+            id: id.parse().map_err(|_| ApplicationError::invalid())?,
+            name: identity.name.clone(),
+            producer: identity.producer_id.as_str().parse().ok(),
+            required: Some(true),
+            state: match result.status {
+              PrCheckStatus::Passed => IssueCheckState::Pass,
+              PrCheckStatus::TestDefect => IssueCheckState::Fail,
+              PrCheckStatus::InfrastructureFailure => IssueCheckState::Unavailable,
+              PrCheckStatus::Pending => IssueCheckState::Pending,
+              PrCheckStatus::Running => IssueCheckState::Running,
+              PrCheckStatus::Skipped => IssueCheckState::Skipped,
+              PrCheckStatus::Cancelled => IssueCheckState::Cancelled,
+              PrCheckStatus::Missing => IssueCheckState::Missing,
+              PrCheckStatus::Indeterminate => IssueCheckState::Indeterminate,
+            },
+          })
+        })
+        .collect::<Result<Vec<_>, ApplicationError>>()?;
+      observation.check_details = Some(IssueExternalChecks {
+        source: IssueExternalCheckSource::ExternalCi,
+        head,
+        observed_at,
+        has_more: false,
+        items,
+      });
+    }
+    if observation.draft != Some(false) {
+      triggers.clear();
+    }
+    let mut earlier = None;
+    if triggers.is_empty() {
+      self.authorize_until(profile, deadline).await?;
+    } else {
+      // Feedback can take several requests. Recheck draft and the head under the same deadline.
+      let metadata_read_id = FactoryDigest::content_sha256(uuid::Uuid::new_v4().as_bytes());
+      let mut current = self
+        .read_metadata(
+          profile,
+          selection,
+          metadata_read_id,
+          None,
+          review::HEAD_SCOPED_PROTOCOL_VERSION,
+          deadline,
+        )
+        .await?;
+      if open_pr_head(&current)? == observation.head.as_ref() {
+        current.review = observation.review;
+        current.check_details = observation.check_details;
+        if current.draft != Some(false) {
+          triggers.clear();
+        }
+      } else {
+        triggers.clear();
+        observation.validate().map_err(ApplicationError::from)?;
+        earlier = Some(Box::new(observation));
+      }
+      observation = current;
+    }
+    observation.validate().map_err(ApplicationError::from)?;
+    Ok(DeliveryPrPoll {
+      observation,
+      earlier,
+      triggers,
+    })
+  }
+
+  async fn read_review_summary(
+    &self,
+    profile: &IssueCodeReviewReadProfile,
+    mut intent: review::Intent,
+    reviewers: &BTreeSet<u64>,
+    max_pages: NonZeroU16,
+    deadline: tokio::time::Instant,
+  ) -> Result<(FactorySafeText, Vec<PrReworkTrigger>), PrCheckReadError> {
+    let mut cursors = BTreeSet::new();
+    let mut reviews = BTreeSet::new();
+    let mut latest = BTreeMap::<_, LatestReview>::new();
+    for _ in 0..max_pages.get() {
+      let review::Outcome::Reviews(page) = self
+        .execute(
+          profile,
+          review::Command::Reviews(Box::new(intent.clone())),
+          review::HEAD_SCOPED_PROTOCOL_VERSION,
+          deadline,
+        )
+        .await?
+      else {
+        return Err(ApplicationError::capability_unavailable().into());
+      };
+      for review in page.items {
+        if !reviews.insert(review.id.clone()) {
+          return Err(PrCheckCoverageError::Incomplete.into());
+        }
+        let trigger = if review.state == review::ReviewState::ChangesRequested
+          && matches!(
+            review.permission,
+            review::ReviewPermission::Admin | review::ReviewPermission::Write
+          )
+          && review
+            .reviewer_id
+            .parse::<u64>()
+            .is_ok_and(|id| reviewers.contains(&id))
+        {
+          review.id.parse::<u64>().ok()
+        } else {
+          None
+        };
+        use std::collections::btree_map::Entry;
+        let observed = LatestReview {
+          submitted_at_micros: review.submitted_at_micros,
+          state: Some(review.state),
+          rework_id: trigger,
+        };
+        match latest.entry(review.reviewer_id) {
+          Entry::Vacant(slot) => {
+            slot.insert(observed);
+          }
+          Entry::Occupied(mut slot) => {
+            let current = slot.get_mut();
+            if current.submitted_at_micros < observed.submitted_at_micros {
+              *current = observed;
+            } else if current.submitted_at_micros == observed.submitted_at_micros {
+              if current.state != observed.state {
+                current.state = None;
+              }
+              current.rework_id = None;
+            }
+          }
+        }
+      }
+      let Some(next) = page.next_cursor else {
+        let has = |state| latest.values().any(|review| review.state == Some(state));
+        let summary = if has(review::ReviewState::ChangesRequested) {
+          "changes_requested"
+        } else if has(review::ReviewState::Approved) {
+          "approved"
+        } else {
+          "awaiting_review"
+        };
+        let triggers = latest
+          .into_values()
+          .filter_map(|review| review.rework_id.map(|id| PrReworkTrigger::HumanReview { id }))
+          .collect();
+        return Ok((summary.parse().expect("static review summary"), triggers));
+      };
+      if !cursors.insert(next.clone()) {
+        return Err(PrCheckCoverageError::Incomplete.into());
+      }
       intent.cursor = Some(next);
     }
     Err(PrCheckReadError::PageBudgetExhausted)
@@ -250,6 +519,52 @@ impl HostedIssueCodeReviewObservations {
           && profile.resource.resource_id == selection.item.resource.as_str()
       })
       .ok_or_else(ApplicationError::capability_unavailable)
+  }
+  async fn read_metadata(
+    &self,
+    profile: &IssueCodeReviewReadProfile,
+    selection: &IssueCodeReviewSelection,
+    read_id: FactoryDigest,
+    started_at: Option<octacity_server_domain::Timestamp>,
+    protocol_version: u16,
+    deadline: tokio::time::Instant,
+  ) -> Result<IssueCodeReviewObservation, ApplicationError> {
+    let review::Outcome::Observed(observation) = self
+      .execute(
+        profile,
+        review::Command::Observe(Box::new(profile.intent(selection.item.item.as_str(), read_id))),
+        protocol_version,
+        deadline,
+      )
+      .await?
+    else {
+      return Err(ApplicationError::capability_unavailable());
+    };
+    let facts = observation.facts;
+    let observation = IssueCodeReviewObservation {
+      selection: selection.clone(),
+      observed_at: started_at.map_or_else(|| self.clock.now(), Ok)?,
+      title: safe(facts.title),
+      number: safe(facts.number),
+      url: safe(facts.url),
+      author: safe(facts.author),
+      state: facts.state.map(|state| match state {
+        review::State::Open => IssueCodeReviewState::Open,
+        review::State::Closed => IssueCodeReviewState::Closed,
+        review::State::Merged => IssueCodeReviewState::Merged,
+      }),
+      draft: facts.draft,
+      head: facts.head.and_then(|head| head.parse().ok()),
+      base: facts.base.and_then(|base| base.parse().ok()),
+      changed_files: facts.changed_files,
+      additions: facts.additions,
+      deletions: facts.deletions,
+      review: safe(facts.review),
+      checks: safe(facts.checks),
+      check_details: None,
+    };
+    observation.validate()?;
+    Ok(observation)
   }
   async fn authorize_until(
     &self,
@@ -391,40 +706,16 @@ impl IssueCodeReviewObservations for HostedIssueCodeReviewObservations {
     let observed_at = self.clock.now()?;
     let profile = self.profile(context, project, selection)?;
     let read_id = FactoryDigest::content_sha256(uuid::Uuid::new_v4().as_bytes());
-    let review::Outcome::Observed(observation) = self
-      .execute(
+    let mut observation = self
+      .read_metadata(
         profile,
-        review::Command::Observe(Box::new(profile.intent(selection.item.item.as_str(), read_id))),
+        selection,
+        read_id,
+        Some(observed_at),
         review::PROTOCOL_VERSION,
         deadline,
       )
-      .await?
-    else {
-      return Err(ApplicationError::capability_unavailable());
-    };
-    let facts = observation.facts;
-    let mut observation = IssueCodeReviewObservation {
-      selection: selection.clone(),
-      observed_at,
-      title: safe(facts.title),
-      number: safe(facts.number),
-      url: safe(facts.url),
-      author: safe(facts.author),
-      state: facts.state.map(|state| match state {
-        review::State::Open => IssueCodeReviewState::Open,
-        review::State::Closed => IssueCodeReviewState::Closed,
-        review::State::Merged => IssueCodeReviewState::Merged,
-      }),
-      draft: facts.draft,
-      head: facts.head.and_then(|head| head.parse().ok()),
-      base: facts.base.and_then(|base| base.parse().ok()),
-      changed_files: facts.changed_files,
-      additions: facts.additions,
-      deletions: facts.deletions,
-      review: safe(facts.review),
-      checks: safe(facts.checks),
-      check_details: None,
-    };
+      .await?;
     if let Some(head) = &observation.head
       && let Ok(page) = self
         .read_checks_until(
@@ -484,6 +775,14 @@ impl IssueCodeReviewObservations for HostedIssueCodeReviewObservations {
 fn safe(value: Option<String>) -> Option<FactorySafeText> {
   value.and_then(|value| value.parse().ok())
 }
+fn open_pr_head(observation: &IssueCodeReviewObservation) -> Result<Option<&ImmutableRevision>, ApplicationError> {
+  match (observation.state, observation.head.as_ref()) {
+    (Some(IssueCodeReviewState::Open), Some(head)) => Ok(Some(head)),
+    (Some(IssueCodeReviewState::Closed | IssueCodeReviewState::Merged), _) => Ok(None),
+    _ => Err(dependency(WorkSourceFailure::ProtocolFault)),
+  }
+}
+
 fn dependency(class: WorkSourceFailure) -> ApplicationError {
   ApplicationError::SourceDependency {
     class,

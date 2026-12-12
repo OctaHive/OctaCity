@@ -1,5 +1,653 @@
 use super::*;
 use octacity_server_store::*;
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn delivery_pr_monitor_enrollment_and_poll_lease_survive_restart() {
+  use octacity_server_domain::RepositoryId;
+  use octacity_server_factory::{
+    CandidateSubject, ExactSubject, FactoryConfigurationId, FactoryConfigurationRef, FactoryConfigurationVersion,
+    FactoryDigest, FactoryRunId, WorkEnvelopeId,
+  };
+
+  let database = TestDatabase::migrated().await;
+  let at = database.future_monitor_times().await;
+  let store = PostgresStore::new(database.pool.clone());
+  let project = project(&store).await;
+  let issue = store
+    .create_issue(management_mutation(draft(project.id, "monitor-issue")))
+    .await
+    .unwrap()
+    .issue;
+  let scope = management_mutation(()).audit().security_scope().clone();
+  let configuration = FactoryConfigurationRef::new(
+    FactoryConfigurationId::generate(),
+    FactoryConfigurationVersion::INITIAL,
+    project.id,
+    FactoryDigest::from_bytes([32; 32]),
+  );
+  assert!(
+    store
+      .pr_monitor_sources(&scope, &configuration, FactoryDigest::from_bytes([32; 32]), None, 1)
+      .await
+      .unwrap()
+      .is_empty()
+  );
+  let mut request = attach(&issue, "confirmed-delivery", "42");
+  let manual = store
+    .attach_issue_code_review(management_mutation(attach(&issue, "manual-link", "43")))
+    .await
+    .unwrap();
+  let policy = FactoryDigest::from_bytes([32; 32]);
+  let branch = "refs/heads/delivery".parse().unwrap();
+  assert!(
+    store
+      .enroll_pr_monitor(&scope, &manual.association, policy, &branch, None, at(10))
+      .await
+      .is_err()
+  );
+
+  request.provenance = IssueCodeReviewProvenance::Delivery {
+    receipt: FactoryDigest::from_bytes([31; 32]),
+  };
+  request.intent.binding = Some(IssueCodeReviewBinding {
+    association: IssueWorkAssociation {
+      project_id: project.id,
+      issue_id: issue.id,
+      request_id: None,
+      requirements_version: Some(issue.version),
+      work_id: WorkEnvelopeId::generate(),
+      run_id: FactoryRunId::generate(),
+    },
+    record: FactoryDigest::from_bytes([30; 32]),
+    candidate: CandidateSubject::new(
+      ExactSubject::new(project.id, RepositoryId::generate(), "base".parse().unwrap()),
+      "old-head".parse().unwrap(),
+      FactoryDigest::from_bytes([29; 32]),
+    ),
+  });
+  let confirmed = store
+    .attach_issue_code_review(management_mutation(request.clone()))
+    .await
+    .unwrap();
+  let new_pool = sqlx::PgPool::connect_with((*database.pool.connect_options()).clone())
+    .await
+    .unwrap();
+  let restarted = PostgresStore::new(new_pool.clone());
+  for owner in [&store, &restarted] {
+    owner
+      .enroll_pr_monitor(&scope, &confirmed.association, policy, &branch, None, at(10))
+      .await
+      .unwrap();
+  }
+  let first = store.claim_pr_monitors(&scope, at(10), at(20), 5).await.unwrap();
+  assert_eq!(first.len(), 1);
+  assert!(
+    restarted
+      .claim_pr_monitors(&scope, at(19), at(30), 5)
+      .await
+      .unwrap()
+      .is_empty()
+  );
+  let mut recovered = restarted.claim_pr_monitors(&scope, at(20), at(30), 5).await.unwrap();
+  assert_eq!(recovered.len(), 1);
+  let normalized = FactoryDigest::from_bytes([33; 32]);
+  assert!(
+    !store
+      .rekey_pr_monitor_policy(&scope, &first[0], normalized, at(20))
+      .await
+      .unwrap()
+  );
+  assert!(
+    restarted
+      .rekey_pr_monitor_policy(&scope, &recovered[0], normalized, at(21))
+      .await
+      .unwrap()
+  );
+  assert!(
+    !store
+      .finish_pr_monitor(&scope, &first[0], at(20), at(40), PrMonitorPoll::Unavailable)
+      .await
+      .unwrap()
+  );
+  assert!(
+    !restarted
+      .finish_pr_monitor(&scope, &recovered[0], at(21), at(50), PrMonitorPoll::Unavailable)
+      .await
+      .unwrap(),
+    "settlement must use the current policy on the recovered claim"
+  );
+  recovered[0].policy = normalized;
+  assert!(
+    restarted
+      .finish_pr_monitor(&scope, &recovered[0], at(21), at(50), PrMonitorPoll::Unavailable)
+      .await
+      .unwrap()
+  );
+  assert!(
+    store
+      .claim_pr_monitors(&scope, at(49), at(59), 5)
+      .await
+      .unwrap()
+      .is_empty()
+  );
+  let deferred = store.claim_pr_monitors(&scope, at(50), at(60), 5).await.unwrap();
+  assert_eq!(deferred.len(), 1);
+  assert_eq!(deferred[0].policy, normalized);
+  assert_eq!(deferred[0].association, confirmed.association);
+  assert_eq!(deferred[0].branch, branch);
+  assert_eq!(deferred[0].failures, 1);
+  assert!(
+    !store
+      .renew_pr_monitor_lease(&scope, &recovered[0], at(51), at(80))
+      .await
+      .unwrap()
+  );
+  assert!(
+    restarted
+      .renew_pr_monitor_lease(&scope, &deferred[0], at(51), at(80))
+      .await
+      .unwrap()
+  );
+  assert!(
+    store
+      .claim_pr_monitors(&scope, at(60), at(70), 5)
+      .await
+      .unwrap()
+      .is_empty()
+  );
+  assert_eq!(
+    store
+      .latest_issue_code_review_observation(&confirmed.association, &scope)
+      .await
+      .unwrap(),
+    Some(request.observation.clone())
+  );
+  assert!(
+    store
+      .renew_pr_monitor_lease(&scope, &deferred[0], at(61), at(64))
+      .await
+      .unwrap()
+  );
+  let short_recovery = restarted.claim_pr_monitors(&scope, at(64), at(69), 5).await.unwrap();
+  assert_eq!(
+    short_recovery.len(),
+    1,
+    "an older, longer lease must not delay recovery past its renewal"
+  );
+  assert_ne!(short_recovery[0].fence, deferred[0].fence);
+  let mut observed = request.observation.clone();
+  observed.observed_at = at(65);
+  let checks = (0..40)
+    .map(|index| IssueExternalCheck {
+      id: format!("required/{index}").parse().unwrap(),
+      name: format!("{} · {index}", "\\\"".repeat(500)).parse().unwrap(),
+      producer: None,
+      state: IssueCheckState::Missing,
+      required: Some(true),
+    })
+    .collect::<Vec<_>>();
+  observed.check_details = Some(IssueExternalChecks {
+    source: IssueExternalCheckSource::ExternalCi,
+    head: observed.head.clone().unwrap(),
+    observed_at: observed.observed_at,
+    has_more: false,
+    items: checks.clone(),
+  });
+  assert!(
+    store
+      .finish_pr_monitor(
+        &scope,
+        &short_recovery[0],
+        at(66),
+        at(70),
+        PrMonitorPoll::Observed(Box::new(observed.clone()))
+      )
+      .await
+      .expect("an oversized check projection must not roll back the completed poll")
+  );
+  let mut retained = store
+    .latest_issue_code_review_observation(&confirmed.association, &scope)
+    .await
+    .unwrap()
+    .unwrap();
+  let retained_checks = retained.check_details.take().unwrap();
+  assert!(retained_checks.has_more);
+  assert!(!retained_checks.items.is_empty());
+  assert!(retained_checks.items.len() < checks.len());
+  assert_eq!(retained_checks.items, checks[..retained_checks.items.len()]);
+  observed.check_details = None;
+  assert_eq!(retained, observed);
+  let next = store.claim_pr_monitors(&scope, at(70), at(80), 5).await.unwrap();
+  assert_eq!(next.len(), 1);
+  let mut closed = request.observation;
+  closed.state = Some(IssueCodeReviewState::Merged);
+  closed.observed_at = at(71);
+  let explicit = store
+    .observe_issue_code_review(management_mutation(ObserveIssueCodeReview {
+      intent: ObserveIssueCodeReviewIntent {
+        project_id: issue.project_id,
+        issue_id: issue.id,
+        association_id: confirmed.association.id,
+      },
+      observation: closed.clone(),
+      idempotency_key: key("observe-merge"),
+      recorded_at: at(71),
+    }))
+    .await
+    .unwrap();
+  assert_eq!(explicit.disposition, MutationDisposition::Applied);
+  let mut earlier = closed.clone();
+  earlier.state = Some(IssueCodeReviewState::Open);
+  earlier.review = Some("changes_requested".parse().unwrap());
+  assert!(
+    store
+      .finish_pr_monitor(
+        &scope,
+        &next[0],
+        at(72),
+        at(90),
+        PrMonitorPoll::Rechecked {
+          earlier: Box::new(earlier.clone()),
+          current: Box::new(closed.clone()),
+        }
+      )
+      .await
+      .unwrap()
+  );
+  restarted
+    .enroll_pr_monitor(&scope, &confirmed.association, policy, &branch, None, at(55))
+    .await
+    .unwrap();
+  assert!(
+    restarted
+      .claim_pr_monitors(&scope, at(100), at(120), 5)
+      .await
+      .unwrap()
+      .is_empty()
+  );
+  assert_eq!(
+    restarted
+      .latest_issue_code_review_observation(&confirmed.association, &scope)
+      .await
+      .unwrap(),
+    Some(closed)
+  );
+  let history = store
+    .issue_code_review_observations(read(&issue, 10), confirmed.association.id)
+    .await
+    .unwrap();
+  assert_eq!(history.items.len(), 4);
+  assert_eq!(history.items[2], explicit.observation);
+  assert_eq!(history.items.last().unwrap().observation, earlier);
+  let allocations: (i64, i64, i64, i64) = sqlx::query_as(
+    "SELECT (SELECT count(*) FROM factory_runs),(SELECT count(*) FROM builds),\
+     (SELECT count(*) FROM jobs),(SELECT count(*) FROM factory_run_budgets)",
+  )
+  .fetch_one(&database.pool)
+  .await
+  .unwrap();
+  assert_eq!(allocations, (0, 0, 0, 0));
+  assert_eq!(store.issue(issue.project_id, issue.id, None).await.unwrap(), issue);
+  new_pool.close().await;
+  database.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn terminal_pr_poll_waiting_for_a_lock_cannot_settle_after_lease_expiry() {
+  reject_pr_operation_after_lease_expiry(WaitingPrOperation::Finish).await;
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn pr_lease_renewal_waiting_for_a_lock_cannot_revive_an_expired_lease() {
+  reject_pr_operation_after_lease_expiry(WaitingPrOperation::Renew).await;
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn pr_lease_renewal_waiting_to_write_cannot_revive_an_expired_lease() {
+  reject_pr_operation_after_lease_expiry(WaitingPrOperation::RenewWhileWritesAreBlocked).await;
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn pr_policy_rekey_waiting_for_a_lock_cannot_use_an_expired_lease() {
+  reject_pr_operation_after_lease_expiry(WaitingPrOperation::Rekey).await;
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn pr_reconciliation_waiting_for_issue_lock_preserves_pending_rework_after_lease_expiry() {
+  reject_pr_operation_after_lease_expiry(WaitingPrOperation::Reconcile).await;
+}
+
+enum WaitingPrOperation {
+  Finish,
+  Renew,
+  RenewWhileWritesAreBlocked,
+  Rekey,
+  Reconcile,
+}
+
+async fn reject_pr_operation_after_lease_expiry(operation: WaitingPrOperation) {
+  use octacity_server_factory::{CandidateSubject, ExactSubject, FactoryDigest, FactoryRunId, WorkEnvelopeId};
+  use std::num::NonZeroU16;
+
+  let database = TestDatabase::migrated().await;
+  let store = PostgresStore::new(database.pool.clone());
+  let project = project(&store).await;
+  let issue = store
+    .create_issue(management_mutation(draft(project.id, "lease-expiry-issue")))
+    .await
+    .unwrap()
+    .issue;
+  let scope = management_mutation(()).audit().security_scope().clone();
+  let mut request = attach(&issue, "lease-expiry-pr", "42");
+  request.observation.draft = Some(false);
+  request.provenance = IssueCodeReviewProvenance::Delivery {
+    receipt: FactoryDigest::from_bytes([31; 32]),
+  };
+  request.intent.binding = Some(IssueCodeReviewBinding {
+    association: IssueWorkAssociation {
+      project_id: project.id,
+      issue_id: issue.id,
+      request_id: None,
+      requirements_version: Some(issue.version),
+      work_id: WorkEnvelopeId::generate(),
+      run_id: FactoryRunId::generate(),
+    },
+    record: FactoryDigest::from_bytes([30; 32]),
+    candidate: CandidateSubject::new(
+      ExactSubject::new(
+        project.id,
+        octacity_server_domain::RepositoryId::generate(),
+        "base".parse().unwrap(),
+      ),
+      request.observation.head.clone().unwrap(),
+      FactoryDigest::from_bytes([29; 32]),
+    ),
+  });
+  let mut open = request.observation.clone();
+  let association = store
+    .attach_issue_code_review(management_mutation(request))
+    .await
+    .unwrap()
+    .association;
+  store
+    .enroll_pr_monitor(
+      &scope,
+      &association,
+      FactoryDigest::from_bytes([32; 32]),
+      &"refs/heads/delivery".parse().unwrap(),
+      Some(NonZeroU16::MIN),
+      at(10),
+    )
+    .await
+    .unwrap();
+  let now = database.database_time_millis().await;
+  let expires = now + 3_000;
+  let claim = store
+    .claim_pr_monitors(&scope, at(now), at(expires), 1)
+    .await
+    .unwrap()
+    .pop()
+    .unwrap();
+  open.observed_at = at(now);
+  assert!(matches!(
+    store
+      .reconcile_pr_rework(
+        &scope,
+        &claim,
+        &open,
+        &[PrReworkTrigger::HumanReview { id: 8 }],
+        at(now)
+      )
+      .await
+      .unwrap(),
+    PrReworkDecision::Ready(_)
+  ));
+  let mut blocker = database.pool.begin().await.unwrap();
+  if matches!(operation, WaitingPrOperation::RenewWhileWritesAreBlocked) {
+    // Let SELECT FOR UPDATE take the monitor row. Only the later UPDATE
+    // requires the table lock that conflicts with SHARE.
+    sqlx::query("LOCK TABLE delivery_pr_monitors IN SHARE MODE")
+      .execute(&mut *blocker)
+      .await
+      .unwrap();
+  } else if matches!(operation, WaitingPrOperation::Reconcile) {
+    sqlx::query("SELECT id FROM issues WHERE project_id=$1 AND id=$2 FOR UPDATE")
+      .bind(issue.project_id.as_uuid())
+      .bind(issue.id.as_uuid())
+      .execute(&mut *blocker)
+      .await
+      .unwrap();
+  } else {
+    sqlx::query("SELECT id FROM delivery_pr_monitors WHERE id=$1 FOR UPDATE")
+      .bind(claim.id)
+      .execute(&mut *blocker)
+      .await
+      .unwrap();
+  }
+  let attempt = async {
+    match operation {
+      WaitingPrOperation::Finish => {
+        let mut closed = open.clone();
+        closed.state = Some(IssueCodeReviewState::Merged);
+        store
+          .finish_pr_monitor(
+            &scope,
+            &claim,
+            at(now),
+            at(expires + 1_000),
+            PrMonitorPoll::Observed(Box::new(closed)),
+          )
+          .await
+      }
+      WaitingPrOperation::Renew | WaitingPrOperation::RenewWhileWritesAreBlocked => {
+        store
+          .renew_pr_monitor_lease(&scope, &claim, at(now), at(expires + 10_000))
+          .await
+      }
+      WaitingPrOperation::Rekey => {
+        store
+          .rekey_pr_monitor_policy(&scope, &claim, FactoryDigest::from_bytes([33; 32]), at(now))
+          .await
+      }
+      WaitingPrOperation::Reconcile => {
+        let mut passed = open.clone();
+        passed.review = Some("approved".parse().unwrap());
+        match store.reconcile_pr_rework(&scope, &claim, &passed, &[], at(now)).await {
+          Err(StoreError::Conflict { .. }) => Ok(false),
+          other => other.map(|_| true),
+        }
+      }
+    }
+  };
+  let (result, ()) = tokio::join!(attempt, database.release_blocker_at(blocker, expires));
+  assert!(!result.unwrap(), "an expired lease cannot change the monitor");
+  assert_eq!(
+    store
+      .latest_issue_code_review_observation(&association, &scope)
+      .await
+      .unwrap(),
+    Some(open)
+  );
+  let pending: bool = sqlx::query_scalar("SELECT pending_rework IS NOT NULL FROM delivery_pr_monitors WHERE id=$1")
+    .bind(claim.id)
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+  assert!(pending, "expiry must preserve the pending rework");
+  let [recovered] = store
+    .claim_pr_monitors(&scope, at(expires), at(expires + 1_000), 1)
+    .await
+    .unwrap()
+    .try_into()
+    .unwrap();
+  assert_eq!(recovered.policy, claim.policy);
+  assert_ne!(recovered.fence, claim.fence);
+  database.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn confirmed_delivery_registers_an_existing_manual_pr_without_replacing_its_history() {
+  use octacity_server_factory::{CandidateSubject, ExactSubject, FactoryDigest, FactoryRunId, WorkEnvelopeId};
+
+  let database = TestDatabase::migrated().await;
+  let at = database.future_monitor_times().await;
+  let store = PostgresStore::new(database.pool.clone());
+  let project = project(&store).await;
+  let issue = store
+    .create_issue(management_mutation(draft(project.id, "manual-first")))
+    .await
+    .unwrap()
+    .issue;
+  let scope = management_mutation(()).audit().security_scope().clone();
+  let original = store
+    .attach_issue_code_review(management_mutation(attach(&issue, "manual-first", "42")))
+    .await
+    .unwrap()
+    .association;
+  let branch = "refs/heads/delivery".parse().unwrap();
+  let policy = FactoryDigest::from_bytes([61; 32]);
+  assert!(
+    store
+      .enroll_pr_monitor(&scope, &original, policy, &branch, None, at(10))
+      .await
+      .is_err()
+  );
+  let mut verified = original.clone();
+  verified.provenance = IssueCodeReviewProvenance::Delivery {
+    receipt: FactoryDigest::from_bytes([62; 32]),
+  };
+  verified.binding = Some(IssueCodeReviewBinding {
+    association: IssueWorkAssociation {
+      project_id: issue.project_id,
+      issue_id: issue.id,
+      request_id: None,
+      requirements_version: Some(issue.version),
+      work_id: WorkEnvelopeId::generate(),
+      run_id: FactoryRunId::generate(),
+    },
+    record: FactoryDigest::from_bytes([63; 32]),
+    candidate: CandidateSubject::new(
+      ExactSubject::new(
+        issue.project_id,
+        octacity_server_domain::RepositoryId::generate(),
+        "base".parse().unwrap(),
+      ),
+      "old-head".parse().unwrap(),
+      FactoryDigest::from_bytes([64; 32]),
+    ),
+  });
+  store
+    .enroll_pr_monitor(&scope, &verified, policy, &branch, None, at(10))
+    .await
+    .unwrap();
+  let pool = sqlx::PgPool::connect_with((*database.pool.connect_options()).clone())
+    .await
+    .unwrap();
+  let restarted = PostgresStore::new(pool.clone());
+  restarted
+    .enroll_pr_monitor(&scope, &verified, policy, &branch, None, at(10))
+    .await
+    .unwrap();
+  let claims = restarted.claim_pr_monitors(&scope, at(10), at(20), 5).await.unwrap();
+  assert_eq!(claims.len(), 1);
+  assert_eq!(claims[0].association, verified);
+  assert_eq!(
+    restarted
+      .issue_code_review(issue.project_id, issue.id, &scope, original.id)
+      .await
+      .unwrap(),
+    original
+  );
+  let page = restarted
+    .issue_code_review_observations(read(&issue, 10), original.id)
+    .await
+    .unwrap();
+  assert_eq!(page.items.len(), 1);
+  assert_eq!(page.items[0].observation.observed_at, super::at(3));
+  let mut observed = page.items[0].observation.clone();
+  observed.observed_at = at(11);
+  observed.review = Some("changes_requested".parse().unwrap());
+  observed.check_details = Some(IssueExternalChecks {
+    source: IssueExternalCheckSource::ExternalCi,
+    head: observed.head.clone().unwrap(),
+    observed_at: at(11),
+    has_more: false,
+    items: vec![IssueExternalCheck {
+      id: "17".parse().unwrap(),
+      name: "test".parse().unwrap(),
+      producer: None,
+      state: IssueCheckState::Fail,
+      required: Some(true),
+    }],
+  });
+  let mut manual_refresh = page.items[0].observation.clone();
+  manual_refresh.observed_at = at(12);
+  restarted
+    .observe_issue_code_review(management_mutation(ObserveIssueCodeReview {
+      intent: ObserveIssueCodeReviewIntent {
+        project_id: issue.project_id,
+        issue_id: issue.id,
+        association_id: original.id,
+      },
+      observation: manual_refresh.clone(),
+      idempotency_key: key("observed-before-preflight"),
+      recorded_at: at(12),
+    }))
+    .await
+    .unwrap();
+  let mut current = manual_refresh.clone();
+  current.head = Some("new-head".parse().unwrap());
+  current.observed_at = at(13);
+  current.state = Some(IssueCodeReviewState::Merged);
+  current.review = None;
+  assert!(
+    restarted
+      .finish_pr_monitor(
+        &scope,
+        &claims[0],
+        at(14),
+        at(25),
+        PrMonitorPoll::Rechecked {
+          earlier: Box::new(observed.clone()),
+          current: Box::new(current.clone()),
+        }
+      )
+      .await
+      .unwrap()
+  );
+  let page = restarted
+    .issue_code_review_observations(read(&issue, 10), original.id)
+    .await
+    .unwrap();
+  assert_eq!(page.items.len(), 4);
+  assert_eq!(page.items[1].observation, manual_refresh);
+  assert_eq!(page.items[2].observation, observed);
+  assert_eq!(page.items[3].observation, current);
+  assert_eq!(
+    restarted
+      .latest_issue_code_review_observation(&original, &scope)
+      .await
+      .unwrap(),
+    Some(current)
+  );
+  assert!(
+    restarted
+      .claim_pr_monitors(&scope, at(40), at(50), 5)
+      .await
+      .unwrap()
+      .is_empty()
+  );
+  pool.close().await;
+  database.cleanup().await;
+}
+
 fn attach(issue: &IssueRevision, replay: &str, review: &str) -> AttachIssueCodeReview {
   let selection: IssueCodeReviewSelection = serde_json::from_value(serde_json::json!({"source":{"installation":{"identity":"independent-code-forge","version":"v1","digest":"01".repeat(32)},"capability":{"identity":"read-reviews","version":"v1","digest":"02".repeat(32)},"configuration":{"identity":"review-config","version":"v1","digest":"03".repeat(32)},"resource":{"identity":"code-repository","version":"v1","digest":"04".repeat(32)}},"item":{"resource":"native-repository","item":review}})).unwrap();
   AttachIssueCodeReview {
@@ -46,6 +694,116 @@ fn read(issue: &IssueRevision, limit: u16) -> ReadIssueCodeReviews {
     visibility: IssueCodeReviewRepositoryVisibility::all(),
   }
 }
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn code_review_large_observation_keeps_its_identity_and_replays_legacy_rows() {
+  use octacity_server_factory::FactoryDigest;
+  let database = TestDatabase::migrated().await;
+  let store = PostgresStore::new(database.pool.clone());
+  let project = project(&store).await;
+  let issue = store
+    .create_issue(management_mutation(draft(project.id, "review-journal-size")))
+    .await
+    .unwrap()
+    .issue;
+  let request = attach(&issue, "review-attachment", "42");
+  let association = store
+    .attach_issue_code_review(management_mutation(request.clone()))
+    .await
+    .unwrap()
+    .association;
+  let scope = management_mutation(()).audit().security_scope().clone();
+  let mut observation = request.observation;
+  observation.observed_at = at(10);
+  observation.check_details = Some(IssueExternalChecks {
+    source: IssueExternalCheckSource::ExternalCi,
+    head: observation.head.clone().unwrap(),
+    observed_at: observation.observed_at,
+    has_more: false,
+    items: (0..30)
+      .map(|index| IssueExternalCheck {
+        id: format!("check-{index:02}").parse().unwrap(),
+        name: "x".repeat(950).parse().unwrap(),
+        producer: Some("ci".parse().unwrap()),
+        state: IssueCheckState::Fail,
+        required: Some(true),
+      })
+      .collect(),
+  });
+  observation.title = Some("x".repeat(437).parse().unwrap());
+  let first = IssueCodeReviewObservationRecord::new(association.id, 9, observation.clone()).unwrap();
+  let second = IssueCodeReviewObservationRecord::new(association.id, 10, observation.clone()).unwrap();
+  assert_eq!(first.id, second.id);
+  observation.title = Some("x".repeat(2048).parse().unwrap());
+  let partial = IssueCodeReviewObservationRecord::new(association.id, 2, observation.clone())
+    .unwrap()
+    .observation;
+  assert!(partial.check_details.as_ref().unwrap().has_more);
+  let observe = |observation: IssueCodeReviewObservation, replay| {
+    let recorded_at = observation.observed_at;
+    management_mutation(ObserveIssueCodeReview {
+      intent: ObserveIssueCodeReviewIntent {
+        project_id: issue.project_id,
+        issue_id: issue.id,
+        association_id: association.id,
+      },
+      observation,
+      idempotency_key: key(replay),
+      recorded_at,
+    })
+  };
+  let partial = store
+    .observe_issue_code_review(observe(partial, "partial"))
+    .await
+    .unwrap();
+  let complete = store
+    .observe_issue_code_review(observe(observation.clone(), "complete"))
+    .await
+    .unwrap();
+  assert_eq!(complete.disposition, MutationDisposition::Applied);
+  assert_ne!(partial.observation.id, complete.observation.id);
+
+  // Simulate history written by a Server that hashed the retained check prefix.
+  observation.observed_at = at(12);
+  observation.check_details.as_mut().unwrap().observed_at = at(12);
+  let mut legacy = IssueCodeReviewObservationRecord::new(association.id, 9, observation.clone()).unwrap();
+  assert!(legacy.observation.check_details.as_ref().unwrap().has_more);
+  legacy.id = FactoryDigest::sha256(
+    "octacity.issue-code-review-observation.v1",
+    &[
+      &association.id.as_bytes(),
+      &serde_json::to_vec(&legacy.observation).unwrap(),
+    ],
+  );
+  sqlx::query("INSERT INTO issue_code_review_observations (project_id,issue_id,security_scope,association_id,id,sequence,observed_at,document) VALUES ($1,$2,$3,$4,$5,9,$6,$7)")
+    .bind(issue.project_id.as_uuid())
+    .bind(issue.id.as_uuid())
+    .bind(scope.as_str())
+    .bind(association.id.as_bytes().as_slice())
+    .bind(legacy.id.as_bytes().as_slice())
+    .bind(observation.observed_at.unix_millis())
+    .bind(sqlx::types::Json(&legacy))
+    .execute(&database.pool)
+    .await
+    .unwrap();
+  let replay = store
+    .observe_issue_code_review(observe(observation, "replay-large-observation"))
+    .await
+    .unwrap();
+  assert_eq!(replay.disposition, MutationDisposition::Replayed);
+  assert_eq!(replay.observation, legacy);
+  assert_eq!(
+    store
+      .issue_code_review_observations(read(&issue, 10), association.id)
+      .await
+      .unwrap()
+      .items
+      .len(),
+    4
+  );
+  database.cleanup().await;
+}
+
 #[tokio::test]
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn code_reviews_match_memory_and_recover_original_receipts_and_head_history_after_restart() {
@@ -539,7 +1297,17 @@ async fn code_reviews_additive_upgrade_preserves_manual_tasks_and_reenters_witho
 #[tokio::test]
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn code_review_equal_time_observation_replay_cannot_replace_a_later_retained_head_in_either_store() {
-  let database = TestDatabase::migrated().await;
+  let database = TestDatabase::empty().await;
+  let before_feedback_order = sqlx::migrate::Migrator::with_migrations(
+    octacity_server_store_postgres::MIGRATOR
+      .iter()
+      .filter(|migration| migration.version < 146)
+      .cloned()
+      .collect(),
+  );
+  octacity_server_store_postgres::run_migrator(&database.pool, &before_feedback_order)
+    .await
+    .unwrap();
   let postgres = PostgresStore::new(database.pool.clone());
   let memory = InMemoryProjectStore::new();
   let project = project(&postgres).await;
@@ -589,6 +1357,7 @@ async fn code_review_equal_time_observation_replay_cannot_replace_a_later_retain
       .await
       .unwrap();
     assert_eq!(replay.disposition, MutationDisposition::Replayed);
+    octacity_server_store_postgres::migrate(&database.pool).await.unwrap();
     let current = store.issue_code_reviews(read(&issue, 1)).await.unwrap();
     assert_eq!(
       current.items[0]

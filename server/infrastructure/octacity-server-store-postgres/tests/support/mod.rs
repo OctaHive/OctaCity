@@ -30,6 +30,54 @@ impl TestDatabase {
     database
   }
 
+  #[allow(dead_code)] // Only PR monitor tests need this relative timeline.
+  pub async fn future_monitor_times(&self) -> impl Fn(i64) -> octacity_server_domain::Timestamp + use<> {
+    let now = self.database_time_millis().await;
+    // Keep the relative timeline deterministic and ahead of the live lease check.
+    move |millis| octacity_server_domain::Timestamp::from_unix_millis(now + 60_000 + millis).unwrap()
+  }
+
+  #[allow(dead_code)]
+  pub async fn database_time_millis(&self) -> i64 {
+    sqlx::query_scalar("SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT")
+      .fetch_one(&self.pool)
+      .await
+      .unwrap()
+  }
+
+  #[allow(dead_code)]
+  pub async fn release_blocker_at(&self, mut blocker: sqlx::Transaction<'_, sqlx::Postgres>, until: i64) {
+    use std::time::Duration;
+
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+      .fetch_one(&mut *blocker)
+      .await
+      .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+      loop {
+        let waiting: bool = sqlx::query_scalar(
+          "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(pid)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap();
+        if waiting {
+          break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+      }
+    })
+    .await
+    .expect("the operation must reach the held row lock");
+    sqlx::query("SELECT pg_sleep(GREATEST(0, $1::bigint / 1000.0 - EXTRACT(EPOCH FROM clock_timestamp())))")
+      .bind(until)
+      .execute(&mut *blocker)
+      .await
+      .unwrap();
+    blocker.commit().await.unwrap();
+  }
+
   /// Opens the last schema without the runner failure evidence index.
   #[allow(dead_code)]
   pub async fn before_runner_failure_index() -> Self {

@@ -330,6 +330,7 @@ pub use builds::job_event_cqrs::{
 pub use builds::retry_policy::{DurableRetryPolicy, DurableRetryPolicyError};
 pub use cqrs::{Command, CommandHandler, MutationDisposition, Query, QueryHandler};
 pub use error::{ApplicationError, ApplicationFailure};
+pub use factory::admission::deadline::FactoryAdmissionDeadline;
 pub use factory::admission::factory_admission::{
   AdmitManualFactoryWorkCommand, FactoryAdmissionHandlers, FactoryAdmissionOutcome, FactoryWorkAdmissionIntent,
 };

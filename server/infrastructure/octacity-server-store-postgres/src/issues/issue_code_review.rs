@@ -4,6 +4,7 @@ use crate::{
   database::{number, unavailable},
   mutation::{MutationFacts, MutationIdentity, MutationKind, MutationStart, decode_outcome, encode_outcome},
 };
+use futures_util::TryStreamExt;
 use octacity_server_domain::{EntityKind, IssueId, ProjectId, Timestamp};
 use octacity_server_factory::FactoryDigest;
 use octacity_server_store::*;
@@ -17,7 +18,7 @@ macro_rules! review_rows_sql {
       " FROM issue_code_review_associations a \
        LEFT JOIN LATERAL (SELECT document FROM issue_code_review_observations \
        WHERE project_id=a.project_id AND issue_id=a.issue_id AND security_scope=a.security_scope \
-         AND association_id=a.id ORDER BY observed_at DESC,sequence DESC LIMIT 1) o ON TRUE ",
+         AND association_id=a.id ORDER BY observed_at DESC,preflight_feedback,sequence DESC LIMIT 1) o ON TRUE ",
       $filter
     )
   };
@@ -212,25 +213,7 @@ impl IssueCodeReviewStore for PostgresStore {
     .await?
     .ok_or_else(conflict)?;
     request.validate(&association)?;
-    let previous:i64=sqlx::query_scalar("SELECT COALESCE(MAX(sequence),0) FROM issue_code_review_observations WHERE project_id=$1 AND issue_id=$2 AND security_scope=$3 AND association_id=$4").bind(intent.project_id.as_uuid()).bind(intent.issue_id.as_uuid()).bind(audit.security_scope().as_str()).bind(intent.association_id.as_bytes().as_slice()).fetch_one(&mut *tx).await.map_err(unavailable)?;
-    let record = IssueCodeReviewObservationRecord::new(
-      intent.association_id,
-      previous.checked_add(1).ok_or(StoreError::Unavailable)? as u64,
-      request.observation,
-    )?;
-    let existing:Option<Json<IssueCodeReviewObservationRecord>>=sqlx::query_scalar("SELECT document FROM issue_code_review_observations WHERE project_id=$1 AND issue_id=$2 AND security_scope=$3 AND association_id=$4 AND id=$5").bind(intent.project_id.as_uuid()).bind(intent.issue_id.as_uuid()).bind(audit.security_scope().as_str()).bind(intent.association_id.as_bytes().as_slice()).bind(record.id.as_bytes().as_slice()).fetch_optional(&mut *tx).await.map_err(unavailable)?;
-    let outcome = if let Some(Json(observation)) = existing {
-      IssueCodeReviewObservationOutcome {
-        disposition: MutationDisposition::Replayed,
-        observation,
-      }
-    } else {
-      insert_observation(&mut tx, audit.security_scope(), &association, &record).await?;
-      IssueCodeReviewObservationOutcome {
-        disposition: MutationDisposition::Applied,
-        observation: record,
-      }
-    };
+    let outcome = append_observation(&mut tx, audit.security_scope(), &association, request.observation).await?;
     let facts = serde_json::json!({"association":intent.association_id,"observation":outcome.observation.id});
     crate::mutation::commit(
       tx,
@@ -315,6 +298,86 @@ async fn association(
   let row:Option<Json<IssueCodeReviewAssociation>>=sqlx::query_scalar("SELECT document FROM issue_code_review_associations WHERE project_id=$1 AND issue_id=$2 AND security_scope=$3 AND id=$4").bind(project.as_uuid()).bind(issue.as_uuid()).bind(scope.as_str()).bind(id.as_bytes().as_slice()).fetch_optional(connection).await.map_err(unavailable)?;
   Ok(row.map(|Json(row)| row))
 }
+/// Appends or replays an observation while the caller holds the Issue row lock.
+pub(super) async fn append_observation(
+  connection: &mut PgConnection,
+  scope: &ManagementSecurityScope,
+  association: &IssueCodeReviewAssociation,
+  observation: IssueCodeReviewObservation,
+) -> Result<IssueCodeReviewObservationOutcome, StoreError> {
+  let previous: i64 = sqlx::query_scalar(
+    "SELECT COALESCE(MAX(sequence),0) FROM issue_code_review_observations \
+     WHERE project_id=$1 AND issue_id=$2 AND security_scope=$3 AND association_id=$4",
+  )
+  .bind(association.project_id.as_uuid())
+  .bind(association.issue_id.as_uuid())
+  .bind(scope.as_str())
+  .bind(association.id.as_bytes().as_slice())
+  .fetch_one(&mut *connection)
+  .await
+  .map_err(unavailable)?;
+  let record = IssueCodeReviewObservationRecord::new(
+    association.id,
+    previous.checked_add(1).ok_or(StoreError::Unavailable)? as u64,
+    observation.clone(),
+  )?;
+  {
+    let association_id = association.id.as_bytes();
+    let proposed_id = record.id.as_bytes();
+    let legacy_id = IssueCodeReviewObservationRecord::legacy_id(association.id, &observation)?.as_bytes();
+    let mut candidates = sqlx::query_scalar::<_, Json<IssueCodeReviewObservationRecord>>(
+      "SELECT document FROM issue_code_review_observations \
+       WHERE project_id=$1 AND issue_id=$2 AND security_scope=$3 AND association_id=$4 \
+         AND observed_at=$5 AND (id=$6 OR id=$7 OR $8) ORDER BY (id=$6) DESC, sequence",
+    )
+    .bind(association.project_id.as_uuid())
+    .bind(association.issue_id.as_uuid())
+    .bind(scope.as_str())
+    .bind(association_id.as_slice())
+    .bind(observation.observed_at.unix_millis())
+    .bind(proposed_id.as_slice())
+    .bind(legacy_id.as_slice())
+    .bind(record.observation != observation)
+    .fetch(&mut *connection);
+    while let Some(Json(retained)) = candidates.try_next().await.map_err(unavailable)? {
+      if retained.replays(&observation, &record)? {
+        return Ok(IssueCodeReviewObservationOutcome {
+          disposition: MutationDisposition::Replayed,
+          observation: retained,
+        });
+      }
+    }
+  }
+  insert_observation(connection, scope, association, &record).await?;
+  Ok(IssueCodeReviewObservationOutcome {
+    disposition: MutationDisposition::Applied,
+    observation: record,
+  })
+}
+
+/// Retains the earlier feedback for history while resolving a same-time
+/// conflict with a replayed final observation.
+pub(super) async fn mark_preflight_feedback(
+  connection: &mut PgConnection,
+  scope: &ManagementSecurityScope,
+  association: &IssueCodeReviewAssociation,
+  record: FactoryDigest,
+) -> Result<(), StoreError> {
+  sqlx::query(
+    "UPDATE issue_code_review_observations SET preflight_feedback=TRUE \
+    WHERE project_id=$1 AND issue_id=$2 AND security_scope=$3 AND association_id=$4 AND id=$5",
+  )
+  .bind(association.project_id.as_uuid())
+  .bind(association.issue_id.as_uuid())
+  .bind(scope.as_str())
+  .bind(association.id.as_bytes().as_slice())
+  .bind(record.as_bytes().as_slice())
+  .execute(connection)
+  .await
+  .map_err(unavailable)?;
+  Ok(())
+}
+
 async fn insert_observation(
   connection: &mut PgConnection,
   scope: &ManagementSecurityScope,
