@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use octacity_server_domain::Timestamp;
 pub(crate) use octacity_server_factory::PUBLISH_CANDIDATE_ACTION;
 use octacity_server_factory::*;
-use octacity_server_store::{FactoryRunSnapshot, FactoryRunStore};
+use octacity_server_store::{FactoryRunSnapshot, FactoryRunStore, SelectedFlowRecordSource};
 use serde::Deserialize;
 use std::sync::Arc;
 
@@ -380,9 +380,7 @@ fn verifier_output<'path>(
   result: &FlowOutcomeDefinition,
   path: &'path str,
 ) -> Option<&'path str> {
-  let output = path
-    .strip_prefix("/build/outputs/")?
-    .strip_suffix("/data/payload/value/fresh_until")?;
+  let output = ValidationFacts::output_from_expiry_path(path)?;
   if producer.kind() != FlowNodeKind::BuildCommand
     || !schema_declares(schemas, result.schema(), &["candidate", "tests", "classes"])
   {
@@ -431,94 +429,6 @@ const REVIEW_EXPIRY_PATH: &str = "/build/primary_fresh_until";
 const REVIEW_RECORD_PATH: &str = "/record_digest";
 const REVIEW_GATE_EXPIRY_PATH: &str = "/fresh_until";
 
-struct SelectedPublicationSource<'a> {
-  producer: &'a FlowNodeDefinition,
-  result: &'a FlowOutcomeDefinition,
-  record: &'a FlowNodeRecord,
-  path: String,
-}
-
-fn selected_input_path(input: &FlowNodeInput, mapping: &FlowDataMapping) -> Option<String> {
-  let [path]: [String; 1] = mapping
-    .selected_source_paths(input.payload().value(), "")
-    .try_into()
-    .ok()?;
-  Some(path)
-}
-
-fn publication_source_record<'a>(
-  records: &'a [FlowNodeRecord],
-  reference: &FlowRecordReference,
-) -> Option<&'a FlowNodeRecord> {
-  records.iter().find(|record| {
-    record.node_attempt_id() == reference.node_attempt_id() && record.digest().ok() == Some(reference.digest())
-  })
-}
-
-/// Resolves only copied data from the active projections in the retained Run.
-fn selected_publication_source<'a>(
-  snapshot: &'a FactoryRunSnapshot,
-  definition: &'a FlowDefinition,
-  mut consumer: &'a FlowNodeInput,
-  mut path: String,
-) -> Option<SelectedPublicationSource<'a>> {
-  for _ in 0..MAX_FLOW_SCHEMA_ENTRIES {
-    let [
-      FlowInputRead::Record {
-        reference,
-        view,
-        path: projected,
-      },
-    ]: [FlowInputRead; 1] = snapshot
-      .flow
-      .data
-      .input_reads(
-        &snapshot.work,
-        &snapshot.admitted_flow,
-        snapshot.flow.runtime(),
-        consumer,
-        &path,
-      )
-      .ok()?
-      .try_into()
-      .ok()?
-    else {
-      return None;
-    };
-    if !consumer.sources().contains(&reference) {
-      return None;
-    }
-    let record = publication_source_record(&snapshot.flow.data.records, &reference)?;
-    consumer = record.input();
-    let producer = definition.node(consumer.node())?;
-    let result = producer
-      .outcome(record.outcome())
-      .filter(|outcome| outcome.kind() == FlowOutcomeKind::Success)?;
-    path = match view {
-      FlowRecordView::InputPayload => projected,
-      FlowRecordView::Payload => {
-        let [source]: [String; 1] = FlowGateProgram::from_node(producer)
-          .ok()?
-          .recorded_output_sources(record, &projected)
-          .ok()?
-          .try_into()
-          .ok()?;
-        source
-      }
-      FlowRecordView::Metadata => {
-        return Some(SelectedPublicationSource {
-          producer,
-          result,
-          record,
-          path: projected,
-        });
-      }
-      FlowRecordView::PrimaryArtifact => return None,
-    };
-  }
-  None
-}
-
 fn record_matches_candidate(record: &FlowNodeRecord, candidate: &CandidateSubject) -> bool {
   record
     .input()
@@ -528,7 +438,7 @@ fn record_matches_candidate(record: &FlowNodeRecord, candidate: &CandidateSubjec
 }
 
 fn selected_review_expiry(
-  source: &SelectedPublicationSource<'_>,
+  source: &SelectedFlowRecordSource<'_>,
   schemas: &[FlowDataSchema],
   candidate: &CandidateSubject,
 ) -> Option<Timestamp> {
@@ -828,7 +738,7 @@ impl<P> FactoryCandidatePublicationAction<P> {
   fn check_review_record(
     snapshot: &FactoryRunSnapshot,
     definition: &FlowDefinition,
-    source: SelectedPublicationSource<'_>,
+    source: SelectedFlowRecordSource<'_>,
     candidate: &CandidateSubject,
   ) -> Result<Option<Timestamp>, ApplicationError> {
     let mismatch = || ApplicationError::PublicationRejected(FactoryPublicationRejection::CandidateProofMismatch);
@@ -844,10 +754,10 @@ impl<P> FactoryCandidatePublicationAction<P> {
           .ok_or_else(mismatch);
       }
       FlowNodeKind::DeterministicGate => {
-        let report =
-          selected_publication_source(snapshot, definition, decision.input(), REVIEW_GATE_EXPIRY_PATH.into())
-            .filter(|report| report.path == REVIEW_EXPIRY_PATH)
-            .ok_or_else(mismatch)?;
+        let report = snapshot
+          .selected_record_source(definition, decision.input(), REVIEW_GATE_EXPIRY_PATH.into())
+          .filter(|report| report.path == REVIEW_EXPIRY_PATH)
+          .ok_or_else(mismatch)?;
         return selected_review_expiry(&report, schemas, candidate)
           .map(Some)
           .ok_or_else(mismatch);
@@ -883,7 +793,7 @@ impl<P> FactoryCandidatePublicationAction<P> {
         return Ok(None);
       }
       for source in record.input().sources() {
-        if let Some(record) = publication_source_record(&snapshot.flow.data.records, source) {
+        if let Some(record) = snapshot.record_for_reference(source) {
           pending.push(record);
         }
       }
@@ -912,8 +822,8 @@ impl<P> FactoryCandidatePublicationAction<P> {
       .definition(input.definition())
       .ok_or_else(mismatch)?;
     let selected = |mapping| {
-      selected_input_path(input, mapping)
-        .and_then(|path| selected_publication_source(&snapshot, definition, input, path))
+      snapshot
+        .selected_record_source_for_mapping(definition, input, mapping)
         .ok_or_else(mismatch)
     };
     let schemas = snapshot.admitted_flow.data_schemas();

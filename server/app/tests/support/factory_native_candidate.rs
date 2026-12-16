@@ -482,6 +482,7 @@ pub(super) fn candidate_plan(work: &WorkEnvelope, profile: &FactoryCodexBuildPro
       sha256: capture_tool.digest().to_string(),
     },
     changed_paths: vec![],
+    retained_files: Default::default(),
     cumulative_changes: None,
     bundle: CapturedChangeSetFileV1 {
       name: CHANGE_SET_BUNDLE_OUTPUT.to_owned(),

@@ -836,8 +836,7 @@ fn compile_flow_task(
   let revision = intent
     .input()
     .context()
-    .map_or(&subject, |context| context.subject())
-    .execution_revision();
+    .map_or_else(|| subject.execution_revision(), |context| context.checkout_revision());
   let octafile = Octafile {
     version: 1,
     vars: variables,

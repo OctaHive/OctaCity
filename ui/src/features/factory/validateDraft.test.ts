@@ -16,6 +16,56 @@ function draft(): components['schemas']['FactoryFlowDefinitionDraft'] {
   void reference;
   return { root, data_schemas: flow.data_schemas, limits: flow.limits };
 }
+it('validates the capture condition by UTF-8 bytes before publishing a Flow', () => {
+  const value = draft();
+  const field = '/root/nodes/0/context_binding/capture_on_work_base_when_present';
+  const binding = {
+    entries: {},
+    candidate_revision: { value: { mapping: 'pointer' as const, path: '/revision' } },
+    capture_on_work_base_when_present: `/${'я'.repeat(127)}x`,
+  };
+  value.root.nodes[0]!.context_binding = binding;
+  expect(validateFlowDraft(value).filter((issue) => issue.field === field)).toEqual([]);
+  binding.capture_on_work_base_when_present += 'x';
+  expect(validateFlowDraft(value)).toContainEqual({ field, code: 'invalid_contract' });
+  binding.capture_on_work_base_when_present = '/~2';
+  expect(validateFlowDraft(value)).toContainEqual({ field, code: 'invalid_contract' });
+});
+it('validates presence pointers in Flow mappings with the same UTF-8 limit', () => {
+  const value = draft();
+  const node = value.root.nodes[0]!;
+  const mapping = {
+    mapping: 'if_present' as const,
+    path: `/${'я'.repeat(127)}x`,
+    then: { mapping: 'pointer' as const, path: '' },
+    otherwise: { mapping: 'constant' as const, value: null },
+  };
+  node.input_binding = { sources: {}, mapping: { value: mapping } };
+  const field = '/root/nodes/0/input_binding/mapping/value/path';
+  expect(validateFlowDraft(value).filter((issue) => issue.field === field)).toEqual([]);
+  mapping.path += 'x';
+  expect(validateFlowDraft(value)).toContainEqual({ field, code: 'invalid_contract' });
+});
+it('validates the alternate input pointer by UTF-8 bytes before publishing a Flow', () => {
+  const value = draft();
+  const node = value.root.nodes[0]!;
+  const source = {
+    source: 'record_unless_incoming' as const,
+    schema: value.data_schemas![0]!.reference,
+    path: '',
+    node: node.key,
+    outcome: node.outcomes[0]!.key,
+    unless_path: `/${'я'.repeat(127)}x`,
+  };
+  const field = '/root/nodes/0/input_binding/sources/alternate/unless_path';
+  node.input_binding = {
+    sources: { alternate: source },
+    mapping: { value: { mapping: 'pointer', path: '/alternate' } },
+  };
+  expect(validateFlowDraft(value).filter((issue) => issue.field === field)).toEqual([]);
+  source.unless_path += 'x';
+  expect(validateFlowDraft(value)).toContainEqual({ field, code: 'invalid_contract' });
+});
 it('requires an installed publication target instead of accepting an example action reference', () => {
   const value = draft();
   value.root.nodes[0]!.action = {

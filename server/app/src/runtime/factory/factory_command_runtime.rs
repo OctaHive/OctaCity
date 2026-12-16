@@ -354,7 +354,12 @@ impl FactoryRuntimeResources {
       FlowNodeKind::BuildCommand,
       NodeExecutionIdentity::External(executor),
       Arc::new(FactoryProtectedValidationAdapter::new(
-        builds, outputs, inputs, report, facts,
+        builds,
+        outputs,
+        inputs,
+        report,
+        facts,
+        Arc::new(SystemFactoryExecutionClock),
       )),
     ))
   }
@@ -501,16 +506,14 @@ impl FactoryRuntimeResources {
     let reader = self.retained_artifact_reader();
     let candidates = Arc::new(FactoryStoredCandidateContextSource::new(
       self.runs.clone(),
-      Arc::new(FactoryCandidateContextSource::new(reader.clone())),
-      profile.capture_tool.clone(),
+      Arc::new(FactoryCandidateContextSource::new(reader)),
+      profile.capture_tool,
       clock.clone(),
     ));
     Ok(Arc::new(FactoryStoredProtectedValidationInputSource::new(
       self.runs.clone(),
       candidates,
       tests,
-      reader,
-      profile.capture_tool,
       clock,
     )))
   }

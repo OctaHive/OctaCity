@@ -373,7 +373,9 @@ mod preparation_failure_contract_tests {
       "build_configuration_invalid",
       "permissions_mismatch",
       "dispatch_deadline_exceeded",
-      "repository_verifier_isolation_required"
+      "repository_verifier_isolation_required",
+      "pr_rework_verification_unavailable",
+      "pr_rework_verification_mismatch"
     ]);
     let execution_failure = &schemas["FactoryRunSummaryDiagnostics"]["properties"]["execution_failure"]["anyOf"][0];
     let node_stop = &schemas["FactoryNodeStopDiagnostic"];

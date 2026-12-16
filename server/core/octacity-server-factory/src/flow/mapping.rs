@@ -117,9 +117,11 @@ impl FlowDataMapping {
   pub(super) fn fits_pointers(
     &self,
     target: &FlowValueSchema,
-    mut check: impl FnMut(&str, &FlowValueSchema, &[&str]) -> bool,
+    mut check: impl FnMut(&str, Option<&FlowValueSchema>, &MappingGuards<'_>) -> PointerFit,
   ) -> bool {
-    self.value.fits_checked(target, &mut Vec::new(), &mut check)
+    self
+      .value
+      .fits_checked(target, &mut MappingGuards::default(), &mut check)
   }
 
   /// Whether this mapping can be checked without observing an admitted input.
@@ -132,6 +134,33 @@ impl FlowDataMapping {
     self.value.project(input, &mut remaining)
   }
 }
+pub(super) enum PointerFit {
+  Present,
+  Absent,
+  Unknown,
+}
+
+#[derive(Default)]
+pub(super) struct MappingGuards<'a> {
+  present: Vec<&'a str>,
+  absent: Vec<&'a str>,
+}
+
+impl MappingGuards<'_> {
+  pub(super) fn proves(&self, path: &str) -> Option<bool> {
+    let within = |child: &str, parent: &str| {
+      child == parent || child.strip_prefix(parent).is_some_and(|tail| tail.starts_with('/'))
+    };
+    if self.present.iter().any(|guard| within(guard, path)) {
+      Some(true)
+    } else if self.absent.iter().any(|guard| within(path, guard)) {
+      Some(false)
+    } else {
+      None
+    }
+  }
+}
+
 impl FlowValueMapping {
   fn selects_only(&self, path: &str, check: &mut impl FnMut(&str) -> bool) -> bool {
     self.visit_sources(path, None, check)
@@ -176,19 +205,27 @@ impl FlowValueMapping {
   }
 
   fn fits(&self, input: &FlowValueSchema, target: &FlowValueSchema) -> bool {
-    self.fits_checked(target, &mut Vec::new(), &mut |path, target, _| {
-      schema_pointer(input, path, "", |_| true).is_some_and(|shape| target.covers(shape))
-    })
+    self.fits_checked(
+      target,
+      &mut MappingGuards::default(),
+      &mut |path, target, _| match target {
+        None => PointerFit::Unknown,
+        Some(target) if schema_pointer(input, path, "", |_| true).is_some_and(|shape| target.covers(shape)) => {
+          PointerFit::Present
+        }
+        Some(_) => PointerFit::Absent,
+      },
+    )
   }
 
   fn fits_checked<'a>(
     &'a self,
     target: &FlowValueSchema,
-    present: &mut Vec<&'a str>,
-    check: &mut impl FnMut(&str, &FlowValueSchema, &[&str]) -> bool,
+    guards: &mut MappingGuards<'a>,
+    check: &mut impl FnMut(&str, Option<&FlowValueSchema>, &MappingGuards<'_>) -> PointerFit,
   ) -> bool {
     match self {
-      Self::Pointer { path } => check(path, target, present),
+      Self::Pointer { path } => matches!(check(path, Some(target), guards), PointerFit::Present),
       Self::Constant { value } => target.accepts(value),
       Self::Object { fields } => {
         let FlowValueSchema::Object { fields: expected } = target else {
@@ -197,7 +234,7 @@ impl FlowValueMapping {
         fields.iter().all(|(name, mapping)| {
           expected
             .get(name)
-            .is_some_and(|field| mapping.fits_checked(field.value(), present, check))
+            .is_some_and(|field| mapping.fits_checked(field.value(), guards, check))
         }) && expected
           .iter()
           .all(|(name, field)| !field.is_required() || fields.contains_key(name))
@@ -212,13 +249,25 @@ impl FlowValueMapping {
           return false;
         };
         (usize::from(*min_items)..=usize::from(*max_items)).contains(&items.len())
-          && items.iter().all(|mapping| mapping.fits_checked(item, present, check))
+          && items.iter().all(|mapping| mapping.fits_checked(item, guards, check))
       }
       Self::IfPresent { path, then, otherwise } => {
-        present.push(path);
-        let valid = then.fits_checked(target, present, check);
-        present.pop();
-        valid && otherwise.fits_checked(target, present, check)
+        let fit = check(path, None, guards);
+        if !matches!(fit, PointerFit::Absent) {
+          guards.present.push(path);
+          let valid = then.fits_checked(target, guards, check);
+          guards.present.pop();
+          if !valid {
+            return false;
+          }
+        }
+        if matches!(fit, PointerFit::Present) {
+          return true;
+        }
+        guards.absent.push(path);
+        let valid = otherwise.fits_checked(target, guards, check);
+        guards.absent.pop();
+        valid
       }
     }
   }

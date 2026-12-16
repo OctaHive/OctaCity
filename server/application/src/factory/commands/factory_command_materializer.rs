@@ -216,7 +216,11 @@ impl<C: BuildExecutionContextSource, S: FactoryExecutionInputStore, B: ArtifactB
       compiled = compiled.with_candidate(context.candidate(), now)?;
     }
     if let Some(source) = &self.validation {
-      let validation = source.materialization(intent).await.map_err(|_| Invalid)?;
+      let candidate = candidate.as_ref().ok_or(Invalid)?;
+      let validation = source
+        .materialization_with_candidate(intent, candidate)
+        .await
+        .map_err(super::factory_command::command_input_error)?;
       compiled = compiled.with_protected_validation(&validation)?;
     }
     if let Some(source) = &self.test_observation {

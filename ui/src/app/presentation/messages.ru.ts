@@ -2328,6 +2328,10 @@ export const ruMessages = {
   'factory.verificationNeedsInput':
     'Для проверки нужны дополнительные входные данные. Откройте диагностику шага перед новым запуском.',
   'factory.terminalReached': 'Достигнуто настроенное завершение Flow: {terminal}.',
+  'factory.prReworkInputsUnavailable':
+    'Исходные материалы защищённой проверки недоступны. Доработка PR не началась.',
+  'factory.prReworkHeadMismatch':
+    'Текущая ревизия PR отличается от ревизии, закреплённой за этим Run.',
   'factory.publicationFailure.validation_expired':
     'Срок действия ревью или защищённой проверки истёк до публикации pull request.',
   'factory.publicationFailure.provider_rejected': 'Провайдер репозитория отклонил pull request.',
@@ -2787,6 +2791,11 @@ export const ruMessages = {
   'factory.inputSourceName': 'Имя источника',
   'factory.inputSource': 'Источник входных данных',
   'factory.sourcePath': 'Путь поля источника',
+  'factory.alternateInputPath': 'Путь поля альтернативного входа',
+  'factory.captureOnWorkBase': 'Использовать ревизию Work как базу захвата',
+  'factory.captureOnWorkBasePath': 'Условие захвата на базе Work',
+  'factory.captureOnWorkBaseHelp':
+    'Укажите JSON Pointer для проверки наличия поля во входных данных. При пустом пути ревизия Work используется для любого выбранного кандидата.',
   'factory.sourceSchema': 'Схема источника',
   'factory.sourceNode': 'Исходный узел',
   'factory.retainedStepInput': 'Сохранённый вход шага',
@@ -2828,6 +2837,9 @@ export const ruMessages = {
   'factory.source.caller_input': 'Входные данные вызывающего',
   'factory.source.predecessor': 'Результат предшественника',
   'factory.source.incoming': 'Входящая проекция',
+  'factory.source.optional_incoming': 'Необязательная входящая проекция',
+  'factory.source.record_unless_incoming':
+    'Предыдущий результат при отсутствии альтернативного входа',
   'factory.source.work': 'Работа',
   'factory.source.record': 'Запись узла',
   'factory.context.task': 'Задача',
@@ -3744,6 +3756,14 @@ export const ruMessages = {
   'factory.buildPreparation.dispatch_deadline_exceeded': 'Срок шага истёк до создания Build.',
   'factory.buildPreparation.repository_verifier_isolation_required':
     'Закреплённому verifier нужна изоляция для выполнения проверок репозитория.',
+  'factory.buildPreparation.pr_rework_verification_unavailable':
+    'Исходные материалы защищённой проверки отсутствуют или истёк срок их хранения.',
+  'factory.buildPreparation.pr_rework_verification_mismatch':
+    'Исходные материалы защищённой проверки или verifier отличаются от закреплённых за этим Run.',
+  'factory.validationRejection.validation_inputs_unavailable':
+    'Не удалось восстановить материалы, на которых выполнялась проверка.',
+  'factory.validationRejection.validation_evidence_expired':
+    'К моменту обработки результата срок действия отчёта проверки истёк.',
   'agentActivity.awaitingBuild': 'Ожидаются сведения о выполнении.',
   'factory.resourceArtifactCount': 'Количество артефактов',
   'factory.resourceArtifactBytes': 'Объём артефактов, байт',

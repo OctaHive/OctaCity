@@ -85,17 +85,20 @@ impl FactoryFlowInputPreparer for Inputs {
           .unwrap()
         })
         .collect();
+      let mut context = ContextManifest::new(
+        ContextManifestId::generate(),
+        subject,
+        FactoryDigest::from_bytes([4; 32]),
+        entries,
+      )
+      .unwrap()
+      .with_capture_on_work_base(binding.capture_on_work_base(input.payload()))
+      .unwrap();
+      if let Some(manifest) = binding.retained_deliverable_manifest(input.payload()).unwrap() {
+        context = context.with_retained_deliverables(manifest, vec![]).unwrap();
+      }
       return input
-        .with_context(
-          ContextManifest::new(
-            ContextManifestId::generate(),
-            subject,
-            FactoryDigest::from_bytes([4; 32]),
-            entries,
-          )
-          .unwrap(),
-          vec![],
-        )
+        .with_context(context, vec![])
         .map_err(|_| ApplicationError::invalid());
     }
     let subject = input.task_subject().unwrap();
@@ -732,7 +735,13 @@ fn fixture_with_work_and_pool_root(
       }
       configure(node, &mut profile);
       requirements.insert(node.key.clone(), profile.evidence.clone());
-      result_schemas.insert(node.key.clone(), schemas[&node.outcomes[0].schema].reference().clone());
+      let schema = schemas.get(&node.outcomes[0].schema).unwrap_or_else(|| {
+        panic!(
+          "fixture requires output schema {} for {}",
+          node.outcomes[0].schema, node.key
+        )
+      });
+      result_schemas.insert(node.key.clone(), schema.reference().clone());
       profiles.insert(choice, profile);
     }
   }

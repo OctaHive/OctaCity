@@ -139,6 +139,17 @@ impl FactoryCodexCapturePolicy {
       return Err(MissingAuthority);
     }
     let mut instruction = self.instruction.clone();
+    instruction.retained_paths = intent
+      .input()
+      .context()
+      .map(|context| {
+        context
+          .retained_deliverable_paths()
+          .iter()
+          .map(|path| path.as_str().to_owned())
+          .collect()
+      })
+      .unwrap_or_default();
     instruction.policy.allowed_path_prefixes = paths.iter().map(|path| path.as_str().to_owned()).collect();
     if instruction.commit_style.is_some() {
       // Recovery uses the same durable attempt time, independent of the current clock.

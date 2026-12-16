@@ -252,6 +252,8 @@ impl BackendAssembly {
         if workspace_anchor && octacity_private_fs::RootedReadDirectory::is_supported() {
           enforcement.push(ConventionalV2.required_enforcement());
         }
+        enforcement.push(FactoryEnforcementCapabilityV3::ChangeSetCaptureOnWorkBase);
+        enforcement.push(FactoryEnforcementCapabilityV3::ChangeSetRetainedDeliverables);
       }
       let route = route.with_factory_enforcement(enforcement.iter().copied())?;
       self.factory_executions.push(FactoryExecutionCapabilityV3 {

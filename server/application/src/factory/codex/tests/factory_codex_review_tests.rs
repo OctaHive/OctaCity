@@ -305,6 +305,7 @@ async fn prepared_review_source() -> (SourceFixture, Arc<dyn FactoryCodexCandida
     compiled,
     source: Some((
       octacity_protocol::ChangeSetMaterializationV3 {
+        keep_base_head: false,
         bundle_input: candidate.bundle_id.to_string(),
         manifest_input: candidate.manifest_id.to_string(),
         candidate_revision: candidate

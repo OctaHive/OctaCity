@@ -2,7 +2,7 @@
 use crate::*;
 use async_trait::async_trait;
 use octacity_artifact_store::ArtifactByteReader;
-use octacity_server_domain::{AttemptId, BuildId, Timestamp};
+use octacity_server_domain::{AttemptId, BuildId, ImmutableRevision, Timestamp};
 use octacity_server_factory::*;
 use octacity_server_job::JobState;
 use octacity_server_orchestrator::{AttemptState, BuildState};
@@ -11,6 +11,18 @@ use std::sync::Arc;
 
 // Review must cover the protected verification and publication that follow it.
 const CODE_REVIEW_FRESHNESS_MILLIS: i64 = 15 * 60 * 1000;
+
+// Compiler and retained provenance use the same checkout identity. The retained
+// candidate still authorizes the tree on a recapture with the Work revision as HEAD.
+pub(super) fn observed_source_revision<'a>(
+  context: Option<&'a ContextManifest>,
+  source: Option<&'a ImmutableRevision>,
+) -> Option<&'a ImmutableRevision> {
+  context
+    .filter(|context| context.subject().candidate().is_some())
+    .and_then(ContextManifest::checkout_revision)
+    .or(source)
+}
 
 /// Reads ordinary publications only after matching their executed signed-ready
 /// Job program to the exact installed compiler and frozen common input.
@@ -121,7 +133,7 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
         observed.usage = usage;
         match &mut observed.outputs {
           FactoryNodeBuildOutputObservation::Verified(outputs) => outputs.usage = BudgetUsage { attempts: 1, ..usage },
-          FactoryNodeBuildOutputObservation::ExecutionStopped { usage: stored, .. } => *stored = usage,
+          FactoryNodeBuildOutputObservation::ExecutionStopped { usage: stored, .. } => *stored = Some(usage),
         }
         return Ok(observed);
       };
@@ -546,10 +558,7 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
       profile: test_model_profile.as_ref().unwrap_or(intent.profile()),
       schema: raw_test_schema.as_ref().unwrap_or(schema),
       prompt_digest: codex_prompt_provenance_digest(prompt),
-      source_revision: materialization
-        .as_ref()
-        .map(|source| &source.candidate_revision)
-        .or_else(|| template.source_revision()),
+      source_revision: observed_source_revision(intent.input().context(), template.source_revision()),
       budget: intent.budget(),
       execution_window: job.created_at..=terminal.completed_at.min(intent.node().deadline()),
     };
@@ -616,7 +625,7 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
     let Some(data) = observed.data else {
       return Ok(Observation {
         outputs: FactoryNodeBuildOutputObservation::ExecutionStopped {
-          usage: BudgetUsage { attempts: 0, ..usage },
+          usage: Some(BudgetUsage { attempts: 0, ..usage }),
           rejection: observed.rejection,
         },
         usage,
@@ -628,7 +637,7 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
     {
       return Ok(Observation {
         outputs: FactoryNodeBuildOutputObservation::ExecutionStopped {
-          usage: BudgetUsage { attempts: 0, ..usage },
+          usage: Some(BudgetUsage { attempts: 0, ..usage }),
           rejection: None,
         },
         usage,
@@ -797,15 +806,16 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
         });
       }
       let execution = FlowBuildExecution::new(intent, build_id, attempt_id, vec![job.id()]).map_err(|_| Invalid)?;
-      let (candidate, manifest) =
-        crate::factory::artifacts::factory_node_capture::verify_factory_node_change_set_manifest(
-          intent,
-          &execution,
-          &outputs,
-          capture.tool(),
-          now,
-        )
-        .map_err(|_| Invalid)?;
+      let crate::factory::artifacts::factory_node_capture::VerifiedNodeCapture {
+        candidate, manifest, ..
+      } = crate::factory::artifacts::factory_node_capture::verify_factory_node_change_set_manifest(
+        intent,
+        &execution,
+        &outputs,
+        capture.tool(),
+        now,
+      )
+      .map_err(|_| Invalid)?;
       if let Some(facts) = capture_observation {
         let input_digest = intent.input().digest().map_err(|_| Invalid)?.to_string();
         if facts.candidate_revision != candidate.subject().candidate_revision().as_str()

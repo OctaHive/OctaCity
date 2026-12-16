@@ -73,6 +73,8 @@ pub struct FactoryCandidateMaterialization {
   pub base_revision: ImmutableRevision,
   /// Exact candidate commit reconstructed from the bundle.
   pub candidate_revision: ImmutableRevision,
+  /// The verified candidate supplies its tree, and the original Work supplies the capture parent.
+  pub capture_on_work_base: bool,
   /// Verified generic output containing the Git bundle.
   pub bundle: ArtifactIdentity,
   /// Verified generic output containing the capture manifest.
@@ -88,6 +90,7 @@ impl FactoryCandidateMaterialization {
       bundle_input: bundle_input.clone(),
       manifest_input: manifest_input.clone(),
       candidate_revision: self.candidate_revision.as_str().to_owned(),
+      keep_base_head: self.capture_on_work_base,
     };
     let mut inputs = vec![
       ProtectedInputV3 {

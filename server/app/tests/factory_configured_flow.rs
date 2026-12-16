@@ -1621,6 +1621,7 @@ fn factory_build_contract_request(
           source_scope: None,
           source_write_paths: capture_paths.map(|paths| paths.iter().map(|path| (*path).to_owned()).collect()),
           change_set_capture: capture_paths.map(|paths| octacity_protocol::ChangeSetCaptureV3 {
+            retained_paths: Vec::new(),
             author_name: "Factory fixture".to_owned(),
             author_email: "factory@example.test".to_owned(),
             committed_at: 100,

@@ -56,6 +56,19 @@ impl<B: BuildQueryStore, O: FactoryNodeBuildOutputSource, E: JobEventReadStore> 
   ) -> Result<FactoryNodeBuildOutputObservation, OrdinaryBuildApplicationError> {
     self.source.published_outputs(build, attempt, maximum).await
   }
+
+  async fn published_outputs_with_validation(
+    &self,
+    build: BuildId,
+    attempt: AttemptId,
+    maximum: u64,
+    validation: &crate::FactoryProtectedValidationMaterialization,
+  ) -> Result<FactoryNodeBuildOutputObservation, OrdinaryBuildApplicationError> {
+    self
+      .source
+      .published_outputs_with_validation(build, attempt, maximum, validation)
+      .await
+  }
 }
 
 impl<B: BuildQueryStore, O, E: JobEventReadStore> FactoryPreparationAwareBuildOutputs<B, O, E> {

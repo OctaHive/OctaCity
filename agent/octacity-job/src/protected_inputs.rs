@@ -866,6 +866,7 @@ mod tests {
     }
     staged
       .prepare_runner_projection(&ChangeSetMaterializationV3 {
+        keep_base_head: false,
         bundle_input: "source-bundle".to_owned(),
         manifest_input: "source-manifest".to_owned(),
         candidate_revision: "abcdef0123456789abcdef0123456789abcdef01".to_owned(),

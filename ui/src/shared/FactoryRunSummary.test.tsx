@@ -1070,6 +1070,14 @@ it.each([
     'repository_verifier_isolation_required',
     'The pinned verifier requires isolation before it can run repository checks.',
   ],
+  [
+    'pr_rework_verification_unavailable',
+    'The original protected verification inputs are missing or have expired.',
+  ],
+  [
+    'pr_rework_verification_mismatch',
+    'The original protected verification inputs or verifier differ from the values pinned to this Run.',
+  ],
 ] as const)('explains a pre-Build refusal %s without inventing a Job link', (reason, message) => {
   const run = runFixture();
   run.state = 'stopped';
@@ -1093,6 +1101,84 @@ it.each([
     'implementation-attempt',
   );
   expect(screen.queryByRole('link', { name: 'Open execution details' })).toBeNull();
+});
+
+it.each([
+  [
+    'pr_rework_verification_unavailable',
+    'The original protected verification inputs are missing or have expired.',
+  ],
+  ['validation_inputs_unavailable', 'The verifier’s input evidence could not be restored.'],
+  [
+    'validation_evidence_expired',
+    'The verification report had expired by the time the result was observed.',
+  ],
+] as const)('shows %s for an already executed verifier', (kind, message) => {
+  const run = runFixture();
+  run.state = 'stopped';
+  run.diagnostics.execution_failure = {
+    node_attempt_id: 'completed-verifier',
+    node: 'verified',
+    build_id: 'verifier-build',
+    rejection: { kind },
+  };
+  render(
+    <RouterProvider
+      router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+    />,
+  );
+  expect(within(screen.getByRole('alert')).getByText(message)).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Open failed step' }).getAttribute('href')).toContain(
+    'completed-verifier',
+  );
+});
+
+it('shows the Build timeout alongside the failure to recover verifier inputs', () => {
+  const run = runFixture();
+  run.state = 'stopped';
+  run.diagnostics.execution_failure = {
+    node_attempt_id: 'timed-out-verifier',
+    node: 'verified',
+    build_id: 'verifier-build',
+    execution_timed_out: true,
+    rejection: { kind: 'validation_inputs_unavailable' },
+  };
+  render(
+    <RouterProvider
+      router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+    />,
+  );
+  const alert = within(screen.getByRole('alert'));
+  expect(
+    alert.getByText(
+      'The execution exceeded its time limit. Review the step deadline and execution history before retrying.',
+    ),
+  ).toBeTruthy();
+  expect(alert.getByText('The verifier’s input evidence could not be restored.')).toBeTruthy();
+});
+
+it('shows measured usage and the frozen budget alongside lost verifier inputs', () => {
+  const run = runFixture();
+  run.state = 'stopped';
+  run.diagnostics.execution_failure = {
+    node_attempt_id: 'stopped-verifier',
+    node: 'verified',
+    build_id: 'verifier-build',
+    budget_exceeded: { resource: 'elapsed_time', actual: 1205, limit: 1000 },
+    rejection: { kind: 'pr_rework_verification_unavailable' },
+  };
+  render(
+    <RouterProvider
+      router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+    />,
+  );
+  const alert = within(screen.getByRole('alert'));
+  expect(
+    alert.getByText(/Budget exceeded: Elapsed, ms\. Recorded: 1205; limit: 1000\./),
+  ).toBeTruthy();
+  expect(
+    alert.getByText('The original protected verification inputs are missing or have expired.'),
+  ).toBeTruthy();
 });
 
 it('restores the pre-Build timeout from Run details after reloading the view', async () => {

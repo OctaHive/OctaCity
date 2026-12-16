@@ -218,7 +218,7 @@ impl FlowGateProgram {
     &self.rules
   }
   /// Adds higher-priority rules while retaining every mapped outcome of the shared program.
-  pub(super) fn with_priority_rules(mut self, mut rules: Vec<FlowGateRule>) -> Result<Self, FactoryError> {
+  pub fn with_priority_rules(mut self, mut rules: Vec<FlowGateRule>) -> Result<Self, FactoryError> {
     if rules.len().saturating_add(self.rules.len()) > MAX_RULES {
       return Err(invalid());
     }

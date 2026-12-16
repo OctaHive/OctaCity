@@ -51,11 +51,11 @@ fn verified_harness_failure_stops_a_node_even_when_the_ordinary_build_succeeded(
     ) -> Result<FactoryNodeBuildOutputObservation, OrdinaryBuildApplicationError> {
       Ok(FactoryNodeBuildOutputObservation::ExecutionStopped {
         rejection: None,
-        usage: BudgetUsage {
+        usage: Some(BudgetUsage {
           tokens: self.0,
           elapsed_millis: 2,
           ..Default::default()
-        },
+        }),
       })
     }
   }
@@ -1370,6 +1370,7 @@ fn failed_build_executor_requires_measured_consumption_without_provider_results(
         let FactoryNodeExecutionStep::StoppedWithoutUsage {
           execution,
           execution_timed_out,
+          rejection: None,
         } = observed.unwrap()
         else {
           panic!("a stopped Build without verified usage must be distinguishable from live execution");

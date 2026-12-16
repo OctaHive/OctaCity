@@ -249,7 +249,7 @@ fn configured_reproduction_stops_on_indeterminate_observation() {
       .published_outputs(fixture.query.build.build.id, fixture.query.attempt.id, 4000)
       .await
       .unwrap();
-    let FactoryNodeBuildOutputObservation::ExecutionStopped { usage, .. } = outcome else {
+    let FactoryNodeBuildOutputObservation::ExecutionStopped { usage: Some(usage), .. } = outcome else {
       panic!("an unavailable environment must stop the stage without an accepted result");
     };
     assert!(usage.output_bytes > 0, "the Build retains the actual report");
@@ -388,7 +388,7 @@ fn failed_reproduction_commands_remain_technical_stops_even_when_a_report_was_pu
         .published_outputs(fixture.query.build.build.id, fixture.query.attempt.id, 4000)
         .await
         .unwrap();
-      let FactoryNodeBuildOutputObservation::ExecutionStopped { usage, .. } = observed else {
+      let FactoryNodeBuildOutputObservation::ExecutionStopped { usage: Some(usage), .. } = observed else {
         panic!("timeout, checkout/dependency or generic execution failure cannot establish a symptom finding");
       };
       assert!(usage.elapsed_millis > 0);
@@ -546,12 +546,7 @@ fn retained_command_json_uses_installed_schema_and_charges_server_wall_time() {
   });
 }
 impl Fixture {
-  fn executor(
-    &self,
-  ) -> (
-    Arc<dyn FactoryNodeExecutor>,
-    Arc<crate::factory_node_test_support::Builds>,
-  ) {
+  fn builds(&self) -> Arc<crate::factory_node_test_support::Builds> {
     let mut builds = crate::factory_node_test_support::Builds::new_at(self.query.build.created_at);
     builds.acceptance = FactoryBuildAcceptance {
       build_id: self.query.build.build.id,
@@ -561,7 +556,16 @@ impl Fixture {
     };
     *builds.state.lock().unwrap() = BuildState::Succeeded;
     *builds.latest.lock().unwrap() = Some(self.query.attempt.clone());
-    let builds = Arc::new(builds);
+    Arc::new(builds)
+  }
+
+  fn executor(
+    &self,
+  ) -> (
+    Arc<dyn FactoryNodeExecutor>,
+    Arc<crate::factory_node_test_support::Builds>,
+  ) {
+    let builds = self.builds();
     (
       Arc::new(FactoryNodeBuildAdapter::new(
         builds.clone(),
@@ -1531,40 +1535,315 @@ fn private_credential_commands_cannot_claim_hermetic_zero_model_consumption() {
   });
 }
 
+async fn prepared_validation_command() -> (Fixture, ArtifactId) {
+  prepared_validation_command_with_facts(false).await
+}
+
+#[test]
+fn expired_verifier_report_retains_the_stop_and_usage_through_the_command_reader() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    for now in [89, 90] {
+      assert_verifier_report_expiry(now, false).await;
+    }
+  });
+}
+
+#[test]
+fn removed_verifier_report_retains_the_expiry_and_measured_output_bytes() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(assert_verifier_report_expiry(90, true));
+}
+
+async fn assert_verifier_report_expiry(now: i64, deleted: bool) {
+  use octacity_server_artifacts::ArtifactEvent;
+  use std::sync::atomic::{AtomicUsize, Ordering};
+  struct ExpiryClock {
+    first: i64,
+    reads: AtomicUsize,
+  }
+  impl FactoryExecutionClock for ExpiryClock {
+    fn now(&self) -> Result<Timestamp, ApplicationError> {
+      Ok(at(if self.reads.fetch_add(1, Ordering::SeqCst) == 0 {
+        self.first
+      } else {
+        90
+      }))
+    }
+  }
+  let (mut fixture, _) = prepared_validation_command().await;
+  let build = fixture.query.build.build.id;
+  let attempt = fixture.query.attempt.id;
+  fixture.artifacts = Arc::new(
+    InMemoryArtifactRecordStore::new(ArtifactLeaseFixture {
+      access: fixture.lease,
+      build_id: build,
+      attempt_id: attempt,
+      attempt: AttemptNumber::FIRST,
+      job_id: fixture.query.attempt.jobs[0].id(),
+      expires_at: at(400),
+    })
+    .with_upload_retention(ArtifactRetentionPolicy::DeleteAfter(at(90))),
+  );
+  fixture.clock = Arc::new(ExpiryClock {
+    first: now,
+    reads: AtomicUsize::new(0),
+  });
+  let body = br#"{"count":9}"#;
+  let id = publish_fixture_output(
+    &fixture,
+    fixture.intent.profile().result_output.as_str(),
+    body,
+    ArtifactType::Report(ArtifactReportFormat::new("operator-json-v1").unwrap()),
+    at(65),
+    at(66),
+  )
+  .await;
+  if deleted {
+    let mut record = fixture.artifacts.artifact(id).await.unwrap();
+    for event in [ArtifactEvent::Expire, ArtifactEvent::Delete] {
+      record = fixture
+        .artifacts
+        .transition_artifact(TransitionArtifact {
+          authority: ArtifactTransitionAuthority::Retention,
+          expected_identity: record.identity().clone(),
+          expected_version: record.version(),
+          event,
+          transitioned_at: at(90),
+        })
+        .await
+        .unwrap();
+    }
+    fixture.bytes.0.lock().unwrap().remove(&id).unwrap();
+    let visible = fixture
+      .artifacts
+      .list_published_artifacts(ListPublishedArtifacts {
+        build_id: build,
+        attempt_id: Some(attempt),
+        limit: MAX_ARTIFACT_PAGE_SIZE,
+        visibility: ArtifactListVisibility::all(),
+      })
+      .await
+      .unwrap();
+    assert!(visible.is_empty());
+  }
+  let observation = fixture
+    .source(fixture.query.clone())
+    .published_outputs(build, attempt, 1000)
+    .await;
+  let Ok(FactoryNodeBuildOutputObservation::ExecutionStopped {
+    rejection: Some(FlowResultRejection::ValidationEvidenceExpired),
+    usage: Some(usage),
+  }) = observation
+  else {
+    panic!("expected a recorded expiry at {now}, got {:?}", observation.err());
+  };
+  assert_eq!(usage.elapsed_millis, 18);
+  assert_eq!(usage.output_bytes, body.len() as u64);
+}
+
+async fn prepared_validation_command_with_facts(with_facts: bool) -> (Fixture, ArtifactId) {
+  let configured = std::cell::RefCell::new(None);
+  let validation =
+    crate::factory::validation::tests::factory_protected_validation_input_source_tests::retained_validation_fixture(
+      false,
+      6,
+      |work, binding, permissions| {
+        let (_, _, mut profile) = crate::factory::commands::tests::factory_command_tests::command_fixture();
+        configure_profile(&mut profile, work);
+        profile.candidate_capture_tool = Some(fixtures::reference("git.capture"));
+        binding.tool = profile.executor.clone();
+        binding.plugin = profile.plugin.clone();
+        binding.model_or_tool = profile.identity.clone();
+        binding.build_configuration = profile.build_configuration.clone();
+        binding.result_output = profile.outputs[0].kind().clone();
+        if with_facts {
+          let facts = EvidenceRequirement::new(
+            fixtures::key("validation.facts"),
+            EvidenceOutputKind::Report,
+            profile.outputs[0].schema().clone(),
+            profile.executor.clone(),
+            profile.plugin.clone(),
+          );
+          binding.evidence.push(facts.clone());
+          profile.outputs.push(facts);
+          let mut grants = serde_json::to_value(&profile.project_permissions).unwrap();
+          grants["outputs"]["kinds"] = serde_json::json!([profile.outputs[0].kind(), profile.outputs[1].kind()]);
+          profile.project_permissions = serde_json::from_value(grants).unwrap();
+          profile.local_permissions = LocalPermissionCeiling::fully_enforced(profile.project_permissions.clone());
+        }
+        binding.task_digest = profile.task_digest();
+        *permissions = profile.project_permissions.clone();
+        *configured.borrow_mut() = Some(profile);
+      },
+    )
+    .await;
+  let profile = configured.into_inner().unwrap();
+  let mut fixture = finish_prepared(
+    profile,
+    validation.runs,
+    validation.admitted,
+    validation.intent,
+    Some(FixtureSource::Validation(Box::new(validation.materialized))),
+    "application/octet-stream",
+  )
+  .await;
+  fixture.validation_source = Some(validation.source);
+  if with_facts {
+    publish_fixture_output(
+      &fixture,
+      "validation.facts",
+      br#"{"count":9}"#,
+      ArtifactType::Report(ArtifactReportFormat::new("operator-json-v1").unwrap()),
+      at(65),
+      at(66),
+    )
+    .await;
+  }
+  (fixture, validation.private_file)
+}
+
+#[test]
+fn verifier_reads_no_proof_while_running_and_reuses_one_at_terminal_observation() {
+  use std::sync::atomic::{AtomicUsize, Ordering};
+  struct CountedInputs(Arc<dyn FactoryProtectedValidationInputSource>, AtomicUsize);
+  #[async_trait]
+  impl FactoryProtectedValidationInputSource for CountedInputs {
+    async fn materialization(
+      &self,
+      intent: &FlowBuildIntent,
+    ) -> Result<FactoryProtectedValidationMaterialization, ApplicationError> {
+      self.0.materialization(intent).await
+    }
+    async fn retained_materialization(
+      &self,
+      intent: &FlowBuildIntent,
+    ) -> Result<FactoryProtectedValidationMaterialization, ApplicationError> {
+      self.1.fetch_add(1, Ordering::SeqCst);
+      self.0.retained_materialization(intent).await
+    }
+  }
+
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let (mut fixture, _) = prepared_validation_command_with_facts(true).await;
+    let inputs = Arc::new(CountedInputs(
+      fixture.validation_source.take().unwrap(),
+      AtomicUsize::new(0),
+    ));
+    fixture.validation_source = Some(inputs.clone());
+    let intent = &fixture.intent;
+    let snapshot = fixture
+      .runs
+      .factory_run_snapshot(intent.input().factory_run_id())
+      .await
+      .unwrap();
+    let builds = fixture.builds();
+    let ownership = FactoryClaimOwnership::new(intent.node().owner().clone(), intent.node().claim());
+    builds
+      .create_factory_build(
+        crate::factory::execution::factory_node_build::factory_build_request(intent, ownership.clone()).unwrap(),
+      )
+      .await
+      .unwrap();
+    let adapter = FactoryProtectedValidationAdapter::new(
+      builds.clone(),
+      Arc::new(fixture.source(fixture.query.clone())),
+      inputs.clone(),
+      fixture.profile.outputs[0].clone(),
+      fixture.profile.outputs[1].clone(),
+      fixture.clock.clone(),
+    );
+    let request = FactoryNodeExecutionRequest {
+      run_id: snapshot.run.id(),
+      admitted: &snapshot.admitted_flow,
+      work: &snapshot.work,
+      input: intent.input(),
+      attempt: intent.node(),
+      build: Some(intent),
+      ownership: ownership.clone(),
+      observed_at: at(86),
+    };
+    *builds.state.lock().unwrap() = BuildState::Running;
+    assert!(matches!(
+      adapter
+        .observe(FactoryNodeExecutionRequest { ownership, ..request })
+        .await,
+      Ok(FactoryNodeExecutionStep::Waiting { execution: Some(_) })
+    ));
+    assert_eq!(inputs.1.load(Ordering::SeqCst), 0);
+    *builds.state.lock().unwrap() = BuildState::Succeeded;
+    // Both published documents match the generic output schema, but neither proves the exact validation.
+    assert!(matches!(
+      adapter.observe(request).await,
+      Err(ApplicationError::InvalidInput)
+    ));
+    assert_eq!(inputs.1.load(Ordering::SeqCst), 1);
+  });
+}
+
+struct UnreadableValidationInputs(Option<FlowPreparationFailure>);
+
+#[async_trait]
+impl FactoryProtectedValidationInputSource for UnreadableValidationInputs {
+  async fn materialization(
+    &self,
+    _: &FlowBuildIntent,
+  ) -> Result<FactoryProtectedValidationMaterialization, ApplicationError> {
+    Err(self.0.map_or_else(
+      ApplicationError::unavailable,
+      ApplicationError::FactoryPreparationRejected,
+    ))
+  }
+}
+
+#[test]
+fn verifier_history_observation_reports_missing_or_changed_inputs_and_retries_transient_reads() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let (mut fixture, _) = prepared_validation_command().await;
+    for (failure, code) in [
+      (
+        FlowPreparationFailure::PrReworkVerificationUnavailable,
+        "pr_rework_verification_unavailable",
+      ),
+      (
+        FlowPreparationFailure::PrReworkVerificationMismatch,
+        "pr_rework_verification_mismatch",
+      ),
+    ] {
+      fixture.validation_source = Some(Arc::new(UnreadableValidationInputs(Some(failure))));
+      let result = fixture
+        .source(fixture.query.clone())
+        .published_outputs(fixture.query.build.build.id, fixture.query.attempt.id, 1000)
+        .await;
+      let Ok(FactoryNodeBuildOutputObservation::ExecutionStopped {
+        rejection: Some(rejection),
+        usage: Some(usage),
+      }) = result
+      else {
+        panic!(
+          "finished verifier must retain a definite, scoped history failure, got {:?}",
+          result.err()
+        );
+      };
+      assert_eq!(
+        serde_json::to_value(rejection).unwrap(),
+        serde_json::json!({"kind":code})
+      );
+      assert_eq!(usage.elapsed_millis, 18);
+    }
+    fixture.validation_source = Some(Arc::new(UnreadableValidationInputs(None)));
+    assert!(matches!(
+      fixture
+        .source(fixture.query.clone())
+        .published_outputs(fixture.query.build.build.id, fixture.query.attempt.id, 1000)
+        .await,
+      Err(OrdinaryBuildApplicationError::Unavailable)
+    ));
+  });
+}
+
 #[test]
 fn retained_command_validation_outputs_verify_all_private_and_compiler_inputs_without_exposing_test_bodies() {
   crate::factory::admission::tests::factory_admission_tests::run_ready(async {
-    let configured = std::cell::RefCell::new(None);
-    let validation =
-      crate::factory::validation::tests::factory_protected_validation_input_source_tests::retained_validation_fixture(
-        false,
-        6,
-        |work, binding, permissions| {
-          let (_, _, mut profile) = crate::factory::commands::tests::factory_command_tests::command_fixture();
-          configure_profile(&mut profile, work);
-          profile.candidate_capture_tool = Some(fixtures::reference("git.capture"));
-          binding.tool = profile.executor.clone();
-          binding.plugin = profile.plugin.clone();
-          binding.model_or_tool = profile.identity.clone();
-          binding.build_configuration = profile.build_configuration.clone();
-          binding.result_output = profile.outputs[0].kind().clone();
-          binding.task_digest = profile.task_digest();
-          *permissions = profile.project_permissions.clone();
-          *configured.borrow_mut() = Some(profile);
-        },
-      )
-      .await;
-    let profile = configured.into_inner().unwrap();
-    let mut fixture = finish_prepared(
-      profile,
-      validation.runs,
-      validation.admitted,
-      validation.intent,
-      Some(FixtureSource::Validation(Box::new(validation.materialized))),
-      "application/octet-stream",
-    )
-    .await;
-    fixture.validation_source = Some(validation.source);
+    let (fixture, private_file) = prepared_validation_command().await;
     let managed = fixture.query.attempt.jobs[0]
       .job
       .job_spec_template
@@ -1580,7 +1859,7 @@ fn retained_command_validation_outputs_verify_all_private_and_compiler_inputs_wi
         .protected_inputs()
         .inputs
         .iter()
-        .any(|input| input.artifact_id == validation.private_file.to_string())
+        .any(|input| input.artifact_id == private_file.to_string())
     );
     assert!(
       fixture.bytes.0.lock().unwrap().values().all(|bytes| !bytes
@@ -1607,7 +1886,7 @@ fn retained_command_validation_outputs_verify_all_private_and_compiler_inputs_wi
       .as_array_mut()
       .unwrap()
       .iter_mut()
-      .find(|input| input["artifact_id"] == validation.private_file.to_string())
+      .find(|input| input["artifact_id"] == private_file.to_string())
       .unwrap();
     private_input["sha256"] = serde_json::json!(FactoryDigest::content_sha256(b"different private bytes").to_string());
     query.attempt.jobs[0].job.job_spec_template = serde_json::from_value(changed).unwrap();
@@ -1871,6 +2150,17 @@ fn install_author_profile_with_transcript(
 }
 
 async fn publish_author_file(fixture: &Fixture, name: &str, body: &[u8]) {
+  publish_fixture_output(fixture, name, body, ArtifactType::Artifact, at(31), at(32)).await;
+}
+
+async fn publish_fixture_output(
+  fixture: &Fixture,
+  name: &str,
+  body: &[u8],
+  artifact_type: ArtifactType,
+  reserved_at: Timestamp,
+  published_at: Timestamp,
+) -> ArtifactId {
   let lease = fixture.lease;
   let job_id = fixture.query.attempt.jobs[0].id();
   let id = ArtifactId::generate();
@@ -1886,12 +2176,12 @@ async fn publish_author_file(fixture: &Fixture, name: &str, body: &[u8]) {
       logical_name: ArtifactName::new(name).unwrap(),
       producer_run_id: 1,
       producer_task_id: 2,
-      artifact_type: ArtifactType::Artifact,
+      artifact_type,
       media_type: ArtifactMediaType::new("application/octet-stream").unwrap(),
       transport_media_type: ArtifactMediaType::new("application/octet-stream").unwrap(),
       size_bytes: body.len() as u64,
       digest: ArtifactContentDigest::from_lower_hex(&FactoryDigest::content_sha256(body).to_string()).unwrap(),
-      reserved_at: at(31),
+      reserved_at,
       capability_expires_at: at(400),
     })
     .await
@@ -1901,7 +2191,7 @@ async fn publish_author_file(fixture: &Fixture, name: &str, body: &[u8]) {
     lease,
     job_id,
     attempt: AttemptNumber::FIRST,
-    observed_at: at(32),
+    observed_at: published_at,
   };
   fixture
     .artifacts
@@ -1914,6 +2204,7 @@ async fn publish_author_file(fixture: &Fixture, name: &str, body: &[u8]) {
     .await
     .unwrap();
   fixture.bytes.0.lock().unwrap().insert(id, body.to_vec());
+  id
 }
 
 #[test]

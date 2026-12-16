@@ -153,6 +153,13 @@ pub(crate) fn node_fixture_with_bindings(
   binding: Option<FlowGateBinding>,
   input_binding: Option<FlowInputBinding>,
 ) -> (WorkEnvelope, AdmittedFlow, FlowDataSchema) {
+  try_node_fixture_with_bindings(binding, input_binding).unwrap()
+}
+
+fn try_node_fixture_with_bindings(
+  binding: Option<FlowGateBinding>,
+  input_binding: Option<FlowInputBinding>,
+) -> Result<(WorkEnvelope, AdmittedFlow, FlowDataSchema), FactoryError> {
   let work = crate::flow_test_support::work();
   let budget = BudgetLimit::new(16, 10000, 1000, 10000, 10000).unwrap();
   let limits = FlowAdmissionLimits::product_defaults(4, budget, FactoryPermissionSet::deny_all()).unwrap();
@@ -219,9 +226,8 @@ pub(crate) fn node_fixture_with_bindings(
     crate::FactoryWipLimits::new(8, 16).unwrap(),
   )
   .unwrap()
-  .with_data_schemas(vec![schema.clone()])
-  .unwrap();
-  (work, admitted, schema)
+  .with_data_schemas(vec![schema.clone()])?;
+  Ok((work, admitted, schema))
 }
 
 #[test]
@@ -992,6 +998,138 @@ fn configured_node_can_select_arbitrary_incoming_data_with_an_exact_retained_ide
     )
     .is_err()
   );
+}
+
+#[test]
+fn matching_incoming_contract_cannot_project_a_disabled_record() {
+  let shape = FlowValueSchema::Integer {
+    minimum: 0,
+    maximum: 100,
+  };
+  let incoming = FlowDataSchema::new(key("external_score"), key("v1"), shape.clone()).unwrap();
+  let target = FlowDataSchema::new(key("selected_score"), key("v1"), shape).unwrap();
+  let pointer = |path: &str| FlowValueMapping::Pointer { path: path.into() };
+  let bind = |mapping| {
+    let sources = serde_json::from_value(serde_json::json!({
+      "event": {"source":"optional_incoming","schema":incoming.reference(),"path":""},
+      "fallback": {"source":"record_unless_incoming","schema":incoming.reference(),"node":"previous","outcome":"passed","path":""}
+    })).unwrap();
+    FlowInputBinding::new(sources, FlowDataMapping::new(mapping).unwrap()).unwrap()
+  };
+  assert!(!bind(pointer("/fallback")).fits_incoming(incoming.reference(), incoming.shape(), &target));
+  assert!(
+    bind(FlowValueMapping::IfPresent {
+      path: "/event".into(),
+      then: Box::new(pointer("/event")),
+      otherwise: Box::new(pointer("/fallback")),
+    })
+    .fits_incoming(incoming.reference(), incoming.shape(), &target)
+  );
+}
+
+#[test]
+fn guarded_fallback_uses_its_own_presence_without_repeating_the_event_condition() {
+  let score = FlowValueSchema::Integer {
+    minimum: 0,
+    maximum: 100,
+  };
+  let incoming = FlowDataSchema::new(
+    key("external_score"),
+    key("v1"),
+    FlowValueSchema::Object {
+      fields: BTreeMap::from([(key("score"), FlowFieldSchema::optional(score.clone()))]),
+    },
+  )
+  .unwrap();
+  let target = FlowDataSchema::new(key("selected_score"), key("v1"), score).unwrap();
+  let binding = FlowInputBinding::new(
+    serde_json::from_value(serde_json::json!({
+      "event": {"source":"optional_incoming","schema":incoming.reference(),"path":""},
+      "fallback": {"source":"record_unless_incoming","schema":incoming.reference(),"unless_path":"/score",
+        "node":"previous","outcome":"passed","path":""}
+    }))
+    .unwrap(),
+    FlowDataMapping::new(FlowValueMapping::IfPresent {
+      path: "/fallback".into(),
+      then: Box::new(FlowValueMapping::Pointer {
+        path: "/fallback".into(),
+      }),
+      otherwise: Box::new(FlowValueMapping::Constant {
+        value: serde_json::json!(4),
+      }),
+    })
+    .unwrap(),
+  )
+  .unwrap();
+  assert!(
+    binding.fits_incoming(incoming.reference(), incoming.shape(), &target),
+    "a branch guarded by the record's presence can read the record"
+  );
+}
+
+#[test]
+fn published_optional_input_cannot_conflict_with_required_incoming_channel() {
+  let (_, _, incoming) = node_fixture();
+  let another = FlowDataSchema::new(key("another_event"), key("v1"), incoming.shape().clone()).unwrap();
+  let sources = BTreeMap::from([
+    (
+      key("required"),
+      FlowInputSource::Incoming {
+        schema: another.reference().clone(),
+        path: String::new(),
+      },
+    ),
+    (
+      key("event"),
+      FlowInputSource::OptionalIncoming {
+        schema: incoming.reference().clone(),
+        path: String::new(),
+      },
+    ),
+  ]);
+  let binding = FlowInputBinding::new(
+    sources,
+    FlowDataMapping::new(FlowValueMapping::Pointer { path: "/event".into() }).unwrap(),
+  )
+  .unwrap();
+  assert!(
+    try_node_fixture_with_bindings(None, Some(binding)).is_err(),
+    "no payload can make two different input contracts available at once"
+  );
+}
+
+#[test]
+fn published_optional_input_requires_a_usable_ordinary_branch() {
+  let (_, _, incoming) = node_fixture();
+  let binding = |fallback| {
+    let sources = BTreeMap::from([(
+      key("event"),
+      FlowInputSource::OptionalIncoming {
+        schema: incoming.reference().clone(),
+        path: "".into(),
+      },
+    )]);
+    FlowInputBinding::new(
+      sources,
+      FlowDataMapping::new(FlowValueMapping::IfPresent {
+        path: "/event".into(),
+        then: Box::new(FlowValueMapping::Pointer { path: "/event".into() }),
+        otherwise: Box::new(fallback),
+      })
+      .unwrap(),
+    )
+    .unwrap()
+  };
+  let invalid = binding(FlowValueMapping::Pointer { path: "/event".into() });
+  let rejected = try_node_fixture_with_bindings(None, Some(invalid));
+  assert!(
+    rejected.is_err(),
+    "a published Flow must reject an alternate-only fallback"
+  );
+  let valid = binding(FlowValueMapping::Constant {
+    value: serde_json::json!({"count":7}),
+  });
+  let (_, _, _) = node_fixture_with_bindings(None, Some(valid));
 }
 
 #[test]

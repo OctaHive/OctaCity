@@ -2,7 +2,7 @@
 //! Names below identify reserved capture files, never logical Flow nodes or edges.
 
 use crate::{
-  ApplicationError, FactoryNodeBuildAdapter, FactoryNodeBuildOutputSource, FactoryNodeBuildOutputs,
+  ApplicationError, FactoryNodeBuildAdapter, FactoryNodeBuildOutputObservation, FactoryNodeBuildOutputSource,
   FactoryNodeCancellationStep, FactoryNodeExecutionRequest, FactoryNodeExecutionStep, FactoryNodeExecutor,
   OrdinaryBuildCancellationApplication, verify_factory_node_change_set,
 };
@@ -72,7 +72,11 @@ impl<B: OrdinaryBuildCancellationApplication + BuildQueryStore, O: FactoryNodeBu
         builds: self.builds.as_ref(),
         source: self.outputs.as_ref(),
         intent,
-        verify: |execution: &FlowBuildExecution, outputs: &FactoryNodeBuildOutputs| {
+        validation: None,
+        qualify: |execution: &FlowBuildExecution, observation: &FactoryNodeBuildOutputObservation| {
+          let FactoryNodeBuildOutputObservation::Verified(outputs) = observation else {
+            return Ok(None);
+          };
           let verified = verify_factory_node_change_set(intent, execution, outputs, &self.capture_tool, observed_at)
             .map_err(|_| ApplicationError::invalid())?;
           *candidate.lock().map_err(|_| ApplicationError::invalid())? = Some(verified.subject().clone());

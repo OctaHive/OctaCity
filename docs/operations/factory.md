@@ -361,7 +361,10 @@ classification mask and individual field shapes. Discovery reads no Issue body
 or producing Run and does not require an installed classification writer.
 Individual contracts remain selectable when their combined preview would exceed
 one Flow schema's size limit. OpenAPI owns mapping/input byte limits as well as
-field, depth and collection bounds.
+field, depth and collection bounds. The editor uses the OpenAPI RFC 6901 pointer
+contract for source paths, alternate-input conditions, mappings and Context
+selectors. These pointers share the same 256 UTF-8 byte limit. Renaming a step
+or result updates its references in ordinary and conditional record sources.
 
 ### Project AI-agent compatibility declarations
 
@@ -1834,6 +1837,11 @@ reports keep their recorded cutoffs, including reports from older Runs.
 Run overview shows the saved reason for a rejected or conflicting PR publication.
 The reason is a closed code from the publication result and does not expose
 the result body, protected tests or provider output.
+
+When a verifier stops, the Run overview shows a recorded budget overrun with
+its measured value and frozen limit alongside the reason its evidence is
+unavailable. The Build and its available usage remain attached to the original
+attempt. The summary uses the diagnostics recorded for that Run.
 
 Conditional mappings (`IfPresent`) qualify all declared alternatives, but unused
 reports contribute no publication deadline. For an automatic gate receipt, the

@@ -191,8 +191,23 @@ impl CandidateDeliverableContract {
     cumulative: &[CandidateFileObservation],
     protected: &[FactoryDigest],
   ) -> Result<(), FactoryError> {
+    self.verify_candidate_with_retained(changes, cumulative, &[], protected)
+  }
+
+  /// Checks retained public file evidence independently of the current Work's change indices.
+  /// The cumulative and retained indices must be disjoint after their common paths are verified.
+  pub fn verify_candidate_with_retained(
+    &self,
+    changes: &[CandidateFileObservation],
+    cumulative: &[CandidateFileObservation],
+    retained: &[CandidateFileObservation],
+    protected: &[FactoryDigest],
+  ) -> Result<(), FactoryError> {
+    let candidate = || cumulative.iter().chain(retained);
     if !valid_observations(changes)
-      || !valid_observations(cumulative)
+      || cumulative.len() > crate::MAX_FLOW_SCHEMA_ITEMS as usize
+      || retained.len() > crate::MAX_FLOW_SCHEMA_ITEMS as usize
+      || candidate().map(|file| &file.path).collect::<BTreeSet<_>>().len() != cumulative.len() + retained.len()
       || protected.len() > crate::MAX_CONTEXT_MANIFEST_ENTRIES
       || changes.iter().any(|file| {
         !self.policy.permitted_paths.iter().any(|root| file.path.is_within(root))
@@ -200,11 +215,10 @@ impl CandidateDeliverableContract {
       })
       || changes
         .iter()
-        .chain(cumulative)
+        .chain(candidate())
         .any(|file| file.content_digest.is_some_and(|digest| protected.contains(&digest)))
       || self.policy.required.iter().any(|required| {
-        cumulative
-          .iter()
+        candidate()
           .filter(|file| file.content_digest.is_some() && required.paths.iter().any(|root| file.path.is_within(root)))
           .count()
           < usize::from(required.min_files)

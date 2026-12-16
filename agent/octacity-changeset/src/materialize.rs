@@ -29,6 +29,8 @@ pub struct MaterializationRequest {
   pub expected_base_revision: String,
   /// Accepted candidate revision selected by the Factory Run.
   pub expected_candidate_revision: String,
+  /// Preserve the verified candidate tree while keeping Work as the next commit's parent.
+  pub keep_base_head: bool,
   /// Agent-private scratch directory used only for disabled hooks.
   pub scratch: PathBuf,
 }
@@ -38,7 +40,7 @@ pub struct MaterializationRequest {
 pub struct MaterializedChangeSet {
   /// Original exact base verified before bundle import.
   pub base_revision: String,
-  /// Exact candidate commit now checked out in the workspace.
+  /// Exact candidate tree restored in the workspace.
   pub candidate_revision: String,
 }
 
@@ -240,6 +242,17 @@ impl GitChangeSetMaterializer {
       .await?;
       if head.trim() != request.expected_candidate_revision || !status.is_empty() {
         return Err(MaterializationError::Integrity);
+      }
+      if request.keep_base_head {
+        git_text(
+          &self.tool.executable,
+          &request.workspace,
+          &environment,
+          "restore capture parent",
+          ["reset", "--soft", request.expected_base_revision.as_str()],
+          &cancellation,
+        )
+        .await?;
       }
       Ok(MaterializedChangeSet {
         base_revision: request.expected_base_revision.clone(),

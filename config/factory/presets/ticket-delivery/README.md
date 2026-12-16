@@ -464,6 +464,10 @@ and four replacements allow five complete implementation/review attempts.
 Candidate public-check failures, review changes and protected-validation defects consume
 the same replacement allowance. The replacement gets the original accepted requirements, public
 coverage scope, exact prior candidate and a bounded list of remediation items.
+In PR rework, `pr_remediation` retains the notes collected from the pull
+request and `remediation` contains the findings from the latest Delivery
+step. The Agent restores the previous candidate tree while keeping the PR
+head as the replacement commit's parent.
 For a review failure it contains the review findings and `public_feedback`
 references to the exact public review and prior implementation reports, including
 when there are no written findings. The Reviewer records failed or unavailable

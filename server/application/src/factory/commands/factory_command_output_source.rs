@@ -248,16 +248,18 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
     let compiled = self.catalog.compile(&intent, &snapshot.admitted_flow)?;
     let program = verify_compiled_command_job(&intent, &snapshot.admitted_flow, profile, job, build_id, &compiled)?;
     let managed = job.job.job_spec_template.managed_intent().ok_or(Invalid)?;
-    let uploads = self
-      .artifacts
-      .list_published_artifacts(ListPublishedArtifacts {
-        build_id,
-        attempt_id: Some(attempt_id),
-        limit: MAX_ARTIFACT_PAGE_SIZE,
-        visibility: ArtifactListVisibility::all(),
-      })
-      .await
-      .map_err(classify)?;
+    let query = ListPublishedArtifacts {
+      build_id,
+      attempt_id: Some(attempt_id),
+      limit: MAX_ARTIFACT_PAGE_SIZE,
+      visibility: ArtifactListVisibility::all(),
+    };
+    let uploads = if self.validation_input.is_some() {
+      self.artifacts.list_verified_build_outputs(query).await
+    } else {
+      self.artifacts.list_published_artifacts(query).await
+    }
+    .map_err(classify)?;
     let mut names = BTreeSet::new();
     let mut total = 0_u64;
     for upload in &uploads {
@@ -356,6 +358,7 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
     &self,
     inspected: InspectedAttempt,
     maximum: u64,
+    verified_validation: Option<&FactoryProtectedValidationMaterialization>,
   ) -> Result<FactoryNodeBuildOutputObservation, OrdinaryBuildApplicationError> {
     use OrdinaryBuildApplicationError::{Invalid, Unavailable};
     // Terminal resource facts survive cancellation. Only semantic completion
@@ -368,7 +371,7 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
     if !inspected.succeeded {
       return Ok(FactoryNodeBuildOutputObservation::ExecutionStopped {
         rejection: None,
-        usage: inspected.usage,
+        usage: Some(inspected.usage),
       });
     }
     let InspectedAttempt {
@@ -406,16 +409,36 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
     if has_candidate && profile.candidate_capture_tool.is_none() {
       return Err(Invalid);
     }
+    let recovered;
     let validation = if let Some((source, _)) = &self.validation_input {
       if !has_candidate {
         return Err(Invalid);
       }
-      let materialized = source.materialization(&intent).await.map_err(|_| Unavailable)?;
-      if materialized.input() != intent.input() || materialized.retained_until().is_some_and(|until| now >= until) {
+      let materialized = if let Some(verified) = verified_validation {
+        verified
+      } else {
+        recovered = match source.retained_materialization(&intent).await {
+          Ok(materialized) => materialized,
+          Err(error) => {
+            if let Some(rejection) = error.validation_input_rejection() {
+              return Ok(FactoryNodeBuildOutputObservation::ExecutionStopped {
+                rejection: Some(rejection),
+                usage: Some(usage),
+              });
+            }
+            return Err(Unavailable);
+          }
+        };
+        &recovered
+      };
+      if materialized.input() != intent.input() {
         return Err(Invalid);
       }
       Some(materialized)
     } else {
+      if verified_validation.is_some() {
+        return Err(Invalid);
+      }
       None
     };
     let candidate = if has_candidate && validation.is_none() {
@@ -447,7 +470,7 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
     let compiled = self.catalog.compile(&intent, &snapshot.admitted_flow)?;
     let compiled = if let Some(proof) = &test_observation {
       compiled.with_test_observation_inputs(proof)?
-    } else if let Some(validation) = &validation {
+    } else if let Some(validation) = validation {
       compiled.with_protected_validation(validation)?
     } else if let Some(candidate) = &candidate {
       compiled.with_candidate(candidate.candidate(), now)?
@@ -461,7 +484,7 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
         .map_err(|_| Invalid)?;
     }
     let expected = compiled.managed_program(program.protected_inputs.clone())?;
-    let expected_materialization = if let Some(validation) = &validation {
+    let expected_materialization = if let Some(validation) = validation {
       Some(validation.wire_inputs(&[]).map_err(|_| Invalid)?.0)
     } else {
       candidate
@@ -481,12 +504,24 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
       .filter_map(|upload| upload.artifact.identity().retention.delete_after())
       .fold(
         validation
-          .as_ref()
           .and_then(|proof| proof.retained_until())
           .or_else(|| test_observation.as_ref().and_then(|proof| proof.retained_until()))
           .map_or(intent.node().deadline(), |until| intent.node().deadline().min(until)),
         Timestamp::min,
       );
+    let validation_stop_at = |at| -> Result<_, OrdinaryBuildApplicationError> {
+      let Some(proof) = validation else { return Ok(None) };
+      let rejection = proof.expiry_rejection_at(at, fresh_until).map_err(|_| Unavailable)?;
+      Ok(
+        rejection.map(|rejection| FactoryNodeBuildOutputObservation::ExecutionStopped {
+          usage: Some(usage),
+          rejection: Some(rejection),
+        }),
+      )
+    };
+    if let Some(stopped) = validation_stop_at(now)? {
+      return Ok(stopped);
+    }
     let verified_at = uploads
       .iter()
       .filter_map(|upload| upload.artifact.published_at())
@@ -540,20 +575,28 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
           observed_at: now,
           required_until: required_until.max(fresh_until),
         })
-        .await
-        .map_err(|_| Unavailable)?;
+        .await;
+      let retained = match retained {
+        Ok(retained) => retained,
+        Err(_) => {
+          if validation.is_some()
+            && let Some(stopped) = validation_stop_at(self.clock.now().map_err(|_| Unavailable)?.max(now))?
+          {
+            return Ok(stopped);
+          }
+          return Err(Unavailable);
+        }
+      };
       let data = if opaque {
         None
       } else {
         let schema = snapshot.admitted_flow.data_schema(installed.schema()).ok_or(Invalid)?;
         let value = serde_json::from_slice(retained.bytes()).map_err(|_| Invalid)?;
-        if let Some(reason) =
-          validation
-            .as_ref()
-            .zip(self.validation_input.as_ref())
-            .and_then(|(proof, (_, report))| {
-              protected_validation_output_rejection(report, installed, proof, schema, &value)
-            })
+        if let Some(reason) = validation
+          .zip(self.validation_input.as_ref())
+          .and_then(|(proof, (_, report))| {
+            protected_validation_output_rejection(report, installed, proof, schema, &value)
+          })
         {
           rejection = Some(reason);
           continue;
@@ -591,12 +634,12 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
     crate::factory::artifacts::factory_stored_candidate_context::verify_retained_consumer(&current, &intent)
       .map_err(|_| Invalid)?;
     let actual_now = self.clock.now().map_err(|_| Unavailable)?.max(now);
+    if let Some(stopped) = validation_stop_at(actual_now)? {
+      return Ok(stopped);
+    }
     if candidate
       .as_ref()
       .is_some_and(|context| !context.is_retained_at(actual_now))
-      || validation
-        .as_ref()
-        .is_some_and(|proof| proof.retained_until().is_some_and(|until| actual_now >= until))
       || uploads.iter().any(|upload| {
         upload
           .artifact
@@ -609,7 +652,10 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
       return Err(Invalid);
     }
     if inconclusive || rejection.is_some() {
-      return Ok(FactoryNodeBuildOutputObservation::ExecutionStopped { rejection, usage });
+      return Ok(FactoryNodeBuildOutputObservation::ExecutionStopped {
+        rejection,
+        usage: Some(usage),
+      });
     }
     Ok(FactoryNodeBuildOutputObservation::Verified(Box::new(
       FactoryNodeBuildOutputs {
@@ -661,7 +707,18 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
     attempt: AttemptId,
     max_bytes: u64,
   ) -> Result<FactoryNodeBuildOutputObservation, OrdinaryBuildApplicationError> {
-    self.outputs(self.current(build, attempt).await?, max_bytes).await
+    self.outputs(self.current(build, attempt).await?, max_bytes, None).await
+  }
+  async fn published_outputs_with_validation(
+    &self,
+    build: BuildId,
+    attempt: AttemptId,
+    max_bytes: u64,
+    validation: &FactoryProtectedValidationMaterialization,
+  ) -> Result<FactoryNodeBuildOutputObservation, OrdinaryBuildApplicationError> {
+    self
+      .outputs(self.current(build, attempt).await?, max_bytes, Some(validation))
+      .await
   }
 }
 fn classify(error: StoreError) -> OrdinaryBuildApplicationError {

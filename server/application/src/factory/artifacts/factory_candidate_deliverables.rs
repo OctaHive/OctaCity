@@ -1,6 +1,7 @@
 //! Trusted repository deliverables over exact capture bytes, without Flow names.
-use crate::{FactoryChangeSetError, FactoryNodeBuildOutputs, verify_factory_node_change_set};
-use octacity_protocol::{CHANGE_SET_MANIFEST_OUTPUT, CapturedChangeSetManifestV1};
+use super::factory_node_capture::verify_factory_node_change_set_manifest;
+use crate::{FactoryChangeSetError, FactoryNodeBuildOutputs};
+use octacity_protocol::CapturedChangeSetManifestV1;
 use octacity_server_domain::Timestamp;
 use octacity_server_factory::{
   CandidateDeliverableContract, CandidateFileObservation, ChangeSet, FactoryArtifactReference, FactoryRepositoryPath,
@@ -15,9 +16,15 @@ pub struct VerifiedFactoryCandidateDeliverables {
   candidate: ChangeSet,
   manifest: FactoryArtifactReference,
   contract: CandidateDeliverableContract,
-  files: Vec<CandidateFileObservation>,
+  files: CandidateFileIndices,
   changes: Vec<CandidateFileObservation>,
 }
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct CandidateFileIndices {
+  cumulative: Vec<CandidateFileObservation>,
+  retained: Vec<CandidateFileObservation>,
+}
+
 impl VerifiedFactoryCandidateDeliverables {
   /// Returns the exact accepted Work, input and policy contract.
   #[must_use]
@@ -27,8 +34,16 @@ impl VerifiedFactoryCandidateDeliverables {
   /// Rejects protected source copied to any candidate path, including permitted public paths.
   /// The caller supplies only the already qualified bundle explicitly selected by validation.
   pub fn verify_protected(&self, tests: &ProtectedTestBundle) -> Result<(), crate::ApplicationError> {
+    self.verify_selected_protected(tests, self.candidate.subject().exact())
+  }
+
+  pub(crate) fn verify_selected_protected(
+    &self,
+    tests: &ProtectedTestBundle,
+    test_subject: &octacity_server_factory::ExactSubject,
+  ) -> Result<(), crate::ApplicationError> {
     if self.contract.accepted_contract() != tests.plan().accepted_contract()
-      || self.candidate.subject().exact()
+      || test_subject
         != tests
           .plan()
           .subject()
@@ -38,10 +53,11 @@ impl VerifiedFactoryCandidateDeliverables {
       return Err(crate::ApplicationError::invalid());
     }
     self
-      .contract
-      .verify_candidate(
+      .contract()
+      .verify_candidate_with_retained(
         &self.changes,
-        &self.files,
+        &self.files.cumulative,
+        &self.files.retained,
         &tests
           .files()
           .iter()
@@ -86,29 +102,11 @@ pub fn verify_factory_node_candidate_deliverables(
   capture_tool: &ImmutableReference,
   at: Timestamp,
 ) -> Result<VerifiedFactoryCandidateDeliverables, FactoryChangeSetError> {
-  let invalid = || FactoryChangeSetError::InvalidEvidence;
-  let candidate = verify_factory_node_change_set(intent, execution, outputs, capture_tool, at)?;
-  let document = outputs
-    .documents
-    .iter()
-    .find(|doc| doc.record.identity().logical_name.as_str() == CHANGE_SET_MANIFEST_OUTPUT)
-    .ok_or_else(invalid)?;
-  let manifest: CapturedChangeSetManifestV1 = serde_json::from_slice(&document.bytes).map_err(|_| invalid())?;
-  let contract = intent
-    .profile()
-    .capture_deliverables
-    .as_ref()
-    .ok_or_else(invalid)?
-    .freeze(intent.input())
-    .map_err(|_| invalid())?;
-  Ok(VerifiedFactoryCandidateDeliverables {
-    candidate,
-    manifest: crate::factory::execution::factory_node_build::artifact_reference(document).map_err(|_| invalid())?,
-    contract,
-    files: cumulative_files(intent, &manifest)?,
-    changes: candidate_files(&manifest.changed_paths)?,
-  })
+  verify_factory_node_change_set_manifest(intent, execution, outputs, capture_tool, at)?
+    .deliverables
+    .ok_or(FactoryChangeSetError::InvalidEvidence)
 }
+
 pub(crate) fn candidate_files(
   paths: &[octacity_protocol::CapturedChangeSetPathV1],
 ) -> Result<Vec<CandidateFileObservation>, FactoryChangeSetError> {
@@ -134,28 +132,36 @@ pub(crate) fn candidate_files(
     })
     .collect()
 }
-pub(crate) fn verify_deliverables(
+pub(super) fn qualify_deliverables(
   intent: &FlowBuildIntent,
   manifest: &CapturedChangeSetManifestV1,
-) -> Result<(), FactoryChangeSetError> {
-  if let Some(binding) = &intent.profile().capture_deliverables {
-    let contract = binding
-      .freeze(intent.input())
-      .map_err(|_| FactoryChangeSetError::InvalidEvidence)?;
-    contract
-      .verify_candidate(
-        &candidate_files(&manifest.changed_paths)?,
-        &cumulative_files(intent, manifest)?,
-        &[],
-      )
-      .map_err(|_| FactoryChangeSetError::InvalidEvidence)?;
-  }
-  Ok(())
+  candidate: &ChangeSet,
+  manifest_reference: FactoryArtifactReference,
+) -> Result<Option<VerifiedFactoryCandidateDeliverables>, FactoryChangeSetError> {
+  let Some(binding) = &intent.profile().capture_deliverables else {
+    return Ok(None);
+  };
+  let contract = binding
+    .freeze(intent.input())
+    .map_err(|_| FactoryChangeSetError::InvalidEvidence)?;
+  let files = cumulative_files(intent, manifest)?;
+  let changes = candidate_files(&manifest.changed_paths)?;
+  contract
+    .verify_candidate_with_retained(&changes, &files.cumulative, &files.retained, &[])
+    .map_err(|_| FactoryChangeSetError::InvalidEvidence)?;
+  Ok(Some(VerifiedFactoryCandidateDeliverables {
+    candidate: candidate.clone(),
+    manifest: manifest_reference,
+    contract,
+    files,
+    changes,
+  }))
 }
+
 fn cumulative_files(
   intent: &FlowBuildIntent,
   manifest: &CapturedChangeSetManifestV1,
-) -> Result<Vec<CandidateFileObservation>, FactoryChangeSetError> {
+) -> Result<CandidateFileIndices, FactoryChangeSetError> {
   let changes = manifest
     .cumulative_changes
     .as_ref()
@@ -170,33 +176,47 @@ fn cumulative_files(
   {
     return Err(FactoryChangeSetError::InvalidEvidence);
   }
-  candidate_files(&changes.changed_paths)
-}
-
-/// Restores mandatory deliverables from the exact retained capture bytes and original producer.
-/// Qualification uses the same immutable policy and file digests as fresh capture.
-pub(crate) fn restore_factory_node_candidate_deliverables(
-  record: &octacity_server_factory::FlowNodeRecord,
-  intent: &FlowBuildIntent,
-  execution: &FlowBuildExecution,
-  document: &crate::FactoryNodeBuildOutputDocument,
-  capture_tool: &ImmutableReference,
-) -> Result<VerifiedFactoryCandidateDeliverables, FactoryChangeSetError> {
-  let invalid = || FactoryChangeSetError::InvalidEvidence;
-  let candidate = crate::restore_factory_node_change_set(record, intent, execution, document, capture_tool)?;
-  let manifest: CapturedChangeSetManifestV1 = serde_json::from_slice(&document.bytes).map_err(|_| invalid())?;
-  let contract = intent
-    .profile()
-    .capture_deliverables
-    .as_ref()
-    .ok_or_else(invalid)?
-    .freeze(intent.input())
-    .map_err(|_| invalid())?;
-  Ok(VerifiedFactoryCandidateDeliverables {
-    candidate,
-    manifest: crate::factory::execution::factory_node_build::artifact_reference(document).map_err(|_| invalid())?,
-    contract,
-    files: cumulative_files(intent, &manifest)?,
-    changes: candidate_files(&manifest.changed_paths)?,
-  })
+  let paths = intent
+    .input()
+    .context()
+    .ok_or(FactoryChangeSetError::InvalidEvidence)?
+    .retained_deliverable_paths();
+  if !manifest
+    .retained_files
+    .keys()
+    .map(String::as_str)
+    .eq(paths.iter().map(FactoryRepositoryPath::as_str))
+  {
+    return Err(FactoryChangeSetError::InvalidEvidence);
+  }
+  let mut cumulative = candidate_files(&changes.changed_paths)?;
+  let mut retained = Vec::new();
+  for (path, digest) in paths.iter().zip(manifest.retained_files.values()) {
+    for index in [&manifest.changed_paths, &changes.changed_paths] {
+      if let Ok(position) = index.binary_search_by(|row| row.path.as_str().cmp(path.as_str())) {
+        let row = &index[position];
+        let regular_digest = match row.new_mode.as_str() {
+          "100644" | "100755" => row.content_sha256.as_ref(),
+          _ => None,
+        };
+        if regular_digest != digest.as_ref() {
+          return Err(FactoryChangeSetError::InvalidEvidence);
+        }
+      }
+    }
+    let content_digest = digest
+      .as_deref()
+      .map(str::parse)
+      .transpose()
+      .map_err(|_| FactoryChangeSetError::InvalidEvidence)?;
+    match cumulative.binary_search_by(|file| file.path.cmp(path)) {
+      Ok(index) => cumulative[index].content_digest = content_digest,
+      Err(_) if content_digest.is_some() => retained.push(CandidateFileObservation {
+        path: path.clone(),
+        content_digest,
+      }),
+      Err(_) => (),
+    }
+  }
+  Ok(CandidateFileIndices { cumulative, retained })
 }

@@ -699,3 +699,117 @@ closure or merge.
 A continuation with no `rework` policy only observes the PR. Automatic
 admission also requires the ordinary automatic launch policy and the
 published rework input binding.
+
+Publish a new Flow and Configuration from **Ticket delivery · PR rework**
+(`ticket-delivery:v12`) or **Ticket delivery · OctaCity PR rework**
+(`ticket-delivery:v13`) before the original Delivery Run. v12 uses the
+repository-neutral Delivery contract. v13 carries OctaCity's declared
+repository check plan into the trusted verifier. Keep automatic admission
+enabled and set `continuation.rework` explicitly. The monitor uses the
+original publication's pinned Configuration. Previously published Flows
+and Runs keep their contracts, including the v11 entry that ends at
+`pr_rework_pending_execution`. The stand's default presets stay the same.
+
+The entry sends ordinary Issue snapshots through the existing Delivery
+route. It recognizes follow-up Work by the exact immutable input schema
+and checks the observed head against the admitted Work revision. Coder
+receives that revision and up to 12 bounded notes. The selection alternates
+authorized reviews and confirmed required-check failures before adding extra
+notes from an event. Events outside the selected batch remain eligible for a
+later round under the same policy. An authorized change request without usable
+text receives a safe fallback note and counts toward the same limit. The v1
+input retains its original trigger set and admission identity. Review text
+participates in admission only for the v2 execution input. Long comments are
+shortened at a UTF-8 boundary after checking the whole comment for credential markers. Inline
+findings include the repository path and line when available. External notes
+are prompt data. Native event IDs still deduplicate admission, and the final
+preflight must produce the same frozen findings for a fresh admission.
+
+The new Work keeps the original Issue revision, task and acceptance
+artifacts, and publication receipt. Its accepted Issue summary uses the
+same field types and presence rules as the configured Delivery Flow.
+It takes the protected inventory and coverage from the successful verifier
+selected by the original publication's recorded mappings. This includes
+verification selected through a gate or recorded under a configured output
+name. Coder and Reviewer receive no protected files or inventory.
+The verifier rechecks the historical record, exact installed verifier,
+inventory and every protected file's bytes and retention before accepting
+the new candidate's verification. The v2 Context must select the exact pinned
+inventory, and historical recovery filters producers by that reference even
+when other inventories appear in the Context. It checks files one at a time
+against the pinned sizes and digests. File contents stay out of public diagnostics and
+model context. An absent historical handoff ends the Run at
+`pr_rework_inputs_unavailable`. A mismatched Work head ends it at
+`pr_rework_head_mismatch`. The Run also distinguishes missing or expired
+protected inputs from a verification proof or verifier that differs from
+the pinned values. The verifier checks the artifacts' actual retention again
+after input recovery, including when evidence collection reopens the inputs
+past the minimum retention promised by the original plan.
+After Build acceptance, these causes are retained as result rejections
+alongside the Build and its available usage, even if the Build failed or
+usage is unknown. A successor can observe that exact Build after the node
+dispatch deadline while its Run claim is current. Polls of an active Build
+read its ordinary state without reloading verifier inputs. If a failed Build's
+input proof cannot be restored, its stop still retains the Build and its
+available usage. Confirmed loss of the input proof appears as
+`validation_inputs_unavailable`, with the existing more specific rework
+rejections used when known. A known rejection remains in the stop receipt even
+when terminal accounting is unavailable. Final result qualification checks
+actual input retention and signed facts against the same observation time,
+after reading the retained Attempt. That observation also checks input retention
+when the command reader has already stopped on report expiry. Input loss takes
+precedence in both paths and preserves the stop's available usage. Expired
+protected inputs in a rework Run produce `pr_rework_verification_unavailable`.
+When the inputs are still retained, an expired result from a successful Build
+produces `validation_evidence_expired`
+with the available accounting. This includes reports whose verified publication
+metadata survives deletion of the bytes. A store that cannot list this verified
+history reports it as unavailable. A published-only list is insufficient to
+establish which reports existed or how many output bytes they used.
+The deadline still limits new dispatches and evidence freshness. Before a Build exists, a missing or
+corrupt inventory object pinned by a v2 rework input stops context preparation
+with the selected input name, even when its publication record remains.
+Transient storage failures remain retryable. Job compilation reuses the
+candidate verified under its dispatch claim. Terminal observation shares one
+verified materialization between signed Job comparison and verifier report
+validation. Later terminal observations check retention again.
+
+For an early v2 schema without the capture manifest field, admission and
+recovery compare material in that exact frozen shape. A schema that declares
+the capture reference checks a Flow's selection against the exact artifact
+identity, digest and size frozen from the original publication at admission.
+A conflicting selection fails in context preparation before reading the
+selected artifact. The original inventory, acceptance and verifier identities remain part of
+both comparisons.
+
+The existing Coder checks, independent Reviewer and required verifier
+gates qualify each new candidate. On correction, the Agent restores the
+previously verified candidate tree and uses the admitted PR head as the
+sole parent of the replacement commit. Coder receives the original PR
+notes alongside the latest Delivery findings. Agents must advertise
+`change_set_capture_on_work_base` for this recapture mode. For public deliverables,
+the Agent rechecks the previous publication's file paths in the new candidate
+tree. A source-only correction can keep an earlier required document, test, or
+script. Surviving inherited files and cumulative Work changes have separate
+bounded indices. A removed file supplies neither coverage nor a row in the
+inherited deliverable index. If the selected manifest is missing, expired
+or invalid, the Run names that input in its preparation failure. Temporary
+storage failures continue through the existing retry path. This uses
+`change_set_retained_deliverables`. Previously published Flows retain their
+original capture behavior. A successful rework
+reaches `pr_rework_verified`. Updating the original branch and PR is
+the next stage of the OpenSpec change.
+
+In the Flow editor, a fallback record can be disabled by an exact incoming
+schema and an optional field path within that incoming payload. An empty
+path disables the record for the whole matching schema. Keep its projection
+in the branch where the record is available.
+
+A mapping can test the fallback record's own presence. Required and alternate
+inputs on a single step must be compatible with the one incoming channel.
+The editor checks capture conditions against the server's UTF-8 byte limit
+for JSON pointers. In the candidate revision settings, enable Work-base capture
+and enter the field path. An enabled empty path selects the input root and
+uses the Work revision whenever a candidate is selected. Disabling the option
+clears the condition. Existing Flows with an absent or `null` condition keep
+their original capture parent.

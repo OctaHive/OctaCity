@@ -5,7 +5,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Hard encoded ceiling for one node's configured input selection.
 pub const MAX_FLOW_INPUT_BINDING_BYTES: usize = 16 * 1024;
@@ -58,6 +58,13 @@ pub enum FlowInputSource {
     /// RFC 6901 selection in the incoming payload.
     path: String,
   },
+  /// Omits the alias when a different incoming contract was admitted.
+  OptionalIncoming {
+    /// Exact optional incoming contract.
+    schema: crate::ImmutableReference,
+    /// RFC 6901 selection within a matching payload.
+    path: String,
+  },
   /// Structured immutable Work data, without provider-authored control metadata.
   Work {
     /// RFC 6901 selection in the owner-retained Work envelope.
@@ -75,6 +82,39 @@ pub enum FlowInputSource {
     /// RFC 6901 selection in the producing result view.
     path: String,
   },
+  /// Same retained record selection, omitted for an exact alternate incoming contract.
+  RecordUnlessIncoming {
+    /// Alternate incoming contract that makes this producer inapplicable.
+    schema: crate::ImmutableReference,
+    /// Omit the record only when this pointer is present in the matching payload.
+    /// The empty pointer preserves the contract-wide selection.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    unless_path: String,
+    /// Producing node in the same definition.
+    node: FactoryKey,
+    /// Required finite producer outcome.
+    outcome: FactoryKey,
+    /// Explicit view of the accepted record.
+    #[serde(default)]
+    view: FlowRecordView,
+    /// RFC 6901 selection within the view.
+    path: String,
+  },
+}
+
+impl FlowInputSource {
+  fn available(&self, incoming: Option<&crate::FlowIncomingData>) -> bool {
+    let matches = |expected| incoming.is_some_and(|input| input.payload().schema() == expected);
+    match self {
+      Self::OptionalIncoming { schema, .. } => matches(schema),
+      Self::RecordUnlessIncoming {
+        schema, unless_path, ..
+      } => !incoming.is_some_and(|input| {
+        input.payload().schema() == schema && input.payload().value().pointer(unless_path).is_some()
+      }),
+      _ => true,
+    }
+  }
 }
 
 /// Exact immutable content source read by one selected input projection.
@@ -133,6 +173,11 @@ pub(super) struct ProjectedInput {
   source_values: Value,
 }
 impl FlowInputBinding {
+  /// Explicitly declared sources used by this mapping.
+  pub fn sources(&self) -> &BTreeMap<FactoryKey, FlowInputSource> {
+    &self.sources
+  }
+
   /// Configured projection over the retained source aliases.
   pub fn mapping(&self) -> &FlowDataMapping {
     &self.mapping
@@ -164,47 +209,140 @@ impl FlowInputBinding {
     incoming: &crate::FlowValueSchema,
     target: &crate::FlowDataSchema,
   ) -> bool {
-    use super::mapping::{projection_segment, schema_pointer};
+    self.fits_input_state(Some((reference, incoming)), target)
+  }
+
+  pub(super) fn fits_without_incoming(&self, target: &crate::FlowDataSchema) -> bool {
+    self.fits_input_state(None, target)
+  }
+
+  fn fits_input_state(
+    &self,
+    channel: Option<(&crate::ImmutableReference, &crate::FlowValueSchema)>,
+    target: &crate::FlowDataSchema,
+  ) -> bool {
+    use super::mapping::{MappingGuards, PointerFit, projection_segment, schema_pointer};
     use crate::FlowValueSchema;
-    let mut known = BTreeMap::new();
+    use PointerFit::{Absent, Present, Unknown};
+    let mut selected = BTreeMap::new();
+    let mut disabled = BTreeSet::new();
+    let mut conditional = BTreeMap::new();
     for (alias, source) in &self.sources {
-      if let FlowInputSource::Incoming { schema, path } = source
-        && schema == reference
-      {
+      let (schema, path, optional) = match source {
+        FlowInputSource::Incoming { schema, path } => (schema, path, false),
+        FlowInputSource::OptionalIncoming { schema, path } => (schema, path, true),
+        FlowInputSource::RecordUnlessIncoming {
+          schema, unless_path, ..
+        } => {
+          if let Some((_, incoming)) = channel.filter(|(reference, _)| schema == *reference) {
+            if schema_pointer(incoming, unless_path, "", |_| true).is_none() {
+              return false;
+            }
+            conditional.insert(alias.as_str(), (unless_path, incoming));
+          }
+          continue;
+        }
+        _ => continue,
+      };
+      if let Some((_, incoming)) = channel.filter(|(reference, _)| schema == *reference) {
         let Some(shape) = schema_pointer(incoming, path, "", |_| false) else {
           return false;
         };
-        known.insert(alias, shape);
+        selected.insert(alias.as_str(), (shape, path));
+      } else if optional {
+        disabled.insert(alias.as_str());
+      } else {
+        return false;
       }
     }
-    if known.is_empty() {
+    if selected.is_empty() && conditional.is_empty() && disabled.is_empty() {
       return true;
     }
-    self.mapping.fits_pointers(target.shape(), |path, target, present| {
+    let record_present =
+      |alias: &str, (condition, incoming): &(&String, &FlowValueSchema), guards: &MappingGuards<'_>| {
+        if incoming.guarantees_pointer(condition) {
+          return Absent;
+        }
+        selected
+          .iter()
+          .filter_map(|(alias, (_, path))| {
+            let tail = condition.strip_prefix(path.as_str())?;
+            (tail.is_empty() || tail.starts_with('/')).then(|| format!("/{alias}{tail}"))
+          })
+          .find_map(|path| guards.proves(&path))
+          .map(|present| !present)
+          .or_else(|| guards.proves(&format!("/{alias}")))
+          .map_or(Unknown, |present| if present { Present } else { Absent })
+      };
+    self.mapping.fits_pointers(target.shape(), |path, target, guards| {
       if path.is_empty() {
-        let FlowValueSchema::Object { fields } = target else {
-          return false;
+        let Some(target) = target else {
+          return Present;
         };
-        return self.sources.keys().all(|alias| fields.contains_key(alias))
-          && known
-            .iter()
-            .all(|(alias, shape)| fields.get(*alias).is_some_and(|field| field.value().covers(shape)))
-          && fields
-            .iter()
-            .all(|(alias, field)| !field.is_required() || self.sources.contains_key(alias));
+        let FlowValueSchema::Object { fields } = target else {
+          return Absent;
+        };
+        let fits = self.sources.keys().all(|alias| {
+          let name = alias.as_str();
+          let availability = if disabled.contains(name) {
+            Absent
+          } else {
+            conditional
+              .get(name)
+              .map_or(Present, |condition| record_present(name, condition, guards))
+          };
+          match (availability, fields.get(alias)) {
+            (Absent, field) => field.is_none_or(|field| !field.is_required()),
+            (availability, Some(field)) => {
+              (!field.is_required() || matches!(availability, Present))
+                && selected.get(name).is_none_or(|(shape, _)| field.value().covers(shape))
+            }
+            _ => false,
+          }
+        }) && fields
+          .iter()
+          .all(|(alias, field)| !field.is_required() || self.sources.contains_key(alias));
+        return if fits { Present } else { Absent };
       }
       let Some((alias, tail)) = projection_segment(path) else {
-        return false;
+        return Absent;
       };
-      let Some((_, shape)) = known.iter().find(|(name, _)| name.as_str() == alias) else {
-        return self.sources.keys().any(|name| name.as_str() == alias);
+      if disabled.contains(alias.as_str()) {
+        return Absent;
+      }
+      if let Some(condition) = conditional.get(alias.as_str()) {
+        let availability = record_present(&alias, condition, guards);
+        if matches!(availability, Present) && guards.proves(path) == Some(false) {
+          return Absent;
+        }
+        return match (availability, target, tail.is_empty()) {
+          (Present, None, false) => Unknown,
+          (availability, _, _) => availability,
+        };
+      }
+      let Some((shape, _)) = selected.get(alias.as_str()) else {
+        return if self.sources.keys().any(|name| name.as_str() == alias) && target.is_some() {
+          Present
+        } else {
+          Unknown
+        };
       };
-      schema_pointer(shape, tail, &format!("/{alias}"), |optional| {
-        present
-          .iter()
-          .any(|guard| *guard == optional || guard.starts_with(&format!("{optional}/")))
-      })
-      .is_some_and(|source| target.covers(source))
+      if guards.proves(path) == Some(false) {
+        return Absent;
+      }
+      let prefix = format!("/{alias}");
+      match target {
+        None if schema_pointer(shape, tail, &prefix, |_| true).is_none() => Absent,
+        None if guards.proves(path) == Some(true) || shape.guarantees_pointer(tail) => Present,
+        None => Unknown,
+        Some(target)
+          if schema_pointer(shape, tail, &prefix, |optional| guards.proves(optional) == Some(true))
+            .is_some_and(|source| target.covers(source)) =>
+        {
+          Present
+        }
+        Some(_) => Absent,
+      }
     })
   }
 
@@ -225,6 +363,21 @@ impl FlowInputBinding {
   pub fn incoming_schemas(&self) -> impl Iterator<Item = &crate::ImmutableReference> {
     self.sources.values().filter_map(|source| match source {
       FlowInputSource::Incoming { schema, .. } => Some(schema),
+      _ => None,
+    })
+  }
+
+  /// Exact alternate inputs accepted by this binding.
+  pub fn optional_incoming_schemas(&self) -> impl Iterator<Item = &crate::ImmutableReference> {
+    self.sources.values().filter_map(|source| match source {
+      FlowInputSource::OptionalIncoming { schema, .. } => Some(schema),
+      _ => None,
+    })
+  }
+
+  pub(super) fn record_exceptions(&self) -> impl Iterator<Item = &crate::ImmutableReference> {
+    self.sources.values().filter_map(|source| match source {
+      FlowInputSource::RecordUnlessIncoming { schema, .. } => Some(schema),
       _ => None,
     })
   }
@@ -253,12 +406,13 @@ impl FlowInputBinding {
     self
       .sources
       .values()
-      .any(|source| matches!(source,FlowInputSource::Record{node:selected,..} if selected==node))
+      .any(|source| matches!(source,FlowInputSource::Record{node:selected,..} | FlowInputSource::RecordUnlessIncoming{node:selected,..} if selected==node))
   }
 
   pub(super) fn validate_sources(&self, nodes: &[crate::FlowNodeDefinition]) -> Result<(), FactoryError> {
     for source in self.sources.values() {
-      if let FlowInputSource::Record { node, outcome, .. } = source
+      if let FlowInputSource::Record { node, outcome, .. } | FlowInputSource::RecordUnlessIncoming { node, outcome, .. } =
+        source
         && nodes
           .iter()
           .find(|declared| declared.key() == node)
@@ -276,12 +430,17 @@ impl FlowInputBinding {
       return Err(invalid());
     }
     for source in sources.values() {
+      if let FlowInputSource::RecordUnlessIncoming { unless_path, .. } = source {
+        validate_pointer(unless_path)?;
+      }
       match source {
         FlowInputSource::NodeConfiguration { path }
         | FlowInputSource::Work { path }
         | FlowInputSource::Predecessor { path, .. }
         | FlowInputSource::Record { path, .. }
+        | FlowInputSource::RecordUnlessIncoming { path, .. }
         | FlowInputSource::Incoming { path, .. }
+        | FlowInputSource::OptionalIncoming { path, .. }
         | FlowInputSource::CallerInput { path } => validate_pointer(path)?,
       }
     }
@@ -311,12 +470,17 @@ impl FlowInputBinding {
           .1;
         vec![(source, tail.to_owned())]
       };
-      for (source, tail) in selections {
+      for (source, tail) in selections
+        .into_iter()
+        .filter(|(source, _)| source.available(context.incoming))
+      {
         let read = match source {
-          FlowInputSource::Incoming { path, .. } => FlowInputRead::Incoming {
-            digest: projected.incoming_digest.ok_or_else(invalid)?,
-            path: format!("{path}{tail}"),
-          },
+          FlowInputSource::Incoming { path, .. } | FlowInputSource::OptionalIncoming { path, .. } => {
+            FlowInputRead::Incoming {
+              digest: projected.incoming_digest.ok_or_else(invalid)?,
+              path: format!("{path}{tail}"),
+            }
+          }
           FlowInputSource::CallerInput { path } => FlowInputRead::Caller {
             digest: projected.caller_input_digest.ok_or_else(invalid)?,
             path: format!("{path}{tail}"),
@@ -326,6 +490,13 @@ impl FlowInputBinding {
             outcome,
             view,
             path,
+          }
+          | FlowInputSource::RecordUnlessIncoming {
+            node,
+            outcome,
+            view,
+            path,
+            ..
           } => FlowInputRead::Record {
             reference: FlowRecordReference::from_record(select_record(context, node, outcome)?)?,
             view: *view,
@@ -352,6 +523,7 @@ impl FlowInputBinding {
     let sources = self
       .sources
       .iter()
+      .filter(|(_, source)| source.available(context.incoming))
       .map(|(alias, source)| {
         let value = match source {
           FlowInputSource::NodeConfiguration { path } => {
@@ -391,7 +563,7 @@ impl FlowInputBinding {
             let selected = project_record(record, *view, path, &mut remaining)?;
             return Ok((alias.as_str().to_owned(), selected));
           }
-          FlowInputSource::Incoming { schema, path } => {
+          FlowInputSource::Incoming { schema, path } | FlowInputSource::OptionalIncoming { schema, path } => {
             let incoming = context.incoming.ok_or_else(invalid)?;
             incoming.verify(context.work, context.admitted)?;
             if incoming.payload().schema() != schema {
@@ -406,6 +578,13 @@ impl FlowInputBinding {
             outcome,
             view,
             path,
+          }
+          | FlowInputSource::RecordUnlessIncoming {
+            node,
+            outcome,
+            view,
+            path,
+            ..
           } => {
             let record = select_record(context, node, outcome)?;
             let reference = FlowRecordReference::from_record(record)?;

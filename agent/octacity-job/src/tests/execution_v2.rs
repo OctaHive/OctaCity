@@ -1878,6 +1878,7 @@ async fn captured_factory_job_with_observation(
       .unwrap()
       .mode = FactoryMountModeV3::ReadOnly;
     spec.factory.as_mut().unwrap().change_set_materialization = Some(octacity_protocol::ChangeSetMaterializationV3 {
+      keep_base_head: false,
       bundle_input: "accepted-change-set-bundle".to_owned(),
       manifest_input: "accepted-change-set-manifest".to_owned(),
       candidate_revision: "abcdef0123456789abcdef0123456789abcdef01".to_owned(),
@@ -2079,6 +2080,7 @@ async fn rejects_requested_change_set_materialization_before_source_when_unconfi
   let mut causality = capture_causality();
   causality.change_set_capture = None;
   causality.change_set_materialization = Some(octacity_protocol::ChangeSetMaterializationV3 {
+    keep_base_head: false,
     bundle_input,
     manifest_input,
     candidate_revision: "abcdef0123456789abcdef0123456789abcdef01".to_owned(),
@@ -2184,6 +2186,7 @@ impl ChangeSetCapturer for FakeChangeSetCapturer {
           sha256: DIGEST.to_owned(),
         },
         changed_paths: Vec::new(),
+        retained_files: Default::default(),
         cumulative_changes: None,
         bundle,
         patch: None,
@@ -2488,6 +2491,7 @@ fn capture_causality() -> FactoryCausalityV3 {
     source_scope: None,
     source_write_paths: None,
     change_set_capture: Some(ChangeSetCaptureV3 {
+      retained_paths: Vec::new(),
       author_name: "OctaCity Factory".to_owned(),
       author_email: "factory@octacity.invalid".to_owned(),
       committed_at: 1_767_225_600,

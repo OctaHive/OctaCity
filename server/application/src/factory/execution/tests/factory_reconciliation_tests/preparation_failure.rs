@@ -3,7 +3,7 @@ use super::*;
 use crate::factory_node_test_support::{Builds, Outputs};
 use octacity_server_factory::*;
 
-struct InvalidInputs(Option<FactoryKey>);
+struct InvalidInputs(Option<(FactoryKey, crate::ApplicationFailure)>);
 #[async_trait]
 impl crate::FactoryFlowInputPreparer for InvalidInputs {
   async fn prepare(
@@ -12,9 +12,9 @@ impl crate::FactoryFlowInputPreparer for InvalidInputs {
     _: &crate::FactoryNodeTarget,
   ) -> Result<FlowNodeInput, crate::ApplicationError> {
     Err(match &self.0 {
-      Some(input) => crate::ApplicationError::ContextInputUnavailable {
+      Some((input, failure)) => crate::ApplicationError::ContextInputUnavailable {
         input: input.clone(),
-        failure: crate::ApplicationFailure::Invalid,
+        failure: *failure,
       },
       None => crate::ApplicationError::invalid(),
     })
@@ -28,10 +28,18 @@ fn invalid_flow_preparation_is_retained_as_blocked_in_run_details_without_an_att
 
 #[test]
 fn invalid_context_input_retains_its_safe_name_in_run_details_after_recovery() {
-  assert_invalid_flow_preparation(Some(key("candidate_manifest")));
+  assert_invalid_flow_preparation(Some((key("candidate_manifest"), crate::ApplicationFailure::Invalid)));
 }
 
-fn assert_invalid_flow_preparation(input: Option<FactoryKey>) {
+#[test]
+fn missing_retained_delivery_manifest_stops_with_its_safe_context_name() {
+  assert_invalid_flow_preparation(Some((
+    key("retained_deliverable_manifest"),
+    crate::ApplicationFailure::NotFound,
+  )));
+}
+
+fn assert_invalid_flow_preparation(input: Option<(FactoryKey, crate::ApplicationFailure)>) {
   run_to_completion(async {
     let fixture = octacity_server_store::testing::factory_node_journal_contract_fixture();
     let run = fixture.admission.run.id();
@@ -91,11 +99,11 @@ fn assert_invalid_flow_preparation(input: Option<FactoryKey>) {
     let wire = serde_json::to_value(details.diagnostics).unwrap();
     assert_eq!(wire["flow_failure"]["node"], node.as_str());
     assert_eq!(wire["flow_failure"]["phase"], "input_preparation");
-    if input.is_some() {
+    if let Some((input, _)) = &input {
       assert_eq!(
         wire["flow_failure"]["reason"],
         serde_json::json!({
-          "kind":"context_input_invalid", "input":"candidate_manifest"
+          "kind":"context_input_invalid", "input":input
         })
       );
     }

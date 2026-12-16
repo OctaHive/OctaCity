@@ -659,8 +659,7 @@ function renameAgentOutcome(
     if (edge.predecessor === node && edge.outcome === old) edge.outcome = name;
   for (const step of root.nodes) {
     for (const source of Object.values(step.input_binding?.sources ?? {}))
-      if (source.source === 'record' && source.node === node && source.outcome === old)
-        source.outcome = name;
+      if ('node' in source && source.node === node && source.outcome === old) source.outcome = name;
     if (
       step.code?.kind === 'source' &&
       step.code.revision.kind === 'accepted_candidate' &&
@@ -710,7 +709,7 @@ function renameNode(value: Draft, index: number, name: string): Draft {
     )
       target.code = { ...target.code, revision: { ...target.code.revision, node: name } };
     for (const source of Object.values(target.input_binding?.sources ?? {}))
-      if (source.source === 'record' && source.node === old) source.node = name;
+      if ('node' in source && source.node === old) source.node = name;
   }
   return next;
 }

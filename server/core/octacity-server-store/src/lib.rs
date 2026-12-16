@@ -51,6 +51,7 @@ pub use issues::issue_source_resolution::*;
 pub use issues::issue_source_status::*;
 pub use issues::issue_workflow::*;
 pub use issues::pr_monitor::*;
+pub use issues::pr_rework_material::*;
 
 pub use cicd::agents::agent_model::{SetAgentEnabled, SetAgentEnabledOutcome};
 pub use cicd::agents::agent_resources::{AgentResourceObservation, AgentResourceStore, AgentResources};
@@ -250,6 +251,7 @@ pub use factory::execution::factory_phase_pool::{
   observe_phase_pool_candidate, phase_pool_dependency_ready, phase_pool_run_budget_ready, phase_pool_selection,
   phase_pool_selection_active, phase_pool_work_digest, plan_phase_pool_selection,
 };
+pub use factory::execution::factory_record_source::SelectedFlowRecordSource;
 pub use factory::execution::factory_retention_model::{
   AdvanceFactoryRetentionWork, ClaimFactoryRetentionWork, FactoryArtifactRole, FactoryRetentionPassOutcome,
   FactoryRetentionPhase, FactoryRetentionWorkClaim, FailFactoryRetentionWork, MAX_FACTORY_RETENTION_CLEANUP_BATCH_SIZE,

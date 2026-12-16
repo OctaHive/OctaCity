@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import type { FlowAuthoringServices } from './FlowPrimitives';
 import { FlowWorkTask } from './FlowWorkTask';
 import { useDraftRowKeys } from '../../shared/useDraftRowKeys';
@@ -27,9 +28,13 @@ const SOURCES = {
   caller_input: 'factory.source.caller_input',
   predecessor: 'factory.source.predecessor',
   incoming: 'factory.source.incoming',
+  optional_incoming: 'factory.source.optional_incoming',
   work: 'factory.source.work',
   record: 'factory.source.record',
+  record_unless_incoming: 'factory.source.record_unless_incoming',
 } satisfies Record<Source['source'], MessageKey>;
+const SCHEMA_SOURCES = new Set<string>(['incoming', 'optional_incoming', 'record_unless_incoming']);
+const MAX_SOURCE_PATH_BYTES = FACTORY_AUTHORING_SCHEMAS.FactoryFlowPointer['x-max-utf8-bytes'];
 const CONTEXT = {
   task: 'factory.context.task',
   specification: 'factory.context.specification',
@@ -81,6 +86,8 @@ export function FlowBindings({
     Number(!!node.context_binding?.work_task) +
     Number(!!node.context_binding?.work_acceptance);
   const candidate = node.context_binding?.candidate_revision;
+  const captureOnWorkBase = node.context_binding?.capture_on_work_base_when_present;
+  const captureOnWorkBaseHelpId = useId();
   const updateSources = (sources: Record<string, Source>) =>
     onChange({
       ...node,
@@ -174,7 +181,7 @@ export function FlowBindings({
               ariaLabel={t('factory.inputSource')}
               value={source.source}
               options={Object.entries(SOURCES)
-                .filter(([kind]) => kind !== 'incoming' || schemas.length > 0)
+                .filter(([kind]) => !SCHEMA_SOURCES.has(kind) || schemas.length > 0)
                 .map(([kind, label]) => ({ value: kind, label: t(label) }))}
               onValueChange={(kind) => {
                 const schema = schemas[0];
@@ -182,17 +189,25 @@ export function FlowBindings({
                 let next: Source;
                 switch (kind) {
                   case 'incoming':
+                  case 'optional_incoming':
                     if (!schema) return;
                     next = { source: kind, path: '', schema: schema.reference };
                     break;
                   case 'record':
-                    next = {
-                      source: kind,
+                  case 'record_unless_incoming': {
+                    const record = {
                       path: '',
                       node: first?.key ?? '',
                       outcome: first?.outcomes[0]?.key ?? '',
                     };
+                    if (kind === 'record_unless_incoming') {
+                      if (!schema) return;
+                      next = { ...record, source: kind, schema: schema.reference };
+                    } else {
+                      next = { ...record, source: kind };
+                    }
                     break;
+                  }
                   case 'node_configuration':
                   case 'caller_input':
                   case 'predecessor':
@@ -208,14 +223,29 @@ export function FlowBindings({
             <label>
               {t('factory.sourcePath')}
               <input
-                maxLength={1024}
+                maxLength={MAX_SOURCE_PATH_BYTES}
                 value={source.path}
                 onChange={(event) =>
                   updateSources({ ...sources, [name]: { ...source, path: event.target.value } })
                 }
               />
             </label>
-            {source.source === 'incoming' ? (
+            {source.source === 'record_unless_incoming' ? (
+              <label>
+                {t('factory.alternateInputPath')}
+                <input
+                  maxLength={MAX_SOURCE_PATH_BYTES}
+                  value={source.unless_path ?? ''}
+                  onChange={(event) =>
+                    updateSources({
+                      ...sources,
+                      [name]: { ...source, unless_path: event.target.value },
+                    })
+                  }
+                />
+              </label>
+            ) : null}
+            {'schema' in source ? (
               <FlowSchemaSelect
                 schemas={schemas}
                 nodes={root.nodes}
@@ -230,7 +260,7 @@ export function FlowBindings({
                 }}
               />
             ) : null}
-            {source.source === 'record' ? (
+            {'node' in source ? (
               <>
                 <SelectMenu
                   ariaLabel={t('factory.sourceNode')}
@@ -260,7 +290,9 @@ export function FlowBindings({
                 />
               </>
             ) : null}
-            {source.source === 'record' || source.source === 'predecessor' ? (
+            {source.source === 'record' ||
+            source.source === 'record_unless_incoming' ||
+            source.source === 'predecessor' ? (
               <SelectMenu
                 ariaLabel={t('factory.recordView')}
                 value={source.view ?? 'payload'}
@@ -303,7 +335,12 @@ export function FlowBindings({
                 candidate_revision: event.target.checked
                   ? { value: { mapping: 'pointer', path: '' } }
                   : null,
-                ...(!event.target.checked ? { candidate_when_present: null } : {}),
+                ...(!event.target.checked && {
+                  candidate_when_present: null,
+                  ...(captureOnWorkBase != null && {
+                    capture_on_work_base_when_present: null,
+                  }),
+                }),
               })
             }
           />
@@ -320,6 +357,34 @@ export function FlowBindings({
               value={node.context_binding?.candidate_when_present}
               onChange={(candidate_when_present) => updateContext({ candidate_when_present })}
             />
+            <label>
+              <input
+                type="checkbox"
+                checked={captureOnWorkBase != null}
+                onChange={(event) =>
+                  updateContext({
+                    capture_on_work_base_when_present: event.target.checked ? '' : null,
+                  })
+                }
+              />
+              {t('factory.captureOnWorkBase')}
+            </label>
+            {captureOnWorkBase != null ? (
+              <>
+                <label>
+                  {t('factory.captureOnWorkBasePath')}
+                  <input
+                    aria-describedby={captureOnWorkBaseHelpId}
+                    maxLength={MAX_SOURCE_PATH_BYTES}
+                    value={captureOnWorkBase}
+                    onChange={(event) =>
+                      updateContext({ capture_on_work_base_when_present: event.target.value })
+                    }
+                  />
+                </label>
+                <small id={captureOnWorkBaseHelpId}>{t('factory.captureOnWorkBaseHelp')}</small>
+              </>
+            ) : null}
           </fieldset>
         ) : null}
         <ContextEntries
@@ -354,7 +419,11 @@ function ContextGuard({
   return (
     <label>
       {t('factory.contextWhenPresent')}
-      <input value={value ?? ''} onChange={(event) => onChange(event.target.value || null)} />
+      <input
+        maxLength={MAX_SOURCE_PATH_BYTES}
+        value={value ?? ''}
+        onChange={(event) => onChange(event.target.value || null)}
+      />
     </label>
   );
 }

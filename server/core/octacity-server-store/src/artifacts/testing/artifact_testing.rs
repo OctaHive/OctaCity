@@ -41,6 +41,7 @@ struct ArtifactMemoryState {
 /// Deterministic logical Artifact adapter used by the shared behavioral contract.
 pub struct InMemoryArtifactRecordStore {
   lease: ArtifactLeaseFixture,
+  upload_retention: ArtifactRetentionPolicy,
   state: Mutex<ArtifactMemoryState>,
 }
 
@@ -50,8 +51,15 @@ impl InMemoryArtifactRecordStore {
   pub fn new(lease: ArtifactLeaseFixture) -> Self {
     Self {
       lease,
+      upload_retention: ArtifactRetentionPolicy::Keep,
       state: Mutex::new(ArtifactMemoryState::default()),
     }
+  }
+
+  /// Publishes new test uploads with the supplied immutable retention policy.
+  pub fn with_upload_retention(mut self, retention: ArtifactRetentionPolicy) -> Self {
+    self.upload_retention = retention;
+    self
   }
 
   fn require_lease(
@@ -72,6 +80,38 @@ impl InMemoryArtifactRecordStore {
       return Err(StoreError::Expired { lease: access.lease_id });
     }
     Ok(())
+  }
+
+  fn list_outputs(
+    &self,
+    query: ListPublishedArtifacts,
+    include_expired: bool,
+  ) -> Result<Vec<ArtifactUploadRecord>, StoreError> {
+    if query.limit == 0 || query.limit > crate::MAX_ARTIFACT_PAGE_SIZE {
+      return Err(invalid(StoreOperation::ListPublishedArtifacts));
+    }
+    Ok(
+      self
+        .state
+        .lock()
+        .map_err(|_| StoreError::Unavailable)?
+        .uploads
+        .values()
+        .filter(|upload| {
+          let record = &upload.artifact;
+          let identity = record.identity();
+          identity.build_id == query.build_id
+            && query.attempt_id.is_none_or(|attempt| attempt == identity.attempt_id)
+            && query.visibility.allows(&identity.artifact_id)
+            && (record.state().is_visible()
+              || (include_expired
+                && record.published_at().is_some()
+                && matches!(record.state(), ArtifactState::Expired | ArtifactState::Deleted)))
+        })
+        .take(usize::from(query.limit))
+        .cloned()
+        .collect(),
+    )
   }
 }
 
@@ -135,6 +175,13 @@ impl ArtifactRecordStore for InMemoryArtifactRecordStore {
     state
       .records
       .insert(request.expected_identity.artifact_id, updated.clone());
+    if let Some(upload) = state
+      .uploads
+      .values_mut()
+      .find(|upload| upload.artifact.identity().artifact_id == request.expected_identity.artifact_id)
+    {
+      upload.artifact = updated.clone();
+    }
     Ok(updated)
   }
 
@@ -153,7 +200,7 @@ impl ArtifactRecordStore for InMemoryArtifactRecordStore {
       media_type: request.media_type.clone(),
       size_bytes: request.size_bytes,
       digest: request.digest,
-      retention: ArtifactRetentionPolicy::Keep,
+      retention: self.upload_retention,
     };
     self.require_lease(request.lease, &placeholder, request.reserved_at)?;
     if request.job_id != self.lease.job_id
@@ -274,30 +321,14 @@ impl ArtifactRecordStore for InMemoryArtifactRecordStore {
     &self,
     query: ListPublishedArtifacts,
   ) -> Result<Vec<ArtifactUploadRecord>, StoreError> {
-    if query.limit == 0 || query.limit > crate::MAX_ARTIFACT_PAGE_SIZE {
-      return Err(invalid(StoreOperation::ListPublishedArtifacts));
-    }
-    if query.visibility.kind() == crate::ReadVisibilityKind::None {
-      return Ok(Vec::new());
-    }
-    Ok(
-      self
-        .state
-        .lock()
-        .map_err(|_| StoreError::Unavailable)?
-        .uploads
-        .values()
-        .filter(|upload| query.visibility.allows(&upload.artifact.identity().artifact_id))
-        .filter(|upload| upload.artifact.identity().build_id == query.build_id && upload.artifact.state().is_visible())
-        .filter(|upload| {
-          query
-            .attempt_id
-            .is_none_or(|attempt| upload.artifact.identity().attempt_id == attempt)
-        })
-        .take(usize::from(query.limit))
-        .cloned()
-        .collect(),
-    )
+    self.list_outputs(query, false)
+  }
+
+  async fn list_verified_build_outputs(
+    &self,
+    query: ListPublishedArtifacts,
+  ) -> Result<Vec<ArtifactUploadRecord>, StoreError> {
+    self.list_outputs(query, true)
   }
 
   async fn has_published_artifact_from_producer(

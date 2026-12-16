@@ -72,6 +72,16 @@ pub trait ArtifactRecordStore: Send + Sync {
     query: ListPublishedArtifacts,
   ) -> Result<Vec<ArtifactUploadRecord>, StoreError>;
 
+  /// Recovers metadata for previously published Build outputs, including retention tombstones.
+  /// Metadata returned here does not authorize downloading expired or deleted bytes.
+  /// Stores without a retained history projection report it as unavailable.
+  async fn list_verified_build_outputs(
+    &self,
+    _query: ListPublishedArtifacts,
+  ) -> Result<Vec<ArtifactUploadRecord>, StoreError> {
+    Err(StoreError::Unavailable)
+  }
+
   /// Checks for a published raw Artifact from one exact Job and producer.
   /// The upload-key prefix includes any namespace delimiter selected by the caller.
   async fn has_published_artifact_from_producer(

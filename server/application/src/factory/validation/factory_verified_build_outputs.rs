@@ -1,6 +1,6 @@
 //! Shared terminal-Attempt fencing for installed ordinary output verifiers.
 use crate::{
-  ApplicationError, FactoryNodeBuildOutputObservation, FactoryNodeBuildOutputSource, FactoryNodeBuildOutputs,
+  ApplicationError, ApplicationFailure, FactoryNodeBuildOutputObservation, FactoryNodeBuildOutputSource,
   OrdinaryBuildApplicationError,
 };
 use async_trait::async_trait;
@@ -13,14 +13,17 @@ pub(crate) struct VerifiedNodeBuildOutputs<'a, B, O, F> {
   pub builds: &'a B,
   pub source: &'a O,
   pub intent: &'a FlowBuildIntent,
-  pub verify: F,
+  pub validation: Option<&'a crate::FactoryProtectedValidationMaterialization>,
+  /// Qualifies the source observation after the Attempt is authenticated.
+  /// A returned rejection may stop a verified result or refine an existing stop.
+  pub qualify: F,
 }
 #[async_trait]
 impl<B, O, F> FactoryNodeBuildOutputSource for VerifiedNodeBuildOutputs<'_, B, O, F>
 where
   B: BuildQueryStore,
   O: FactoryNodeBuildOutputSource,
-  F: Fn(&FlowBuildExecution, &FactoryNodeBuildOutputs) -> Result<Option<FlowResultRejection>, ApplicationError>
+  F: Fn(&FlowBuildExecution, &FactoryNodeBuildOutputObservation) -> Result<Option<FlowResultRejection>, ApplicationError>
     + Send
     + Sync,
 {
@@ -37,7 +40,14 @@ where
     attempt_id: AttemptId,
     max_bytes: u64,
   ) -> Result<FactoryNodeBuildOutputObservation, OrdinaryBuildApplicationError> {
-    let outputs = self.source.published_outputs(build, attempt_id, max_bytes).await?;
+    let outputs = if let Some(validation) = self.validation {
+      self
+        .source
+        .published_outputs_with_validation(build, attempt_id, max_bytes, validation)
+        .await?
+    } else {
+      self.source.published_outputs(build, attempt_id, max_bytes).await?
+    };
     let attempt = self.builds.attempt(attempt_id).await.map_err(|error| match error {
       StoreError::Unavailable => OrdinaryBuildApplicationError::Unavailable,
       _ => OrdinaryBuildApplicationError::Invalid,
@@ -52,19 +62,24 @@ where
       attempt.jobs.iter().map(|job| job.id()).collect(),
     )
     .map_err(|_| OrdinaryBuildApplicationError::Invalid)?;
-    if let FactoryNodeBuildOutputObservation::Verified(verified) = &outputs
-      && let Some(rejection) =
-        (self.verify)(&execution, verified).map_err(|_| OrdinaryBuildApplicationError::Invalid)?
-    {
-      return Ok(FactoryNodeBuildOutputObservation::ExecutionStopped {
-        // The attempt was charged at admission, even though its result was rejected.
-        usage: BudgetUsage {
-          attempts: 0,
-          ..verified.usage
-        },
-        rejection: Some(rejection),
-      });
-    }
-    Ok(outputs)
+    let Some(rejection) = (self.qualify)(&execution, &outputs).map_err(|error| match error.classification() {
+      ApplicationFailure::Unavailable => OrdinaryBuildApplicationError::Unavailable,
+      _ => OrdinaryBuildApplicationError::Invalid,
+    })?
+    else {
+      return Ok(outputs);
+    };
+    let usage = match outputs {
+      // The attempt was charged at admission, even though its result was rejected.
+      FactoryNodeBuildOutputObservation::Verified(verified) => Some(BudgetUsage {
+        attempts: 0,
+        ..verified.usage
+      }),
+      FactoryNodeBuildOutputObservation::ExecutionStopped { usage, .. } => usage,
+    };
+    Ok(FactoryNodeBuildOutputObservation::ExecutionStopped {
+      usage,
+      rejection: Some(rejection),
+    })
   }
 }

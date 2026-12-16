@@ -2,8 +2,9 @@ use super::*;
 
 pub(super) fn insert(schemas: &mut Map<String, Value>) {
   let bounds = octacity_server_application::factory_configuration_document_bounds();
+  let pointer = || nullable(schema_ref("FactoryFlowPointer"));
   schemas.insert("FactoryFlowContextSelection".to_owned(),object([
-    ("when_present",nullable(json!({"type":"string"}))),
+    ("when_present",pointer()),
     ("source_kind",json!({"type":"string","enum":["task","specification","typed_result","bounded_summary","evidence","policy","repository_range","repository_fragment"]})),
     ("source",schema_ref("FactoryFlowDataMapping")),
   ], &["source_kind","source"]));
@@ -14,7 +15,9 @@ pub(super) fn insert(schemas: &mut Map<String, Value>) {
         ("work_task", key()),
         ("work_acceptance", key()),
         ("candidate_revision", nullable(schema_ref("FactoryFlowDataMapping"))),
-        ("candidate_when_present", nullable(json!({"type":"string"}))),
+        ("candidate_when_present", pointer()),
+        ("capture_on_work_base_when_present", pointer()),
+        ("retained_deliverable_manifest_path", pointer()),
         (
           "entries",
           bounded_map(schema_ref("FactoryFlowContextSelection"), bounds.schema_entries),

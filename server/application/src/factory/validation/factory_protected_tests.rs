@@ -71,8 +71,27 @@ pub fn factory_protected_test_materialization(
   files: &[ArtifactRecord],
   at: Timestamp,
 ) -> Result<Vec<octacity_protocol::ProtectedInputV3>, ApplicationError> {
+  materialize_selected_tests(
+    input,
+    input.exact_resource().map_err(|_| ApplicationError::invalid())?,
+    bundle,
+    manifest,
+    files,
+    at,
+  )
+}
+
+/// The test subject is selected by the trusted verifier and can be the original Delivery base.
+pub(super) fn materialize_selected_tests(
+  input: &FlowNodeInput,
+  test_subject: &octacity_server_factory::ExactSubject,
+  bundle: &ProtectedTestBundle,
+  manifest: &ArtifactRecord,
+  files: &[ArtifactRecord],
+  at: Timestamp,
+) -> Result<Vec<octacity_protocol::ProtectedInputV3>, ApplicationError> {
   let invalid = ApplicationError::invalid;
-  if bundle.plan().subject().exact().map_err(|_| invalid())? != input.exact_resource().map_err(|_| invalid())?
+  if bundle.plan().subject().exact().map_err(|_| invalid())? != test_subject
     || input.context().is_none_or(|context| {
       !context.entries().iter().any(
         |entry| matches!(entry.source(),FactoryContextReference::Artifact(artifact) if artifact == bundle.artifact()),

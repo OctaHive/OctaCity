@@ -9,6 +9,7 @@ mod fields;
 mod input;
 mod issue_delivery;
 mod release;
+mod rework;
 #[cfg(test)]
 mod tests;
 pub use contracts::*;
@@ -22,7 +23,17 @@ use std::sync::Arc;
 /// Resolves the released v7 template with the same optional branch selection as an ordinary launch.
 #[cfg(any(test, feature = "test-support"))]
 pub fn delivery_v7_template_fixture() -> FlowDefinitionTemplate {
-  let release = release::ISSUE_DELIVERY_CHECK_PLAN;
+  delivery_template_fixture(release::ISSUE_DELIVERY_CHECK_PLAN)
+}
+
+/// Resolves the released v13 template for the shared Delivery contract tests.
+#[cfg(any(test, feature = "test-support"))]
+pub fn delivery_v13_template_fixture() -> FlowDefinitionTemplate {
+  delivery_template_fixture(release::OCTACITY_DELIVERY_REWORK_EXECUTION)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn delivery_template_fixture(release: release::Release) -> FlowDefinitionTemplate {
   let (mut template, _) = release.load().unwrap();
   delivery::without_command(&mut template, &release.parameters().unwrap().optional_command.unwrap());
   template

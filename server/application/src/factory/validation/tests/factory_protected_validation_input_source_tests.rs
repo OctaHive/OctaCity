@@ -116,19 +116,22 @@ impl octacity_server_store::BuildQueryStore for RetainedBuilds {
   }
 }
 struct SelectedBytes {
-  values: std::collections::BTreeMap<octacity_server_domain::ArtifactId, Vec<u8>>,
+  values: std::sync::Mutex<std::collections::BTreeMap<octacity_server_domain::ArtifactId, Vec<u8>>>,
   calls: std::sync::Mutex<Vec<octacity_server_domain::ArtifactId>>,
 }
 #[async_trait]
 impl ArtifactByteReader for SelectedBytes {
   async fn read_published(&self, object: &ArtifactObject, maximum: u64) -> Result<Vec<u8>, ArtifactStoreError> {
+    self.calls.lock().unwrap().push(object.artifact_id());
     let bytes = self
       .values
+      .lock()
+      .unwrap()
       .get(&object.artifact_id())
-      .expect("only selected inventory and capture metadata may be read");
+      .cloned()
+      .ok_or(ArtifactStoreError::NotFound)?;
     assert!(bytes.len() as u64 <= maximum);
-    self.calls.lock().unwrap().push(object.artifact_id());
-    Ok(bytes.clone())
+    Ok(bytes)
   }
 }
 fn rebound(
@@ -609,7 +612,10 @@ async fn published_row(document: &FactoryNodeBuildOutputDocument) -> octacity_se
     .finish_artifact_verification(verify, ArtifactVerificationResult::Verified)
     .await
     .unwrap();
-  store.published_artifact(id.artifact_id).await.unwrap()
+  let mut published = store.published_artifact(id.artifact_id).await.unwrap();
+  // The in-memory uploader defaults to Keep. Preserve the fixture's original retention.
+  published.artifact = document.record.clone();
+  published
 }
 async fn append_intent(
   store: &octacity_server_store::testing::InMemoryFactoryConfigurationStore,
@@ -677,6 +683,154 @@ async fn append_completed(
   store.commit_factory_run_transition(transition).await.unwrap();
 }
 #[test]
+fn verifier_history_read_distinguishes_missing_inventory_bytes_from_a_storage_timeout() {
+  use octacity_artifact_store::{ArtifactStoreOperation, MAX_ARTIFACT_READ_BYTES};
+  use octacity_server_store::BuildQueryStore;
+
+  struct ReadFailure(ArtifactStoreError);
+  #[async_trait]
+  impl ArtifactByteReader for ReadFailure {
+    async fn read_published(&self, _: &ArtifactObject, _: u64) -> Result<Vec<u8>, ArtifactStoreError> {
+      Err(self.0)
+    }
+  }
+
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let author = super::factory_protected_test_tests::retained_author_fixture();
+    let row = published_row(&author.manifest).await;
+    let identity = row.artifact.identity();
+    let artifact = FactoryArtifactReference::new(
+      identity.artifact_id,
+      FactoryDigest::from_bytes(identity.digest.as_bytes()),
+      identity.size_bytes,
+    )
+    .unwrap();
+    let build = author.builds.build(identity.build_id).await.unwrap();
+    let artifacts = Arc::new(RetainedRows([(identity.artifact_id, row)].into()));
+    let builds = Arc::new(RetainedBuilds([(build.build.id, build)].into()));
+    let request = ReadFactoryArtifact {
+      project_id: author.work.subject().project_id(),
+      artifact,
+      maximum_bytes: MAX_ARTIFACT_READ_BYTES,
+      observed_at: at(40),
+      required_until: at(50),
+    };
+    for (failure, expected) in [
+      (ArtifactStoreError::NotFound, ApplicationFailure::Invalid),
+      (
+        ArtifactStoreError::TimedOut {
+          operation: ArtifactStoreOperation::ReadPublished,
+        },
+        ApplicationFailure::Unavailable,
+      ),
+    ] {
+      let reader = FactoryArtifactReader::new(artifacts.clone(), builds.clone(), Arc::new(ReadFailure(failure)));
+      assert_eq!(
+        reader
+          .read_retained_evidence(request.clone())
+          .await
+          .err()
+          .unwrap()
+          .classification(),
+        expected
+      );
+      assert_eq!(
+        reader.read(request.clone()).await.err().unwrap().classification(),
+        ApplicationFailure::Unavailable
+      );
+    }
+  });
+}
+
+#[test]
+fn historical_verifier_requires_the_private_file_object_behind_the_publication() {
+  use super::super::factory_protected_test_context::read_protected_test_file;
+  use octacity_artifact_store::{ArtifactStoreOperation, MAX_ARTIFACT_READ_BYTES};
+  use octacity_server_store::BuildQueryStore;
+
+  struct FileBytes(Result<Vec<u8>, ArtifactStoreError>);
+  #[async_trait]
+  impl ArtifactByteReader for FileBytes {
+    async fn read_published(&self, _: &ArtifactObject, _: u64) -> Result<Vec<u8>, ArtifactStoreError> {
+      self.0.clone()
+    }
+  }
+
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let author = super::factory_protected_test_tests::retained_author_fixture();
+    let row = published_row(&author.file).await;
+    let identity = row.artifact.identity();
+    let build = author.builds.build(identity.build_id).await.unwrap();
+    let request = ReadFactoryArtifact {
+      project_id: author.work.subject().project_id(),
+      artifact: author.bundle.files()[0].artifact.clone(),
+      maximum_bytes: MAX_ARTIFACT_READ_BYTES,
+      observed_at: at(40),
+      required_until: at(50),
+    };
+    let artifacts = Arc::new(RetainedRows([(identity.artifact_id, row.clone())].into()));
+    let builds = Arc::new(RetainedBuilds([(build.build.id, build)].into()));
+    let mut corrupted = author.file.bytes.clone();
+    corrupted[0] ^= 1;
+    for (bytes, unavailable) in [
+      (Err(ArtifactStoreError::NotFound), true),
+      (Ok(corrupted), true),
+      (
+        Err(ArtifactStoreError::TimedOut {
+          operation: ArtifactStoreOperation::ReadPublished,
+        }),
+        false,
+      ),
+    ] {
+      let reader = FactoryArtifactReader::new(artifacts.clone(), builds.clone(), Arc::new(FileBytes(bytes)));
+      assert_eq!(
+        read_protected_test_file(&reader, request.clone(), false).await.unwrap(),
+        row.artifact
+      );
+      let failure = read_protected_test_file(&reader, request.clone(), true)
+        .await
+        .unwrap_err();
+      if unavailable {
+        assert!(matches!(
+          failure,
+          ApplicationError::FactoryPreparationRejected(FlowPreparationFailure::PrReworkVerificationUnavailable)
+        ));
+      } else {
+        assert_eq!(failure.classification(), ApplicationFailure::Unavailable);
+        assert!(failure.rework_verification_rejection().is_none());
+      }
+    }
+    let reader = FactoryArtifactReader::new(artifacts, builds, Arc::new(FileBytes(Ok(author.file.bytes))));
+    assert_eq!(
+      read_protected_test_file(&reader, request, true).await.unwrap(),
+      row.artifact
+    );
+  });
+}
+
+#[test]
+fn historical_verifier_reports_expiry_at_the_retention_boundary() {
+  use super::super::factory_protected_test_context::verify_protected_test_retention;
+
+  let deadline = Some(at(50));
+  assert!(verify_protected_test_retention(deadline, true, at(49)).is_ok());
+  for observed_at in [at(50), at(51)] {
+    let failure = verify_protected_test_retention(deadline, true, observed_at).unwrap_err();
+    assert!(matches!(
+      failure,
+      ApplicationError::FactoryPreparationRejected(FlowPreparationFailure::PrReworkVerificationUnavailable)
+    ));
+    assert_eq!(
+      verify_protected_test_retention(deadline, false, observed_at)
+        .unwrap_err()
+        .classification(),
+      ApplicationFailure::Invalid
+    );
+  }
+  assert!(verify_protected_test_retention(None, true, at(51)).is_ok());
+}
+
+#[test]
 fn original_validation_materialization_restores_candidate_and_private_tests_from_the_same_frozen_intent() {
   verify_original_materialization(false);
 }
@@ -693,7 +847,21 @@ pub(crate) struct RetainedValidationFixture {
   pub candidate_source: Arc<dyn FactoryNodeCandidateContextSource>,
   pub private_file: octacity_server_domain::ArtifactId,
   pub capture_bundle: octacity_server_domain::ArtifactId,
+  capture_manifest: octacity_server_domain::ArtifactId,
+  bytes: Arc<SelectedBytes>,
   pub initial_reads: Vec<octacity_server_domain::ArtifactId>,
+}
+impl RetainedValidationFixture {
+  pub(crate) fn capture_manifest_reads(&self) -> usize {
+    self
+      .bytes
+      .calls
+      .lock()
+      .unwrap()
+      .iter()
+      .filter(|id| **id == self.capture_manifest)
+      .count()
+  }
 }
 /// Reuses the exact persisted producer chain with an explicitly selected validator.
 pub(crate) async fn retained_validation_fixture(
@@ -785,10 +953,12 @@ pub(crate) async fn retained_validation_fixture_with_clock(
     ),
   ])));
   let bytes = Arc::new(SelectedBytes {
-    values: [&capture.manifest, &author.manifest]
-      .into_iter()
-      .map(|doc| (doc.record.identity().artifact_id, doc.bytes.clone()))
-      .collect(),
+    values: std::sync::Mutex::new(
+      [&capture.manifest, &author.manifest]
+        .into_iter()
+        .map(|doc| (doc.record.identity().artifact_id, doc.bytes.clone()))
+        .collect(),
+    ),
     calls: std::sync::Mutex::new(vec![]),
   });
   let reader = Arc::new(FactoryArtifactReader::new(artifacts, builds, bytes.clone()));
@@ -800,7 +970,7 @@ pub(crate) async fn retained_validation_fixture_with_clock(
   ));
   let tests = Arc::new(FactoryStoredProtectedTestContextSource::new(
     store.clone(),
-    reader.clone(),
+    reader,
     Arc::new(Plan(author.bundle.plan().clone())),
     author.requirement.clone(),
     source_clock.clone(),
@@ -809,19 +979,11 @@ pub(crate) async fn retained_validation_fixture_with_clock(
     store.clone(),
     candidates.clone(),
     tests.clone(),
-    reader.clone(),
-    crate::factory_node_test_support::fixtures::reference("git.capture"),
     source_clock.clone(),
   );
   let materialized = source.materialization(&intent).await.unwrap();
-  let restarted = FactoryStoredProtectedValidationInputSource::new(
-    store.clone(),
-    candidates.clone(),
-    tests,
-    reader,
-    crate::factory_node_test_support::fixtures::reference("git.capture"),
-    source_clock,
-  );
+  let restarted =
+    FactoryStoredProtectedValidationInputSource::new(store.clone(), candidates.clone(), tests, source_clock);
   let initial_reads = bytes.calls.lock().unwrap().clone();
   RetainedValidationFixture {
     runs: store,
@@ -832,6 +994,8 @@ pub(crate) async fn retained_validation_fixture_with_clock(
     candidate_source: candidates,
     private_file: author.file.record.identity().artifact_id,
     capture_bundle: capture.bundle.record.identity().artifact_id,
+    capture_manifest: capture.manifest.record.identity().artifact_id,
+    bytes,
     initial_reads,
   }
 }
@@ -864,8 +1028,397 @@ fn verify_original_materialization(deliverables: bool) {
         .any(|grant| grant.artifact_id == fixture.capture_bundle.to_string())
     );
     assert!(!fixture.initial_reads.contains(&fixture.private_file));
+    assert_eq!(
+      fixture
+        .initial_reads
+        .iter()
+        .filter(|&&id| id == fixture.capture_manifest)
+        .count(),
+      1,
+      "the verifier must reuse the proof from the single verified capture manifest read"
+    );
     let restored = fixture.source.materialization(&fixture.intent).await.unwrap();
     assert_eq!(restored, fixture.materialized);
+  });
+}
+
+#[test]
+fn accepted_failed_verifier_settles_under_a_successor_claim_after_the_node_deadline() {
+  assert_verifier_recovery(VerifierRecovery::Failed);
+}
+
+#[test]
+fn accepted_failed_verifier_retains_its_stop_and_usage_when_the_candidate_cannot_be_restored() {
+  assert_verifier_recovery(VerifierRecovery::ExpiredCandidate);
+}
+
+#[test]
+fn accepted_successful_verifier_retains_its_stop_and_usage_when_the_report_is_stale() {
+  assert_verifier_recovery(VerifierRecovery::StaleReport);
+}
+
+#[test]
+fn accepted_failed_verifier_reports_a_confirmed_missing_manifest_and_keeps_usage() {
+  assert_verifier_recovery(VerifierRecovery::MissingManifest);
+}
+
+#[test]
+fn accepted_successful_verifier_keeps_the_input_rejection_when_usage_is_unavailable() {
+  assert_verifier_recovery(VerifierRecovery::UnknownUsage);
+}
+
+#[test]
+fn accepted_successful_verifier_rejects_signed_facts_that_expire_during_result_reads() {
+  assert_verifier_recovery(VerifierRecovery::ExpiryDuringRead);
+}
+
+#[test]
+fn accepted_successful_verifier_reports_inputs_that_expire_during_result_reads() {
+  for historical in [false, true] {
+    assert_verifier_recovery(VerifierRecovery::InputsExpireDuringRead { historical });
+  }
+}
+
+#[test]
+fn accepted_verifier_reassesses_report_expiry_after_reading_the_attempt() {
+  for (input_expiry, historical, expected_reason) in [
+    (53, true, "pr_rework_verification_unavailable"),
+    (53, false, "validation_inputs_unavailable"),
+    (54, true, "validation_evidence_expired"),
+  ] {
+    assert_verifier_recovery(VerifierRecovery::ReportExpiredBeforeAttempt {
+      input_expiry,
+      historical,
+      expected_reason,
+    });
+  }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VerifierRecovery {
+  Failed,
+  ExpiredCandidate,
+  MissingManifest,
+  UnknownUsage,
+  StaleReport,
+  ExpiryDuringRead,
+  InputsExpireDuringRead {
+    historical: bool,
+  },
+  ReportExpiredBeforeAttempt {
+    input_expiry: i64,
+    historical: bool,
+    expected_reason: &'static str,
+  },
+}
+
+impl VerifierRecovery {
+  fn expires_during_read(self) -> bool {
+    matches!(self, Self::ExpiryDuringRead | Self::InputsExpireDuringRead { .. })
+  }
+}
+
+fn assert_verifier_recovery(case: VerifierRecovery) {
+  use crate::factory_node_test_support::{Builds, document_at, fixtures::reference};
+  use octacity_server_domain::{AttemptId, BuildId};
+  use octacity_server_orchestrator::BuildState;
+  use octacity_server_store::*;
+  use std::sync::atomic::{AtomicI64, Ordering};
+
+  const REPORT_EXPIRY: i64 = 52;
+  const ATTEMPT_READ_AT: i64 = 53;
+  const RETAINED_REPORT_BYTES: u64 = 23;
+
+  struct Clock(AtomicI64);
+  impl FactoryExecutionClock for Clock {
+    fn now(&self) -> Result<Timestamp, ApplicationError> {
+      Ok(at(self.0.load(Ordering::SeqCst)))
+    }
+  }
+  struct RetainedInputs(FactoryProtectedValidationMaterialization);
+  #[async_trait]
+  impl FactoryProtectedValidationInputSource for RetainedInputs {
+    async fn materialization(
+      &self,
+      _: &FlowBuildIntent,
+    ) -> Result<FactoryProtectedValidationMaterialization, ApplicationError> {
+      Ok(self.0.clone())
+    }
+  }
+  struct TerminalUsage {
+    outputs: Option<FactoryNodeBuildOutputs>,
+    case: VerifierRecovery,
+    clock: Arc<Clock>,
+  }
+  #[async_trait]
+  impl FactoryNodeBuildOutputSource for TerminalUsage {
+    async fn terminal_usage(&self, _: BuildId, _: AttemptId) -> Result<BudgetUsage, OrdinaryBuildApplicationError> {
+      if self.case == VerifierRecovery::UnknownUsage {
+        return Err(OrdinaryBuildApplicationError::Unavailable);
+      }
+      Ok(BudgetUsage {
+        elapsed_millis: 17,
+        ..Default::default()
+      })
+    }
+    async fn published_outputs(
+      &self,
+      _: BuildId,
+      _: AttemptId,
+      _: u64,
+    ) -> Result<FactoryNodeBuildOutputObservation, OrdinaryBuildApplicationError> {
+      if matches!(self.case, VerifierRecovery::ReportExpiredBeforeAttempt { .. }) {
+        self.clock.0.store(REPORT_EXPIRY, Ordering::SeqCst);
+        return Ok(FactoryNodeBuildOutputObservation::ExecutionStopped {
+          usage: Some(BudgetUsage {
+            elapsed_millis: 17,
+            output_bytes: RETAINED_REPORT_BYTES,
+            ..Default::default()
+          }),
+          rejection: Some(FlowResultRejection::ValidationEvidenceExpired),
+        });
+      }
+      if self.case.expires_during_read() {
+        self.clock.0.store(REPORT_EXPIRY, Ordering::SeqCst);
+      }
+      Ok(FactoryNodeBuildOutputObservation::Verified(Box::new(
+        self.outputs.clone().expect("only a succeeded Job can return reports"),
+      )))
+    }
+  }
+
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let clock = Arc::new(Clock(AtomicI64::new(0)));
+    let facts = EvidenceRequirement::new(
+      key("validation.facts"),
+      EvidenceOutputKind::Report,
+      reference("validation.facts"),
+      reference("audit.command"),
+      reference("runner"),
+    );
+    let fixture = retained_validation_fixture_with_clock(
+      false,
+      4,
+      |_, binding, _| binding.evidence.push(facts.clone()),
+      clock.clone(),
+    )
+    .await;
+    let run_id = fixture.intent.input().factory_run_id();
+    let snapshot = fixture.runs.factory_run_snapshot(run_id).await.unwrap();
+    let claim = snapshot.current_claim.unwrap();
+    let intent = &fixture.intent;
+    let schema = fixture
+      .admitted
+      .closure()
+      .definition(intent.input().definition())
+      .unwrap()
+      .node(intent.input().node())
+      .unwrap()
+      .outcome(intent.result_outcome())
+      .unwrap()
+      .schema();
+    let report = EvidenceRequirement::new(
+      intent.profile().result_output.clone(),
+      EvidenceOutputKind::Report,
+      schema.clone(),
+      intent.profile().result_tool().clone(),
+      intent.profile().plugin.clone(),
+    );
+    let report_already_expired = matches!(case, VerifierRecovery::ReportExpiredBeforeAttempt { .. });
+    let mut builds = Builds::new_at(at(41));
+    if report_already_expired {
+      let clock = clock.clone();
+      builds.after_attempt_read = Some(Box::new(move || {
+        // Only the Attempt read after the report reader has found expiry advances time.
+        let _ = clock
+          .0
+          .compare_exchange(REPORT_EXPIRY, ATTEMPT_READ_AT, Ordering::SeqCst, Ordering::SeqCst);
+      }));
+    }
+    let builds = Arc::new(builds);
+    let report_published = case == VerifierRecovery::StaleReport || case.expires_during_read();
+    let reads_under_original_claim = case.expires_during_read() || report_already_expired;
+    let input_retention = match case {
+      VerifierRecovery::InputsExpireDuringRead { historical } => Some((REPORT_EXPIRY, historical)),
+      VerifierRecovery::ReportExpiredBeforeAttempt {
+        input_expiry,
+        historical,
+        ..
+      } => Some((input_expiry, historical)),
+      _ => None,
+    };
+    let inputs: Arc<dyn FactoryProtectedValidationInputSource> = if let Some((until, historical)) = input_retention {
+      Arc::new(RetainedInputs(
+        fixture
+          .materialized
+          .clone()
+          .with_fixture_test_retention(at(until), historical),
+      ))
+    } else {
+      fixture.source.clone()
+    };
+    let outputs = report_published.then(|| {
+      let invocation: serde_json::Value =
+        serde_json::from_slice(&fixture.materialized.command_invocation_bytes().unwrap()).unwrap();
+      let candidate = &invocation["candidate"];
+      let classes = invocation["classes"].as_array().unwrap();
+      let report_data = serde_json::json!({
+        "changeset_id": invocation["changeset_id"], "candidate": candidate,
+        "tests": invocation["tests"], "input_digest": invocation["input_digest"],
+        "classes": classes.iter().map(|class| serde_json::json!({"class": class, "outcome": "passed", "assertions": []})).collect::<Vec<_>>(),
+      });
+      let report = document_at(&builds, report.kind(), report.schema(), serde_json::to_vec(&report_data).unwrap(), report.tool().clone(), at(44));
+      let facts_data = serde_json::json!({
+        "accepted": true, "input_digest": intent.input().digest().unwrap(), "report_digest": FactoryDigest::content_sha256(&report.bytes),
+        "candidate_revision": fixture.materialized.candidate().subject().candidate_revision(),
+        "candidate_digest": fixture.materialized.candidate().subject().changeset_digest(),
+        "protected_inventory": invocation["tests"], "covered_classes": classes,
+        "fresh_until": if case.expires_during_read() { at(REPORT_EXPIRY) } else { intent.node().deadline() },
+      });
+      let facts = document_at(&builds, facts.kind(), facts.schema(), serde_json::to_vec(&facts_data).unwrap(), facts.tool().clone(), at(45));
+      FactoryNodeBuildOutputs {
+        execution: FactoryNodeBuildExecutionFacts {
+          profile: intent.profile().clone(), input_digest: intent.input().digest().unwrap(),
+          permissions: intent.permissions().clone(), budget: intent.budget(), deadline: intent.node().deadline(),
+        },
+        usage: BudgetUsage { attempts: 1, elapsed_millis: 17, output_bytes: (report.bytes.len() + facts.bytes.len()) as u64, ..Default::default() },
+        documents: vec![report, facts], verified_at: at(45), fresh_until: intent.node().deadline(),
+      }
+    });
+    let runner = || {
+      FactoryNodeRunner::new(
+        fixture.runs.clone(),
+        Arc::new(FactoryProtectedValidationAdapter::new(
+          builds.clone(),
+          Arc::new(TerminalUsage {
+            outputs: outputs.clone(),
+            case,
+            clock: clock.clone(),
+          }),
+          inputs.clone(),
+          report.clone(),
+          facts.clone(),
+          clock.clone(),
+        )),
+        clock.clone(),
+      )
+    };
+    let target = FactoryNodeTarget {
+      flow_run_id: intent.input().flow_run_id(),
+      cycle_id: intent.input().cycle_id(),
+      node: intent.input().node().clone(),
+    };
+    assert_eq!(
+      runner()
+        .run_once(run_id, claim.id, target.clone(), None, at(50))
+        .await
+        .unwrap(),
+      FactoryNodeStep::Waiting,
+    );
+    *builds.state.lock().unwrap() =
+      if report_published || report_already_expired || case == VerifierRecovery::UnknownUsage {
+        BuildState::Succeeded
+      } else {
+        BuildState::Failed
+      };
+    if case == VerifierRecovery::MissingManifest {
+      fixture
+        .bytes
+        .values
+        .lock()
+        .unwrap()
+        .remove(&fixture.capture_manifest)
+        .unwrap();
+    }
+
+    let snapshot = fixture.runs.factory_run_snapshot(run_id).await.unwrap();
+    let candidate_expired = matches!(
+      case,
+      VerifierRecovery::ExpiredCandidate | VerifierRecovery::UnknownUsage
+    );
+    let recovered_at = if candidate_expired {
+      fixture.materialized.retained_until().unwrap()
+    } else if reads_under_original_claim {
+      at(51)
+    } else {
+      at(1100)
+    };
+    let observer = if reads_under_original_claim {
+      claim.id
+    } else {
+      assert!(recovered_at >= intent.node().deadline() && recovered_at >= claim.claim.expires_at());
+      let successor = FactoryRunClaimRecord::new(
+        run_id,
+        key("verifier.recovery"),
+        FactoryClaim::new(
+          FactoryClaimFence::new(FactoryDigest::from_bytes([27; 32])),
+          recovered_at,
+          at(recovered_at.unix_millis() + 100),
+        )
+        .unwrap(),
+      );
+      fixture
+        .runs
+        .claim_factory_run(ClaimFactoryRun {
+          run_id,
+          expected_version: snapshot.run.version(),
+          record: successor.clone(),
+          audit: FactoryAuditFact::new(
+            run_id,
+            AuditActorKind::Worker,
+            None,
+            key("factory.claimed"),
+            FactoryDigest::from_bytes([27; 32]),
+            key("accepted"),
+            recovered_at,
+          ),
+        })
+        .await
+        .unwrap();
+      successor.id
+    };
+    clock.0.store(recovered_at.unix_millis(), Ordering::SeqCst);
+    if candidate_expired {
+      assert!(matches!(
+        fixture.source.retained_materialization(intent).await,
+        Err(ApplicationError::InvalidInput)
+      ));
+    }
+    assert_eq!(
+      runner()
+        .run_once(run_id, observer, target, None, recovered_at)
+        .await
+        .unwrap(),
+      FactoryNodeStep::ExecutionStopped,
+    );
+    let snapshot = fixture.runs.factory_run_snapshot(run_id).await.unwrap();
+    let failure = FactoryRunSummaryDiagnostics::from_snapshot(&snapshot)
+      .unwrap()
+      .execution_failure
+      .unwrap();
+    assert_eq!(failure.build_id, Some(builds.acceptance.build_id));
+    if case != VerifierRecovery::Failed {
+      let reason = match case {
+        VerifierRecovery::InputsExpireDuringRead { historical: true } => "pr_rework_verification_unavailable",
+        VerifierRecovery::ReportExpiredBeforeAttempt { expected_reason, .. } => expected_reason,
+        VerifierRecovery::StaleReport | VerifierRecovery::ExpiryDuringRead => "validation_evidence_expired",
+        _ => "validation_inputs_unavailable",
+      };
+      assert_eq!(
+        serde_json::to_value(failure.rejection).unwrap(),
+        serde_json::json!({"kind":reason})
+      );
+    }
+    let stop = snapshot.flow.data.stops.last().unwrap();
+    assert_eq!(stop.usage_incomplete(), case == VerifierRecovery::UnknownUsage);
+    if !stop.usage_incomplete() {
+      assert_eq!(stop.usage().elapsed_millis, 17);
+    }
+    if report_already_expired {
+      assert_eq!(clock.now().unwrap(), at(ATTEMPT_READ_AT));
+      assert_eq!(stop.usage().output_bytes, RETAINED_REPORT_BYTES);
+    }
+    assert_eq!(builds.requests.lock().unwrap().len(), 1);
   });
 }
 
@@ -990,6 +1543,13 @@ fn completed_validation_materialization_covers_real_read_time_without_renewing_p
       .materialization(&fixture.intent)
       .await
       .expect("crossing the minimum guarantee does not delete retained publications");
+    assert_eq!(after_guarantee, fixture.materialized);
+    clock.now.store(5000, Ordering::SeqCst);
+    let after_guarantee = fixture
+      .source
+      .materialization(&fixture.intent)
+      .await
+      .expect("the old guarantee and read window can pass while the publications are still live");
     assert_eq!(after_guarantee, fixture.materialized);
     clock.now.store(9965, Ordering::SeqCst);
     assert!(

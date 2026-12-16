@@ -516,7 +516,16 @@ impl<S: FactoryRunStore + FactoryPhasePoolStore, E: FactoryNodeExecutor, I: Fact
           .await?;
         Ok(FactoryFlowStep::Advanced)
       }
-      Err(error) if error.classification() == ApplicationFailure::Invalid => {
+      Err(error)
+        if error.classification() == ApplicationFailure::Invalid
+          || matches!(
+            error,
+            ApplicationError::ContextInputUnavailable {
+              failure: ApplicationFailure::NotFound,
+              ..
+            }
+          ) =>
+      {
         let (reason, recorded_at) = match error {
           ApplicationError::FactoryExecutionTraceInvalid(detail) => (
             Some(FactoryFlowFailureReason::ExecutionTraceInvalid { detail: Some(detail) }),

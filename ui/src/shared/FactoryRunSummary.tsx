@@ -48,7 +48,33 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
   const unavailableExecution = diagnostics.execution_unavailable;
   const rejection = failure?.rejection;
   const budgetExceeded = failure?.budget_exceeded;
+  const budgetCause = budgetExceeded
+    ? t('factory.executionBudgetExceeded', {
+        resource: t(budgetResourceMessages[budgetExceeded.resource]),
+        actual: budgetExceeded.actual,
+        limit: budgetExceeded.limit,
+      })
+    : null;
   const environmentFailure = environmentPreparationMessage(failure?.environment_failure);
+  const executionCause = credentialFailure
+    ? t(`factory.credentialCheck.${credentialFailure}`)
+    : failure?.credential_check_failed
+      ? t('factory.credentialAccessFailed')
+      : environmentFailure
+        ? t(environmentFailure)
+        : failure?.execution_timed_out
+          ? t('factory.executionTimedOut')
+          : failure?.execution_not_started
+            ? t('factory.executionEnvironmentNotStarted')
+            : null;
+  const verifierEvidenceCause =
+    rejection?.kind === 'pr_rework_verification_unavailable' ||
+    rejection?.kind === 'pr_rework_verification_mismatch'
+      ? t(`factory.buildPreparation.${rejection.kind}`)
+      : rejection?.kind === 'validation_inputs_unavailable' ||
+          rejection?.kind === 'validation_evidence_expired'
+        ? t(`factory.validationRejection.${rejection.kind}`)
+        : null;
   const execution = diagnostics.failure_context;
   const buildLimitConflict = execution?.limits.some((limit) =>
     limit.sources.some((source) => source.kind === 'build_configuration'),
@@ -231,6 +257,12 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
                   {t('factory.reviewAccessProfile')}
                 </Link>
               </>
+            ) : verifierEvidenceCause ? (
+              <>
+                {budgetCause ? <p className={notice.requestIdentity}>{budgetCause}</p> : null}
+                {executionCause ? <p>{executionCause}</p> : null}
+                <p>{verifierEvidenceCause}</p>
+              </>
             ) : rejection?.kind === 'repository_check_targets' ? (
               <p>{t('factory.repositoryCheckTargetsMismatch')}</p>
             ) : rejection?.kind === 'repository_checks' ? (
@@ -253,40 +285,26 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
               </>
             ) : (
               <p className={notice.requestIdentity}>
-                {budgetExceeded
-                  ? t('factory.executionBudgetExceeded', {
-                      resource: t(budgetResourceMessages[budgetExceeded.resource]),
-                      actual: budgetExceeded.actual,
-                      limit: budgetExceeded.limit,
-                    })
-                  : preparationFailure
+                {budgetCause ??
+                  (preparationFailure
                     ? t(
                         buildLimitConflict
                           ? 'factory.buildLimitConflict'
                           : `factory.buildPreparation.${preparationFailure}`,
                       )
-                    : credentialFailure
-                      ? t(`factory.credentialCheck.${credentialFailure}`)
-                      : failure?.credential_check_failed
-                        ? t('factory.credentialAccessFailed')
-                        : environmentFailure
-                          ? t(environmentFailure)
-                          : failure?.execution_timed_out
-                            ? t('factory.executionTimedOut')
-                            : failure?.execution_not_started
-                              ? t('factory.executionEnvironmentNotStarted')
-                              : rejection?.kind === 'string_bytes'
-                                ? t('factory.failureStringBytes', {
-                                    field: rejection.path,
-                                    actual: rejection.actual,
-                                    minimum: rejection.minimum,
-                                    maximum: rejection.maximum,
-                                  })
-                                : rejection?.kind === 'schema'
-                                  ? t('factory.failureSchema')
-                                  : failure?.runner_failure
-                                    ? t(`factory.runnerFailure.${failure.runner_failure}`)
-                                    : t('factory.failureUnknown')}
+                    : (executionCause ??
+                      (rejection?.kind === 'string_bytes'
+                        ? t('factory.failureStringBytes', {
+                            field: rejection.path,
+                            actual: rejection.actual,
+                            minimum: rejection.minimum,
+                            maximum: rejection.maximum,
+                          })
+                        : rejection?.kind === 'schema'
+                          ? t('factory.failureSchema')
+                          : failure?.runner_failure
+                            ? t(`factory.runnerFailure.${failure.runner_failure}`)
+                            : t('factory.failureUnknown'))))}
               </p>
             )}
             {execution ? <FactoryExecutionFailureDetails run={run} context={execution} /> : null}

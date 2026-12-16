@@ -162,8 +162,26 @@ impl InMemoryFactoryConfigurationStore {
     intent_digest: FactoryDigest,
     audit: &crate::MutationAuditContext,
   ) -> Result<(), StoreError> {
+    self.seed_factory_admission_with_incoming(admission, source_scope, intent_digest, audit, None)
+  }
+
+  /// Seeds an admission with its exact owner-selected incoming payload.
+  pub fn seed_factory_admission_with_incoming(
+    &self,
+    admission: PublishedFactoryAdmission,
+    source_scope: FactoryWorkSourceScope,
+    intent_digest: FactoryDigest,
+    audit: &crate::MutationAuditContext,
+    incoming: Option<octacity_server_factory::FlowIncomingData>,
+  ) -> Result<(), StoreError> {
     admission.validate()?;
-    let stored = StoredFactoryRun::admitted(&admission, intent_digest, audit)?;
+    let mut stored = StoredFactoryRun::admitted(&admission, intent_digest, audit)?;
+    if let Some(incoming) = incoming {
+      incoming
+        .verify(&admission.work, &admission.flow)
+        .map_err(|_| StoreError::Unavailable)?;
+      stored.insert_initial_incoming(incoming)?;
+    }
     let mut state = self.lock()?;
     if state.factory_runs.contains_key(&admission.run.id())
       || state

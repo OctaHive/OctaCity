@@ -68,7 +68,7 @@ export function ValueMappingEditor({
         <label>
           {t('factory.selectionPath')}
           <input
-            maxLength={1024}
+            maxLength={FACTORY_AUTHORING_SCHEMAS.FactoryFlowPointer['x-max-utf8-bytes']}
             value={value.path}
             onChange={(event) => onChange({ ...value, path: event.target.value })}
           />

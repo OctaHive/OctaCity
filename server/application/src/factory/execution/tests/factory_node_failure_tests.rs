@@ -225,6 +225,7 @@ impl FactoryNodeExecutor for StoppedWithoutUsage {
     Ok(FactoryNodeExecutionStep::StoppedWithoutUsage {
       execution_timed_out: true,
       execution: Box::new(FlowBuildExecution::new(request.build.unwrap(), build, attempt, vec![job]).unwrap()),
+      rejection: Some(octacity_server_factory::FlowResultRejection::PrReworkVerificationUnavailable),
     })
   }
 }
@@ -611,6 +612,10 @@ fn confirmed_failed_execution_stops_with_unknown_usage_instead_of_waiting_foreve
     )
     .unwrap();
     assert!(restored.execution_timed_out());
+    assert_eq!(
+      restored.rejection(),
+      Some(&octacity_server_factory::FlowResultRejection::PrReworkVerificationUnavailable)
+    );
     let summary = octacity_server_store::FactoryRunSummaryDiagnostics::from_snapshot(&stopped).unwrap();
     assert!(summary.execution_failure.as_ref().unwrap().execution_timed_out);
     let queries = crate::AuthorizedQueryHandler::new(
@@ -626,6 +631,10 @@ fn confirmed_failed_execution_stops_with_unknown_usage_instead_of_waiting_foreve
       .unwrap();
     let wire = serde_json::json!({"diagnostics": details.diagnostics});
     assert_eq!(wire["diagnostics"]["execution_failure"]["execution_timed_out"], true);
+    assert_eq!(
+      wire["diagnostics"]["execution_failure"]["rejection"]["kind"],
+      "pr_rework_verification_unavailable"
+    );
     assert_eq!(wire["diagnostics"]["execution_failure"]["build_id"], ids.0.to_string());
 
     assert!(summary.budget.usage_incomplete);

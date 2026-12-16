@@ -46,7 +46,12 @@ impl TestDatabase {
   }
 
   #[allow(dead_code)]
-  pub async fn release_blocker_at(&self, mut blocker: sqlx::Transaction<'_, sqlx::Postgres>, until: i64) {
+  pub async fn release_blocker_at(
+    &self,
+    mut blocker: sqlx::Transaction<'_, sqlx::Postgres>,
+    until: i64,
+    origin: Option<octacity_server_factory::FactoryRunId>,
+  ) -> Result<(), sqlx::Error> {
     use std::time::Duration;
 
     let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
@@ -70,12 +75,26 @@ impl TestDatabase {
     })
     .await
     .expect("the operation must reach the held row lock");
+    let order = if let Some(origin) = origin {
+      sqlx::query("SELECT id FROM factory_runs WHERE id=$1 FOR UPDATE NOWAIT")
+        .bind(origin.as_uuid())
+        .execute(&mut *blocker)
+        .await
+        .map(|_| ())
+    } else {
+      Ok(())
+    };
+    if order.is_err() {
+      blocker.rollback().await.unwrap();
+      return order;
+    }
     sqlx::query("SELECT pg_sleep(GREATEST(0, $1::bigint / 1000.0 - EXTRACT(EPOCH FROM clock_timestamp())))")
       .bind(until)
       .execute(&mut *blocker)
       .await
       .unwrap();
     blocker.commit().await.unwrap();
+    Ok(())
   }
 
   /// Opens the last schema without the runner failure evidence index.

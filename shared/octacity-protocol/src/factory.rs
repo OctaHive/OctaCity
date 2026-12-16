@@ -135,6 +135,10 @@ pub struct CapturedChangeSetManifestV1 {
   /// Cumulative Work observations; mandatory for public-deliverable qualification.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub cumulative_changes: Option<CapturedChangeSetChangesV1>,
+  /// Regular files from a previous published candidate, checked again in this exact tree.
+  /// A missing file, or a path that no longer names a regular file, has a null digest.
+  #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+  pub retained_files: std::collections::BTreeMap<String, Option<String>>,
   /// Required candidate bundle metadata.
   pub bundle: CapturedChangeSetFileV1,
   /// Optional bounded textual patch metadata.
@@ -179,18 +183,21 @@ impl CapturedChangeSetManifestV1 {
     Ok(hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
   }
 
+  /// Encodes the canonical manifest within the aggregate bound shared by all readers.
+  pub fn encode_canonical(&self) -> Result<Vec<u8>, String> {
+    self.validate()?;
+    let mut canonical = serde_json::to_vec(self).map_err(|_| "ChangeSet manifest is not serializable".to_owned())?;
+    canonical.push(b'\n');
+    validate_change_set_manifest_size(&canonical)?;
+    Ok(canonical)
+  }
+
   /// Decodes one bounded canonical manifest and validates its structural contract.
   pub fn decode_canonical(bytes: &[u8]) -> Result<Self, String> {
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_CHANGE_SET_MANIFEST_BYTES {
-      return Err("ChangeSet manifest exceeds its byte bound".to_owned());
-    }
+    validate_change_set_manifest_size(bytes)?;
     let manifest: Self =
       serde_json::from_slice(bytes).map_err(|_| "ChangeSet manifest is not valid JSON".to_owned())?;
-    manifest.validate()?;
-    let mut canonical =
-      serde_json::to_vec(&manifest).map_err(|_| "ChangeSet manifest is not serializable".to_owned())?;
-    canonical.push(b'\n');
-    if canonical != bytes {
+    if manifest.encode_canonical()? != bytes {
       return Err("ChangeSet manifest is not canonical".to_owned());
     }
     Ok(manifest)
@@ -214,8 +221,23 @@ impl CapturedChangeSetManifestV1 {
       validate_bounded_identity("cumulative base revision", &changes.base_revision)?;
       validate_changed_paths(&changes.changed_paths)?;
     }
+    if self.retained_files.len() > MAX_CHANGE_SET_CHANGED_PATHS as usize {
+      return Err("retained ChangeSet file count is outside protocol bounds".to_owned());
+    }
+    for (path, digest) in &self.retained_files {
+      validate_retained_path(path)?;
+      if let Some(digest) = digest {
+        crate::sha256("retained ChangeSet file", digest)?;
+      }
+    }
     Ok(())
   }
+}
+fn validate_change_set_manifest_size(bytes: &[u8]) -> Result<(), String> {
+  if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_CHANGE_SET_MANIFEST_BYTES {
+    return Err("ChangeSet manifest exceeds its byte bound".to_owned());
+  }
+  Ok(())
 }
 fn validate_changed_paths(paths: &[CapturedChangeSetPathV1]) -> Result<(), String> {
   if paths.len() > MAX_CHANGE_SET_CHANGED_PATHS as usize || !paths.windows(2).all(|pair| pair[0].path < pair[1].path) {
@@ -329,6 +351,16 @@ impl FactoryCausalityV3 {
         .as_ref()
         .and_then(|capture| capture.commit_style)
         .map(ChangeSetCommitStyleV3::required_enforcement),
+      self
+        .change_set_materialization
+        .as_ref()
+        .filter(|materialization| materialization.keep_base_head)
+        .map(|_| FactoryEnforcementCapabilityV3::ChangeSetCaptureOnWorkBase),
+      self
+        .change_set_capture
+        .as_ref()
+        .filter(|capture| !capture.retained_paths.is_empty())
+        .map(|_| FactoryEnforcementCapabilityV3::ChangeSetRetainedDeliverables),
     ]
     .into_iter()
     .flatten()
@@ -377,6 +409,9 @@ impl FactoryCausalityV3 {
     }
     if let Some(materialization) = &self.change_set_materialization {
       materialization.validate(inputs)?;
+      if materialization.keep_base_head && self.change_set_capture.is_none() {
+        return Err("recapture on the Work base requires a capture Job".into());
+      }
     }
     Ok(())
   }
@@ -446,6 +481,9 @@ pub struct ChangeSetMaterializationV3 {
   pub manifest_input: String,
   /// Exact accepted candidate commit expected after reconstruction.
   pub candidate_revision: String,
+  /// Keep the Work revision as the capture parent after restoring the verified candidate tree.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub keep_base_head: bool,
 }
 
 impl ChangeSetMaterializationV3 {
@@ -507,6 +545,9 @@ pub struct ChangeSetCaptureV3 {
   pub patch_max_bytes: Option<u64>,
   /// Immutable changed-path, content, and size policy enforced by the Agent.
   pub policy: ChangeSetCapturePolicyV3,
+  /// Previously delivered paths to inspect in the newly captured Git tree.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub retained_paths: Vec<String>,
   /// Optional trusted report emitted after capture, independent of model output.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub observation: Option<ChangeSetObservationOutputV3>,
@@ -649,6 +690,14 @@ impl ChangeSetCaptureV3 {
       ));
     }
     self.policy.validate()?;
+    if self.retained_paths.len() > MAX_CHANGE_SET_CHANGED_PATHS as usize
+      || !self.retained_paths.windows(2).all(|pair| pair[0] < pair[1])
+    {
+      return Err("retained ChangeSet paths are not uniquely ordered within their bound".to_owned());
+    }
+    for path in &self.retained_paths {
+      validate_retained_path(path)?;
+    }
     if let Some(observation) = &self.observation {
       observation.validate()?;
     }
@@ -714,6 +763,13 @@ impl ChangeSetSecretPatternV3 {
     Self::GitHubToken,
     Self::OpenAiApiKey,
   ];
+}
+
+fn validate_retained_path(path: &str) -> Result<(), String> {
+  if path == "." {
+    return Err("retained ChangeSet paths must name files".to_owned());
+  }
+  portable_repository_path_prefix(path)
 }
 
 fn portable_repository_path_prefix(value: &str) -> Result<(), String> {
@@ -1258,6 +1314,10 @@ pub enum FactoryEnforcementCapabilityV3 {
   ChangeSetCommitStyleV1,
   /// Trusted capture supports the signed `conventional_v2` commit message style.
   ChangeSetCommitStyleV2,
+  /// The Agent can restore a verified candidate tree onto the original Work revision for recapture.
+  ChangeSetCaptureOnWorkBase,
+  /// Trusted capture observes retained public files in the exact new candidate tree.
+  ChangeSetRetainedDeliverables,
 }
 
 impl FactoryEnforcementCapabilityV3 {

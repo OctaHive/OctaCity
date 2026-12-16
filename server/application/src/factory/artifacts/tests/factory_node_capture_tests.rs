@@ -237,6 +237,107 @@ fn trusted_rework_preserves_cumulative_deliverables_without_requiring_repeated_u
 }
 
 #[test]
+fn pr_follow_up_keeps_verified_deliverables_and_rejects_conflicting_file_evidence() {
+  let work = work();
+  let original_manifest = work.artifacts().acceptance().clone();
+  let binding = deliverable_binding(binding(work.subject().project_id()));
+  let (_, admitted, _, input, node) =
+    execution_fixture_with_output_budget(FlowNodeKind::Reasoning, work, binding, 32 * 1024);
+  let prior_sources: Vec<_> = (0..125).map(|index| format!("src/retained-{index:03}.rs")).collect();
+  let paths = ["docs/api.md", "tests/public/api.rs", "tools/deploy.sh"]
+    .into_iter()
+    .chain(prior_sources.iter().map(String::as_str))
+    .map(|path| FactoryRepositoryPath::new(path).unwrap())
+    .collect::<std::collections::BTreeSet<_>>()
+    .into_iter()
+    .collect();
+  let context = input
+    .context()
+    .unwrap()
+    .clone()
+    .with_retained_deliverables(original_manifest, paths)
+    .unwrap();
+  let input = input.with_context(context, vec![]).unwrap();
+  let definition = admitted.closure().definition(input.definition()).unwrap();
+  let node = NodeAttempt::new(
+    admitted.root_run(),
+    admitted.initial_cycle(),
+    definition,
+    NodeAttemptInput {
+      id: node.id(),
+      node_key: node.node_key().clone(),
+      node_kind: node.node_kind(),
+      number: node.number(),
+      started_at: node.started_at(),
+      deadline: node.deadline(),
+      input_digest: input.digest().unwrap(),
+      budget: node.budget(),
+      execution: node.execution().clone(),
+      ownership: FactoryClaimOwnership::new(node.owner().clone(), node.claim()),
+    },
+  )
+  .unwrap();
+  let intent = FlowBuildIntent::new(input, &admitted, node, BudgetUsage::default(), 7).unwrap();
+  let builds = Builds::new();
+  let execution = FlowBuildExecution::new(
+    &intent,
+    builds.acceptance.build_id,
+    builds.acceptance.attempt_id,
+    builds.acceptance.job_ids.clone(),
+  )
+  .unwrap();
+  let mut outputs = capture_outputs(&intent, &builds, "base");
+  complete_deliverable_outputs(&mut outputs, FactoryDigest::content_sha256(b"public unit test"));
+  update_capture_manifest(&mut outputs, |value| {
+    let rows = value["changed_paths"].as_array().unwrap().clone();
+    value["retained_files"] = serde_json::json!({
+      "docs/api.md": rows[0]["content_sha256"],
+      "tests/public/api.rs": rows[2]["content_sha256"],
+      "tools/deploy.sh": rows[3]["content_sha256"],
+    });
+    for path in &prior_sources {
+      value["retained_files"][path] = rows[1]["content_sha256"].clone();
+    }
+    value["retained_files"][&prior_sources[0]] = serde_json::Value::Null;
+    let changes = serde_json::json!([rows[1].clone()]);
+    value["changed_paths"] = changes.clone();
+    value["cumulative_changes"]["changed_paths"] = changes;
+  });
+  let qualify = |outputs: &FactoryNodeBuildOutputs| {
+    verify_factory_node_candidate_deliverables(&intent, &execution, outputs, &reference("git.capture"), time(31))
+  };
+  qualify(&outputs).expect("a correction to production code keeps earlier public changes");
+  let mut full = outputs.clone();
+  update_capture_manifest(&mut full, |value| {
+    value["retained_files"][&prior_sources[0]] = serde_json::json!("c".repeat(64));
+  });
+  qualify(&full).expect("the inherited file index and the new patch have separate bounds");
+  let mut deleted = outputs.clone();
+  update_capture_manifest(&mut deleted, |value| {
+    value["retained_files"]["docs/api.md"] = serde_json::Value::Null;
+  });
+  assert!(
+    qualify(&deleted).is_err(),
+    "missing required documentation cannot be inherited"
+  );
+  update_capture_manifest(&mut outputs, |value| {
+    value["cumulative_changes"]["changed_paths"]
+      .as_array_mut()
+      .unwrap()
+      .insert(
+        0,
+        serde_json::json!({
+          "status":"M","path":"docs/api.md","old_mode":"100644","new_mode":"100644","content_sha256":"b".repeat(64)
+        }),
+      );
+  });
+  assert!(
+    qualify(&outputs).is_err(),
+    "the two observations of the same regular file must agree"
+  );
+}
+
+#[test]
 fn capture_can_keep_a_public_primary_report_and_restore_its_private_candidate_artifacts() {
   crate::factory::admission::tests::factory_admission_tests::run_ready(async {
     let work = work();

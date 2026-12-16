@@ -2,17 +2,14 @@
 use crate::factory::execution::factory_code_sources::{
   RepositoryCheck, parse_repository_checks, requires_repository_targets, uses_repository_check_plan,
 };
-use crate::{
-  ApplicationError, FactoryCandidateMaterialization, factory_node_candidate_materialization,
-  factory_protected_test_materialization,
-};
+use crate::{ApplicationError, FactoryCandidateMaterialization, factory_node_candidate_materialization};
 use octacity_protocol::{ChangeSetMaterializationV3, ProtectedInputManifestV3, ProtectedInputV3};
 use octacity_server_artifacts::ArtifactRecord;
 use octacity_server_domain::Timestamp;
 use octacity_server_factory::{
   CandidateSubject, ChangeSet, ChangeSetId, DeterministicGateOutcome, FactoryArtifactReference, FactoryDigest,
   FactoryKey, FlowBuildIntent, FlowDataSchema, FlowNodeInput, FlowNodeKind, FlowNodeRecord, FlowResultRejection,
-  MountMode, ProtectedTestBundle,
+  MountMode, ProtectedTestBundle, ValidationFacts,
 };
 use serde::{Deserialize, Serialize};
 
@@ -46,9 +43,35 @@ pub struct FactoryProtectedValidationMaterialization {
   capture: FactoryCandidateMaterialization,
   tests: ProtectedTestBundle,
   tests_retained_until: Option<Timestamp>,
+  historical_tests: bool,
   inputs: Vec<ProtectedInputV3>,
   deliverable_contract: Option<FactoryDigest>,
   repository_checks: Vec<RepositoryCheck>,
+}
+
+#[cfg(test)]
+#[test]
+fn restored_verifier_proof_keeps_the_historical_cause_if_tests_expire_before_output_qualification() {
+  use super::tests::factory_protected_validation_input_source_tests::retained_validation_fixture;
+  use octacity_server_factory::FlowPreparationFailure;
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let fixture = retained_validation_fixture(false, 4, |_, _, _| {}).await;
+    let mut proof = fixture.materialized;
+    let expiry = proof.tests_retained_until.unwrap();
+    assert_eq!(
+      proof.verify_retention_at(expiry).unwrap_err().classification(),
+      crate::ApplicationFailure::Invalid,
+    );
+    proof.historical_tests = true;
+    let before = Timestamp::from_unix_millis(expiry.unix_millis() - 1).unwrap();
+    assert!(proof.verify_retention_at(before).is_ok());
+    assert!(matches!(
+      proof.verify_retention_at(expiry),
+      Err(ApplicationError::FactoryPreparationRejected(
+        FlowPreparationFailure::PrReworkVerificationUnavailable
+      ))
+    ));
+  });
 }
 fn repository_checks(input: &FlowNodeInput) -> Result<Vec<RepositoryCheck>, ApplicationError> {
   let schema = input.payload().schema();
@@ -180,36 +203,6 @@ impl FactoryProtectedValidationReport {
     }
   }
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ValidationFacts {
-  accepted: bool,
-  input_digest: FactoryDigest,
-  report_digest: FactoryDigest,
-  candidate_revision: octacity_server_domain::ImmutableRevision,
-  candidate_digest: FactoryDigest,
-  protected_inventory: FactoryArtifactReference,
-  covered_classes: Vec<FactoryKey>,
-  fresh_until: Timestamp,
-}
-impl ValidationFacts {
-  fn matches_report(
-    &self,
-    report: &FactoryProtectedValidationReport,
-    report_digest: FactoryDigest,
-    input_digest: FactoryDigest,
-    protected_classes: &[FactoryKey],
-  ) -> bool {
-    self.accepted
-      && self.input_digest == input_digest
-      && self.report_digest == report_digest
-      && self.candidate_revision == *report.candidate.candidate_revision()
-      && self.candidate_digest == report.candidate.changeset_digest()
-      && self.protected_inventory == report.tests
-      && self.covered_classes == protected_classes
-  }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct VerifiedFactoryChecks {
   pub(crate) candidate_revision: octacity_server_domain::ImmutableRevision,
@@ -252,13 +245,7 @@ pub(crate) fn verify_factory_validation(
 ) -> Option<VerifiedFactoryValidation> {
   let primary = record.primary_build_output()?;
   let report = FactoryProtectedValidationReport::deserialize(record.payload().value()).ok()?;
-  let facts = record.build_provenance().and_then(|build| {
-    let output = build
-      .outputs()
-      .iter()
-      .find(|output| output.name.as_str() == facts_output)?;
-    ValidationFacts::deserialize(output.data.as_ref()?.payload().value()).ok()
-  })?;
+  let facts = ValidationFacts::from_record(record, facts_output)?;
   let repository = repository_checks(record.input()).ok()?;
   let require_targets = requires_repository_targets(record.input().payload().schema());
   (report.candidate == *candidate
@@ -269,12 +256,7 @@ pub(crate) fn verify_factory_validation(
       .iter()
       .all(|item| item.outcome == DeterministicGateOutcome::Passed)
     && record.input().digest().is_ok_and(|digest| {
-      facts.matches_report(
-        &report,
-        primary.artifact.content_digest(),
-        digest,
-        &facts.covered_classes,
-      )
+      facts.accepts(candidate, primary.artifact.content_digest(), digest) && facts.protected_inventory == report.tests
     }))
   .then_some(VerifiedFactoryValidation {
     report,
@@ -305,6 +287,20 @@ pub(super) fn readonly_test_mounts(intent: &FlowBuildIntent) -> bool {
 pub fn factory_protected_validation_materialization(
   request: FactoryProtectedValidationRequest<'_>,
 ) -> Result<FactoryProtectedValidationMaterialization, ApplicationError> {
+  let subject = request
+    .intent
+    .input()
+    .exact_resource()
+    .map_err(|_| ApplicationError::invalid())?;
+  materialize_with_verified_tests(request, subject, false)
+}
+
+/// Combines the new candidate only with tests whose original subject was independently verified.
+pub(super) fn materialize_with_verified_tests(
+  request: FactoryProtectedValidationRequest<'_>,
+  test_subject: &octacity_server_factory::ExactSubject,
+  historical_tests: bool,
+) -> Result<FactoryProtectedValidationMaterialization, ApplicationError> {
   let invalid = ApplicationError::invalid;
   let deliverable_contract = match (
     request.intent.profile().capture_deliverables.as_ref(),
@@ -313,7 +309,7 @@ pub fn factory_protected_validation_materialization(
     (None, None) => None,
     (Some(_), Some(proof)) => {
       proof.verify_selection(request.intent, request.candidate, request.candidate_manifest)?;
-      proof.verify_protected(request.tests)?;
+      proof.verify_selected_protected(request.tests, test_subject)?;
       Some(proof.contract().digest().map_err(|_| invalid())?)
     }
     _ => return Err(invalid()),
@@ -329,8 +325,9 @@ pub fn factory_protected_validation_materialization(
     request.observed_at,
   )
   .map_err(|_| invalid())?;
-  let mut inputs = factory_protected_test_materialization(
+  let mut inputs = super::factory_protected_tests::materialize_selected_tests(
     request.intent.input(),
+    test_subject,
     request.tests,
     request.test_manifest,
     request.test_files,
@@ -352,6 +349,7 @@ pub fn factory_protected_validation_materialization(
       request.test_manifest,
       request.test_files,
     ),
+    historical_tests,
     inputs,
     deliverable_contract,
     repository_checks,
@@ -360,6 +358,13 @@ pub fn factory_protected_validation_materialization(
   Ok(materialized)
 }
 impl FactoryProtectedValidationMaterialization {
+  #[cfg(test)]
+  pub(super) fn with_fixture_test_retention(mut self, until: Timestamp, historical: bool) -> Self {
+    self.tests_retained_until = Some(until);
+    self.historical_tests = historical;
+    self
+  }
+
   fn report_subject_matches(&self, report: &FactoryProtectedValidationReport) -> bool {
     report.changeset_id == self.candidate.id()
       && report.candidate == *self.candidate.subject()
@@ -507,13 +512,26 @@ impl FactoryProtectedValidationMaterialization {
     fresh_until: Timestamp,
     at: Timestamp,
   ) -> Result<Timestamp, ApplicationError> {
+    let expires = self.verify_facts_identity(report, report_digest, value, fresh_until)?;
+    if expires <= at {
+      return Err(ApplicationError::invalid());
+    }
+    Ok(expires)
+  }
+  pub(super) fn verify_facts_identity(
+    &self,
+    report: &FactoryProtectedValidationReport,
+    report_digest: FactoryDigest,
+    value: &serde_json::Value,
+    fresh_until: Timestamp,
+  ) -> Result<Timestamp, ApplicationError> {
     let facts = ValidationFacts::deserialize(value).map_err(|_| ApplicationError::invalid())?;
-    if !facts.matches_report(
-      report,
+    if !facts.accepts(
+      &report.candidate,
       report_digest,
       self.input.digest().map_err(|_| ApplicationError::invalid())?,
-      self.tests.plan().classes(),
-    ) || facts.fresh_until <= at
+    ) || facts.protected_inventory != report.tests
+      || facts.covered_classes != self.tests.plan().classes()
       || facts.fresh_until > fresh_until
       || self.retained_until().is_some_and(|until| facts.fresh_until > until)
     {
@@ -534,6 +552,39 @@ impl FactoryProtectedValidationMaterialization {
       .chain(self.capture.bundle.retention.delete_after())
       .chain(self.capture.manifest.retention.delete_after())
       .min()
+  }
+  pub(crate) fn verify_retention_at(&self, at: Timestamp) -> Result<(), ApplicationError> {
+    super::factory_protected_test_context::verify_protected_test_retention(
+      self.tests_retained_until,
+      self.historical_tests,
+      at,
+    )?;
+    if self.retained_until().is_some_and(|until| at >= until) {
+      return Err(ApplicationError::invalid());
+    }
+    Ok(())
+  }
+  /// Qualifies input retention and result freshness at the same instant.
+  /// Input loss takes precedence because it can also bound the result lifetime.
+  pub(crate) fn expiry_rejection_at(
+    &self,
+    at: Timestamp,
+    fresh_until: Timestamp,
+  ) -> Result<Option<FlowResultRejection>, ApplicationError> {
+    Ok(
+      self
+        .input_expiry_rejection_at(at)?
+        .or_else(|| (at >= fresh_until).then_some(FlowResultRejection::ValidationEvidenceExpired)),
+    )
+  }
+  pub(super) fn input_expiry_rejection_at(
+    &self,
+    at: Timestamp,
+  ) -> Result<Option<FlowResultRejection>, ApplicationError> {
+    match self.verify_retention_at(at) {
+      Ok(()) => Ok(None),
+      Err(error) => error.validation_input_rejection().map(Some).ok_or(error),
+    }
   }
   pub(crate) fn artifact_inputs(&self) -> Result<Vec<FactoryArtifactReference>, ApplicationError> {
     self

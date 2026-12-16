@@ -318,6 +318,27 @@ pub(crate) fn execution_fixture_for_work_with_binding(
   execution_fixture_with_retry_policy(kind, work, selection, pool, output_schema, 0)
 }
 
+#[allow(dead_code)] // Application capture tests exercise the real byte budget for large manifests.
+pub(crate) fn execution_fixture_with_output_budget(
+  kind: FlowNodeKind,
+  work: WorkEnvelope,
+  selection: FlowBuildBinding,
+  max_output_bytes: u64,
+) -> (WorkEnvelope, AdmittedFlow, FlowDataSchema, FlowNodeInput, NodeAttempt) {
+  execution_fixture_with_authority(
+    kind,
+    work,
+    selection,
+    None,
+    None,
+    ExecutionFixtureOptions {
+      max_output_bytes: Some(max_output_bytes),
+      ..Default::default()
+    },
+    FactoryPermissionSet::deny_all(),
+  )
+}
+
 #[allow(dead_code)] // Protected validation varies the frozen input contract.
 pub(crate) fn command_fixture_with_input(
   work: WorkEnvelope,
@@ -507,6 +528,7 @@ pub(crate) fn issue_field_execution_fixture(
 #[derive(Default)]
 struct ExecutionFixtureOptions {
   maximum: u16,
+  max_output_bytes: Option<u64>,
   public_result: bool,
   issue_fields: Option<FlowIssueFieldWrite>,
   step_task: Option<String>,
@@ -525,9 +547,10 @@ fn execution_fixture_with_authority(
   permissions: FactoryPermissionSet,
 ) -> (WorkEnvelope, AdmittedFlow, FlowDataSchema, FlowNodeInput, NodeAttempt) {
   let maximum = options.maximum;
+  let max_output_bytes = options.max_output_bytes.unwrap_or(10_000);
   let limits = FlowAdmissionLimits::product_defaults(
     4,
-    BudgetLimit::new(16, 10000, 1000, 10000, 10000 * (1 + u64::from(maximum))).unwrap(),
+    BudgetLimit::new(16, 10000, 1000, 10000, max_output_bytes * (1 + u64::from(maximum))).unwrap(),
     permissions.clone(),
   )
   .unwrap();
@@ -545,7 +568,7 @@ fn execution_fixture_with_authority(
     },
   )
   .unwrap();
-  let budget = BudgetLimit::new(1, 1000, 100, 1000, 10000).unwrap();
+  let budget = BudgetLimit::new(1, 1000, 100, 1000, max_output_bytes).unwrap();
   let output_schema = output_schema.unwrap_or_else(|| schema.clone());
   let (schema, input_value) = options.input.unwrap_or((schema, serde_json::json!({"count":3})));
   let mut node = FlowNodeDefinition::new(FlowNodeDefinitionInput {

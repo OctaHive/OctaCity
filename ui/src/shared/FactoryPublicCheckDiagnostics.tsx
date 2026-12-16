@@ -42,6 +42,9 @@ export function FactoryCompletionCheckDiagnostics({
   else if (!hasBlocker) {
     if (command_status === 'environment_unavailable') reason = t('factory.environmentUnavailable');
     else if (command_status === 'needs_input') reason = t('factory.verificationNeedsInput');
+    else if (terminal === 'pr_rework_inputs_unavailable')
+      reason = t('factory.prReworkInputsUnavailable');
+    else if (terminal === 'pr_rework_head_mismatch') reason = t('factory.prReworkHeadMismatch');
     else if (terminal) reason = t('factory.terminalReached', { terminal });
   }
   return (

@@ -2,6 +2,63 @@
 use super::*;
 use std::collections::BTreeMap;
 
+/// Adds the optional exact PR input ahead of the unchanged initial Delivery route.
+pub(super) fn add_rework_entry(template: &mut FlowDefinitionTemplate, bytes: &[u8]) -> Result<(), ApplicationError> {
+  let mut node: FlowTemplateNode = serde_json::from_slice(bytes).map_err(|_| ApplicationError::invalid())?;
+  let input = octacity_server_store::PrReworkIntent::schema();
+  let reference = input.reference();
+  let rework = FactoryKey::new("rework").expect("static input alias");
+  node.input_binding = FlowInputBinding::new(
+    BTreeMap::from([(
+      rework.clone(),
+      FlowInputSource::OptionalIncoming {
+        schema: reference.clone(),
+        path: String::new(),
+      },
+    )]),
+    node.input_binding.mapping().clone(),
+  )
+  .map_err(|_| ApplicationError::invalid())?;
+  template.schemas.insert(
+    reference.identity().clone(),
+    FlowTemplateSchema {
+      identity: reference.identity().clone(),
+      version: reference.version().clone(),
+      shape: input.shape().clone(),
+    },
+  );
+  template.schemas.insert(
+    node.input_schema.clone(),
+    FlowTemplateSchema {
+      identity: node.input_schema.clone(),
+      version: reference.version().clone(),
+      shape: FlowValueSchema::Object {
+        fields: BTreeMap::from([(rework, FlowFieldSchema::optional(input.shape().clone()))]),
+      },
+    },
+  );
+  let [initial, rework] = node.outcomes.as_slice() else {
+    return Err(ApplicationError::invalid());
+  };
+  template.transitions.extend([
+    FlowTransition::new(
+      node.key.clone(),
+      initial.key.clone(),
+      FlowTransitionTarget::Node(template.entry.clone()),
+    ),
+    FlowTransition::new(
+      node.key.clone(),
+      rework.key.clone(),
+      FlowTransitionTarget::Terminal(rework.key.clone()),
+    ),
+  ]);
+  template.terminals.insert(rework.key.clone(), rework.schema.clone());
+  template.entry = node.key.clone();
+  template.input_schema = node.input_schema.clone();
+  template.nodes.insert(0, node);
+  Ok(())
+}
+
 pub(super) fn without_command(template: &mut FlowDefinitionTemplate, optional: &release::OptionalCommand) {
   template.nodes.retain(|node| !optional.nodes.contains(&node.key));
   template

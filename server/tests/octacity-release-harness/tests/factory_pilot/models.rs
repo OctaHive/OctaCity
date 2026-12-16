@@ -248,6 +248,7 @@ impl InstalledModel {
       octacity_server_application::FactoryCodexCapturePolicy::new(
         capture_tool,
         ChangeSetCaptureV3 {
+          retained_paths: Vec::new(),
           author_name: "Qualified pilot".into(),
           author_email: "pilot@example.test".into(),
           committed_at: 1,

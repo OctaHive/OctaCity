@@ -242,6 +242,7 @@ fn v3_spec() -> JobSpecV3 {
 
 fn change_set_capture_fixture() -> ChangeSetCaptureV3 {
   ChangeSetCaptureV3 {
+    retained_paths: Vec::new(),
     author_name: "OctaCity Factory".to_owned(),
     author_email: "factory@octacity.invalid".to_owned(),
     committed_at: 1_767_225_600,
@@ -318,6 +319,42 @@ fn signed_conventional_capture_requires_explicit_agent_support() {
     verify(&wire).is_err(),
     "legacy captures must not require the new capability"
   );
+}
+
+#[test]
+fn v3_recapture_preserves_selected_visibility_and_requires_agent_support() {
+  let mut spec = v3_spec();
+  enable_change_set_materialization(&mut spec);
+  let factory = spec.factory.as_mut().unwrap();
+  factory.change_set_materialization.as_mut().unwrap().keep_base_head = true;
+  assert!(
+    spec
+      .validate(&v3_binding(&spec))
+      .unwrap_err()
+      .contains("requires a capture Job")
+  );
+  let factory = spec.factory.as_mut().unwrap();
+  factory.change_set_capture = Some(change_set_capture_fixture());
+  factory.source_scope = Some(FactorySourceScopeV1 {
+    resource_digest: DIGEST.into(),
+    selections: vec![FactorySourceSelectionV1 {
+      path: "src".into(),
+      lines: None,
+    }],
+  });
+  spec
+    .required_enforcement
+    .push(FactoryEnforcementCapabilityV3::SourceVisibilityV1);
+  assert!(
+    spec
+      .validate(&v3_binding(&spec))
+      .unwrap_err()
+      .contains("ordered enforcement")
+  );
+  spec
+    .required_enforcement
+    .push(FactoryEnforcementCapabilityV3::ChangeSetCaptureOnWorkBase);
+  spec.validate(&v3_binding(&spec)).unwrap();
 }
 
 #[test]
@@ -461,6 +498,7 @@ fn signed_source_write_roots_are_explicit_disjoint_and_require_write_authority()
 #[test]
 fn captured_change_set_manifest_is_bounded_canonical_and_portable() {
   let manifest = CapturedChangeSetManifestV1 {
+    retained_files: Default::default(),
     cumulative_changes: None,
     format_version: 1,
     base_revision: "base-revision".to_owned(),
@@ -500,7 +538,45 @@ fn captured_change_set_manifest_is_bounded_canonical_and_portable() {
   node_manifest.validate().unwrap();
   let mut bytes = serde_json::to_vec(&manifest).unwrap();
   bytes.push(b'\n');
+  assert_eq!(manifest.encode_canonical().unwrap(), bytes);
   assert_eq!(CapturedChangeSetManifestV1::decode_canonical(&bytes).unwrap(), manifest);
+
+  let mut retained = manifest.clone();
+  retained
+    .retained_files
+    .insert("docs/previous.md".into(), Some(DIGEST.into()));
+  let bytes_with_retained = retained.encode_canonical().unwrap();
+  assert_eq!(
+    CapturedChangeSetManifestV1::decode_canonical(&bytes_with_retained).unwrap(),
+    retained
+  );
+
+  let mut oversized = manifest.clone();
+  let directory = vec!["a".repeat(200); 5].join("/");
+  oversized.changed_paths = (0..MAX_CHANGE_SET_CHANGED_PATHS)
+    .map(|index| CapturedChangeSetPathV1 {
+      path: format!("{directory}/{index:04}.txt"),
+      content_sha256: Some(DIGEST.into()),
+      ..manifest.changed_paths[0].clone()
+    })
+    .collect();
+  oversized.cumulative_changes = Some(CapturedChangeSetChangesV1 {
+    base_revision: manifest.base_revision.clone(),
+    changed_paths: oversized.changed_paths.clone(),
+  });
+  oversized.retained_files = oversized
+    .changed_paths
+    .iter()
+    .map(|row| (row.path.clone(), row.content_sha256.clone()))
+    .collect();
+  assert!(
+    oversized.validate().is_ok(),
+    "each index satisfies its structural bounds"
+  );
+  assert_eq!(
+    oversized.encode_canonical().unwrap_err(),
+    "ChangeSet manifest exceeds its byte bound"
+  );
 
   let mut noncanonical = bytes.clone();
   noncanonical.push(b'\n');
@@ -544,6 +620,7 @@ fn enable_change_set_materialization(spec: &mut JobSpecV3) {
     .inputs
     .sort_by(|left, right| left.artifact_id.cmp(&right.artifact_id));
   spec.factory.as_mut().unwrap().change_set_materialization = Some(ChangeSetMaterializationV3 {
+    keep_base_head: false,
     bundle_input,
     manifest_input,
     candidate_revision: "abcdef0123456789abcdef0123456789abcdef01".to_owned(),

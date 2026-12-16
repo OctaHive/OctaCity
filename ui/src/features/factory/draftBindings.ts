@@ -26,9 +26,7 @@ function replaceSchema(draft: Draft, from: Reference, to: Reference): Draft {
                 sources: Object.fromEntries(
                   Object.entries(node.input_binding.sources).map(([name, source]) => [
                     name,
-                    source.source === 'incoming'
-                      ? { ...source, schema: replace(source.schema) }
-                      : source,
+                    'schema' in source ? { ...source, schema: replace(source.schema) } : source,
                   ]),
                 ),
               },

@@ -2019,6 +2019,7 @@ fn factory_materialization_signs_capture_only_inside_the_frozen_profile_scope() 
   .unwrap();
   request.intent = FlowBuildIntent::new(input, &admitted, node, Default::default(), 17).unwrap();
   let capture = ChangeSetCaptureV3 {
+    retained_paths: Vec::new(),
     author_name: "Configured operator".to_owned(),
     author_email: "operator@example.test".to_owned(),
     committed_at: 1,

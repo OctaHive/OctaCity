@@ -896,9 +896,10 @@ fn validation_materializer_publishes_the_invocation_contract_and_signs_every_ori
       Arc::new(Clock),
     )
     .unwrap()
-    .with_candidate_context_source(fixture.candidate_source)
-    .with_protected_validation_input_source(fixture.source);
+    .with_candidate_context_source(fixture.candidate_source.clone())
+    .with_protected_validation_input_source(fixture.source.clone());
     let owner = FactoryClaimOwnership::new(fixture.intent.node().owner().clone(), fixture.intent.node().claim());
+    let before = fixture.capture_manifest_reads();
     let accepted = compiler
       .materialize(&fixture.intent, &fixture.admitted, owner, at(41))
       .await;
@@ -914,6 +915,11 @@ fn validation_materializer_publishes_the_invocation_contract_and_signs_every_ori
       "the actual Job compiler must publish the independently derived invocation document"
     );
     let accepted = accepted.expect("the same complete command proof must survive ordinary Job signing");
+    assert_eq!(
+      fixture.capture_manifest_reads() - before,
+      1,
+      "the Job compiler must reuse the fenced candidate"
+    );
     accepted.validate_fresh().unwrap();
     assert_eq!(accepted.jobs.len(), 1);
     let managed = accepted.jobs[0].job_spec_template.managed_intent().unwrap();

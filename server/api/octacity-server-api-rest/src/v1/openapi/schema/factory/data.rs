@@ -38,20 +38,30 @@ pub(super) fn insert(schemas: &mut Map<String, Value>) {
     "FactoryFlowDataMapping".to_owned(),
     object([("value", schema_ref("FactoryFlowValueMapping"))], &["value"]),
   );
+  let pointer = || schema_ref("FactoryFlowPointer");
   schemas.insert("FactoryFlowValueMapping".to_owned(),json!({"x-max-depth":bounds.schema_depth,"oneOf":[
-    tagged("mapping","pointer",[("path",json!({"type":"string"}))],&["path"]),
+    tagged("mapping","pointer",[("path",pointer())],&["path"]),
     tagged("mapping","constant",[("value",json!({}))],&["value"]),
     tagged("mapping","object",[("fields",bounded_map(schema_ref("FactoryFlowValueMapping"),bounds.schema_entries))],&["fields"]),
     tagged("mapping","array",[("items",bounded_array(schema_ref("FactoryFlowValueMapping"),bounds.schema_items.into()))],&["items"]),
-    tagged("mapping","if_present",[("path",json!({"type":"string"})),("then",schema_ref("FactoryFlowValueMapping")),("otherwise",schema_ref("FactoryFlowValueMapping"))],&["path","then","otherwise"]),
+    tagged("mapping","if_present",[("path",pointer()),("then",schema_ref("FactoryFlowValueMapping")),("otherwise",schema_ref("FactoryFlowValueMapping"))],&["path","then","otherwise"]),
   ]}));
+  schemas.insert(
+    "FactoryFlowPointer".to_owned(),
+    json!({
+      "type":"string", "maxLength":bounds.pointer_bytes, "x-max-utf8-bytes":bounds.pointer_bytes,
+      "pattern":"^(?:/(?:[^~]|~[01])*)?$"
+    }),
+  );
   schemas.insert("FactoryFlowInputSource".to_owned(),json!({"oneOf":[
-    tagged("source","node_configuration",[("path",json!({"type":"string"}))],&["path"]),
-    tagged("source","caller_input",[("path",json!({"type":"string"}))],&["path"]),
-    tagged("source","predecessor",[("view",schema_ref("FactoryFlowRecordView")),("path",json!({"type":"string"}))],&["path"]),
-    tagged("source","incoming",[("schema",schema_ref("FactoryImmutableReferenceResource")),("path",json!({"type":"string"}))],&["schema","path"]),
-    tagged("source","work",[("path",json!({"type":"string"}))],&["path"]),
-    tagged("source","record",[("node",key()),("outcome",key()),("view",schema_ref("FactoryFlowRecordView")),("path",json!({"type":"string"}))],&["node","outcome","path"]),
+    tagged("source","node_configuration",[("path",pointer())],&["path"]),
+    tagged("source","caller_input",[("path",pointer())],&["path"]),
+    tagged("source","predecessor",[("view",schema_ref("FactoryFlowRecordView")),("path",pointer())],&["path"]),
+    tagged("source","incoming",[("schema",schema_ref("FactoryImmutableReferenceResource")),("path",pointer())],&["schema","path"]),
+    tagged("source","optional_incoming",[("schema",schema_ref("FactoryImmutableReferenceResource")),("path",pointer())],&["schema","path"]),
+    tagged("source","work",[("path",pointer())],&["path"]),
+    tagged("source","record",[("node",key()),("outcome",key()),("view",schema_ref("FactoryFlowRecordView")),("path",pointer())],&["node","outcome","path"]),
+    tagged("source","record_unless_incoming",[("node",key()),("outcome",key()),("view",schema_ref("FactoryFlowRecordView")),("path",pointer()),("schema",schema_ref("FactoryImmutableReferenceResource")),("unless_path",pointer())],&["node","outcome","path","schema"]),
   ]}));
   schemas.insert(
     "FactoryFlowRecordView".to_owned(),

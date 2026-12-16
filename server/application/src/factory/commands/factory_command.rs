@@ -19,6 +19,9 @@ const WORK_ACCEPTANCE_DESTINATION: &str = "/octacity/protected/work-acceptance";
 pub(super) fn command_input_error(error: ApplicationError) -> OrdinaryBuildApplicationError {
   use crate::ApplicationFailure;
   use OrdinaryBuildApplicationError::{Conflict, Invalid, Unavailable};
+  if let ApplicationError::FactoryPreparationRejected(failure) = error {
+    return OrdinaryBuildApplicationError::PreparationRejected(failure);
+  }
   match error.classification() {
     ApplicationFailure::Unavailable | ApplicationFailure::Internal => Unavailable,
     ApplicationFailure::Conflict | ApplicationFailure::PreconditionFailed => Conflict,

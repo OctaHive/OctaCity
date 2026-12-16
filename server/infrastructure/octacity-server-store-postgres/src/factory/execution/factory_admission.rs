@@ -204,7 +204,7 @@ async fn admit_once(
   request: ManagementMutation<AdmitFactoryWork>,
   admission_guard: AdmissionGuard<'_>,
 ) -> Result<FactoryAdmissionMutationOutcome, StoreError> {
-  let (request, audit) = request.into_parts();
+  let (mut request, audit) = request.into_parts();
   let (guard, project_guard, pr_rework) = match admission_guard {
     AdmissionGuard::None => (None, None, None),
     AdmissionGuard::PreparedSource(guard) => (Some(guard), None, None),
@@ -295,23 +295,31 @@ async fn admit_once(
     None
   };
   let configuration = lock_configuration(&mut transaction, &request).await?;
+  // Match transition writers: lock the Configuration before reading the origin Run for update.
+  if let Some(guard) = pr_rework {
+    Box::pin(guard.freeze_material(&mut transaction, &mut request)).await?;
+  }
   request.validate_configuration(&configuration)?;
   require_access_profile(&mut transaction, &configuration, &request).await?;
   require_repository(&mut transaction, &request).await?;
   require_current_predecessor_issue(&mut transaction, &request, preparation.as_mut()).await?;
-  crate::issues::issue_snapshot_admission::require_current(
-    &mut transaction,
-    &request,
-    project_preparation.as_ref(),
-    preparation.as_mut(),
-    &configuration,
-    project_guard
-      .as_ref()
-      .map(|guard| guard.now)
-      .or_else(|| guard.as_ref().map(|guard| guard.now))
-      .unwrap_or(request.admitted_at),
-  )
-  .await?;
+  if let Some(rework) = pr_rework.filter(|_| configuration.flow().issue_snapshot.is_some()) {
+    rework.require_pinned_issue(&mut transaction).await?;
+  } else {
+    crate::issues::issue_snapshot_admission::require_current(
+      &mut transaction,
+      &request,
+      project_preparation.as_ref(),
+      preparation.as_mut(),
+      &configuration,
+      project_guard
+        .as_ref()
+        .map(|guard| guard.now)
+        .or_else(|| guard.as_ref().map(|guard| guard.now))
+        .unwrap_or(request.admitted_at),
+    )
+    .await?;
+  }
   let active: i64 = sqlx::query_scalar(
     "SELECT COUNT(*) FROM factory_runs \
      WHERE factory_configuration_id = $1 AND factory_configuration_version = $2 \

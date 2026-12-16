@@ -122,15 +122,7 @@ impl AdmitFactoryWork {
       && self.incoming.as_ref().is_none_or(|incoming| {
         incoming.verify(&self.work, &self.flow).is_ok()
           && self.flow.data_schema(incoming.payload().schema()).is_some()
-          && self
-            .flow
-            .closure()
-            .definitions()
-            .iter()
-            .flat_map(|definition| definition.nodes())
-            .filter_map(|node| node.input_binding())
-            .flat_map(|binding| binding.incoming_schemas())
-            .any(|schema| schema == incoming.payload().schema())
+          && self.flow.closure().accepts_incoming_schema(incoming.payload().schema())
       });
     valid.then_some(()).ok_or_else(|| {
       StoreError::invalid(

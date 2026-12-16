@@ -140,6 +140,10 @@ pub(super) fn insert(schemas: &mut Map<String, Value>) {
     json!({"oneOf": [
       tagged("kind", "schema", [], &[]),
       tagged("kind", "repository_check_targets", [], &[]),
+      tagged("kind", "pr_rework_verification_unavailable", [], &[]),
+      tagged("kind", "pr_rework_verification_mismatch", [], &[]),
+      tagged("kind", "validation_inputs_unavailable", [], &[]),
+      tagged("kind", "validation_evidence_expired", [], &[]),
       tagged("kind", "repository_checks", [
         ("missing", json!({"type":"array","maxItems":64,"items":{"type":"string","maxLength":96}})),
         ("duplicated", json!({"type":"array","maxItems":64,"items":{"type":"string","maxLength":96}})),

@@ -1,10 +1,10 @@
 //! PR ownership and event consumption inside the ordinary Work admission transaction.
 use octacity_server_domain::{EntityKind, RepositoryVersion, Timestamp};
-use octacity_server_factory::{FactoryRunId, WorkEnvelope};
+use octacity_server_factory::{FactoryConfiguration, FactoryRunId, WorkEnvelope};
 use octacity_server_store::{
   AdmitFactoryWork, FactoryAdmissionMutationOutcome, IssueCodeReviewObservation, IssueCodeReviewState,
-  MAX_REWORK_TRIGGERS, ManagementMutation, ManagementSecurityScope, PrMonitorClaim, PrReworkDecision, PrReworkIntent,
-  PrReworkTrigger, StoreError,
+  MAX_REWORK_TRIGGERS, ManagementMutation, ManagementSecurityScope, PrMonitorClaim, PrReworkDecision, PrReworkFeedback,
+  PrReworkIntent, PrReworkMaterial, PrReworkTrigger, StoreError,
 };
 use sqlx::{PgConnection, types::Json};
 
@@ -20,6 +20,21 @@ impl PostgresStore {
     claim: &PrMonitorClaim,
     observation: &IssueCodeReviewObservation,
     signals: &[PrReworkTrigger],
+    at: Timestamp,
+  ) -> Result<PrReworkDecision, StoreError> {
+    self
+      .reconcile_pr_rework_with_feedback(scope, claim, observation, signals, &PrReworkFeedback::new(), at)
+      .await
+  }
+
+  /// Retains only authorized notes from the exact observation that supplied the fresh events.
+  pub async fn reconcile_pr_rework_with_feedback(
+    &self,
+    scope: &ManagementSecurityScope,
+    claim: &PrMonitorClaim,
+    observation: &IssueCodeReviewObservation,
+    signals: &[PrReworkTrigger],
+    feedback: &PrReworkFeedback,
     at: Timestamp,
   ) -> Result<PrReworkDecision, StoreError> {
     observation.validate()?;
@@ -61,6 +76,30 @@ impl PostgresStore {
         .collect::<Vec<_>>();
       if !fresh.is_empty() {
         let intent = PrReworkIntent::new(claim, observation, fresh)?;
+        // Read the immutable version pinned by the original Run. No lock or
+        // latest configuration lookup is needed to choose the input contract.
+        let Json(configuration): Json<FactoryConfiguration> = sqlx::query_scalar(
+          "SELECT version.definition FROM factory_runs AS origin \
+           JOIN factory_configuration_versions AS version \
+             ON version.factory_configuration_id=origin.factory_configuration_id \
+            AND version.version=origin.factory_configuration_version \
+           WHERE origin.id=$1 AND origin.work_envelope_id=$2 AND origin.visible",
+        )
+        .bind(intent.origin().run_id.as_uuid())
+        .bind(intent.origin().work_id.as_uuid())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(unavailable)?
+        .ok_or_else(conflict)?;
+        let flow = configuration.flow();
+        let executable = PrReworkIntent::input_contract(&flow.closure, &flow.data_schemas).is_some_and(|schema| {
+          schema.reference().version().as_str() == octacity_server_store::PR_REWORK_EXECUTION_VERSION
+        });
+        let intent = if executable {
+          intent.with_execution_feedback(feedback)
+        } else {
+          intent
+        };
         let (rounds, active): (i64, bool) = sqlx::query_as(
           "SELECT count(*), COALESCE(bool_or(i.active AND r.state NOT IN ('cancelled','completed')),FALSE) \
            FROM delivery_pr_rework_intents i JOIN factory_runs r ON r.id=i.run_id WHERE i.monitor_id=$1",
@@ -151,6 +190,38 @@ pub(crate) enum LockedReworkAdmission {
 }
 
 impl Guard<'_> {
+  /// Complete a fresh execution input only after receipt recovery has been checked.
+  pub(crate) async fn freeze_material(
+    &self,
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    request: &mut AdmitFactoryWork,
+  ) -> Result<(), StoreError> {
+    if PrReworkIntent::execution_input(&request.flow).is_some() {
+      let original = Box::pin(crate::factory::execution::factory_run::read_snapshot_in_transaction(
+        transaction,
+        self.intent.origin().run_id,
+      ))
+      .await?;
+      let material =
+        PrReworkMaterial::from_publication(&original, self.intent.publication())?.map(|(material, _)| material);
+      request.incoming = Some(self.intent.incoming_with_material(request, material.as_ref())?);
+    }
+    Ok(())
+  }
+
+  /// Follow-up Work keeps the original Issue revision even if the live Issue has changed.
+  pub(crate) async fn require_pinned_issue(&self, connection: &mut PgConnection) -> Result<(), StoreError> {
+    let origin = self.intent.origin();
+    if super::issue_execution::read_association(connection, origin.project_id, origin.work_id)
+      .await?
+      .as_ref()
+      != Some(origin)
+    {
+      return Err(conflict());
+    }
+    Ok(())
+  }
+
   // Lock the native PR before admission resolves the active slot or accepts events.
   pub(crate) async fn lock(
     &self,

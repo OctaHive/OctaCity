@@ -1,4 +1,5 @@
 //! Exact retained candidate context with separate observation and execution gates.
+use super::factory_artifact_reader::retained_read_end;
 use crate::{
   ApplicationError, FactoryCandidateContext, FactoryCandidateContextSource, FactoryExecutionClock,
   ReadFactoryCandidateContext,
@@ -109,12 +110,7 @@ impl<R: FactoryRunStore, A: ArtifactRecordStore, Q: BuildQueryStore, B: Artifact
     }
     // This is a readonly retention guarantee, not an execution deadline. A
     // caller's observation can precede this reader's actual entry under load.
-    let read_point = at
-      .unix_millis()
-      .checked_add(1)
-      .and_then(|value| Timestamp::from_unix_millis(value).ok())
-      .ok_or_else(ApplicationError::invalid)?;
-    let required_until = required_until.max(read_point);
+    let required_until = required_until.max(retained_read_end(at)?);
     let snapshot = self.runs.factory_run_snapshot(intent.input().factory_run_id()).await?;
     verify_retained_consumer(&snapshot, intent)?;
     let context = self

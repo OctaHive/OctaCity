@@ -7,14 +7,14 @@ use octacity_server_store::testing::{
 };
 use std::sync::Arc;
 
-struct Selected(FactoryProtectedValidationMaterialization);
+struct Selected(Result<FactoryProtectedValidationMaterialization, FlowPreparationFailure>);
 #[async_trait]
 impl FactoryProtectedValidationInputSource for Selected {
   async fn materialization(
     &self,
     _: &FlowBuildIntent,
   ) -> Result<FactoryProtectedValidationMaterialization, ApplicationError> {
-    Ok(self.0.clone())
+    self.0.clone().map_err(ApplicationError::FactoryPreparationRejected)
   }
 }
 struct NoReads;
@@ -66,7 +66,7 @@ fn installed_validation_evidence_action_accepts_only_its_exact_operator_profile(
       fixture.builds.clone(),
       Arc::new(NoReads),
     )),
-    Arc::new(Selected(fixture.materialized.clone())),
+    Arc::new(Selected(Ok(fixture.materialized.clone()))),
     profile.clone(),
     crate::factory_node_test_support::clock(),
   );
@@ -277,13 +277,17 @@ impl ArtifactByteReader for ReportBytes {
 }
 #[test]
 fn selected_completed_validation_produces_one_frozen_manifest_and_replays_after_owner_restart() {
-  verify_evidence_publication(false);
+  verify_evidence_publication(false, None);
 }
 #[test]
 fn selecting_a_different_report_as_validation_facts_is_rejected_before_artifact_bytes() {
-  verify_evidence_publication(true);
+  verify_evidence_publication(true, None);
 }
-fn verify_evidence_publication(substitute_facts: bool) {
+#[test]
+fn evidence_collection_retains_an_unavailable_rework_verifier_history_stop() {
+  verify_evidence_publication(false, Some(FlowPreparationFailure::PrReworkVerificationUnavailable));
+}
+fn verify_evidence_publication(substitute_facts: bool, history_failure: Option<FlowPreparationFailure>) {
   use crate::factory_node_test_support::fixtures::key;
   use octacity_server_domain::*;
   use octacity_server_store::*;
@@ -446,7 +450,9 @@ fn verify_evidence_publication(substitute_facts: bool) {
           fixture.builds.clone(),
           bytes.clone(),
         )),
-        Arc::new(Selected(fixture.materialized.clone())),
+        Arc::new(Selected(
+          history_failure.map_or_else(|| Ok(fixture.materialized.clone()), Err),
+        )),
         profile.clone(),
         crate::factory_node_test_support::clock(),
       ),
@@ -480,6 +486,29 @@ fn verify_evidence_publication(substitute_facts: bool) {
           .records
           .iter()
           .any(|record| record.input().node() == &target.node)
+      );
+      return;
+    }
+    if history_failure.is_some() {
+      assert_eq!(
+        runner
+          .run_once(run.id(), claim.id, target.clone(), None, at(41))
+          .await
+          .unwrap(),
+        FactoryNodeStep::ExecutionStopped
+      );
+      let snapshot = store.factory_run_snapshot(run.id()).await.unwrap();
+      let stop = snapshot.flow.data.stops.last().expect("durable stop");
+      let attempted = snapshot
+        .flow
+        .attempts
+        .iter()
+        .find(|row| row.node_key() == &target.node)
+        .unwrap();
+      assert_eq!(stop.node_attempt_id(), attempted.id());
+      assert_eq!(
+        serde_json::to_value(stop.rejection()).unwrap(),
+        serde_json::json!({"kind":"pr_rework_verification_unavailable"})
       );
       return;
     }

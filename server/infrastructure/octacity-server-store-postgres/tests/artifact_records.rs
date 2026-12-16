@@ -6,10 +6,11 @@ use std::{fmt::Debug, str::FromStr};
 use authoritative_fixture::seed_authoritative_prerequisites;
 use octacity_server_domain::{ArtifactName, Timestamp};
 use octacity_server_store::{
-  ArtifactContentDigest, ArtifactIdentity, ArtifactListVisibility, ArtifactMediaType, ArtifactRecordStore as _,
-  ArtifactRetentionPolicy, ArtifactType, ArtifactVerificationResult, BeginArtifactUpload, IdempotencyKey, JobClaim,
-  JobClaimOutcome, JobExecutionStore as _, LeaseAccess, LeaseFence, LeaseWindow, ListPublishedArtifacts,
-  RestoreInventoryStore as _, TriggerAcceptanceStore as _, VerifyArtifactUpload,
+  ArtifactContentDigest, ArtifactEvent, ArtifactIdentity, ArtifactListVisibility, ArtifactMediaType,
+  ArtifactRecordStore as _, ArtifactRetentionPolicy, ArtifactTransitionAuthority, ArtifactType,
+  ArtifactVerificationResult, BeginArtifactUpload, IdempotencyKey, JobClaim, JobClaimOutcome, JobExecutionStore as _,
+  LeaseAccess, LeaseFence, LeaseWindow, ListPublishedArtifacts, RestoreInventoryStore as _, TransitionArtifact,
+  TriggerAcceptanceStore as _, VerifyArtifactUpload,
   testing::{
     ArtifactRecordStoreContractFixture, ArtifactUploadStoreContractFixture, authoritative_store_contract_fixture,
     compatible_snapshot, verify_artifact_record_store_contract, verify_artifact_upload_store_contract,
@@ -200,6 +201,38 @@ async fn verify_artifact_records(database: &support::TestDatabase) -> Result<(),
     !store
       .has_published_artifact_from_producer(grant.job_id, 17, 23, "output:")
       .await?
+  );
+  let mut report = all[0].artifact.clone();
+  let expires_at = report.identity().retention.delete_after().unwrap();
+  for event in [ArtifactEvent::Expire, ArtifactEvent::Delete] {
+    report = store
+      .transition_artifact(TransitionArtifact {
+        expected_identity: report.identity().clone(),
+        expected_version: report.version(),
+        event,
+        authority: ArtifactTransitionAuthority::Retention,
+        transitioned_at: expires_at,
+      })
+      .await?;
+  }
+  let query = ListPublishedArtifacts {
+    build_id: fixture.request.build.id,
+    attempt_id: Some(fixture.request.attempt_id),
+    limit: 1,
+    visibility: ArtifactListVisibility::restricted([report.identity().artifact_id])?,
+  };
+  assert!(store.list_published_artifacts(query.clone()).await?.is_empty());
+  let retained = store.list_verified_build_outputs(query.clone()).await?;
+  assert_eq!(retained.len(), 1);
+  assert_eq!(retained[0].artifact, report);
+  assert!(
+    store
+      .list_verified_build_outputs(ListPublishedArtifacts {
+        attempt_id: Some(octacity_server_domain::AttemptId::generate()),
+        ..query
+      })
+      .await?
+      .is_empty()
   );
   Ok(())
 }

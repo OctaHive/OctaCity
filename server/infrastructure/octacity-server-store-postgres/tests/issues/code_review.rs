@@ -331,8 +331,99 @@ enum WaitingPrOperation {
   Reconcile,
 }
 
+async fn admit_monitor_origin(store: &PostgresStore, project_id: ProjectId) -> PublishedFactoryAdmission {
+  use octacity_server_domain::{ArtifactId, IntegrationId, RepositoryId, RepositoryVersion};
+  use octacity_server_factory::*;
+
+  let repository_id = RepositoryId::generate();
+  store
+    .create_repository(management_mutation(CreateRepository {
+      id: repository_id,
+      project_id,
+      name: "delivery".parse().unwrap(),
+      definition: RepositoryDefinition {
+        vcs_integration_id: IntegrationId::generate(),
+        repository_locator: "https://example.test/team/delivery.git".parse().unwrap(),
+        selection: RepositorySelectionPolicy {
+          allowed_references: Default::default(),
+          default_reference: None,
+          allow_exact_revision: true,
+        },
+      },
+      idempotency_key: key("monitor-origin-repository"),
+      published_at: at(1),
+    }))
+    .await
+    .unwrap();
+  let configured = support::factory_configuration::fixture(project_id);
+  let config_id = FactoryConfigurationId::generate();
+  let definition_digest = FactoryDigest::from_bytes([32; 32]);
+  let configuration = FactoryConfiguration::publish(
+    config_id,
+    FactoryConfigurationVersion::INITIAL,
+    project_id,
+    definition_digest,
+    configured.draft.clone(),
+    &configured.choices,
+  )
+  .unwrap();
+  store
+    .create_factory_configuration(management_mutation(CreateFactoryConfiguration {
+      intent: FactoryConfigurationMutationIntent::Create {
+        id: config_id,
+        project_id,
+        definition_digest,
+        draft: configured.draft,
+      },
+      configuration: configuration.clone(),
+      idempotency_key: key("monitor-origin-configuration"),
+      published_at: at(2),
+    }))
+    .await
+    .unwrap();
+  let artifact = |bytes: &[u8]| {
+    FactoryArtifactReference::new(
+      ArtifactId::generate(),
+      FactoryDigest::content_sha256(bytes),
+      bytes.len() as u64,
+    )
+    .unwrap()
+  };
+  let work = WorkEnvelope::new(
+    WorkEnvelopeId::generate(),
+    configuration.reference().clone(),
+    "monitor-origin-work".parse().unwrap(),
+    ExactSubject::new(project_id, repository_id, "base".parse().unwrap()),
+    WorkArtifacts::new(artifact(b"task"), artifact(b"acceptance"), vec![]).unwrap(),
+    WorkClassification::new(WorkPriority::new(1).unwrap(), RiskClass::Low, Default::default()),
+  )
+  .unwrap();
+  let run = FactoryRun::admitted(FactoryRunId::generate(), &work);
+  store
+    .admit_factory_work(management_mutation(AdmitFactoryWork {
+      probe: FactoryAdmissionProbe {
+        source_scope: FactoryWorkSourceScope {
+          source: "manual".parse().unwrap(),
+          security_scope: ManagementSecurityScope::trusted_network(),
+        },
+        external_identity: work.external_identity().clone(),
+        intent_digest: FactoryDigest::content_sha256(b"monitor-origin-work"),
+        idempotency_key: key("monitor-origin-work"),
+      },
+      repository_version: Some(RepositoryVersion::INITIAL),
+      flow: AdmittedFlow::from_configuration(&configuration, &run).unwrap(),
+      work,
+      run,
+      incoming: None,
+      admitted_at: at(3),
+    }))
+    .await
+    .unwrap()
+    .admission
+}
+
 async fn reject_pr_operation_after_lease_expiry(operation: WaitingPrOperation) {
-  use octacity_server_factory::{CandidateSubject, ExactSubject, FactoryDigest, FactoryRunId, WorkEnvelopeId};
+  use octacity_server_factory::{CandidateSubject, FactoryDigest};
   use std::num::NonZeroU16;
 
   let database = TestDatabase::migrated().await;
@@ -344,6 +435,7 @@ async fn reject_pr_operation_after_lease_expiry(operation: WaitingPrOperation) {
     .unwrap()
     .issue;
   let scope = management_mutation(()).audit().security_scope().clone();
+  let origin = admit_monitor_origin(&store, project.id).await;
   let mut request = attach(&issue, "lease-expiry-pr", "42");
   request.observation.draft = Some(false);
   request.provenance = IssueCodeReviewProvenance::Delivery {
@@ -355,16 +447,12 @@ async fn reject_pr_operation_after_lease_expiry(operation: WaitingPrOperation) {
       issue_id: issue.id,
       request_id: None,
       requirements_version: Some(issue.version),
-      work_id: WorkEnvelopeId::generate(),
-      run_id: FactoryRunId::generate(),
+      work_id: origin.work.id(),
+      run_id: origin.run.id(),
     },
     record: FactoryDigest::from_bytes([30; 32]),
     candidate: CandidateSubject::new(
-      ExactSubject::new(
-        project.id,
-        octacity_server_domain::RepositoryId::generate(),
-        "base".parse().unwrap(),
-      ),
+      origin.work.subject().repository().unwrap().clone(),
       request.observation.head.clone().unwrap(),
       FactoryDigest::from_bytes([29; 32]),
     ),
@@ -465,7 +553,8 @@ async fn reject_pr_operation_after_lease_expiry(operation: WaitingPrOperation) {
       }
     }
   };
-  let (result, ()) = tokio::join!(attempt, database.release_blocker_at(blocker, expires));
+  let (result, released) = tokio::join!(attempt, database.release_blocker_at(blocker, expires, None));
+  released.expect("release the monitor test lock at lease expiry");
   assert!(!result.unwrap(), "an expired lease cannot change the monitor");
   assert_eq!(
     store

@@ -80,12 +80,15 @@ pub(in crate::runtime) struct DeliveryPrPoll {
   /// Feedback collected before the closing or replacement metadata read.
   pub(in crate::runtime) earlier: Option<Box<IssueCodeReviewObservation>>,
   pub(in crate::runtime) triggers: Vec<PrReworkTrigger>,
+  /// Remediation text keyed by an eligible native event, bound to this poll's exact head.
+  pub(in crate::runtime) feedback: BTreeMap<FactoryDigest, Vec<FactorySafeText>>,
 }
 
 struct LatestReview {
   submitted_at_micros: u64,
   state: Option<review::ReviewState>,
   rework_id: Option<u64>,
+  feedback: Vec<FactorySafeText>,
 }
 
 /// Bounded explicit observations over the common verified Work adapter process host.
@@ -239,11 +242,12 @@ impl HostedIssueCodeReviewObservations {
         observation,
         earlier: None,
         triggers: vec![],
+        feedback: BTreeMap::new(),
       });
     };
     let mut intent = profile.intent(selection.item.item.as_str(), read_id);
     intent.head = Some(head.as_str().to_owned());
-    let (review, mut triggers) = self
+    let (review, mut events) = self
       .read_review_summary(profile, intent, reviewers, max_pages, deadline)
       .await?;
     observation.review = Some(review);
@@ -264,11 +268,15 @@ impl HostedIssueCodeReviewObservations {
           deadline,
         )
         .await?;
-      triggers.extend(reconciled.required.values().filter_map(|result| {
+      events.extend(reconciled.required.iter().filter_map(|(identity, result)| {
         if result.status == PrCheckStatus::TestDefect {
-          Some(PrReworkTrigger::RequiredCheck {
+          let trigger = PrReworkTrigger::RequiredCheck {
             id: result.attempt_id.clone()?,
-          })
+          };
+          let details = FactorySafeText::new(format!("Required check failed: {}", identity.name))
+            .into_iter()
+            .collect();
+          Some((trigger, details))
         } else {
           None
         }
@@ -317,10 +325,10 @@ impl HostedIssueCodeReviewObservations {
       });
     }
     if observation.draft != Some(false) {
-      triggers.clear();
+      events.clear();
     }
     let mut earlier = None;
-    if triggers.is_empty() {
+    if events.is_empty() {
       self.authorize_until(profile, deadline).await?;
     } else {
       // Feedback can take several requests. Recheck draft and the head under the same deadline.
@@ -339,20 +347,26 @@ impl HostedIssueCodeReviewObservations {
         current.review = observation.review;
         current.check_details = observation.check_details;
         if current.draft != Some(false) {
-          triggers.clear();
+          events.clear();
         }
       } else {
-        triggers.clear();
+        events.clear();
         observation.validate().map_err(ApplicationError::from)?;
         earlier = Some(Box::new(observation));
       }
       observation = current;
     }
     observation.validate().map_err(ApplicationError::from)?;
+    let feedback = events
+      .iter()
+      .filter(|(_, notes)| !notes.is_empty())
+      .map(|(trigger, notes)| (trigger.digest(), notes.clone()))
+      .collect();
     Ok(DeliveryPrPoll {
       observation,
       earlier,
-      triggers,
+      triggers: events.into_iter().map(|(trigger, _)| trigger).collect(),
+      feedback,
     })
   }
 
@@ -363,7 +377,7 @@ impl HostedIssueCodeReviewObservations {
     reviewers: &BTreeSet<u64>,
     max_pages: NonZeroU16,
     deadline: tokio::time::Instant,
-  ) -> Result<(FactorySafeText, Vec<PrReworkTrigger>), PrCheckReadError> {
+  ) -> Result<(FactorySafeText, Vec<(PrReworkTrigger, Vec<FactorySafeText>)>), PrCheckReadError> {
     let mut cursors = BTreeSet::new();
     let mut reviews = BTreeSet::new();
     let mut latest = BTreeMap::<_, LatestReview>::new();
@@ -398,10 +412,12 @@ impl HostedIssueCodeReviewObservations {
           None
         };
         use std::collections::btree_map::Entry;
+        let feedback = trigger.map_or_else(Vec::new, |_| review_feedback(&review));
         let observed = LatestReview {
           submitted_at_micros: review.submitted_at_micros,
           state: Some(review.state),
           rework_id: trigger,
+          feedback,
         };
         match latest.entry(review.reviewer_id) {
           Entry::Vacant(slot) => {
@@ -431,7 +447,11 @@ impl HostedIssueCodeReviewObservations {
         };
         let triggers = latest
           .into_values()
-          .filter_map(|review| review.rework_id.map(|id| PrReworkTrigger::HumanReview { id }))
+          .filter_map(|review| {
+            review
+              .rework_id
+              .map(|id| (PrReworkTrigger::HumanReview { id }, review.feedback))
+          })
           .collect();
         return Ok((summary.parse().expect("static review summary"), triggers));
       };
@@ -775,6 +795,44 @@ impl IssueCodeReviewObservations for HostedIssueCodeReviewObservations {
 fn safe(value: Option<String>) -> Option<FactorySafeText> {
   value.and_then(|value| value.parse().ok())
 }
+fn review_feedback(review: &review::HumanReview) -> Vec<FactorySafeText> {
+  let findings = review.findings.iter().map(|finding| {
+    let mut location = finding.path.clone();
+    if let Some(line) = finding.line {
+      location.push_str(&format!(":{line}"));
+    }
+    if let Some(side) = finding.side {
+      location.push_str(match side {
+        review::ReviewSide::Left => " (base)",
+        review::ReviewSide::Right => " (candidate)",
+      });
+    }
+    format!("{location}: {}", finding.body)
+  });
+  review
+    .body
+    .iter()
+    .cloned()
+    .chain(findings)
+    .filter_map(bounded_review_note)
+    .take(usize::from(octacity_server_store::MAX_REWORK_TRIGGERS))
+    .collect()
+}
+
+fn bounded_review_note(text: String) -> Option<FactorySafeText> {
+  use octacity_server_factory::{MAX_FACTORY_SAFE_TEXT_BYTES, contains_sensitive_material};
+  let mut note = text.split_whitespace().collect::<Vec<_>>().join(" ");
+  if contains_sensitive_material(&note) {
+    return None;
+  }
+  const MARKER: &str = "…";
+  if note.len() > MAX_FACTORY_SAFE_TEXT_BYTES {
+    note.truncate(note.floor_char_boundary(MAX_FACTORY_SAFE_TEXT_BYTES - MARKER.len()));
+    note.push_str(MARKER);
+  }
+  FactorySafeText::new(note).ok()
+}
+
 fn open_pr_head(observation: &IssueCodeReviewObservation) -> Result<Option<&ImmutableRevision>, ApplicationError> {
   match (observation.state, observation.head.as_ref()) {
     (Some(IssueCodeReviewState::Open), Some(head)) => Ok(Some(head)),

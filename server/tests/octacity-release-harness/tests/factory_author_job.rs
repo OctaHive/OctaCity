@@ -97,6 +97,7 @@ fn author_fixture_compiles_the_original_repository_subject_without_guest_executi
     },
   };
   let capture = ChangeSetCaptureV3 {
+    retained_paths: Vec::new(),
     author_name: "Fixture author".into(),
     author_email: "fixture@example.test".into(),
     committed_at: 1,
@@ -290,6 +291,7 @@ async fn signed_compiled_author_job_captures_only_its_declared_change() {
   .unwrap();
   let sources = SourcePluginRegistry::discover(&source_root).unwrap();
   let capture = ChangeSetCaptureV3 {
+    retained_paths: Vec::new(),
     author_name: "Qualified operator".to_owned(),
     author_email: "operator@example.test".to_owned(),
     committed_at: 1,
@@ -733,6 +735,7 @@ tasks:
   factory.source_write_paths = None;
   factory.change_set_capture = None;
   factory.change_set_materialization = Some(ChangeSetMaterializationV3 {
+    keep_base_head: false,
     bundle_input: bundle.0.artifact_id.clone(),
     manifest_input: manifest.0.artifact_id.clone(),
     candidate_revision,

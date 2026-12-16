@@ -88,6 +88,8 @@ pub enum FactoryNodeExecutionStep {
     execution: Box<FlowBuildExecution>,
     /// Positive deadline evidence from the exact terminal Jobs, independent of accounting.
     execution_timed_out: bool,
+    /// An independently confirmed cause that does not require consumption reports.
+    rejection: Option<FlowResultRejection>,
   },
   /// Bounded independently verified result and measured consumption.
   Completed {
@@ -651,6 +653,7 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
           FactoryNodeExecutionStep::StoppedWithoutUsage {
             execution,
             execution_timed_out,
+            rejection,
           } => {
             append.flow.data.stops.push(
               FlowNodeStop::new(
@@ -666,6 +669,8 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
               )
               .map_err(invalid)?
               .with_incomplete_usage(true)
+              .map_err(invalid)?
+              .with_rejection(rejection)
               .map_err(invalid)?
               .with_execution_timed_out(execution_timed_out)
               .map_err(invalid)?,

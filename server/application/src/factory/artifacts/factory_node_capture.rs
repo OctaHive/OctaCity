@@ -1,8 +1,8 @@
 //! Trusted candidate verification over a generic node's frozen input and execution.
 //! This capability reads no lifecycle checkpoint and grants no Flow transition.
 
+use super::factory_candidate_deliverables::{VerifiedFactoryCandidateDeliverables, qualify_deliverables};
 use crate::FactoryNodeBuildOutputs;
-use crate::factory::artifacts::factory_candidate_deliverables::verify_deliverables;
 use octacity_protocol::{
   CHANGE_SET_BUNDLE_MEDIA_TYPE, CHANGE_SET_BUNDLE_OUTPUT, CHANGE_SET_MANIFEST_MEDIA_TYPE, CHANGE_SET_MANIFEST_OUTPUT,
   CHANGE_SET_PATCH_MEDIA_TYPE, CHANGE_SET_PATCH_OUTPUT, CapturedChangeSetFileV1, CapturedChangeSetManifestV1,
@@ -52,7 +52,7 @@ pub enum FactoryChangeSetError {
 
 /// Revision the verified capture compares against, frozen in the producing step's input.
 pub(crate) fn capture_base_revision(input: &FlowNodeInput) -> Option<&ImmutableRevision> {
-  input.context()?.subject().execution_revision()
+  input.context()?.checkout_revision()
 }
 
 /// Supplies protected candidate inputs selected by a node's immutable context.
@@ -105,9 +105,16 @@ pub fn factory_node_candidate_materialization(
       .base_revision()
       .clone(),
     candidate_revision: candidate.subject().candidate_revision().clone(),
+    capture_on_work_base: context.capture_on_work_base(),
     bundle: bundle.identity().clone(),
     manifest: manifest.identity().clone(),
   })
+}
+
+pub(crate) struct VerifiedNodeCapture {
+  pub(crate) candidate: ChangeSet,
+  pub(crate) manifest: CapturedChangeSetManifestV1,
+  pub(super) deliverables: Option<VerifiedFactoryCandidateDeliverables>,
 }
 
 /// Verifies an ordinary Build's trusted capture under its exact frozen node intent.
@@ -123,7 +130,7 @@ pub fn verify_factory_node_change_set(
   observed_at: Timestamp,
 ) -> Result<ChangeSet, FactoryChangeSetError> {
   verify_factory_node_change_set_manifest(intent, execution, outputs, capture_tool, observed_at)
-    .map(|(candidate, _)| candidate)
+    .map(|capture| capture.candidate)
 }
 
 /// Reuses the complete candidate verification before adapter-owned instruction
@@ -134,7 +141,7 @@ pub(crate) fn verify_factory_node_change_set_manifest(
   outputs: &FactoryNodeBuildOutputs,
   capture_tool: &ImmutableReference,
   observed_at: Timestamp,
-) -> Result<(ChangeSet, CapturedChangeSetManifestV1), FactoryChangeSetError> {
+) -> Result<VerifiedNodeCapture, FactoryChangeSetError> {
   let checked = FlowBuildExecution::new(
     intent,
     execution.build_id(),
@@ -191,7 +198,6 @@ pub(crate) fn verify_factory_node_change_set_manifest(
   let base = capture_base_revision(intent.input()).ok_or(FactoryChangeSetError::InvalidEvidence)?;
   validate_manifest(&manifest, intent.node().id().to_string(), base.as_str(), &output)?;
   validate_direct_source_scope(intent, &manifest)?;
-  verify_deliverables(intent, &manifest)?;
   let candidate = captured_candidate(
     intent,
     execution,
@@ -205,7 +211,15 @@ pub(crate) fn verify_factory_node_change_set_manifest(
       FactoryDigest::from_bytes(output.manifest.identity.digest.as_bytes()),
     ),
   )?;
-  Ok((candidate, manifest))
+  let manifest_reference =
+    crate::factory::execution::factory_node_build::build_output_artifact_reference(&output.manifest.identity)
+      .map_err(|_| FactoryChangeSetError::InvalidEvidence)?;
+  let deliverables = qualify_deliverables(intent, &manifest, &candidate, manifest_reference)?;
+  Ok(VerifiedNodeCapture {
+    candidate,
+    manifest,
+    deliverables,
+  })
 }
 
 /// Recovers a candidate from an owner-retained capture result after restart.
@@ -236,7 +250,7 @@ pub fn factory_node_change_set(
     &bytes,
     record.payload().schema(),
   )
-  .map(|(candidate, _)| candidate)
+  .map(|capture| capture.candidate)
 }
 
 /// Restores capture selected as additional private evidence beside a public result.
@@ -250,7 +264,7 @@ pub fn restore_factory_node_change_set(
   capture_tool: &ImmutableReference,
 ) -> Result<ChangeSet, FactoryChangeSetError> {
   restore_factory_node_change_set_manifest(record, intent, execution, manifest, capture_tool)
-    .map(|(candidate, _)| candidate)
+    .map(|capture| capture.candidate)
 }
 
 /// Shares the already verified manifest with bounded candidate-context projections.
@@ -260,7 +274,7 @@ pub(crate) fn restore_factory_node_change_set_manifest(
   execution: &FlowBuildExecution,
   manifest: &crate::FactoryNodeBuildOutputDocument,
   capture_tool: &ImmutableReference,
-) -> Result<(ChangeSet, CapturedChangeSetManifestV1), FactoryChangeSetError> {
+) -> Result<VerifiedNodeCapture, FactoryChangeSetError> {
   let invalid = || FactoryChangeSetError::InvalidEvidence;
   let proof = record
     .build_provenance()
@@ -302,7 +316,7 @@ fn recover_candidate(
   capture_tool: &ImmutableReference,
   bytes: &[u8],
   schema: &ImmutableReference,
-) -> Result<(ChangeSet, CapturedChangeSetManifestV1), FactoryChangeSetError> {
+) -> Result<VerifiedNodeCapture, FactoryChangeSetError> {
   let invalid = || FactoryChangeSetError::InvalidEvidence;
   let provenance = record.build_provenance().ok_or_else(invalid)?;
   if record.input() != intent.input()
@@ -369,8 +383,7 @@ fn recover_candidate(
     return Err(invalid());
   }
   validate_direct_source_scope(intent, &manifest)?;
-  verify_deliverables(intent, &manifest)?;
-  captured_candidate(
+  let candidate = captured_candidate(
     intent,
     execution,
     &manifest,
@@ -379,8 +392,13 @@ fn recover_candidate(
       manifest_output.artifact.artifact_id(),
       manifest_output.artifact.content_digest(),
     ),
-  )
-  .map(|candidate| (candidate, manifest))
+  )?;
+  let deliverables = qualify_deliverables(intent, &manifest, &candidate, manifest_output.artifact.clone())?;
+  Ok(VerifiedNodeCapture {
+    candidate,
+    manifest,
+    deliverables,
+  })
 }
 
 fn captured_candidate(

@@ -1614,7 +1614,16 @@ async fn classified_coder_blocked_run(
     review_ttl_millis: None,
     validation_ttl_millis: None,
   };
-  run_development(template, checks, None, None, 0, "small", true).await
+  run_development(
+    template,
+    checks,
+    None,
+    None,
+    0,
+    DevelopmentInput::IssueSize("small"),
+    true,
+  )
+  .await
 }
 
 #[test]
@@ -1661,7 +1670,16 @@ fn ticket_delivery_issue_snapshot_retains_coder_failure_in_blocked_and_exhausted
         review_ttl_millis: None,
         validation_ttl_millis: None,
       };
-      let (snapshot, step, _) = run_development(template, checks, None, None, 0, "small", true).await;
+      let (snapshot, step, _) = run_development(
+        template,
+        checks,
+        None,
+        None,
+        0,
+        DevelopmentInput::IssueSize("small"),
+        true,
+      )
+      .await;
       assert_eq!(step, key(terminal));
       let summary = FactoryRunSummaryDiagnostics::from_snapshot(&snapshot).unwrap();
       let wire = serde_json::to_value(summary).unwrap();
@@ -1738,7 +1756,16 @@ async fn exhausted_issue_coder_checks(legacy: bool, verified_capture: bool) -> V
     review_ttl_millis: None,
     validation_ttl_millis: None,
   };
-  let (snapshot, step, _) = run_development(template, checks, None, None, 0, "small", verified_capture).await;
+  let (snapshot, step, _) = run_development(
+    template,
+    checks,
+    None,
+    None,
+    0,
+    DevelopmentInput::IssueSize("small"),
+    verified_capture,
+  )
+  .await;
   assert_eq!(step, key("implementation_rework_exhausted"));
   let summary = FactoryRunSummaryDiagnostics::from_snapshot(&snapshot).unwrap();
   serde_json::to_value(summary).unwrap()["human_actions"][0]["context"]["public_check_failures"].clone()
@@ -1754,8 +1781,16 @@ fn ticket_delivery_human_review_keeps_specification_references_out_of_the_run_de
       review_ttl_millis: None,
       validation_ttl_millis: None,
     };
-    let (snapshot, step, store) =
-      run_development(development_template(&[], true), checks, None, None, 0, "large", false).await;
+    let (snapshot, step, store) = run_development(
+      development_template(&[], true),
+      checks,
+      None,
+      None,
+      0,
+      DevelopmentInput::IssueSize("large"),
+      false,
+    )
+    .await;
     assert_eq!(step, key("code_review_needs_human_input"));
     let approved = snapshot
       .flow
@@ -2028,7 +2063,16 @@ fn ticket_delivery_v7_reports_a_baseline_failure_without_reworking_the_candidate
       review_ttl_millis: None,
       validation_ttl_millis: None,
     };
-    let (snapshot, terminal, store) = run_development(template, checks, None, None, 0, "small", true).await;
+    let (snapshot, terminal, store) = run_development(
+      template,
+      checks,
+      None,
+      None,
+      0,
+      DevelopmentInput::IssueSize("small"),
+      true,
+    )
+    .await;
     assert_eq!(terminal, key("implementation_checks_unavailable"));
     let attempts = &snapshot.flow.attempts;
     assert_eq!(
@@ -2315,7 +2359,7 @@ async fn assert_v7_selected_verifier(include_checks: bool, selection: VerifierSe
     Some(publisher.clone()),
     None,
     0,
-    "small",
+    DevelopmentInput::IssueSize("small"),
     true,
   )
   .await;
@@ -2367,6 +2411,11 @@ async fn assert_v7_selected_verifier(include_checks: bool, selection: VerifierSe
   assert_eq!(monitor.branch.as_str(), "refs/heads/reviewed-candidate");
   assert_eq!(monitor.binding.candidate, request.candidate);
   assert_eq!(monitor.publication.receipt, request.operation_id);
+  let (_, selected_verification) =
+    octacity_server_store::PrReworkMaterial::from_publication(&snapshot, request.operation_id)
+      .unwrap()
+      .expect("restore the verifier selected by this publication even with earlier observations");
+  assert_eq!(selected_verification.input().node(), &key("protected_validation"));
   let other_configuration = FactoryConfigurationRef::new(
     configuration.id(),
     configuration.version(),
@@ -2457,8 +2506,16 @@ async fn assert_v7_repository_check_journey(
     writes: Mutex::default(),
     requests: Mutex::default(),
   });
-  let (snapshot, terminal, _) =
-    run_development(template, checks, Some(publisher.clone()), None, 0, "small", true).await;
+  let (snapshot, terminal, _) = run_development(
+    template,
+    checks,
+    Some(publisher.clone()),
+    None,
+    0,
+    DevelopmentInput::IssueSize("small"),
+    true,
+  )
+  .await;
   assert_eq!(terminal, key(expected));
   let intents = |stage: &str| {
     let mut selected: Vec<_> = snapshot
@@ -2544,10 +2601,10 @@ async fn assert_v7_repository_check_journey(
     );
   }
 
-  let writes = publisher.writes.lock().unwrap();
-  let requests = publisher.requests.lock().unwrap();
+  let write_count = publisher.writes.lock().unwrap().len();
+  let requests = publisher.requests.lock().unwrap().clone();
   if expected == "delivered_for_review" {
-    assert_eq!(writes.len(), 1);
+    assert_eq!(write_count, 1);
     let [request] = requests.as_slice() else {
       panic!("expected one publication request")
     };
@@ -2563,6 +2620,43 @@ async fn assert_v7_repository_check_journey(
     let metadata = request.review_metadata.as_ref().unwrap();
     let summary = metadata.summary_with_verification(4096);
     if extra_suite {
+      let (_, publication) = snapshot.resolved_terminal_result().unwrap().unwrap();
+      let receipt = publication.payload().value()["receipt"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+      let (material, verification) = octacity_server_store::PrReworkMaterial::from_publication(&snapshot, receipt)
+        .unwrap()
+        .expect("retain the published candidate's validated protected inventory");
+      assert_eq!(material.inventory.artifact_id().to_string(), inventory);
+      assert_eq!(verification.node_attempt_id(), validations.last().unwrap().node().id());
+      assert_eq!(material.retained_manifest.as_ref(), Some(&request.manifest));
+      assert_rework_delivery_journey(&snapshot, receipt, &material).await;
+      assert!(
+        octacity_server_store::PrReworkMaterial::from_publication(&snapshot, FactoryDigest::from_bytes([99; 32]))
+          .unwrap()
+          .is_none()
+      );
+      let mut missing = snapshot.clone();
+      missing
+        .flow
+        .data
+        .records
+        .retain(|record| record.node_attempt_id() != verification.node_attempt_id());
+      assert!(
+        octacity_server_store::PrReworkMaterial::from_publication(&missing, receipt)
+          .unwrap()
+          .is_none()
+      );
+      let original_gate = snapshot
+        .flow
+        .data
+        .records
+        .iter()
+        .find(|row| row.input().node() == &key("protected_validation_gate") && row.outcome() == &key("passed"))
+        .unwrap();
+      assert_rework_verification_gate(original_gate.input().payload().value().clone());
       let summary = summary.unwrap();
       assert!(summary.contains("### Verified checks"), "{summary}");
       assert!(
@@ -2592,7 +2686,7 @@ async fn assert_v7_repository_check_journey(
       assert!(summary.is_none());
     }
   } else {
-    assert!(writes.is_empty());
+    assert_eq!(write_count, 0);
     assert!(requests.is_empty());
     let gate = snapshot
       .flow
@@ -2609,6 +2703,96 @@ async fn assert_v7_repository_check_journey(
       Some(serde_json::from_value(json!(repository[0])).unwrap())
     );
   }
+}
+
+async fn assert_rework_delivery_journey(
+  origin: &FactoryRunSnapshot,
+  receipt: FactoryDigest,
+  material: &octacity_server_store::PrReworkMaterial,
+) {
+  let notes = ["Preserve the accepted response shape."];
+  let payload = json!({
+    "branch":"refs/heads/factory/rework", "origin_run":origin.run.id(),
+    "publication":receipt, "triggers":[FactoryDigest::from_bytes([99;32])],
+    "remediation":notes, "material":material,
+  });
+  let checks = TicketDeliveryChecks {
+    review: ["satisfied"; 2],
+    repository: ["passed"; 2],
+    candidates: Mutex::default(),
+    review_ttl_millis: None,
+    validation_ttl_millis: None,
+  };
+  let mut template = crate::delivery_v13_template_fixture();
+  bind_baseline_observation_schema(&mut template);
+  let (snapshot, terminal, _) = run_development(
+    template,
+    checks,
+    None,
+    None,
+    0,
+    DevelopmentInput::PullRequest(payload),
+    true,
+  )
+  .await;
+  assert_eq!(terminal, key("pr_rework_verified"));
+  let input = |name| {
+    snapshot
+      .flow
+      .data
+      .inputs
+      .iter()
+      .find(|row| row.node() == &key(name))
+      .unwrap()
+  };
+  let coder = input("implementation");
+  assert_eq!(coder.payload().value()["remediation"], json!(notes));
+  let work_head = snapshot.work.subject().repository().unwrap().base_revision();
+  assert_eq!(coder.context().unwrap().checkout_revision(), Some(work_head));
+  let review = input("review");
+  let validation = input("protected_validation");
+  let candidate = review.context().unwrap().subject().candidate().unwrap();
+  assert_ne!(candidate.candidate_revision(), work_head);
+  assert_eq!(validation.context().unwrap().subject().candidate(), Some(candidate));
+  assert_eq!(
+    validation.payload().value()["protected_inventory"],
+    json!(material.inventory)
+  );
+  assert!(
+    validation.payload().value()["repository_checks"]
+      .as_array()
+      .is_some_and(|rows| !rows.is_empty())
+  );
+  assert!(snapshot.flow.data.inputs.iter().all(|row| !matches!(
+    row.node().as_str(),
+    "protected_tests" | "tests_on_base" | "publish_pull_request"
+  )));
+}
+
+fn assert_rework_verification_gate(mut input: Value) {
+  let template = crate::delivery_v13_template_fixture();
+  let node = template
+    .nodes
+    .iter()
+    .find(|node| node.key == key("protected_validation_gate"))
+    .unwrap();
+  let schemas = template.data_schemas().unwrap();
+  let select = |value| {
+    let payload = FlowPayload::new(&schemas[&node.input_schema], value).unwrap();
+    node.gate.as_ref().unwrap().select_at(&payload, at(200)).unwrap()
+  };
+  assert_eq!(select(input.clone()), key("passed"));
+  input["pr_head"] = json!("reviewed-head");
+  assert_eq!(select(input.clone()), key("rework_verified"));
+  let mut other_candidate = input.clone();
+  other_candidate["facts"]["candidate_revision"] = json!("first-candidate");
+  assert_eq!(select(other_candidate), key("invalid"));
+  let mut stale = input.clone();
+  stale["facts"]["fresh_until"] = json!(200);
+  assert_eq!(select(stale), key("invalid"));
+  let mut inconclusive = input;
+  inconclusive["report"]["classes"][0]["outcome"] = json!("indeterminate");
+  assert_eq!(select(inconclusive), key("failed"));
 }
 
 #[test]
@@ -2926,10 +3110,15 @@ async fn ticket_delivery_development_after_wait(
     publisher,
     human_response,
     wait_millis,
-    "small",
+    DevelopmentInput::IssueSize("small"),
     false,
   )
   .await
+}
+
+enum DevelopmentInput<'a> {
+  IssueSize(&'a str),
+  PullRequest(Value),
 }
 
 async fn run_development(
@@ -2938,13 +3127,17 @@ async fn run_development(
   publisher: Option<Arc<Publisher>>,
   mut human_response: Option<&str>,
   wait_millis: i64,
-  size: &str,
+  input: DevelopmentInput<'_>,
   verified_capture: bool,
 ) -> (
   FactoryRunSnapshot,
   FactoryKey,
   Arc<testing::InMemoryFactoryConfigurationStore>,
 ) {
+  let (size, rework) = match input {
+    DevelopmentInput::IssueSize(size) => (size, None),
+    DevelopmentInput::PullRequest(payload) => ("small", Some(payload)),
+  };
   let mut summary = json!({"work_kind":"defect","size":size,"risk":"low",
     "recommended_route":"requirements","component":"api","severity":"low","dependencies":[]});
   let input = if template.entry == key("reproduction-needed") {
@@ -2973,47 +3166,54 @@ async fn run_development(
     summary["research_accepted"] = json!(false);
     json!({"summary":summary,"priority_assessment":50})
   };
-  let (admission, execution, _) =
-    delivery_fixture_with_profiles(without_protected_test_pool(template), input, |node, profile| {
-      if node.key == key("replacement") {
-        let schemas = crate::factory_node_test_support::fixtures::supplied_base_flow_template()
-          .data_schemas()
-          .unwrap();
-        for name in ["change-set.bundle", "change-set-manifest.json", "candidate_facts"] {
-          let (kind, schema) = if name == "candidate_facts" {
-            (
-              EvidenceOutputKind::Report,
-              schemas[&key("candidate_capture_facts")].reference().clone(),
-            )
-          } else {
-            (EvidenceOutputKind::Artifact, reference("capture.artifacts"))
-          };
-          profile.evidence.push(EvidenceRequirement::new(
-            key(name),
-            kind,
-            schema,
-            reference("git.capture"),
-            profile.plugin.clone(),
-          ));
-        }
+  let configure = |node: &mut FlowTemplateNode, profile: &mut FlowBuildBinding| {
+    if node.key == key("replacement") {
+      let schemas = crate::factory_node_test_support::fixtures::supplied_base_flow_template()
+        .data_schemas()
+        .unwrap();
+      for name in ["change-set.bundle", "change-set-manifest.json", "candidate_facts"] {
+        let (kind, schema) = if name == "candidate_facts" {
+          (
+            EvidenceOutputKind::Report,
+            schemas[&key("candidate_capture_facts")].reference().clone(),
+          )
+        } else {
+          (EvidenceOutputKind::Artifact, reference("capture.artifacts"))
+        };
+        profile.evidence.push(EvidenceRequirement::new(
+          key(name),
+          kind,
+          schema,
+          reference("git.capture"),
+          profile.plugin.clone(),
+        ));
       }
-      if matches!(node.key.as_str(), "implementation" | "replacement") {
-        profile.result_output = key("codex-run-result");
-        profile
-          .evidence
-          .retain(|evidence| evidence.kind() != &key("execution_facts"));
-      }
-      if matches!(
-        node.outcomes[0].schema.as_str(),
-        "code_review" | "validation_classification"
-      ) {
-        profile.result_output = key("codex-run-result");
-        profile.evidence.clear();
-      }
-      if matches!(node.key.as_str(), "prepare_pull_request" | "implementation") {
-        pin_delivery_profile(node, profile);
-      }
-    });
+    }
+    if matches!(node.key.as_str(), "implementation" | "replacement") {
+      profile.result_output = key("codex-run-result");
+      profile
+        .evidence
+        .retain(|evidence| evidence.kind() != &key("execution_facts"));
+    }
+    if matches!(
+      node.outcomes[0].schema.as_str(),
+      "code_review" | "validation_classification"
+    ) {
+      profile.result_output = key("codex-run-result");
+      profile.evidence.clear();
+    }
+    if matches!(node.key.as_str(), "prepare_pull_request" | "implementation") {
+      pin_delivery_profile(node, profile);
+    }
+  };
+  let template = without_protected_test_pool(template);
+  let (admission, execution) = if rework.is_some() {
+    let work = testing::factory_node_journal_contract_fixture().admission.work;
+    crate::factory_flow_tests::configured_fixture_with_profiles(template, work, configure)
+  } else {
+    let (admission, execution, _) = delivery_fixture_with_profiles(template, input, configure);
+    (admission, execution)
+  };
   let mut execution = Arc::try_unwrap(execution).ok().unwrap();
   execution.output_builder = Some(Arc::new(outputs));
   let exact = admission.work.subject().repository().unwrap();
@@ -3083,8 +3283,18 @@ async fn run_development(
   let audit = testing::management_mutation_with_request((), "ticket-delivery-development")
     .audit()
     .clone();
+  let incoming = rework.map(|mut payload| {
+    payload["head"] = json!(exact.base_revision());
+    let schema = octacity_server_store::PrReworkIntent::execution_input(&admission.flow).unwrap();
+    FlowIncomingData::new(
+      &admission.work,
+      &admission.flow,
+      FlowPayload::new(schema, payload).unwrap(),
+    )
+    .unwrap()
+  });
   store
-    .seed_factory_admission(
+    .seed_factory_admission_with_incoming(
       admission.clone(),
       octacity_server_store::FactoryWorkSourceScope {
         source: key("manual"),
@@ -3092,6 +3302,7 @@ async fn run_development(
       },
       FactoryDigest::from_bytes([1; 32]),
       &audit,
+      incoming,
     )
     .unwrap();
   let run = admission.run.id();

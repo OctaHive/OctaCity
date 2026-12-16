@@ -861,6 +861,34 @@ pub(crate) fn validate_data_catalogue(
   }
   for definition in closure.definitions() {
     for node in definition.nodes() {
+      if let Some(binding) = node.input_binding() {
+        let mut channels: std::collections::BTreeSet<_> = binding.optional_incoming_schemas().collect();
+        if binding
+          .record_exceptions()
+          .any(|reference| !channels.contains(reference))
+        {
+          return Err(invalid());
+        }
+        if !channels.is_empty() {
+          let target = node
+            .input_schema()
+            .and_then(|reference| schemas.iter().find(|schema| schema.reference() == reference))
+            .ok_or_else(invalid)?;
+          if binding.incoming_schemas().next().is_none() && !binding.fits_without_incoming(target) {
+            return Err(invalid());
+          }
+          channels.extend(binding.incoming_schemas());
+          for reference in channels {
+            let schema = schemas
+              .iter()
+              .find(|schema| schema.reference() == reference)
+              .ok_or_else(invalid)?;
+            if !binding.fits_incoming(reference, schema.shape(), target) {
+              return Err(invalid());
+            }
+          }
+        }
+      }
       for (outcome_index, outcome) in node.outcomes().iter().enumerate() {
         if let Some(presentation) = outcome.issue_presentation() {
           let schema = schemas

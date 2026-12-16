@@ -2,7 +2,10 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 
-use crate::{ContextManifestId, FactoryDigest, FactoryError, FactoryKey, FactorySafeText};
+use crate::{
+  ContextManifestId, FactoryArtifactReference, FactoryDigest, FactoryError, FactoryKey, FactoryRepositoryPath,
+  FactorySafeText,
+};
 
 use super::common::*;
 
@@ -154,6 +157,17 @@ pub struct ContextManifest {
   subject: FactoryTaskSubject,
   construction_policy_digest: FactoryDigest,
   entries: Vec<ContextManifestEntry>,
+  #[serde(skip_serializing_if = "std::ops::Not::not")]
+  capture_on_work_base: bool,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  retained_deliverables: Option<RetainedDeliverables>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RetainedDeliverables {
+  manifest: FactoryArtifactReference,
+  paths: Vec<FactoryRepositoryPath>,
 }
 
 impl ContextManifest {
@@ -205,6 +219,8 @@ impl ContextManifest {
       subject,
       construction_policy_digest,
       entries,
+      capture_on_work_base: false,
+      retained_deliverables: None,
     })
   }
 
@@ -232,6 +248,58 @@ impl ContextManifest {
     &self.entries
   }
 
+  /// Recaptures a verified candidate tree with the original Work revision as parent.
+  pub fn with_capture_on_work_base(mut self, enabled: bool) -> Result<Self, FactoryError> {
+    if enabled && self.subject.candidate().is_none() {
+      return Err(FactoryError::InconsistentSubject);
+    }
+    self.capture_on_work_base = enabled;
+    Ok(self)
+  }
+
+  /// Retains only the verified public path index, with its immutable proof reference.
+  pub fn with_retained_deliverables(
+    mut self,
+    manifest: FactoryArtifactReference,
+    paths: Vec<FactoryRepositoryPath>,
+  ) -> Result<Self, FactoryError> {
+    if paths.len() > octacity_protocol::MAX_CHANGE_SET_CHANGED_PATHS as usize
+      || paths.iter().any(|path| path.as_str() == ".")
+      || paths.windows(2).any(|pair| pair[0] >= pair[1])
+    {
+      return Err(invalid("retained public deliverables"));
+    }
+    self.retained_deliverables = Some(RetainedDeliverables { manifest, paths });
+    Ok(self)
+  }
+
+  /// Prior capture selected by the immutable Flow input.
+  pub fn retained_deliverable_manifest(&self) -> Option<&FactoryArtifactReference> {
+    self.retained_deliverables.as_ref().map(|retained| &retained.manifest)
+  }
+
+  /// Previously delivered paths to inspect in the new candidate tree.
+  pub fn retained_deliverable_paths(&self) -> &[FactoryRepositoryPath] {
+    self
+      .retained_deliverables
+      .as_ref()
+      .map_or(&[], |retained| retained.paths.as_slice())
+  }
+
+  /// Whether this retained context uses Work as the parent of the next capture.
+  pub const fn capture_on_work_base(&self) -> bool {
+    self.capture_on_work_base
+  }
+
+  /// Exact Git HEAD for this context. A recapture restores the candidate tree separately.
+  pub fn checkout_revision(&self) -> Option<&octacity_server_domain::ImmutableRevision> {
+    if self.capture_on_work_base {
+      Some(self.subject.exact().ok()?.base_revision())
+    } else {
+      self.subject.execution_revision()
+    }
+  }
+
   /// Returns deterministic canonical JSON bytes.
   pub fn canonical_bytes(&self) -> Result<Vec<u8>, FactoryError> {
     canonical_json(self, "context manifest serialization")
@@ -251,6 +319,10 @@ struct ContextManifestWire {
   subject: FactoryTaskSubject,
   construction_policy_digest: FactoryDigest,
   entries: Vec<ContextManifestEntry>,
+  #[serde(default)]
+  capture_on_work_base: bool,
+  #[serde(default)]
+  retained_deliverables: Option<RetainedDeliverables>,
 }
 
 impl<'de> Deserialize<'de> for ContextManifest {
@@ -260,7 +332,13 @@ impl<'de> Deserialize<'de> for ContextManifest {
   {
     let wire = ContextManifestWire::deserialize(deserializer)?;
     require_version(wire.schema_version).map_err(D::Error::custom)?;
-    Self::new(wire.id, wire.subject, wire.construction_policy_digest, wire.entries).map_err(D::Error::custom)
+    Self::new(wire.id, wire.subject, wire.construction_policy_digest, wire.entries)
+      .and_then(|manifest| manifest.with_capture_on_work_base(wire.capture_on_work_base))
+      .and_then(|manifest| match wire.retained_deliverables {
+        Some(retained) => manifest.with_retained_deliverables(retained.manifest, retained.paths),
+        None => Ok(manifest),
+      })
+      .map_err(D::Error::custom)
   }
 }
 

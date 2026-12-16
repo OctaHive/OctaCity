@@ -1040,6 +1040,21 @@ impl PinnedFlowDefinitionClosure {
   pub fn definitions(&self) -> &[FlowDefinition] {
     &self.definitions
   }
+
+  /// Tests whether a node accepts this exact incoming contract on any route.
+  pub fn accepts_incoming_schema(&self, schema: &ImmutableReference) -> bool {
+    self
+      .definitions()
+      .iter()
+      .flat_map(FlowDefinition::nodes)
+      .filter_map(FlowNodeDefinition::input_binding)
+      .any(|binding| {
+        binding
+          .incoming_schemas()
+          .chain(binding.optional_incoming_schemas())
+          .any(|reference| reference == schema)
+      })
+  }
   /// Finds one exact definition in the pinned reachable closure.
   #[must_use]
   pub fn definition(&self, reference: FlowDefinitionRef) -> Option<&FlowDefinition> {

@@ -7,6 +7,7 @@
 #![warn(missing_docs)]
 
 use std::{
+  collections::BTreeMap,
   fmt,
   fs::{self, File},
   io::Read as _,
@@ -427,6 +428,7 @@ impl GitChangeSetCapturer {
     )
     .await?;
 
+    let mut file_sizes = inspected.file_sizes;
     let cumulative_paths = if request.base_revision == request.bundle_base_revision {
       changed_paths.clone()
     } else {
@@ -463,7 +465,7 @@ impl GitChangeSetCapturer {
         // New changes were already inspected; only inherited blobs need another read.
         let size = if let Some(known) = known {
           path.content_sha256 = known.content_sha256.clone();
-          inspected.file_sizes[&path.path]
+          file_sizes[&path.path]
         } else {
           let bytes = git_bytes(
             &self.tool.executable,
@@ -476,7 +478,9 @@ impl GitChangeSetCapturer {
           )
           .await?;
           path.content_sha256 = Some(hex::encode(Sha256::digest(&bytes)));
-          bytes.len() as u64
+          let size = bytes.len() as u64;
+          file_sizes.insert(path.path.clone(), size);
+          size
         };
         total_bytes = total_bytes
           .checked_add(size)
@@ -579,6 +583,16 @@ impl GitChangeSetCapturer {
       None
     };
 
+    let retained_files = retained_file_digests(
+      &self.tool.executable,
+      &environment,
+      &candidate,
+      &request.instruction,
+      &cumulative_paths,
+      &file_sizes,
+      &cancellation,
+    )
+    .await?;
     let root = request.destination.clone();
     let manifest = ChangeSetManifest {
       format_version: 1,
@@ -587,6 +601,7 @@ impl GitChangeSetCapturer {
       node_attempt_id: request.node_attempt_id,
       capture_tool: self.tool.identity.clone(),
       changed_paths,
+      retained_files,
       cumulative_changes: Some(CapturedChangeSetChangesV1 {
         base_revision: request.bundle_base_revision,
         changed_paths: cumulative_paths,
@@ -594,11 +609,11 @@ impl GitChangeSetCapturer {
       bundle,
       patch,
     };
-    manifest.validate().map_err(CaptureError::Invalid)?;
     let manifest_path = request.destination.join(CHANGE_SET_MANIFEST_OUTPUT);
-    let mut bytes = serde_json::to_vec(&manifest).map_err(|error| CaptureError::Invalid(error.to_string()))?;
-    bytes.push(b'\n');
-    fs::write(&manifest_path, bytes)?;
+    fs::write(
+      &manifest_path,
+      manifest.encode_canonical().map_err(CaptureError::Invalid)?,
+    )?;
     let manifest_file = captured_file(&manifest_path)?;
     let observation = match (&request.instruction.observation, &request.observation) {
       (Some(output), Some(context)) => {
@@ -820,6 +835,74 @@ pub(crate) async fn git_bytes<const N: usize>(
     return Err(CaptureError::ProviderRejected { step });
   }
   Ok(result.into_stdout())
+}
+
+// Read blobs from the committed tree, never follow worktree symlinks or pathspec magic.
+async fn retained_file_digests(
+  git: &Path,
+  environment: &GitEnvironment<'_>,
+  candidate: &str,
+  instruction: &ChangeSetCaptureV3,
+  inspected_paths: &[CapturedChangeSetPathV1],
+  file_sizes: &BTreeMap<String, u64>,
+  cancellation: &CancellationToken,
+) -> Result<BTreeMap<String, Option<String>>, CaptureError> {
+  let mut files = BTreeMap::new();
+  let mut remaining = instruction.policy.max_total_bytes;
+  for path in &instruction.retained_paths {
+    if let Ok(index) = inspected_paths.binary_search_by(|row| row.path.cmp(path)) {
+      let row = &inspected_paths[index];
+      let digest = if matches!(row.new_mode.as_str(), "100644" | "100755") {
+        remaining = remaining
+          .checked_sub(file_sizes[path])
+          .ok_or(CapturePolicyViolation::TotalBytes)?;
+        row.content_sha256.clone()
+      } else {
+        None
+      };
+      files.insert(path.clone(), digest);
+      continue;
+    }
+    let literal = format!(":(literal){path}");
+    let entry = git_text(
+      git,
+      environment,
+      "retained deliverable tree entry",
+      [
+        "ls-tree",
+        "--full-tree",
+        "--format=%(objectmode) %(objectname)",
+        candidate,
+        "--",
+        &literal,
+      ],
+      None,
+      cancellation,
+    )
+    .await?;
+    let object = entry
+      .trim()
+      .split_once(' ')
+      .and_then(|(mode, object)| matches!(mode, "100644" | "100755").then_some(object));
+    let digest = if let Some(object) = object {
+      let bytes = git_bytes(
+        git,
+        environment,
+        "retained deliverable blob",
+        ["cat-file", "blob", object],
+        None,
+        remaining.min(instruction.policy.max_file_bytes) as usize,
+        cancellation,
+      )
+      .await?;
+      remaining -= bytes.len() as u64;
+      Some(hex::encode(Sha256::digest(&bytes)))
+    } else {
+      None
+    };
+    files.insert(path.clone(), digest);
+  }
+  Ok(files)
 }
 
 fn process_error(step: &'static str, source: processkit::Error) -> CaptureError {

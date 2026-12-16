@@ -219,6 +219,7 @@ async fn real_guest_change_is_confined_and_roundtrips_through_trusted_git() {
         node_attempt_id: "00000000-0000-0000-0000-000000000019".to_owned(),
         commit_subject: None,
         instruction: ChangeSetCaptureV3 {
+          retained_paths: Vec::new(),
           author_name: "Bounded component fixture".to_owned(),
           author_email: "component@octacity.invalid".to_owned(),
           committed_at: 1_767_225_600,
@@ -278,6 +279,7 @@ async fn real_guest_change_is_confined_and_roundtrips_through_trusted_git() {
     .unwrap()
     .materialize(
       MaterializationRequest {
+        keep_base_head: false,
         workspace: restored.clone(),
         bundle: capture_root.join(&captured.manifest.bundle.name),
         manifest: capture_root.join(CHANGE_SET_MANIFEST_OUTPUT),

@@ -1,15 +1,17 @@
 //! Ordinary command execution with exact protected-input result verification.
 use crate::factory::execution::factory_node_build::{build_error, factory_build_request};
 use crate::{
-  ApplicationError, FactoryNodeBuildAdapter, FactoryNodeBuildOutputSource, FactoryNodeBuildOutputs,
-  FactoryNodeCancellationStep, FactoryNodeExecutionRequest, FactoryNodeExecutionStep, FactoryNodeExecutor,
-  FactoryProtectedValidationClassResult, FactoryProtectedValidationMaterialization, FactoryProtectedValidationReport,
-  FactoryScopedValidationCall, OrdinaryBuildCancellationApplication,
+  ApplicationError, FactoryCandidateContext, FactoryExecutionClock, FactoryNodeBuildAdapter,
+  FactoryNodeBuildOutputObservation, FactoryNodeBuildOutputSource, FactoryNodeCancellationStep,
+  FactoryNodeExecutionRequest, FactoryNodeExecutionStep, FactoryNodeExecutor, FactoryProtectedValidationClassResult,
+  FactoryProtectedValidationMaterialization, FactoryProtectedValidationReport, FactoryScopedValidationCall,
+  FactoryTerminalBuildUsage, OrdinaryBuildApplicationError, OrdinaryBuildCancellationApplication,
 };
 use async_trait::async_trait;
-use octacity_server_domain::Timestamp;
+use octacity_server_domain::{AttemptId, BuildId, Timestamp};
 use octacity_server_factory::{
-  DeterministicGateOutcome, EvidenceOutputKind, EvidenceRequirement, FactoryDigest, FlowBuildIntent, FlowNodeKind,
+  BudgetUsage, DeterministicGateOutcome, EvidenceOutputKind, EvidenceRequirement, FactoryDigest, FlowBuildIntent,
+  FlowNodeKind, FlowResultRejection,
 };
 use octacity_server_store::{BuildQueryStore, FactoryScopedBuildCaller};
 use serde::Deserialize;
@@ -25,6 +27,24 @@ pub trait FactoryProtectedValidationInputSource: Send + Sync {
     &self,
     intent: &FlowBuildIntent,
   ) -> Result<FactoryProtectedValidationMaterialization, ApplicationError>;
+
+  /// Recovers evidence for an independently accepted Build after the dispatch window.
+  /// The caller still verifies the exact execution and its output freshness.
+  async fn retained_materialization(
+    &self,
+    intent: &FlowBuildIntent,
+  ) -> Result<FactoryProtectedValidationMaterialization, ApplicationError> {
+    self.materialization(intent).await
+  }
+
+  /// Compiles private inputs using the candidate already verified under the dispatch claim.
+  async fn materialization_with_candidate(
+    &self,
+    intent: &FlowBuildIntent,
+    _candidate: &FactoryCandidateContext,
+  ) -> Result<FactoryProtectedValidationMaterialization, ApplicationError> {
+    self.materialization(intent).await
+  }
 }
 
 /// Bounded verification status for the authorized Tester invocation.
@@ -71,16 +91,17 @@ impl From<FactoryScopedValidationVerdict> for octacity_protocol::ScopedValidatio
 }
 /// Installed command capability. Results are verified before common completion;
 /// configured deterministic gates remain responsible for routing the outcome.
-pub struct FactoryProtectedValidationAdapter<B, O, V> {
+pub struct FactoryProtectedValidationAdapter<B, O, V: ?Sized> {
   builds: Arc<B>,
   outputs: Arc<O>,
   inputs: Arc<V>,
   report: EvidenceRequirement,
   facts: EvidenceRequirement,
+  clock: Arc<dyn FactoryExecutionClock>,
   #[cfg(test)]
   scoped_launch: bool,
 }
-impl<B, O, V> FactoryProtectedValidationAdapter<B, O, V> {
+impl<B, O, V: ?Sized> FactoryProtectedValidationAdapter<B, O, V> {
   /// Binds existing ordinary execution, exact compiler inputs and declared outputs.
   pub fn new(
     builds: Arc<B>,
@@ -88,6 +109,7 @@ impl<B, O, V> FactoryProtectedValidationAdapter<B, O, V> {
     inputs: Arc<V>,
     report: EvidenceRequirement,
     facts: EvidenceRequirement,
+    clock: Arc<dyn FactoryExecutionClock>,
   ) -> Self {
     Self {
       builds,
@@ -95,6 +117,7 @@ impl<B, O, V> FactoryProtectedValidationAdapter<B, O, V> {
       inputs,
       report,
       facts,
+      clock,
       #[cfg(test)]
       scoped_launch: false,
     }
@@ -157,7 +180,7 @@ impl<B, O, V> FactoryProtectedValidationAdapter<B, O, V>
 where
   B: OrdinaryBuildCancellationApplication + BuildQueryStore,
   O: FactoryNodeBuildOutputSource,
-  V: FactoryProtectedValidationInputSource,
+  V: FactoryProtectedValidationInputSource + ?Sized,
 {
   /// Starts the exact retained runner operation after the caller has resolved
   /// the authorized Tester lease. Replay uses ordinary Build acceptance.
@@ -262,7 +285,7 @@ impl<B, O, V> FactoryNodeExecutor for FactoryProtectedValidationAdapter<B, O, V>
 where
   B: OrdinaryBuildCancellationApplication + BuildQueryStore,
   O: FactoryNodeBuildOutputSource,
-  V: FactoryProtectedValidationInputSource,
+  V: FactoryProtectedValidationInputSource + ?Sized,
 {
   async fn scoped_validation(
     &self,
@@ -283,77 +306,17 @@ where
     request: FactoryNodeExecutionRequest<'_>,
   ) -> Result<FactoryNodeExecutionStep, ApplicationError> {
     let intent = self.validation_intent(&request)?;
-    // No private input can extend an expired dispatch window. Let the common
-    // adapter verify ownership and settle an operation that was never accepted.
-    if request.observed_at >= intent.node().deadline()
-      && self
-        .builds
-        .factory_build_for_operation(intent.operation_id().map_err(|_| ApplicationError::invalid())?)
-        .await
-        .map_err(build_error)?
-        .is_none()
-    {
-      return FactoryNodeExecutor::observe(
-        &FactoryNodeBuildAdapter::new(self.builds.clone(), self.outputs.clone()),
-        request,
-      )
-      .await;
-    }
-    let materialized = self.inputs.materialization(intent).await?;
-    if materialized.input() != intent.input() {
-      return Err(ApplicationError::invalid());
-    }
-    let at = request.observed_at;
-    let outputs = Arc::new(
-      crate::factory::validation::factory_verified_build_outputs::VerifiedNodeBuildOutputs {
-        builds: self.builds.as_ref(),
-        source: self.outputs.as_ref(),
-        intent,
-        verify: |_: &octacity_server_factory::FlowBuildExecution, outputs: &FactoryNodeBuildOutputs| {
-          let selected = |requirement: &EvidenceRequirement| {
-            crate::factory::execution::factory_node_build::selected_document(
-              &outputs.documents,
-              requirement.kind(),
-              requirement.output_kind(),
-              requirement.schema(),
-              requirement.tool(),
-              requirement.plugin(),
-            )
-          };
-          let document = selected(&self.report)?;
-          let report: FactoryProtectedValidationReport =
-            serde_json::from_slice(&document.bytes).map_err(|_| ApplicationError::invalid())?;
-          if let Some(rejection) = materialized.repository_check_rejection(&report) {
-            return Ok(Some(rejection));
-          }
-          materialized.verify_report(&report)?;
-          let facts = serde_json::from_slice(&selected(&self.facts)?.bytes).map_err(|_| ApplicationError::invalid())?;
-          materialized.verify_facts(
-            &report,
-            FactoryDigest::content_sha256(&document.bytes),
-            &facts,
-            outputs.fresh_until,
-            at,
-          )?;
-          Ok(None)
-        },
-      },
-    );
-    let adapter = FactoryNodeBuildAdapter::new(self.builds.clone(), outputs);
-    // Recover the same Factory-owned operation when the Tester observes it.
-    // If absent, the ordinary adapter dispatches it without waiting for the AI.
-    let adapter = if self.requires_scoped_launch(&request)
-      && let Some(accepted) = self
-        .builds
-        .factory_build_for_operation(intent.operation_id().map_err(|_| ApplicationError::invalid())?)
-        .await
-        .map_err(build_error)?
-    {
-      adapter.with_accepted_build(accepted)
-    } else {
-      adapter
-    };
-    FactoryNodeExecutor::observe(&adapter, request).await
+    let outputs = Arc::new(ProtectedValidationBuildOutputs {
+      validator: self,
+      intent,
+      observed_at: request.observed_at,
+    });
+    FactoryNodeBuildAdapter::new(self.builds.clone(), outputs)
+      .observe_execution(request, async || {
+        let error = self.inputs.retained_materialization(intent).await.err()?;
+        error.validation_input_rejection()
+      })
+      .await
   }
   async fn cancel(
     &self,
@@ -366,5 +329,102 @@ where
       at,
     )
     .await
+  }
+}
+
+// Terminal output qualification owns one restored proof. Ordinary state and
+// accounting are available independently, including while evidence is missing.
+struct ProtectedValidationBuildOutputs<'a, B, O, V: ?Sized> {
+  validator: &'a FactoryProtectedValidationAdapter<B, O, V>,
+  intent: &'a FlowBuildIntent,
+  observed_at: Timestamp,
+}
+
+#[async_trait]
+impl<B, O, V> FactoryNodeBuildOutputSource for ProtectedValidationBuildOutputs<'_, B, O, V>
+where
+  B: BuildQueryStore,
+  O: FactoryNodeBuildOutputSource,
+  V: FactoryProtectedValidationInputSource + ?Sized,
+{
+  async fn terminal_usage(
+    &self,
+    build: BuildId,
+    attempt: AttemptId,
+  ) -> Result<BudgetUsage, OrdinaryBuildApplicationError> {
+    self.validator.outputs.terminal_usage(build, attempt).await
+  }
+
+  async fn terminal_consumption(
+    &self,
+    build: BuildId,
+    attempt: AttemptId,
+  ) -> Result<FactoryTerminalBuildUsage, OrdinaryBuildApplicationError> {
+    self.validator.outputs.terminal_consumption(build, attempt).await
+  }
+
+  async fn published_outputs(
+    &self,
+    build: BuildId,
+    attempt: AttemptId,
+    maximum: u64,
+  ) -> Result<FactoryNodeBuildOutputObservation, OrdinaryBuildApplicationError> {
+    use OrdinaryBuildApplicationError::{Invalid, Unavailable};
+    let validator = self.validator;
+    let materialized = match validator.inputs.retained_materialization(self.intent).await {
+      Ok(proof) if proof.input() == self.intent.input() => proof,
+      Ok(_) => return Err(Invalid),
+      Err(error) => {
+        let rejection = error.validation_input_rejection().ok_or(Unavailable)?;
+        return Ok(FactoryNodeBuildOutputObservation::ExecutionStopped {
+          usage: None,
+          rejection: Some(rejection),
+        });
+      }
+    };
+    let observed_at = || validator.clock.now().map(|now| now.max(self.observed_at));
+    let outputs = super::factory_verified_build_outputs::VerifiedNodeBuildOutputs {
+      builds: validator.builds.as_ref(),
+      source: validator.outputs.as_ref(),
+      intent: self.intent,
+      validation: Some(&materialized),
+      qualify: |_: &octacity_server_factory::FlowBuildExecution, observation: &FactoryNodeBuildOutputObservation| {
+        let outputs = match observation {
+          FactoryNodeBuildOutputObservation::Verified(outputs) => outputs,
+          FactoryNodeBuildOutputObservation::ExecutionStopped {
+            rejection: Some(FlowResultRejection::ValidationEvidenceExpired),
+            ..
+          } => return materialized.input_expiry_rejection_at(observed_at()?),
+          FactoryNodeBuildOutputObservation::ExecutionStopped { .. } => return Ok(None),
+        };
+        let selected = |requirement: &EvidenceRequirement| {
+          crate::factory::execution::factory_node_build::selected_document(
+            &outputs.documents,
+            requirement.kind(),
+            requirement.output_kind(),
+            requirement.schema(),
+            requirement.tool(),
+            requirement.plugin(),
+          )
+        };
+        let document = selected(&validator.report)?;
+        let report: FactoryProtectedValidationReport =
+          serde_json::from_slice(&document.bytes).map_err(|_| ApplicationError::invalid())?;
+        if let Some(rejection) = materialized.repository_check_rejection(&report) {
+          return Ok(Some(rejection));
+        }
+        materialized.verify_report(&report)?;
+        let facts =
+          serde_json::from_slice(&selected(&validator.facts)?.bytes).map_err(|_| ApplicationError::invalid())?;
+        let expires = materialized.verify_facts_identity(
+          &report,
+          FactoryDigest::content_sha256(&document.bytes),
+          &facts,
+          outputs.fresh_until,
+        )?;
+        materialized.expiry_rejection_at(observed_at()?, expires)
+      },
+    };
+    outputs.published_outputs(build, attempt, maximum).await
   }
 }

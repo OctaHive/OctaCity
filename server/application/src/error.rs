@@ -105,6 +105,32 @@ impl ApplicationError {
       failure: cause.classification(),
     }
   }
+  // The same protected-input failure can be seen after a Build was accepted.
+  // Keep the post-execution stop separate from the pre-dispatch refusal receipt.
+  pub(crate) fn rework_verification_rejection(&self) -> Option<octacity_server_factory::FlowResultRejection> {
+    use octacity_server_factory::{FlowPreparationFailure, FlowResultRejection};
+    match self {
+      Self::FactoryPreparationRejected(FlowPreparationFailure::PrReworkVerificationUnavailable) => {
+        Some(FlowResultRejection::PrReworkVerificationUnavailable)
+      }
+      Self::FactoryPreparationRejected(FlowPreparationFailure::PrReworkVerificationMismatch) => {
+        Some(FlowResultRejection::PrReworkVerificationMismatch)
+      }
+      _ => None,
+    }
+  }
+
+  /// Classifies terminal verifier input recovery without conflating storage outages with loss.
+  pub(crate) fn validation_input_rejection(&self) -> Option<octacity_server_factory::FlowResultRejection> {
+    self.rework_verification_rejection().or_else(|| {
+      matches!(
+        self.classification(),
+        ApplicationFailure::Invalid | ApplicationFailure::NotFound | ApplicationFailure::CapabilityUnavailable
+      )
+      .then_some(octacity_server_factory::FlowResultRejection::ValidationInputsUnavailable)
+    })
+  }
+
   /// Constructs a transport-neutral invalid-input failure.
   #[must_use]
   pub const fn invalid() -> Self {

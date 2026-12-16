@@ -355,6 +355,30 @@ candidate authority. Evaluation receives this reconstructed source through a
 read-only backend mount; validation and bounded rework receive only the mount
 authority declared by their signed permission set.
 
+A recapture may set `factory.change_set_materialization.keep_base_head` on a Job
+that also carries a signed capture instruction. After the same bundle and tree
+verification, the Agent keeps the verified candidate files and returns Git HEAD
+to the exact Work base. The resulting capture is one commit on that base.
+This mode requires the Agent capability `change_set_capture_on_work_base`.
+An omitted flag preserves the candidate checkout and its commit as HEAD.
+
+A PR correction can additionally specify `factory.change_set_capture.retained_paths`.
+The Server derives these ordered paths from the original publication's immutable
+capture proof frozen into the admitted rework input. A Flow selecting a
+retained capture must select that exact artifact reference. The Agent reports
+a SHA-256 for each path that still names a
+regular file in the exact new candidate tree, or `null` otherwise. It reuses
+the verified mode, size and digest for paths already present in the cumulative
+index and reads only the remaining paths from the Git tree. The
+`retained_files` map records those observations separately from the changed-path
+and cumulative indices. The Server checks that the keys match the frozen
+selection before counting a file as a required deliverable. This requires
+`change_set_retained_deliverables` and leaves the bundle prerequisite unchanged.
+The Agent applies the existing aggregate canonical manifest byte limit to the
+serialized document, including all three indices and its final newline,
+before writing it. Readers enforce the same limit before decoding. The
+canonical bytes of existing manifests remain valid.
+
 The bundle and capture manifest remain host-only reconstruction inputs. Their
 identities and digests stay in the signed protected-input manifest, but the Agent
 seals a separate runner subtree excluding those two exact logical identities.

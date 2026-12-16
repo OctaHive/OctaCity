@@ -122,6 +122,7 @@ async fn assert_capture_report(unchanged: bool) {
       bundle_base_revision: base,
       node_attempt_id: "00000000-0000-0000-0000-000000000003".to_owned(),
       instruction: ChangeSetCaptureV3 {
+        retained_paths: Vec::new(),
         author_name: "Operator".to_owned(),
         author_email: "operator@example.test".to_owned(),
         committed_at: 1,

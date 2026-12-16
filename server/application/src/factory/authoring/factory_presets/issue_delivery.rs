@@ -208,6 +208,7 @@ fn bind_contract(
       shape: schema.shape().clone(),
     },
   );
+  super::rework::bind_issue_schema(template).map_err(|_| invalid())?;
   Ok(FlowIssueSnapshotInput {
     version: 1,
     schema: schema.reference().clone(),

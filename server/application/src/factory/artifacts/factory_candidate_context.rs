@@ -1,7 +1,7 @@
 //! Exact retained candidate inputs separated from declared textual model context.
 use crate::{
   ApplicationError, FactoryArtifactReader, FactoryManagedCandidateProof, FactoryNodeBuildOutputDocument,
-  ReadFactoryArtifact,
+  ReadFactoryArtifact, VerifiedFactoryCandidateDeliverables,
 };
 use octacity_artifact_store::{ArtifactByteReader, MAX_ARTIFACT_READ_BYTES};
 use octacity_protocol::{CHANGE_SET_BUNDLE_OUTPUT, CHANGE_SET_MANIFEST_OUTPUT};
@@ -76,6 +76,7 @@ pub struct FactoryCandidateContext {
   candidate: FactoryManagedCandidateProof,
   bundle: ArtifactRecord,
   manifest: ArtifactRecord,
+  deliverables: Option<VerifiedFactoryCandidateDeliverables>,
   model_context: BTreeMap<ArtifactId, Vec<u8>>,
   change_summary: Option<FactoryCandidateChangeSummary>,
   retained_until: Option<Timestamp>,
@@ -96,6 +97,9 @@ impl FactoryCandidateContext {
   /// Exact retained trusted capture manifest publication.
   pub const fn manifest(&self) -> &ArtifactRecord {
     &self.manifest
+  }
+  pub(crate) const fn deliverables(&self) -> Option<&VerifiedFactoryCandidateDeliverables> {
+    self.deliverables.as_ref()
   }
   /// Only remaining explicitly selected UTF-8 artifacts, never capture bytes.
   pub const fn model_context(&self) -> &BTreeMap<ArtifactId, Vec<u8>> {
@@ -181,10 +185,12 @@ impl<A: ArtifactRecordStore, S: BuildQueryStore, B: ArtifactByteReader> FactoryC
       .reader
       .read_record(read(bundle_output.artifact.clone(), MAX_ARTIFACT_READ_BYTES))
       .await?;
-    let retained = self
-      .reader
-      .read(read(manifest_output.artifact.clone(), MAX_ARTIFACT_READ_BYTES))
-      .await?;
+    let manifest = read(manifest_output.artifact.clone(), MAX_ARTIFACT_READ_BYTES);
+    let retained = if include_model_context {
+      self.reader.read(manifest).await?
+    } else {
+      self.reader.read_retained_evidence(manifest).await?
+    };
     let manifest_document = FactoryNodeBuildOutputDocument {
       record: retained.record().clone(),
       bytes: retained.bytes().to_vec(),
@@ -193,7 +199,11 @@ impl<A: ArtifactRecordStore, S: BuildQueryStore, B: ArtifactByteReader> FactoryC
       plugin: manifest_output.producer.plugin().clone(),
       data: None,
     };
-    let (candidate, manifest) = super::factory_node_capture::restore_factory_node_change_set_manifest(
+    let super::factory_node_capture::VerifiedNodeCapture {
+      candidate,
+      manifest,
+      deliverables,
+    } = super::factory_node_capture::restore_factory_node_change_set_manifest(
       request.producer_record,
       request.producer_intent,
       request.producer_execution,
@@ -259,6 +269,7 @@ impl<A: ArtifactRecordStore, S: BuildQueryStore, B: ArtifactByteReader> FactoryC
       candidate: proof,
       bundle,
       manifest: manifest_document.record,
+      deliverables,
       model_context,
       change_summary,
       retained_until,

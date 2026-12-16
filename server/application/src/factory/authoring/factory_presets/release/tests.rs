@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn octacity_pr_rework_retains_the_original_repository_check_plan() {
+  let (original, _) = ISSUE_DELIVERY_GATE_BUDGET.load().unwrap();
+  let (rework, _) = RELEASES
+    .iter()
+    .find(|release| release.identity == "ticket-delivery" && release.version == "v13")
+    .expect("offer an executable rework preset with OctaCity's required repository checks")
+    .load()
+    .unwrap();
+  let verifier = |template: &FlowDefinitionTemplate| {
+    let node = template
+      .nodes
+      .iter()
+      .find(|node| node.key.as_str() == "protected_validation")
+      .unwrap();
+    let schemas = template.data_schemas().unwrap();
+    crate::factory::execution::factory_code_sources::required_check_source(
+      Some(&node.input_binding),
+      Some(schemas[&node.input_schema].reference()),
+    )
+    .unwrap()
+    .expect("trusted repository checks")
+    .to_owned()
+  };
+  assert_eq!(verifier(&original), verifier(&rework));
+  assert_eq!(
+    original.data_schemas().unwrap()[&"protected_validation_report".parse().unwrap()],
+    rework.data_schemas().unwrap()[&"protected_validation_report".parse().unwrap()]
+  );
+}
+
+#[test]
 fn delivery_v8_extends_only_the_baseline_gate_deadline() {
   let (mut previous, previous_reference) = ISSUE_DELIVERY_CHECK_PLAN.load().unwrap();
   let release = RELEASES
@@ -159,7 +190,8 @@ fn factory_context_catalog_covers_every_bundled_release() {
   let mut listed_assets: Vec<String> = serde_json::from_value(catalog["supplemental_assets"].clone()).unwrap();
   let mut bundled_assets: Vec<&str> = RELEASES
     .iter()
-    .filter_map(|release| release.elapsed_limit.map(|asset| asset.0))
+    .flat_map(|release| [release.elapsed_limit, release.rework_entry].into_iter().flatten())
+    .map(|(path, _)| path)
     .collect();
   listed_assets.sort_unstable();
   bundled_assets.sort_unstable();

@@ -111,6 +111,7 @@ mod project_policy;
 #[cfg(test)]
 mod project_policy_tests;
 mod protected_test;
+mod validation_facts;
 pub use candidate_deliverable::{
   CandidateDeliverableBinding, CandidateDeliverableContract, CandidateDeliverablePolicy,
   CandidateDeliverableRequirement, CandidateFileObservation,
@@ -359,3 +360,5 @@ mod triage_template_tests;
 pub use issue_snapshot::{FactoryCommandFinding, FlowIssueObservation};
 
 pub use flow::FlowInputRead;
+
+pub use validation_facts::ValidationFacts;

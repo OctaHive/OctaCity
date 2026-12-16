@@ -71,19 +71,43 @@ admission boundary and a uniqueness constraint on the active Run per
 repository and PR. Claiming eligible signals and recording the admission
 intent must be atomic, or replay through one durable intent. Repeated polls,
 concurrent workers and unknown admission responses recover the same Run.
-Signals observed together enter one frozen input. Later signals remain pending
-and are reassessed against the current head and policy after the active Run
-resolves. Count automated rounds against the configured PR rework ceiling
+One frozen input can combine review and check signals. Choose a bounded batch
+across both kinds before taking more notes from an event. An authorized signal
+without usable prose still takes one slot in the executable contract. Select
+the contract from the original Run's pinned Configuration before grouping
+signals. Legacy v1 admission continues to use the original trigger set without
+review text. Unselected and
+later signals are considered against the current head and policy after the
+active Run resolves. Count automated rounds against the configured PR rework ceiling
 across commits. Follow the ordinary scheduler for actual Runs.
 
 ### Keep the rework entry in Delivery
 
 Add a dedicated input and route to the existing Coder, independent review and
-verifier stages. The PR head is the parent for the new commit. The original
-publication and requirements remain the lineage and acceptance boundary.
+verifier stages. The PR head is the sole parent of the new commit, including
+after an internal Coder correction. The Agent restores the verified prior
+candidate tree for that correction and keeps the original Work revision as
+the capture parent. Coder receives both the original PR notes and the latest
+internal findings. The original publication and requirements remain the
+lineage and acceptance boundary.
 Resolve the exact retained protected test handoff and verifier version for the
-new candidate, using ordinary compatibility and visibility checks. Missing or
-expired required material blocks publication and appears with its cause.
+new candidate, using ordinary compatibility and visibility checks. Bind the
+v2 Context and historical producer selection to the inventory frozen at
+admission. Check the historical inventory and every protected file against
+the pinned size and digest. Recheck retention after recovery and keep transient storage failures
+retryable. Missing, corrupt or expired material blocks publication and
+appears with its cause, including after a failed Build or during evidence
+recovery. Retain the accepted Build and its available usage with that cause.
+Use actual evidence retention when observing an accepted Build after the
+dispatch deadline. Observe active Builds without loading protected inputs.
+Retain an ordinary failure when input recovery fails and keep the usage and
+expiry cause when a successful Build's report is observed too late. Classify
+confirmed loss of the pinned v2 inventory at context preparation and keep
+transient storage failures retryable. Reuse the
+fenced candidate during Job compilation and share one verified input proof
+between signed Job comparison and report qualification during observation.
+Before capture preparation reads the historical manifest, match the selected
+artifact against the original publication reference frozen at admission.
 Pass bounded review findings and public check summaries to Coder, and keep
 protected source and output under the verifier's existing isolation and access
 grants. GitHub CI supplies remediation evidence. Fresh internal evidence on

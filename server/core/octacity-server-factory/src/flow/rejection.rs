@@ -31,12 +31,32 @@ pub enum FlowResultRejection {
   },
   /// The verifier did not report the ordered targets required by the frozen plan.
   RepositoryCheckTargets,
+  /// The original protected PR verification material disappeared or expired.
+  PrReworkVerificationUnavailable,
+  /// The pinned PR verification inputs or verifier differ from their proof.
+  PrReworkVerificationMismatch,
+  /// The accepted verifier's immutable input proof could not be restored.
+  ValidationInputsUnavailable,
+  /// The verified report could no longer qualify a result at observation time.
+  ValidationEvidenceExpired,
 }
 
 impl FlowResultRejection {
+  pub(super) const fn requires_started_execution(&self) -> bool {
+    !matches!(
+      self,
+      Self::PrReworkVerificationUnavailable | Self::PrReworkVerificationMismatch | Self::ValidationInputsUnavailable
+    )
+  }
+
   pub(super) fn is_valid(&self) -> bool {
     match self {
-      Self::Schema | Self::RepositoryCheckTargets => true,
+      Self::Schema
+      | Self::RepositoryCheckTargets
+      | Self::PrReworkVerificationUnavailable
+      | Self::PrReworkVerificationMismatch
+      | Self::ValidationInputsUnavailable
+      | Self::ValidationEvidenceExpired => true,
       Self::StringBytes {
         minimum,
         maximum,

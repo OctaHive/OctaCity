@@ -11,8 +11,8 @@
 
 ## 3. Execute within Delivery
 
-- [ ] 3.1 Publish a versioned opt-in rework entry in the existing Delivery preset. Verify explicit enablement, preserved legacy Flow and Run contracts, and reuse of the pinned Issue and original publication lineage.
-- [ ] 3.2 Route the exact reviewed head and bounded findings to Coder. Verify fresh independent review and required public and protected validation on the new candidate, including rejection of missing, mismatched and unavailable evidence and prevention of protected material disclosure.
+- [x] 3.1 Publish a versioned opt-in rework entry in the existing Delivery preset. Verify explicit enablement, preserved legacy Flow and Run contracts, and reuse of the pinned Issue and original publication lineage.
+- [x] 3.2 Route the exact reviewed head and bounded findings to Coder. Verify fresh independent review and required public and protected validation on the new candidate, including rejection of missing, mismatched and unavailable evidence and prevention of protected material disclosure.
 
 ## 4. Update the original PR
 

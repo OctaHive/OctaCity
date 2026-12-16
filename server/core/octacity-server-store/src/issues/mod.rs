@@ -30,5 +30,6 @@ pub(crate) mod issue_source_resolution;
 pub(crate) mod issue_source_status;
 pub(crate) mod issue_workflow;
 pub(crate) mod pr_monitor;
+pub(crate) mod pr_rework_material;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod testing;

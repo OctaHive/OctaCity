@@ -80,15 +80,21 @@ pub enum FlowPreparationFailure {
   DispatchDeadlineExceeded,
   /// The pinned repository verifier cannot run with the required isolation.
   RepositoryVerifierIsolationRequired,
+  /// The original verified PR inputs are missing or expired.
+  PrReworkVerificationUnavailable,
+  /// The original proof disagrees with the frozen rework inputs or installed verifier.
+  PrReworkVerificationMismatch,
 }
 impl FlowPreparationFailure {
   /// Complete public vocabulary shared by discovery and the management API.
-  pub const ALL: [Self; 5] = [
+  pub const ALL: [Self; 7] = [
     Self::BuildRequestInvalid,
     Self::BuildConfigurationInvalid,
     Self::PermissionsMismatch,
     Self::DispatchDeadlineExceeded,
     Self::RepositoryVerifierIsolationRequired,
+    Self::PrReworkVerificationUnavailable,
+    Self::PrReworkVerificationMismatch,
   ];
 }
 
@@ -304,7 +310,7 @@ impl FlowNodeStop {
   pub fn with_rejection(mut self, rejection: Option<crate::FlowResultRejection>) -> Result<Self, FactoryError> {
     if rejection.as_ref().is_some_and(|detail| {
       self.reason != FlowNodeStopReason::ExecutionFailed
-        || self.execution_not_started
+        || (self.execution_not_started && detail.requires_started_execution())
         || self.access_conflict.is_some()
         || self.preparation_failure.is_some()
         || !detail.is_valid()
@@ -322,7 +328,10 @@ impl FlowNodeStop {
     if value
       && (self.reason != FlowNodeStopReason::ExecutionFailed
         || self.execution.is_none()
-        || self.rejection.is_some()
+        || self
+          .rejection
+          .as_ref()
+          .is_some_and(|detail| detail.requires_started_execution())
         || self.usage.tokens != 0
         || self.usage.output_bytes != 0
         || self.usage.cost_micro_units != 0)
@@ -680,9 +689,24 @@ mod tests {
     .unwrap();
     let rejection = serde_json::from_value(serde_json::json!({"kind":"schema"})).unwrap();
     assert!(
-      receipt.with_rejection(Some(rejection)).is_err(),
+      receipt.clone().with_rejection(Some(rejection)).is_err(),
       "a positive no-task fact cannot coexist with a rejected task result"
     );
+    for rejection in [
+      crate::FlowResultRejection::PrReworkVerificationUnavailable,
+      crate::FlowResultRejection::PrReworkVerificationMismatch,
+    ] {
+      let stopped = receipt.clone().with_rejection(Some(rejection.clone())).unwrap();
+      let restored = FlowNodeStop::restore(
+        &serde_json::to_vec(&stopped).unwrap(),
+        &attempt,
+        Some(&execution),
+        stopped.digest().unwrap(),
+      )
+      .unwrap();
+      assert!(restored.execution_not_started());
+      assert_eq!(restored.rejection(), Some(&rejection));
+    }
   }
   #[test]
   fn an_environment_diagnosis_cannot_be_reclassified_as_a_started_task_or_credential_refusal() {

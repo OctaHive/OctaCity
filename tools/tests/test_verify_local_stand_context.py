@@ -204,7 +204,7 @@ class LocalStandContextTests(unittest.TestCase):
                     self.assertTrue(VERIFY.docker_path_included(path, rules))
         self.assertFalse(VERIFY.docker_path_included("config/factory/presets/ticket-delivery/private.json", rules))
 
-    def test_delivery_budget_assets_are_required_in_the_build_context(self):
+    def test_delivery_supplemental_assets_are_required_in_the_build_context(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             for relative in (".dockerignore", *VERIFY.required_context_paths(REPOSITORY)):
@@ -212,7 +212,11 @@ class LocalStandContextTests(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(REPOSITORY / relative, path)
             VERIFY.validate_repository(root)
-            for name in ("baseline-result-budget-v1.json", "server-gate-budget-v1.json"):
+            for name in (
+                "baseline-result-budget-v1.json",
+                "server-gate-budget-v1.json",
+                "pr-rework-entry-v1.json",
+            ):
                 with self.subTest(asset=name):
                     asset = Path("config/factory/presets/ticket-delivery") / name
                     self.assertTrue((root / asset).is_file())

@@ -123,6 +123,8 @@ pub struct FactoryConfigurationDocumentBounds {
   pub schema_depth: usize,
   /// Maximum encoded data mapping bytes.
   pub mapping_bytes: usize,
+  /// Maximum UTF-8 bytes in a Flow JSON pointer.
+  pub pointer_bytes: usize,
   /// Maximum encoded input binding bytes, including its sources.
   pub input_binding_bytes: usize,
   /// Maximum retained string value bytes.
@@ -197,6 +199,7 @@ pub const fn factory_configuration_document_bounds() -> FactoryConfigurationDocu
     schema_items: factory::MAX_FLOW_SCHEMA_ITEMS,
     schema_depth: factory::MAX_FLOW_SCHEMA_DEPTH,
     mapping_bytes: factory::MAX_FLOW_MAPPING_BYTES,
+    pointer_bytes: octacity_server_factory::MAX_FLOW_POINTER_BYTES,
     input_binding_bytes: factory::MAX_FLOW_INPUT_BINDING_BYTES,
     value_bytes: factory::MAX_FLOW_DATA_BYTES,
     key_bytes: factory::MAX_FACTORY_KEY_BYTES,

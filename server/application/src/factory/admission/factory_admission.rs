@@ -444,12 +444,8 @@ impl<S: FactoryAdmissionStore + 'static> FactoryAdmissionHandlers<S> {
       if configuration.reference() != expected {
         return Err(ApplicationError::invalid());
       }
-      let schema = octacity_server_store::PrReworkIntent::schema();
-      if !configuration
-        .flow()
-        .incoming_schemas()
-        .any(|configured| configured == schema.reference())
-      {
+      let flow = configuration.flow();
+      if octacity_server_store::PrReworkIntent::input_contract(&flow.closure, &flow.data_schemas).is_none() {
         return Err(ApplicationError::capability_unavailable());
       }
     }

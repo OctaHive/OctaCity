@@ -161,8 +161,11 @@ async fn delivery_monitor_observes_authorized_feedback_and_stops_reading_when_cl
   mode["facts"]["draft"] = serde_json::json!(false);
   mode["review_pages"] = serde_json::json!({
     "":{"items":[
-      {"id":"50","reviewer_id":"11","permission":"write","state":"changes_requested","submitted_at_micros":1,"body":null,"findings":[]},
-      {"id":"51","reviewer_id":"12","permission":"admin","state":"changes_requested","submitted_at_micros":2,"body":null,"findings":[]}
+      {"id":"50","reviewer_id":"11","permission":"write","state":"changes_requested","submitted_at_micros":1,
+       "body":"Preserve the stable ordering.",
+       "findings":[{"id":"70","path":"src/lib.rs","line":12,"side":"right","body":"Keep this fallback."}]},
+      {"id":"51","reviewer_id":"12","permission":"admin","state":"changes_requested","submitted_at_micros":2,
+       "body":"An unconfigured reviewer must not supply remediation.","findings":[]}
     ],"next_cursor":"reviews-two"},
     "reviews-two":{"items":[
       {"id":"52","reviewer_id":"13","permission":"read","state":"changes_requested","submitted_at_micros":3,"body":null,"findings":[]}
@@ -200,6 +203,54 @@ async fn delivery_monitor_observes_authorized_feedback_and_stops_reading_when_cl
       },
     ]
   );
+  assert_eq!(
+    mixed.feedback[&mixed.triggers[0].digest()]
+      .iter()
+      .map(|text| text.as_str())
+      .collect::<Vec<_>>(),
+    [
+      "Preserve the stable ordering.",
+      "src/lib.rs:12 (candidate): Keep this fallback."
+    ]
+  );
+  assert_eq!(
+    mixed.feedback[&mixed.triggers[1].digest()][0].as_str(),
+    "Required check failed: test"
+  );
+  assert_eq!(mixed.feedback.len(), 2);
+
+  mode["review_pages"][""]["items"][0]["body"] = serde_json::json!("я".repeat(1_100));
+  std::fs::write(&mode_path, serde_json::to_vec(&mode).unwrap()).unwrap();
+  let long_review = reader
+    .poll_delivery_review(
+      context,
+      fixture.input.project_id(),
+      &selection,
+      &required,
+      &reviewers,
+      budget,
+    )
+    .await
+    .unwrap();
+  let notes = &long_review.feedback[&mixed.triggers[0].digest()];
+  assert_eq!(notes.len(), 2, "retain a bounded excerpt and the inline finding");
+  assert!(notes[0].as_str().starts_with("яяя"));
+  assert!(notes[0].as_str().ends_with("…"));
+
+  mode["review_pages"][""]["items"][0]["body"] = serde_json::json!(format!("{} password=fixture", "я".repeat(1_100)));
+  std::fs::write(&mode_path, serde_json::to_vec(&mode).unwrap()).unwrap();
+  let sensitive_review = reader
+    .poll_delivery_review(
+      context,
+      fixture.input.project_id(),
+      &selection,
+      &required,
+      &reviewers,
+      budget,
+    )
+    .await
+    .unwrap();
+  assert_eq!(sensitive_review.feedback[&mixed.triggers[0].digest()].len(), 1);
 
   let head = mixed.observation.head.as_ref().unwrap();
   mode["facts_after_workflow_jobs"] = serde_json::json!({"head": null});
@@ -286,6 +337,8 @@ async fn delivery_monitor_observes_authorized_feedback_and_stops_reading_when_cl
   assert_eq!(passed.triggers, mixed.triggers[..1]);
 
   mode["review_pages"][""]["items"][0]["state"] = serde_json::json!("dismissed");
+  mode["review_pages"][""]["items"][0]["body"] = serde_json::Value::Null;
+  mode["review_pages"][""]["items"][0]["findings"] = serde_json::json!([]);
   std::fs::write(&mode_path, serde_json::to_vec(&mode).unwrap()).unwrap();
   let dismissed = reader
     .poll_delivery_review(
@@ -300,6 +353,7 @@ async fn delivery_monitor_observes_authorized_feedback_and_stops_reading_when_cl
     .unwrap();
   assert_eq!(dismissed.observation.head.as_ref(), Some(head));
   assert!(dismissed.triggers.is_empty());
+  assert!(dismissed.feedback.is_empty());
 
   mode["facts"]["state"] = serde_json::json!("closed");
   mode["facts"]["head"] = serde_json::Value::Null;

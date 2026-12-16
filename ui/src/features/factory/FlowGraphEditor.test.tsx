@@ -1254,6 +1254,19 @@ it('renames an explicit accepted code candidate reference together with its prod
     {
       ...structuredClone(original),
       key: 'second',
+      input_binding: {
+        sources: {
+          previous: {
+            source: 'record_unless_incoming',
+            schema: flow.data_schemas[0]!.reference,
+            node: 'first',
+            outcome: 'accepted',
+            path: '',
+            unless_path: '/material',
+          },
+        },
+        mapping: { value: { mapping: 'pointer', path: '/previous' } },
+      },
       code: {
         kind: 'source',
         source: 'code_1',
@@ -1284,6 +1297,12 @@ it('renames an explicit accepted code candidate reference together with its prod
   expect(observed.root.nodes[1]!.code).toMatchObject({
     revision: { kind: 'accepted_candidate', node: 'producer', outcome: 'accepted' },
   });
+  expect(observed.root.nodes[1]!.input_binding?.sources.previous).toMatchObject({
+    source: 'record_unless_incoming',
+    node: 'producer',
+    outcome: 'accepted',
+    unless_path: '/material',
+  });
 });
 
 it('retains accepted code candidate bindings when an agent result is renamed', async () => {
@@ -1305,7 +1324,24 @@ it('retains accepted code candidate bindings when an agent result is renamed', a
     scope: { kind: 'repository' },
     revision: { kind: 'accepted_candidate', node: 'implementation', outcome: 'accepted' },
   };
-  const consumer = { ...structuredClone(producer), key: 'tester', code: candidate };
+  const consumer: typeof producer = {
+    ...structuredClone(producer),
+    key: 'tester',
+    code: candidate,
+    input_binding: {
+      sources: {
+        previous: {
+          source: 'record_unless_incoming',
+          schema,
+          node: 'implementation',
+          outcome: 'accepted',
+          path: '',
+          unless_path: '/material',
+        },
+      },
+      mapping: { value: { mapping: 'pointer', path: '/previous' } },
+    },
+  };
   const otherOutcome = {
     ...structuredClone(consumer),
     key: 'other_outcome',
@@ -1370,6 +1406,12 @@ it('retains accepted code candidate bindings when an agent result is renamed', a
   expect(observed.root.nodes[1]!.code).toEqual({
     ...candidate,
     revision: { kind: 'accepted_candidate', node: 'implementation', outcome: 'implemented' },
+  });
+  expect(observed.root.nodes[1]!.input_binding?.sources.previous).toMatchObject({
+    source: 'record_unless_incoming',
+    node: 'implementation',
+    outcome: 'implemented',
+    unless_path: '/material',
   });
   expect(observed.root.nodes[2]!.code).toEqual(otherOutcome.code);
   expect(observed.root.nodes[3]!.code).toEqual(otherProducer.code);

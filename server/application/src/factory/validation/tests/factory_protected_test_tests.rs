@@ -1432,6 +1432,7 @@ fn validation_fixture_with_input(
         std::sync::Arc::new(Selected(materialized.clone(), Some(reads.clone()))),
         requirement.clone(),
         facts_requirement.clone(),
+        crate::factory_node_test_support::clock(),
       )
       .with_scoped_launch(),
     );
@@ -1463,7 +1464,7 @@ fn validation_fixture_with_input(
       .unwrap(),
       serde_json::json!({"status":"waiting"}),
     );
-    assert!(reads.load(std::sync::atomic::Ordering::Relaxed) > 0);
+    assert_eq!(reads.load(std::sync::atomic::Ordering::Relaxed), 0);
     let deadline = intent.node().deadline();
     let expired_request = || FactoryNodeExecutionRequest {
       observed_at: deadline,
@@ -1485,6 +1486,7 @@ fn validation_fixture_with_input(
       std::sync::Arc::new(Selected(materialized.clone(), None)),
       requirement.clone(),
       facts_requirement.clone(),
+      crate::factory_node_test_support::clock(),
     )
     .with_scoped_launch();
     assert_eq!(
@@ -1509,6 +1511,7 @@ fn validation_fixture_with_input(
       std::sync::Arc::new(ExpiredInputs),
       requirement.clone(),
       facts_requirement.clone(),
+      crate::factory_node_test_support::clock(),
     );
     assert!(
       matches!(
@@ -1526,6 +1529,7 @@ fn validation_fixture_with_input(
       std::sync::Arc::new(Selected(materialized.clone(), None)),
       requirement.clone(),
       facts_requirement.clone(),
+      crate::factory_node_test_support::clock(),
     );
     assert!(installed.launch_scoped(request(), caller).await.is_err());
     for _ in 0..2 {
@@ -1548,11 +1552,13 @@ fn validation_fixture_with_input(
       installed.observe(request()).await.unwrap(),
       "both paths must recover the same independently verified Build result"
     );
+    assert_eq!(reads.load(std::sync::atomic::Ordering::Relaxed), 1);
     assert_eq!(
       serde_json::to_value(scoped.scoped_verdict(request()).await.unwrap()).unwrap(),
       serde_json::json!({"status":"verified","outcome":"passed", "classes":report.classes}),
       "the Tester receives bounded class results without private inputs or artifact references"
     );
+    assert_eq!(reads.load(std::sync::atomic::Ordering::Relaxed), 2);
     assert_eq!(validator.requests.lock().unwrap().len(), 1);
     let mut substituted = outputs.clone();
     let mut replayed = report.clone();
@@ -1571,6 +1577,7 @@ fn validation_fixture_with_input(
       std::sync::Arc::new(Selected(materialized.clone(), None)),
       requirement.clone(),
       facts_requirement.clone(),
+      crate::factory_node_test_support::clock(),
     );
     assert!(
       installed.observe(request()).await.is_err(),
@@ -1582,9 +1589,85 @@ fn validation_fixture_with_input(
       std::sync::Arc::new(Selected(materialized.clone(), None)),
       requirement.clone(),
       facts_requirement.clone(),
+      crate::factory_node_test_support::clock(),
     )
     .with_scoped_launch();
     assert!(scoped.scoped_verdict(request()).await.is_err());
+    if repository_targets_required {
+      struct MissingHistory;
+      #[async_trait::async_trait]
+      impl FactoryProtectedValidationInputSource for MissingHistory {
+        async fn materialization(
+          &self,
+          _: &FlowBuildIntent,
+        ) -> Result<FactoryProtectedValidationMaterialization, ApplicationError> {
+          Err(ApplicationError::FactoryPreparationRejected(
+            FlowPreparationFailure::PrReworkVerificationUnavailable,
+          ))
+        }
+      }
+      struct FinalUsage(BudgetUsage);
+      #[async_trait::async_trait]
+      impl FactoryNodeBuildOutputSource for FinalUsage {
+        async fn terminal_usage(
+          &self,
+          _: octacity_server_domain::BuildId,
+          _: octacity_server_domain::AttemptId,
+        ) -> Result<BudgetUsage, OrdinaryBuildApplicationError> {
+          Ok(self.0)
+        }
+
+        async fn published_outputs(
+          &self,
+          _: octacity_server_domain::BuildId,
+          _: octacity_server_domain::AttemptId,
+          _: u64,
+        ) -> Result<FactoryNodeBuildOutputObservation, OrdinaryBuildApplicationError> {
+          panic!("missing inputs cannot authorize reading results for publication");
+        }
+      }
+      let missing = FactoryProtectedValidationAdapter::new(
+        validator.clone(),
+        std::sync::Arc::new(FinalUsage(BudgetUsage {
+          attempts: 0,
+          ..outputs.usage
+        })),
+        std::sync::Arc::new(MissingHistory),
+        requirement.clone(),
+        facts_requirement.clone(),
+        crate::factory_node_test_support::clock(),
+      );
+      *validator.state.lock().unwrap() = octacity_server_orchestrator::BuildState::Running;
+      assert!(
+        matches!(
+          missing.observe(request()).await,
+          Ok(FactoryNodeExecutionStep::Waiting { execution: Some(_) })
+        ),
+        "a known accepted Build must keep its execution while still active"
+      );
+      for state in [
+        octacity_server_orchestrator::BuildState::Failed,
+        octacity_server_orchestrator::BuildState::Succeeded,
+      ] {
+        *validator.state.lock().unwrap() = state;
+        let result = missing.observe(request()).await;
+        let Ok(FactoryNodeExecutionStep::ExecutionStopped {
+          rejection: Some(rejection),
+          execution: Some(execution),
+          usage,
+          ..
+        }) = result
+        else {
+          panic!("an accepted {state:?} verifier must retain its Build, usage and diagnostic: {result:?}");
+        };
+        assert_eq!(execution.build_id(), validator.acceptance.build_id);
+        assert_eq!(usage.output_bytes, outputs.usage.output_bytes);
+        assert_eq!(
+          serde_json::to_value(rejection).unwrap(),
+          serde_json::json!({"kind":"pr_rework_verification_unavailable"})
+        );
+      }
+    }
     if repository_targets_required {
       let mut legacy = report.clone();
       legacy.classes[1].repository_targets.clear();
@@ -1603,6 +1686,7 @@ fn validation_fixture_with_input(
         std::sync::Arc::new(Selected(materialized.clone(), None)),
         requirement.clone(),
         facts_requirement.clone(),
+        crate::factory_node_test_support::clock(),
       );
       let step = retained.observe(request()).await;
       let Ok(FactoryNodeExecutionStep::ExecutionStopped {

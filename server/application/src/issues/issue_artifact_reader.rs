@@ -78,12 +78,7 @@ impl<A: ArtifactRecordStore, S: BuildQueryStore, B: ArtifactByteReader> IssueArt
     })
   }
   async fn content(&self, request: ReadFactoryArtifact) -> Result<Vec<u8>, ApplicationError> {
-    Ok(
-      self
-        .read_input_with_audience(request, ArtifactAudience::Model)
-        .await?
-        .bytes,
-    )
+    Ok(self.read_model_input(request).await?.bytes)
   }
 }
 fn private_metadata(

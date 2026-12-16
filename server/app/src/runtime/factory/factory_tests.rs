@@ -2450,6 +2450,7 @@ async fn native_codex_selection_keeps_readonly_and_capture_profiles_separate_und
     FactoryCodexCapturePolicy::new(
       managed::reference("installed-git-a", "v1"),
       octacity_protocol::ChangeSetCaptureV3 {
+        retained_paths: Vec::new(),
         author_name: "Fixture".into(),
         author_email: "fixture@example.test".into(),
         committed_at: 1,

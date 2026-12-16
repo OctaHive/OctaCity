@@ -33,12 +33,15 @@ struct DeliveryFixture {
 }
 
 async fn delivery_fixture() -> DeliveryFixture {
+  delivery_fixture_for(release::TICKET_DELIVERY).await
+}
+
+async fn delivery_fixture_for(delivery: release::Release) -> DeliveryFixture {
   let project = ProjectId::generate();
   let store = Arc::new(InMemoryFactoryConfigurationStore::new());
   store.seed_project(project).unwrap();
   let policy = Arc::new(TrustedNetworkManagementPolicy);
   let context = ManagementRequestContext::trusted_network(ManagementRequestId::new(uuid::Uuid::new_v4()).unwrap());
-  let delivery = release::TICKET_DELIVERY;
   let triage = release::TRIAGE;
   let (template, preset) = delivery.load().unwrap();
   let mut triage = triage.predecessor_fixture().unwrap();
@@ -1387,6 +1390,9 @@ fn preset_discovery_retains_versions_with_lossless_pagination() {
       ("ticket-delivery", "v8"),
       ("ticket-delivery", "v9"),
       ("ticket-delivery", "v10"),
+      ("ticket-delivery", "v11"),
+      ("ticket-delivery", "v12"),
+      ("ticket-delivery", "v13"),
       ("triage", "v4"),
       ("triage", "v5"),
     ];

@@ -75,7 +75,27 @@ async fn admitted_issue_with_threshold(
   IssueRevision,
   IssueExecutionRequest,
 ) {
-  let f = delivery_fixture().await;
+  admitted_issue_for_release("v4", kind, size, component, priority, reproducibility, threshold).await
+}
+
+async fn admitted_issue_for_release(
+  release: &str,
+  kind: &str,
+  size: String,
+  component: &str,
+  priority: &str,
+  reproducibility: &str,
+  threshold: Option<&str>,
+) -> (
+  DeliveryFixture,
+  Arc<testing::InMemoryProjectStore>,
+  IssueRevision,
+  IssueExecutionRequest,
+) {
+  let f = match release {
+    "v10" | "v11" | "v12" => delivery_fixture_for(release::REPOSITORY_NEUTRAL_DELIVERY_GATE_BUDGET).await,
+    _ => delivery_fixture().await,
+  };
   let issues = properties(f.project).await;
   if threshold.is_some() {
     let mut definition = issues.issue_properties(f.project, None).await.unwrap().definition;
@@ -130,7 +150,7 @@ async fn admitted_issue_with_threshold(
       .await
       .unwrap();
   }
-  let mut selection = issue_selection(&f).await;
+  let mut selection = issue_selection_version(&f, release).await;
   selection.issue_snapshot = Some(if let Some(threshold) = threshold {
     serde_json::from_value(
       serde_json::json!({"definition_version":2,"admission":issue_input().admission,
@@ -186,6 +206,10 @@ async fn admitted_issue_with_threshold(
   .flow;
   let config_id = selection.configuration_id.unwrap();
   let mut configuration = resolved.configuration.unwrap();
+  assert!(
+    !configuration.enabled,
+    "resolving a Delivery preset must never activate it"
+  );
   configuration.enabled = true;
   configuration.flow = Some(flow);
   seed_permitted_configuration(
@@ -302,6 +326,325 @@ async fn admitted_issue_with_threshold(
   .await
   .unwrap();
   (f, issues, issue, published)
+}
+
+#[test]
+fn published_delivery_rework_enters_coder_and_requires_fresh_validation() {
+  run_ready(async {
+    let (f, _, _, published) = admitted_issue_for_release(
+      "v12",
+      "feature_request",
+      "xs".into(),
+      "compiler",
+      "low",
+      "not_applicable",
+      Some("small"),
+    )
+    .await;
+    let run = published.association.unwrap().run_id;
+    let mut snapshot = f.store.factory_run_snapshot(run).await.unwrap();
+    let rework_schema = snapshot
+      .admitted_flow
+      .data_schemas()
+      .iter()
+      .find(|schema| {
+        schema.reference().identity() == &key(PR_REWORK_SOURCE) && schema.reference().version() == &key("v2")
+      })
+      .unwrap()
+      .clone();
+    let FlowValueSchema::Object { fields } = rework_schema.shape() else {
+      panic!("expected an object for PR rework");
+    };
+    let FlowValueSchema::Object { fields } = fields[&key("material")].value() else {
+      panic!("expected an object for retained verifier material");
+    };
+    let definition = snapshot
+      .admitted_flow
+      .closure()
+      .definition(snapshot.admitted_flow.closure().root())
+      .unwrap()
+      .clone();
+    let coder_schema = definition.node(&key("implementation")).unwrap().input_schema().unwrap();
+    let FlowValueSchema::Object { fields: coder_fields } =
+      snapshot.admitted_flow.data_schema(coder_schema).unwrap().shape()
+    else {
+      panic!("expected an object for Coder");
+    };
+    assert_eq!(
+      fields[&key("accepted")].value(),
+      coder_fields[&key("accepted")].value(),
+      "rework must accept exactly the configured Issue summary",
+    );
+    let entry = definition.node(&key("pr_rework_entry")).unwrap();
+    let gate = FlowGateProgram::from_node(entry).unwrap();
+    let target = FactoryNodeTarget {
+      flow_run_id: snapshot.admitted_flow.root_run().id(),
+      cycle_id: snapshot.flow.cycles.last().unwrap().id(),
+      node: entry.key().clone(),
+    };
+    let mut rework = serde_json::json!({
+      "head": "0123456789abcdef",
+      "branch": "refs/heads/factory/rework",
+      "origin_run": run,
+      "publication": FactoryDigest::from_bytes([61; 32]),
+      "triggers": [FactoryDigest::from_bytes([62; 32])],
+      "remediation": ["Keep the stable ordering."],
+    });
+    snapshot.flow.data.incoming = vec![
+      FlowIncomingData::new(
+        &snapshot.work,
+        &snapshot.admitted_flow,
+        FlowPayload::new(&rework_schema, rework.clone()).unwrap(),
+      )
+      .unwrap(),
+    ];
+    let input = prepare_factory_flow_input(&snapshot, &target).unwrap();
+    assert_eq!(
+      gate.select(input.payload()).unwrap(),
+      key("pr_rework_inputs_unavailable")
+    );
+    let inventory = FactoryArtifactReference::new(
+      octacity_server_domain::ArtifactId::generate(),
+      FactoryDigest::from_bytes([64; 32]),
+      100,
+    )
+    .unwrap();
+    let retained_manifest = snapshot.work.artifacts().acceptance().clone();
+    rework["material"] = serde_json::json!({
+      "accepted": {
+        "work_kind":"feature_request","size":"xs","risk":"low","recommended_route":"requirements",
+        "component":"compiler","severity":"low","dependencies":[],"priority":"low","reproducibility":"not_applicable"
+      },
+      "inventory": inventory,
+      "retained_manifest": retained_manifest,
+      "classes": ["protected"],
+      "accepted_contract": FactoryDigest::from_bytes([63;32]),
+      "verification": FactoryDigest::from_bytes([65;32]),
+    });
+    let mut other_head = rework.clone();
+    other_head["head"] = serde_json::json!("another-head");
+    let prepare = |snapshot: &mut FactoryRunSnapshot, value| {
+      snapshot.flow.data.incoming = vec![
+        FlowIncomingData::new(
+          &snapshot.work,
+          &snapshot.admitted_flow,
+          FlowPayload::new(&rework_schema, value).unwrap(),
+        )
+        .unwrap(),
+      ];
+      prepare_factory_flow_input(snapshot, &target).unwrap()
+    };
+    assert_eq!(
+      gate.select(prepare(&mut snapshot, other_head).payload()).unwrap(),
+      key("pr_rework_head_mismatch")
+    );
+    let input = prepare(&mut snapshot, rework);
+    let claim =
+      crate::factory::execution::tests::factory_requirements_tests::claim_run(f.store.as_ref(), run, 20).await;
+    let ownership = FactoryClaimOwnership::new(claim.owner, claim.claim);
+    let at = Timestamp::from_unix_millis(21).unwrap();
+    let attempt = NodeAttempt::new(
+      snapshot.admitted_flow.root_run(),
+      snapshot.flow.cycles.last().unwrap(),
+      &definition,
+      NodeAttemptInput {
+        id: NodeAttemptId::generate(),
+        node_key: entry.key().clone(),
+        node_kind: entry.kind(),
+        number: NodeAttemptNumber::INITIAL,
+        input_digest: input.digest().unwrap(),
+        budget: entry.budget(),
+        started_at: at,
+        deadline: ownership.claim().expires_at(),
+        execution: NodeExecutionIdentity::BuiltIn,
+        ownership: ownership.clone(),
+      },
+    )
+    .unwrap();
+    let output_schema = snapshot
+      .admitted_flow
+      .data_schema(entry.outcome(&key("pr_rework")).unwrap().schema())
+      .unwrap();
+    let record = gate.record(&input, &attempt, &definition, output_schema, at).unwrap();
+    snapshot.flow.completions.push(
+      record
+        .completion(&attempt, &definition, ownership, BudgetUsage::default(), at)
+        .unwrap(),
+    );
+    snapshot.flow.attempts.push(attempt);
+    snapshot.flow.data.inputs.push(input);
+    snapshot.flow.data.records.push(record);
+    let coder = prepare_factory_flow_input(
+      &snapshot,
+      &FactoryNodeTarget {
+        node: key("implementation"),
+        ..target
+      },
+    )
+    .unwrap();
+    assert_eq!(
+      coder.subject().repository().unwrap().base_revision().as_str(),
+      "0123456789abcdef"
+    );
+    assert_eq!(
+      coder.payload().value()["remediation"],
+      serde_json::json!(["Keep the stable ordering."])
+    );
+    assert!(coder.payload().value().get("parent").is_none());
+    assert_eq!(
+      coder.payload().value()["retained_deliverable_manifest"],
+      serde_json::json!(retained_manifest),
+    );
+    assert!(
+      !serde_json::to_string(&coder)
+        .unwrap()
+        .contains(&inventory.artifact_id().to_string())
+    );
+
+    let correction = definition.node(&key("implementation_rework_entry")).unwrap();
+    let previous = serde_json::json!({
+      "original": coder.payload().value(),
+      "candidate": {
+        "candidate_revision": "corrected-candidate",
+        "candidate_digest": FactoryDigest::from_bytes([66; 32]),
+      },
+      "manifest": inventory,
+      "bundle": inventory,
+      "acceptance": snapshot.work.artifacts().acceptance(),
+      "implementation_report": inventory,
+      "failure": {"review": {"findings": ["Keep the error on the new path."]}},
+    });
+    let complete = |source| {
+      correction
+        .input_binding()
+        .unwrap()
+        .mapping()
+        .project_raw(&source)
+        .unwrap()
+    };
+    let ordinary_correction = complete(previous.clone());
+    assert!(ordinary_correction.get("pr_remediation").is_none());
+    let mut previous = previous;
+    previous["pr_remediation"] = coder.payload().value()["remediation"].clone();
+    let retry = complete(previous);
+    assert_eq!(retry["parent"]["candidate_revision"], "corrected-candidate");
+    assert_eq!(
+      retry["retained_deliverable_manifest"],
+      serde_json::json!(retained_manifest)
+    );
+    assert_eq!(
+      retry["pr_remediation"],
+      serde_json::json!(["Keep the stable ordering."])
+    );
+    assert_eq!(
+      retry["remediation"],
+      serde_json::json!(["Keep the error on the new path."])
+    );
+    let coder_schema = snapshot.admitted_flow.data_schema(coder_schema).unwrap();
+    let binding = definition
+      .node(&key("implementation"))
+      .unwrap()
+      .context_binding()
+      .unwrap();
+    assert!(binding.capture_on_work_base(&FlowPayload::new(coder_schema, retry).unwrap()));
+    assert!(!binding.capture_on_work_base(&FlowPayload::new(coder_schema, ordinary_correction).unwrap()));
+
+    let route = |node: &str, outcome: &str| {
+      definition
+        .transitions()
+        .iter()
+        .find(|edge| edge.predecessor() == &key(node) && edge.outcome() == &key(outcome))
+        .unwrap()
+        .target()
+        .clone()
+    };
+    assert_eq!(
+      route("pr_rework_entry", "pr_rework"),
+      FlowTransitionTarget::Node(key("implementation"))
+    );
+    assert_eq!(
+      route("implementation_result_gate", "continue"),
+      FlowTransitionTarget::Node(key("review"))
+    );
+    assert_eq!(
+      route("code_review_gate", "accepted"),
+      FlowTransitionTarget::Node(key("protected_validation"))
+    );
+    assert_eq!(
+      route("protected_validation_gate", "rework_verified"),
+      FlowTransitionTarget::Terminal(key("pr_rework_verified"))
+    );
+  });
+}
+
+#[test]
+fn published_delivery_rework_entry_preserves_ordinary_issue_routing() {
+  run_ready(async {
+    for (release, entry) in [("v10", "reproduction-needed"), ("v11", "pr_rework_entry")] {
+      let (f, issues, issue, published) = admitted_issue_for_release(
+        release,
+        "feature_request",
+        "small".into(),
+        "compiler",
+        "low",
+        "not_applicable",
+        None,
+      )
+      .await;
+      let run = published.association.unwrap().run_id;
+      let frozen = f.store.factory_run_snapshot(run).await.unwrap();
+      assert_eq!(next_node(&frozen), key(entry));
+      let rework_schema = PrReworkIntent::schema();
+      assert_eq!(
+        frozen
+          .admitted_flow
+          .closure()
+          .accepts_incoming_schema(rework_schema.reference()),
+        release == "v11"
+      );
+      if release == "v11" {
+        let target = FactoryNodeTarget {
+          flow_run_id: frozen.admitted_flow.root_run().id(),
+          cycle_id: frozen.flow.cycles.last().unwrap().id(),
+          node: key(entry),
+        };
+        let definition = frozen
+          .admitted_flow
+          .closure()
+          .definition(frozen.admitted_flow.closure().root())
+          .unwrap();
+        let gate = FlowGateProgram::from_node(definition.node(&target.node).unwrap()).unwrap();
+        let source = prepare_factory_flow_input(&frozen, &target).unwrap();
+        assert_eq!(gate.select(source.payload()).unwrap(), key("initial_delivery"));
+        let rework = serde_json::json!({
+          "head": "0123456789abcdef",
+          "branch": "factory/follow-up",
+          "origin_run": run,
+          "publication": FactoryDigest::from_bytes([61; 32]),
+          "triggers": [FactoryDigest::from_bytes([62; 32])],
+        });
+        let mut rework_run = frozen.clone();
+        rework_run.flow.data.incoming = vec![
+          FlowIncomingData::new(
+            &frozen.work,
+            &frozen.admitted_flow,
+            FlowPayload::new(&rework_schema, rework.clone()).unwrap(),
+          )
+          .unwrap(),
+        ];
+        let prepared = prepare_factory_flow_input(&rework_run, &target).unwrap();
+        assert_eq!(prepared.payload().value()["rework"], rework);
+        assert_eq!(
+          gate.select(prepared.payload()).unwrap(),
+          key("pr_rework_pending_execution")
+        );
+      }
+      change_issue(issues.as_ref(), &issue).await;
+      let after = advance_gates(&f, run, 40).await;
+      assert_eq!(next_node(&after), key("protected_tests"));
+      assert_eq!(after.flow.data.incoming, frozen.flow.data.incoming);
+    }
+  });
 }
 
 #[test]

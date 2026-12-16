@@ -1,6 +1,6 @@
 use crate::{
-  ContextSourceKind, FactoryContextReference, FactoryError, FactoryKey, FlowDataMapping, FlowNodeInput, FlowPayload,
-  MAX_CONTEXT_MANIFEST_ENTRIES, MAX_FLOW_INPUT_BINDING_BYTES,
+  ContextSourceKind, FactoryArtifactReference, FactoryContextReference, FactoryError, FactoryKey, FlowDataMapping,
+  FlowNodeInput, FlowPayload, MAX_CONTEXT_MANIFEST_ENTRIES, MAX_FLOW_INPUT_BINDING_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -41,6 +41,10 @@ pub struct FlowContextBinding {
   candidate_revision: Option<FlowDataMapping>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   candidate_when_present: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  capture_on_work_base_when_present: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  retained_deliverable_manifest_path: Option<String>,
   entries: BTreeMap<FactoryKey, FlowContextSelection>,
   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
   artifact_collections: BTreeMap<FactoryKey, FlowContextSelection>,
@@ -56,6 +60,10 @@ struct BindingWire {
   candidate_revision: Option<FlowDataMapping>,
   #[serde(default)]
   candidate_when_present: Option<String>,
+  #[serde(default)]
+  capture_on_work_base_when_present: Option<String>,
+  #[serde(default)]
+  retained_deliverable_manifest_path: Option<String>,
   entries: BTreeMap<FactoryKey, FlowContextSelection>,
   #[serde(default)]
   artifact_collections: BTreeMap<FactoryKey, FlowContextSelection>,
@@ -68,6 +76,8 @@ impl TryFrom<BindingWire> for FlowContextBinding {
       work_acceptance: wire.work_acceptance,
       candidate_revision: wire.candidate_revision,
       candidate_when_present: wire.candidate_when_present,
+      capture_on_work_base_when_present: wire.capture_on_work_base_when_present,
+      retained_deliverable_manifest_path: wire.retained_deliverable_manifest_path,
       entries: wire.entries,
       artifact_collections: wire.artifact_collections,
     };
@@ -86,6 +96,8 @@ impl FlowContextBinding {
       work_acceptance: None,
       candidate_revision: None,
       candidate_when_present: None,
+      capture_on_work_base_when_present: None,
+      retained_deliverable_manifest_path: None,
       entries: BTreeMap::new(),
       artifact_collections: BTreeMap::new(),
     });
@@ -95,6 +107,7 @@ impl FlowContextBinding {
       && binding.artifact_collections.is_empty()
       && binding.candidate_revision.is_none()
       && binding.candidate_when_present.is_none()
+      && binding.retained_deliverable_manifest_path.is_none()
       && binding.work_task.is_none()
     {
       return Ok(None);
@@ -113,6 +126,8 @@ impl FlowContextBinding {
       work_acceptance: None,
       candidate_revision,
       candidate_when_present: None,
+      capture_on_work_base_when_present: None,
+      retained_deliverable_manifest_path: None,
       entries,
       artifact_collections: BTreeMap::new(),
     };
@@ -172,6 +187,44 @@ impl FlowContextBinding {
   pub fn selects_candidate(&self) -> bool {
     self.candidate_revision.is_some() && self.candidate_when_present.as_ref().is_none_or(String::is_empty)
   }
+  /// Selects the original Work parent for a recapture with a retained candidate.
+  pub fn with_capture_on_work_base(mut self, path: String) -> Result<Self, FactoryError> {
+    self.capture_on_work_base_when_present = Some(path);
+    self.validate()?;
+    Ok(self)
+  }
+
+  /// Applies only when the exact binding also selects a candidate.
+  pub fn capture_on_work_base(&self, input: &FlowPayload) -> bool {
+    self
+      .capture_on_work_base_when_present
+      .as_deref()
+      .is_some_and(|path| input.value().pointer(path).is_some())
+      && self.candidate_revision.is_some()
+      && applies(self.candidate_when_present.as_deref(), input)
+  }
+
+  /// Selects a previous trusted capture manifest for public deliverable qualification.
+  /// This optional input is used only by the capture owner, outside the model context.
+  pub fn with_retained_deliverable_manifest(mut self, path: String) -> Result<Self, FactoryError> {
+    self.retained_deliverable_manifest_path = Some(path);
+    self.validate()?;
+    Ok(self)
+  }
+
+  /// Returns the declared historical capture proof when the frozen input selects it.
+  pub fn retained_deliverable_manifest(
+    &self,
+    input: &FlowPayload,
+  ) -> Result<Option<FactoryArtifactReference>, FactoryError> {
+    self
+      .retained_deliverable_manifest_path
+      .as_deref()
+      .and_then(|path| input.value().pointer(path))
+      .map(|value| FactoryArtifactReference::deserialize(value).map_err(|_| invalid()))
+      .transpose()
+  }
+
   fn validate(&self) -> Result<(), FactoryError> {
     if self.work_acceptance.is_some() && (self.work_task.is_none() || self.work_task == self.work_acceptance)
       || self
@@ -180,16 +233,24 @@ impl FlowContextBinding {
     {
       return Err(invalid());
     }
-    if self.candidate_when_present.is_some() && self.candidate_revision.is_none() {
+    if (self.candidate_when_present.is_some() || self.capture_on_work_base_when_present.is_some())
+      && self.candidate_revision.is_none()
+    {
       return Err(invalid());
     }
-    for path in self.candidate_when_present.iter().chain(
-      self
-        .entries
-        .values()
-        .chain(self.artifact_collections.values())
-        .filter_map(|selection| selection.when_present.as_ref()),
-    ) {
+    for path in self
+      .candidate_when_present
+      .iter()
+      .chain(&self.capture_on_work_base_when_present)
+      .chain(&self.retained_deliverable_manifest_path)
+      .chain(
+        self
+          .entries
+          .values()
+          .chain(self.artifact_collections.values())
+          .filter_map(|selection| selection.when_present.as_ref()),
+      )
+    {
       super::predicate::validate_pointer(path).map_err(|_| invalid())?;
     }
     if (self.entries.is_empty() && self.artifact_collections.is_empty() && self.work_task.is_none())
@@ -373,7 +434,10 @@ impl FlowContextBinding {
     } else {
       requested.as_ref() == actual
     };
-    if !matches {
+    if !matches
+      || context.capture_on_work_base() != self.capture_on_work_base(input.payload())
+      || context.retained_deliverable_manifest() != self.retained_deliverable_manifest(input.payload())?.as_ref()
+    {
       return Err(invalid());
     }
     let selected = self.selected_sources_for_input(input)?;

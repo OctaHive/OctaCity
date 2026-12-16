@@ -206,7 +206,24 @@ impl crate::FactoryNodeExecutor for FactoryFlowActionAdapter {
       .closure()
       .definition(request.input.definition())
       .ok_or_else(ApplicationError::invalid)?;
-    let result = self.plugin.execute(scoped).await?;
+    let result = match self.plugin.execute(scoped).await {
+      Ok(result) => result,
+      Err(error) => {
+        if let Some(rejection) = error.rework_verification_rejection() {
+          return Ok(crate::FactoryNodeExecutionStep::ExecutionStopped {
+            execution_timed_out: false,
+            execution_not_started: false,
+            credential_check_failed: false,
+            credential_check_failure: None,
+            environment_failure: None,
+            rejection: Some(rejection),
+            execution: None,
+            usage: BudgetUsage::default(),
+          });
+        }
+        return Err(error);
+      }
+    };
     if result.usage.attempts != 0 {
       return Err(ApplicationError::invalid());
     }

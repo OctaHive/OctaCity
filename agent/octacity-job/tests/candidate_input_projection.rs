@@ -114,6 +114,7 @@ async fn candidate_inputs_remain_host_readable_and_are_absent_from_the_real_gues
   let _ = server.await;
   let mut staged = stage_result.unwrap();
   let materialization = ChangeSetMaterializationV3 {
+    keep_base_head: false,
     bundle_input: "bundle".to_owned(),
     manifest_input: "manifest".to_owned(),
     candidate_revision: "1234567890123456789012345678901234567890".to_owned(),

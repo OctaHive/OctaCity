@@ -1291,6 +1291,7 @@ impl JobExecutor {
       staged.ok_or_else(|| JobError::Invalid("ChangeSet materialization requires protected inputs".to_owned()))?;
     let request = MaterializationRequest {
       workspace: workspace.to_owned(),
+      keep_base_head: materialization.keep_base_head,
       bundle: staged
         .path_for_input(&materialization.bundle_input)
         .map_err(JobError::ProtectedInputs)?,
@@ -1340,6 +1341,7 @@ impl JobExecutor {
       base_revision: factory
         .change_set_materialization
         .as_ref()
+        .filter(|value| !value.keep_base_head)
         .map_or_else(|| source_revision.to_owned(), |value| value.candidate_revision.clone()),
       bundle_base_revision: source_revision.to_owned(),
       node_attempt_id: factory.node_attempt_id.clone(),

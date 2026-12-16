@@ -468,16 +468,18 @@ pub(crate) async fn published(pool: &PgPool, artifact_id: ArtifactId) -> Result<
   .try_into()
 }
 
-pub(crate) async fn list_published(
+pub(crate) async fn list_outputs(
   pool: &PgPool,
   query: ListPublishedArtifacts,
+  include_expired: bool,
 ) -> Result<Vec<ArtifactUploadRecord>, StoreError> {
   if query.limit == 0 || query.limit > octacity_server_store::MAX_ARTIFACT_PAGE_SIZE {
     return Err(invalid(StoreOperation::ListPublishedArtifacts));
   }
   let visibility = crate::read_visibility::sql_read_visibility(query.visibility.view(), |id| id.as_uuid());
   sqlx::query_as::<_, ArtifactUploadRow>(upload_query!(
-    "artifact.build_id = $1 AND artifact.state = 'published' AND \
+    "artifact.build_id = $1 AND (artifact.state = 'published' OR \
+     ($6 AND artifact.state IN ('expired', 'deleted') AND artifact.published_at IS NOT NULL)) AND \
      ($5::UUID IS NULL OR artifact.attempt_id = $5) AND \
      ($2 OR artifact.id = ANY($3::uuid[])) AND \
      ((artifact.artifact_type = 'artifact' AND build.artifacts_visible) OR \
@@ -489,6 +491,7 @@ pub(crate) async fn list_published(
   .bind(visibility.identities)
   .bind(i64::from(query.limit))
   .bind(query.attempt_id.map(|id| id.as_uuid()))
+  .bind(include_expired)
   .fetch_all(pool)
   .await
   .map_err(unavailable)?

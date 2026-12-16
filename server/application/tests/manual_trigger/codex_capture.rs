@@ -137,6 +137,7 @@ fn installed_codex_author_materializes_only_the_explicit_trusted_capture_scope_w
       })
       .collect();
     let capture = ChangeSetCaptureV3 {
+      retained_paths: Vec::new(),
       author_name: "Installed operator".to_owned(),
       author_email: "operator@example.test".to_owned(),
       committed_at: 1,

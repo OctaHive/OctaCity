@@ -547,11 +547,12 @@ impl PrMonitorWorker {
     let result = async {
       let at = SystemFactoryExecutionClock.now()?;
       self
-        .store_window(self.store.reconcile_pr_rework(
+        .store_window(self.store.reconcile_pr_rework_with_feedback(
           audit.security_scope(),
           claim,
           &poll.observation,
           &poll.triggers,
+          &poll.feedback,
           at,
         ))
         .await
@@ -1452,6 +1453,7 @@ mod tests {
       observation: observation.clone(),
       earlier: None,
       triggers: vec![],
+      feedback: Default::default(),
     };
     let ControlFlow::Break(poll) = worker
       .authorize_rechecked_admission(

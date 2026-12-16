@@ -237,6 +237,7 @@ impl crate::FactoryNodeExecutor for MissingExecution {
       )),
       3 => Ok(crate::FactoryNodeExecutionStep::StoppedWithoutUsage {
         execution_timed_out: false,
+        rejection: None,
         execution: Box::new(
           octacity_server_factory::FlowBuildExecution::new(request.build.unwrap(), self.1, self.2, vec![self.3])
             .unwrap(),

@@ -244,6 +244,7 @@ pub(crate) struct Builds {
   pub(crate) latest: Mutex<Option<AttemptRecord>>,
   pub(crate) previous: Mutex<Vec<AttemptRecord>>,
   pub(crate) lose_response: std::sync::atomic::AtomicBool,
+  pub(crate) after_attempt_read: Option<Box<dyn Fn() + Send + Sync>>,
 }
 impl Builds {
   pub(crate) fn new() -> Self {
@@ -266,6 +267,7 @@ impl Builds {
       latest: Mutex::new(None),
       previous: Mutex::new(vec![]),
       lose_response: std::sync::atomic::AtomicBool::new(false),
+      after_attempt_read: None,
     }
   }
 }
@@ -390,6 +392,9 @@ impl BuildQueryStore for Builds {
     let latest = self.latest_attempt(self.acceptance.build_id).await?;
     if latest.id != attempt_id {
       return Err(StoreError::Unavailable);
+    }
+    if let Some(after_read) = &self.after_attempt_read {
+      after_read();
     }
     Ok(latest)
   }
@@ -785,6 +790,7 @@ pub(crate) fn capture_outputs_with_patch(
   let tool = reference("git.capture");
   let bundle = b"trusted fixture bundle\n".to_vec();
   let manifest = CapturedChangeSetManifestV1 {
+    retained_files: Default::default(),
     cumulative_changes: None,
     format_version: 1,
     base_revision: base.to_owned(),

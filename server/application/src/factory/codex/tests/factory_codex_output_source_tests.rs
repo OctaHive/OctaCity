@@ -296,6 +296,28 @@ impl ArtifactRecordStore for HistoryArtifacts {
   }
 }
 
+#[test]
+fn published_only_artifact_store_explicitly_reports_unavailable_verified_history() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let fixture = prepared_source().await;
+    let store = HistoryArtifacts {
+      current: fixture.artifacts,
+      previous: vec![],
+    };
+    let query = ListPublishedArtifacts {
+      build_id: fixture.query.build.build.id,
+      attempt_id: Some(fixture.query.attempt.id),
+      limit: 1,
+      visibility: ArtifactListVisibility::all(),
+    };
+    assert!(store.list_published_artifacts(query.clone()).await.is_ok());
+    assert!(matches!(
+      store.list_verified_build_outputs(query).await,
+      Err(StoreError::Unavailable)
+    ));
+  });
+}
+
 async fn prepared_source() -> SourceFixture {
   prepared_source_with_capture(None).await
 }
@@ -906,6 +928,7 @@ fn capture_policy(allow_empty: bool, max_changed_paths: u32) -> FactoryCodexCapt
   FactoryCodexCapturePolicy::new(
     fixtures::reference("git.capture"),
     ChangeSetCaptureV3 {
+      retained_paths: Vec::new(),
       author_name: "Installed operator".to_owned(),
       author_email: "operator@example.test".to_owned(),
       committed_at: 1,
@@ -1921,6 +1944,7 @@ async fn finish_prepared_source(input: PreparedSourceInput) -> SourceFixture {
     };
     let bundle = b"\xff\0trusted-capture-binary-canary".to_vec();
     let manifest = CapturedChangeSetManifestV1 {
+      retained_files: Default::default(),
       cumulative_changes: None,
       format_version: 1,
       base_revision: build.immutable_revision.as_ref().unwrap().to_string(),
@@ -2209,6 +2233,7 @@ async fn prepared_candidate_source() -> (SourceFixture, Arc<dyn FactoryCodexCand
     compiled,
     source: Some((
       octacity_protocol::ChangeSetMaterializationV3 {
+        keep_base_head: false,
         bundle_input: candidate.bundle_id.to_string(),
         manifest_input: candidate.manifest_id.to_string(),
         candidate_revision: "0123456789abcdef0123456789abcdef0123456789".to_owned(),
@@ -2450,6 +2475,26 @@ fn assert_candidate_capture_materialization(narrow_capture: bool) {
       ["public/approved"],
     );
     assert!(managed.permissions().tools.is_empty());
+  });
+}
+
+#[test]
+fn retained_capture_provenance_uses_work_parent_for_recapture() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let fixture = crate::factory::artifacts::tests::factory_node_capture_tests::candidate_context_fixture().await;
+    let context = fixture.intent.input().context().unwrap();
+    let parent = fixture.intent.input().exact_resource().unwrap().base_revision();
+    let previous = context.subject().candidate().unwrap().candidate_revision();
+    assert_ne!(parent, previous);
+    assert_eq!(
+      super::super::factory_codex_output_source::observed_source_revision(Some(context), Some(parent)),
+      Some(previous)
+    );
+    let context = context.clone().with_capture_on_work_base(true).unwrap();
+    assert_eq!(
+      super::super::factory_codex_output_source::observed_source_revision(Some(&context), Some(parent)),
+      Some(parent)
+    );
   });
 }
 
@@ -2855,6 +2900,7 @@ fn codex_output_source_retains_measured_consumption_when_the_ordinary_job_failed
     let FactoryNodeBuildOutputObservation::ExecutionStopped { usage, .. } = observed else {
       panic!("a failed ordinary job cannot produce a semantic node result")
     };
+    let usage = usage.unwrap();
     assert_eq!(usage.attempts, 0);
     assert_eq!(usage.tokens, 5);
     assert_eq!(usage.cost_micro_units, 1);

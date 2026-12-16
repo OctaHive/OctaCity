@@ -60,6 +60,7 @@ async fn creates_reproducible_hook_free_bundle_manifest_patch_and_provenance() {
   fs::write(workspace.join("new.txt"), "new\n").unwrap();
 
   let instruction = ChangeSetCaptureV3 {
+    retained_paths: Vec::new(),
     author_name: "OctaCity Factory".to_owned(),
     author_email: "factory@octacity.invalid".to_owned(),
     committed_at: 1,
@@ -214,7 +215,7 @@ async fn rematerializes_exact_candidate_lineage_from_original_base_without_remot
   let mut capture_policy = policy();
   capture_policy.binary_policy = ChangeSetBinaryPolicyV3::Allow;
   let captured = fixture
-    .capture("round-trip", &predecessor, capture_policy)
+    .capture("round-trip", &predecessor, capture_policy.clone())
     .await
     .unwrap();
   let bundle = captured.root.join("change-set.bundle");
@@ -232,6 +233,7 @@ async fn rematerializes_exact_candidate_lineage_from_original_base_without_remot
   for name in [
     "first-materialization",
     "second-materialization",
+    "recapture-on-work-base",
     "tampered-content",
     "tampered-cumulative",
   ] {
@@ -283,6 +285,7 @@ async fn rematerializes_exact_candidate_lineage_from_original_base_without_remot
           expected_base_revision: fixture.base.clone(),
           expected_candidate_revision: captured.manifest.candidate_revision.clone(),
           scratch,
+          keep_base_head: name == "recapture-on-work-base",
         },
         CancellationToken::new(),
       )
@@ -299,7 +302,12 @@ async fn rematerializes_exact_candidate_lineage_from_original_base_without_remot
     assert_eq!(result.candidate_revision, captured.manifest.candidate_revision);
     assert_eq!(
       git_output(&fixture.git, &workspace, &["rev-parse", "HEAD"]),
-      result.candidate_revision
+      if name == "recapture-on-work-base" {
+        &fixture.base
+      } else {
+        &result.candidate_revision
+      }
+      .as_str()
     );
     assert!(!workspace.join("existing.txt").exists());
     assert!(!workspace.join("rename-source.txt").exists());
@@ -311,6 +319,64 @@ async fn rematerializes_exact_candidate_lineage_from_original_base_without_remot
       fs::read(workspace.join("nested/deep/binary.bin")).unwrap(),
       [0, 1, 2, 255]
     );
+    if name == "recapture-on-work-base" {
+      fs::write(workspace.join("nested/deep/review-fix.txt"), "Follow-up fix\n").unwrap();
+      let destination = fixture._root.path().join("recaptured");
+      create_private_directory(&destination).unwrap();
+      let recaptured = fixture
+        .capturer
+        .capture(
+          CaptureRequest {
+            workspace: workspace.clone(),
+            destination,
+            base_revision: fixture.base.clone(),
+            bundle_base_revision: fixture.base.clone(),
+            node_attempt_id: "00000000-0000-0000-0000-000000000004".into(),
+            instruction: ChangeSetCaptureV3 {
+              retained_paths: Vec::new(),
+              author_name: "OctaCity Factory".into(),
+              author_email: "factory@octacity.invalid".into(),
+              committed_at: 1_767_225_600,
+              commit_style: None,
+              patch_max_bytes: None,
+              policy: capture_policy.clone(),
+              observation: None,
+            },
+            observation: None,
+            commit_subject: None,
+          },
+          CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+      let bundle_path = recaptured.root.join("change-set.bundle");
+      git_run(
+        &fixture.git,
+        &workspace,
+        &["bundle", "unbundle", bundle_path.to_str().unwrap()],
+      );
+      let revision = recaptured.manifest.candidate_revision;
+      assert_eq!(
+        git_output(&fixture.git, &workspace, &["show", "-s", "--format=%P", &revision]),
+        fixture.base
+      );
+      assert_eq!(
+        git_output(
+          &fixture.git,
+          &workspace,
+          &["show", &format!("{revision}:nested/deep/renamed.txt")]
+        ),
+        "rename me"
+      );
+      assert_eq!(
+        git_output(
+          &fixture.git,
+          &workspace,
+          &["show", &format!("{revision}:nested/deep/review-fix.txt")]
+        ),
+        "Follow-up fix"
+      );
+    }
     #[cfg(unix)]
     {
       use std::os::unix::fs::PermissionsExt as _;
@@ -385,6 +451,106 @@ async fn rework_retains_cumulative_work_changes_and_tracks_deleted_deliverables(
   let wire = serde_json::to_value(&deleted.manifest).unwrap();
   assert_eq!(wire["cumulative_changes"]["changed_paths"].as_array().unwrap().len(), 1);
   assert_eq!(wire["cumulative_changes"]["changed_paths"][0]["path"], "existing.txt");
+}
+
+#[tokio::test]
+async fn pr_capture_checks_previous_deliverables_in_the_new_tree() {
+  let fixture = CaptureFixture::new();
+  #[cfg(unix)]
+  let traced = {
+    use std::os::unix::fs::PermissionsExt as _;
+    let path = fixture._root.path().join("git-trace");
+    let executable = fixture._root.path().join("trace-git");
+    fs::write(
+      &executable,
+      format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+        path.display(),
+        fixture.git.display(),
+      ),
+    )
+    .unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut identity = fixture.capturer.tool.identity.clone();
+    identity.sha256 = digest(&executable);
+    (
+      GitChangeSetCapturer::new(GitCaptureTool { executable, identity }).unwrap(),
+      path,
+    )
+  };
+  #[cfg(unix)]
+  let capturer = &traced.0;
+  #[cfg(not(unix))]
+  let capturer = &fixture.capturer;
+  fs::write(fixture.workspace.join("docs.txt"), "reviewed documentation\n").unwrap();
+  git_run(&fixture.git, &fixture.workspace, &["add", "--all"]);
+  git_run_with_identity(
+    &fixture.git,
+    &fixture.workspace,
+    &["commit", "--quiet", "-m", "published"],
+  );
+  let head = git_output(&fixture.git, &fixture.workspace, &["rev-parse", "HEAD"]);
+  fs::write(fixture.workspace.join("existing.txt"), "follow-up change\n").unwrap();
+  let workspace = fixture.workspace.clone();
+  let request = |name: &str| {
+    let destination = fixture._root.path().join(name);
+    fs::create_dir(&destination).unwrap();
+    CaptureRequest {
+      workspace: workspace.clone(),
+      destination,
+      base_revision: head.clone(),
+      bundle_base_revision: head.clone(),
+      node_attempt_id: "00000000-0000-0000-0000-000000000003".into(),
+      instruction: ChangeSetCaptureV3 {
+        author_name: "OctaCity Factory".into(),
+        author_email: "factory@octacity.invalid".into(),
+        committed_at: 1_767_225_600,
+        commit_style: None,
+        patch_max_bytes: None,
+        policy: policy(),
+        observation: None,
+        retained_paths: vec!["docs.txt".into(), "existing.txt".into()],
+      },
+      observation: None,
+      commit_subject: None,
+    }
+  };
+  let first = capturer
+    .capture(request("present"), CancellationToken::new())
+    .await
+    .unwrap();
+  assert_eq!(first.manifest.changed_paths.len(), 1);
+  assert_eq!(first.manifest.base_revision, head);
+  assert_eq!(
+    first.manifest.retained_files["docs.txt"],
+    Some(hex::encode(Sha256::digest(b"reviewed documentation\n")))
+  );
+  assert_eq!(
+    first.manifest.retained_files["existing.txt"],
+    first.manifest.changed_paths[0].content_sha256
+  );
+  #[cfg(unix)]
+  {
+    let calls = fs::read_to_string(&traced.1).unwrap();
+    assert!(
+      calls
+        .lines()
+        .any(|line| line.contains("ls-tree") && line.contains("docs.txt")),
+      "unchanged file is verified"
+    );
+    assert!(
+      !calls
+        .lines()
+        .any(|line| line.contains("ls-tree") && line.contains("existing.txt")),
+      "capture already inspected this changed file"
+    );
+  }
+  fs::remove_file(workspace.join("docs.txt")).unwrap();
+  let second = capturer
+    .capture(request("removed"), CancellationToken::new())
+    .await
+    .unwrap();
+  assert_eq!(second.manifest.retained_files["docs.txt"], None);
 }
 
 fn policy() -> ChangeSetCapturePolicyV3 {
@@ -673,6 +839,7 @@ impl CaptureFixture {
           bundle_base_revision: self.base.clone(),
           node_attempt_id: "00000000-0000-0000-0000-000000000003".to_owned(),
           instruction: ChangeSetCaptureV3 {
+            retained_paths: Vec::new(),
             author_name: "OctaCity Factory".to_owned(),
             author_email: "factory@octacity.invalid".to_owned(),
             committed_at: 1_767_225_600,
@@ -951,6 +1118,7 @@ async fn captures_changes_from_canonical_host_paths() {
         bundle_base_revision: fixture.base.clone(),
         node_attempt_id: "00000000-0000-0000-0000-000000000003".to_owned(),
         instruction: ChangeSetCaptureV3 {
+          retained_paths: Vec::new(),
           author_name: "Operator".to_owned(),
           author_email: "operator@example.test".to_owned(),
           committed_at: 1,
@@ -989,6 +1157,7 @@ async fn produces_closed_capture_observations_from_the_actual_trusted_commit() {
         bundle_base_revision: fixture.base.clone(),
         node_attempt_id: "00000000-0000-0000-0000-000000000003".into(),
         instruction: ChangeSetCaptureV3 {
+          retained_paths: Vec::new(),
           author_name: "Operator".into(),
           author_email: "operator@example.test".into(),
           committed_at: 1_767_225_600,
@@ -1076,6 +1245,7 @@ async fn rejects_capture_observations_without_canonical_signed_context() {
           bundle_base_revision: fixture.base.clone(),
           node_attempt_id: "00000000-0000-0000-0000-000000000003".into(),
           instruction: ChangeSetCaptureV3 {
+            retained_paths: Vec::new(),
             author_name: "Operator".into(),
             author_email: "operator@example.test".into(),
             committed_at: 1,

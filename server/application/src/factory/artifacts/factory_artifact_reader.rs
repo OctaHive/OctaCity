@@ -1,12 +1,17 @@
 //! Trusted retained-input reads from Build, Source and Project publication authorities.
 use crate::{ApplicationError, VerifiedFactoryArtifact};
-use octacity_artifact_store::{ArtifactByteReader, ArtifactObject, MAX_ARTIFACT_READ_BYTES};
+use octacity_artifact_store::{ArtifactByteReader, ArtifactObject, ArtifactStoreError, MAX_ARTIFACT_READ_BYTES};
 use octacity_server_domain::{ProjectId, Timestamp};
 use octacity_server_factory::{FactoryArtifactReference, FactoryDigest};
 use octacity_server_store::{
   ArtifactRecord, ArtifactRecordStore, ArtifactUploadRecord, BuildOrigin, BuildQueryStore, SourceArtifactQueryStore,
 };
 use std::sync::Arc;
+
+/// Exclusive end of a read that only needs the artifact to be live at observation time.
+pub(crate) fn retained_read_end(observed_at: Timestamp) -> Result<Timestamp, ApplicationError> {
+  Timestamp::from_unix_millis(observed_at.unix_millis() + 1).map_err(|_| ApplicationError::invalid())
+}
 
 /// Explicit immutable selection; control dependencies do not grant Artifact access.
 #[derive(Clone)]
@@ -88,13 +93,23 @@ impl<A: ArtifactRecordStore, S: BuildQueryStore, B: ArtifactByteReader> FactoryA
   }
   /// Reads explicit context data from its authoritative publication owner.
   pub async fn read_input(&self, request: ReadFactoryArtifact) -> Result<FactoryRetainedInput, ApplicationError> {
-    self.read_input_with_audience(request, ArtifactAudience::Trusted).await
+    self.read_input_with_policy(request, ArtifactReadPolicy::Trusted).await
   }
 
-  async fn read_input_with_audience(
+  /// Recovers context provenance for evidence pinned by the original Build publication.
+  pub(super) async fn read_retained_build_input(
     &self,
     request: ReadFactoryArtifact,
-    audience: ArtifactAudience,
+  ) -> Result<FactoryRetainedInput, ApplicationError> {
+    self
+      .read_build_input(request, ArtifactReadPolicy::RetainedEvidence)
+      .await
+  }
+
+  async fn read_input_with_policy(
+    &self,
+    request: ReadFactoryArtifact,
+    policy: ArtifactReadPolicy,
   ) -> Result<FactoryRetainedInput, ApplicationError> {
     if let Some(store) = &self.source_inputs
       && let Some(source) = store
@@ -121,7 +136,15 @@ impl<A: ArtifactRecordStore, S: BuildQueryStore, B: ArtifactByteReader> FactoryA
     {
       return read_project_input_object(self.bytes.as_ref(), &request, input).await;
     }
-    let retained = self.read_with_audience(request, audience).await?;
+    self.read_build_input(request, policy).await
+  }
+
+  async fn read_build_input(
+    &self,
+    request: ReadFactoryArtifact,
+    policy: ArtifactReadPolicy,
+  ) -> Result<FactoryRetainedInput, ApplicationError> {
+    let retained = self.read_with_policy(request, policy).await?;
     let retained_until = retained.record().identity().retention.delete_after().unwrap_or(
       Timestamp::from_unix_millis(octacity_server_domain::MAX_TIMESTAMP_MILLIS)
         .map_err(|_| ApplicationError::invalid())?,
@@ -135,7 +158,35 @@ impl<A: ArtifactRecordStore, S: BuildQueryStore, B: ArtifactByteReader> FactoryA
   }
   /// Verifies selection and retention before any protected bytes are read.
   pub async fn read(&self, request: ReadFactoryArtifact) -> Result<FactoryRetainedArtifact, ApplicationError> {
-    self.read_with_audience(request, ArtifactAudience::Trusted).await
+    self.read_with_policy(request, ArtifactReadPolicy::Trusted).await
+  }
+
+  /// Reads pinned historical evidence. Definitive storage failures are invalid
+  /// evidence, while transient reads remain retryable.
+  pub(crate) async fn read_retained_evidence(
+    &self,
+    request: ReadFactoryArtifact,
+  ) -> Result<FactoryRetainedArtifact, ApplicationError> {
+    self
+      .read_with_policy(request, ArtifactReadPolicy::RetainedEvidence)
+      .await
+  }
+
+  /// Reads an immutable capture manifest for trusted preparation.
+  pub(crate) async fn read_capture_manifest(
+    &self,
+    request: ReadFactoryArtifact,
+  ) -> Result<octacity_protocol::CapturedChangeSetManifestV1, ApplicationError> {
+    let retained = self.read_retained_evidence(request).await?;
+    let identity = retained.record().identity();
+    if identity.logical_name.as_str() != octacity_protocol::CHANGE_SET_MANIFEST_OUTPUT
+      || identity.media_type.as_str() != octacity_protocol::CHANGE_SET_MANIFEST_MEDIA_TYPE
+      || identity.artifact_type != octacity_server_artifacts::ArtifactType::Artifact
+    {
+      return Err(ApplicationError::invalid());
+    }
+    octacity_protocol::CapturedChangeSetManifestV1::decode_canonical(retained.bytes())
+      .map_err(|_| ApplicationError::invalid())
   }
 
   /// Reads an explicitly selected input that can be rendered as model Context.
@@ -143,15 +194,15 @@ impl<A: ArtifactRecordStore, S: BuildQueryStore, B: ArtifactByteReader> FactoryA
     &self,
     request: ReadFactoryArtifact,
   ) -> Result<FactoryRetainedInput, ApplicationError> {
-    self.read_input_with_audience(request, ArtifactAudience::Model).await
+    self.read_input_with_policy(request, ArtifactReadPolicy::Model).await
   }
 
-  async fn read_with_audience(
+  async fn read_with_policy(
     &self,
     request: ReadFactoryArtifact,
-    audience: ArtifactAudience,
+    policy: ArtifactReadPolicy,
   ) -> Result<FactoryRetainedArtifact, ApplicationError> {
-    let upload = self.retained_upload(&request, audience).await?;
+    let upload = self.retained_upload(&request, policy).await?;
     let record = upload.artifact;
     let identity = record.identity();
     let object = ArtifactObject::new(
@@ -166,9 +217,20 @@ impl<A: ArtifactRecordStore, S: BuildQueryStore, B: ArtifactByteReader> FactoryA
       .bytes
       .read_published(&object, request.maximum_bytes)
       .await
-      .map_err(|_| ApplicationError::unavailable())?;
-    let verified =
-      VerifiedFactoryArtifact::new(identity.clone(), bytes).map_err(|_| ApplicationError::unavailable())?;
+      .map_err(|error| match (policy, error) {
+        (
+          ArtifactReadPolicy::RetainedEvidence,
+          ArtifactStoreError::NotFound | ArtifactStoreError::Integrity { .. } | ArtifactStoreError::Invalid { .. },
+        ) => ApplicationError::invalid(),
+        _ => ApplicationError::unavailable(),
+      })?;
+    let verified = VerifiedFactoryArtifact::new(identity.clone(), bytes).map_err(|_| {
+      if policy == ArtifactReadPolicy::RetainedEvidence {
+        ApplicationError::invalid()
+      } else {
+        ApplicationError::unavailable()
+      }
+    })?;
     Ok(FactoryRetainedArtifact { record, verified })
   }
 
@@ -178,7 +240,7 @@ impl<A: ArtifactRecordStore, S: BuildQueryStore, B: ArtifactByteReader> FactoryA
   pub async fn read_record(&self, request: ReadFactoryArtifact) -> Result<ArtifactRecord, ApplicationError> {
     Ok(
       self
-        .retained_upload(&request, ArtifactAudience::Trusted)
+        .retained_upload(&request, ArtifactReadPolicy::Trusted)
         .await?
         .artifact,
     )
@@ -208,7 +270,7 @@ impl<A: ArtifactRecordStore, S: BuildQueryStore, B: ArtifactByteReader> FactoryA
   async fn retained_upload(
     &self,
     request: &ReadFactoryArtifact,
-    audience: ArtifactAudience,
+    policy: ArtifactReadPolicy,
   ) -> Result<ArtifactUploadRecord, ApplicationError> {
     if request.artifact.encoded_size() > request.maximum_bytes
       || request.maximum_bytes > MAX_ARTIFACT_READ_BYTES
@@ -239,7 +301,7 @@ impl<A: ArtifactRecordStore, S: BuildQueryStore, B: ArtifactByteReader> FactoryA
       return Err(ApplicationError::invalid());
     }
     let build = self.verify_record_reference(request, record).await?;
-    if audience == ArtifactAudience::Model {
+    if policy == ArtifactReadPolicy::Model {
       self.verify_disclosable_build_output(record, &build).await?;
     }
     Ok(upload)
@@ -276,9 +338,10 @@ impl<A: ArtifactRecordStore, S: BuildQueryStore, B: ArtifactByteReader> FactoryA
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ArtifactAudience {
+enum ArtifactReadPolicy {
   Trusted,
   Model,
+  RetainedEvidence,
 }
 
 /// Reads exactly the selected common input context with Project and retention checks.
@@ -316,7 +379,7 @@ impl<A: ArtifactRecordStore, S: BuildQueryStore, B: ArtifactByteReader> FactoryN
           continue;
         }
         let retained = self
-          .read_input_with_audience(
+          .read_input_with_policy(
             ReadFactoryArtifact {
               project_id: input.subject().project_id(),
               artifact: artifact.clone(),
@@ -324,7 +387,7 @@ impl<A: ArtifactRecordStore, S: BuildQueryStore, B: ArtifactByteReader> FactoryN
               observed_at,
               required_until: deadline,
             },
-            ArtifactAudience::Model,
+            ArtifactReadPolicy::Model,
           )
           .await
           .map_err(|error| ApplicationError::context_input(entry.logical_identity().clone(), &error))?;

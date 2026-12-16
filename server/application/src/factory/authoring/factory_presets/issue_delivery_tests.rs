@@ -5,6 +5,10 @@ use super::*;
 mod routes;
 
 async fn issue_selection(fixture: &DeliveryFixture) -> FactoryPresetResolutionRequest {
+  issue_selection_version(fixture, "v4").await
+}
+
+async fn issue_selection_version(fixture: &DeliveryFixture, version: &str) -> FactoryPresetResolutionRequest {
   let page = AuthorizedQueryHandler::new(
     fixture.policy.clone(),
     Arc::new(FactoryPresetHandlers::new(
@@ -24,7 +28,7 @@ async fn issue_selection(fixture: &DeliveryFixture) -> FactoryPresetResolutionRe
     preset: page
       .items
       .into_iter()
-      .find(|item| item.reference.identity() == &key("ticket-delivery") && item.reference.version() == &key("v4"))
+      .find(|item| item.reference.identity() == &key("ticket-delivery") && item.reference.version() == &key(version))
       .unwrap()
       .reference,
     accepted_predecessor: None,

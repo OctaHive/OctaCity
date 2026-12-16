@@ -108,7 +108,14 @@ impl ArtifactRecordStore for PostgresStore {
     &self,
     query: ListPublishedArtifacts,
   ) -> Result<Vec<ArtifactUploadRecord>, StoreError> {
-    crate::artifacts::artifact::list_published(&self.pool, query).await
+    crate::artifacts::artifact::list_outputs(&self.pool, query, false).await
+  }
+
+  async fn list_verified_build_outputs(
+    &self,
+    query: ListPublishedArtifacts,
+  ) -> Result<Vec<ArtifactUploadRecord>, StoreError> {
+    crate::artifacts::artifact::list_outputs(&self.pool, query, true).await
   }
 
   async fn has_published_artifact_from_producer(

@@ -30,53 +30,77 @@ it('finds a manually named schema by name and version when connecting it to a st
   expect(observed.input_schema).toEqual(schema.reference);
 });
 
-it('shows step names for input formats and preserves exact references when selecting an incoming result format', async () => {
-  const root = configurationFixture().configuration.flow.closure.definitions[0]!;
-  const input = {
-    reference: { identity: 'input.generated', version: '1', digest: 'a'.repeat(64) },
-    shape: { type: 'object' as const, fields: {} },
-  };
-  const result = {
-    reference: { identity: 'result.generated', version: '1', digest: 'b'.repeat(64) },
-    shape: { type: 'boolean' as const },
-  };
-  const node: (typeof root.nodes)[number] = {
-    ...root.nodes[0]!,
-    key: 'systems_analysis',
-    input_schema: input.reference,
-    outcomes: [{ key: 'result', kind: 'success', schema: result.reference }],
-    input_binding: {
-      sources: { selected: { source: 'incoming', path: '', schema: input.reference } },
-      mapping: { value: { mapping: 'object', fields: {} } },
-    },
-  };
-  root.nodes = [node];
-  let observed = node;
-  render(
-    <FlowBindings
-      node={node}
-      root={root}
-      schemas={[input, result]}
-      onChange={(next) => {
-        observed = next;
-      }}
-    />,
-  );
-  await userEvent.click(screen.getByText('Advanced input and Context mappings'));
-  expect(screen.getByRole('combobox', { name: 'Input schema' }).textContent).toContain(
-    'Step input · systems_analysis',
-  );
-  const source = screen.getByRole('combobox', { name: 'Source schema' });
-  expect(source.textContent).toContain('Step input · systems_analysis');
-  await userEvent.click(source);
-  await userEvent.click(screen.getByRole('option', { name: 'systems_analysis.result' }));
-  expect(observed.input_schema).toEqual(input.reference);
-  expect(observed.input_binding?.sources.selected).toEqual({
-    source: 'incoming',
-    path: '',
-    schema: result.reference,
-  });
-});
+it.each(['incoming', 'optional_incoming', 'record_unless_incoming'] as const)(
+  'preserves exact references when selecting a result format for %s',
+  async (sourceKind) => {
+    const root = configurationFixture().configuration.flow.closure.definitions[0]!;
+    const input = {
+      reference: { identity: 'input.generated', version: '1', digest: 'a'.repeat(64) },
+      shape: { type: 'object' as const, fields: {} },
+    };
+    const result = {
+      reference: { identity: 'result.generated', version: '1', digest: 'b'.repeat(64) },
+      shape: { type: 'boolean' as const },
+    };
+    const selected =
+      sourceKind === 'record_unless_incoming'
+        ? {
+            source: sourceKind,
+            path: '',
+            schema: input.reference,
+            node: 'systems_analysis',
+            outcome: 'result',
+            unless_path: '/material',
+          }
+        : { source: sourceKind, path: '', schema: input.reference };
+    const node: (typeof root.nodes)[number] = {
+      ...root.nodes[0]!,
+      key: 'systems_analysis',
+      input_schema: input.reference,
+      outcomes: [{ key: 'result', kind: 'success', schema: result.reference }],
+      input_binding: {
+        sources: { selected },
+        mapping: { value: { mapping: 'object', fields: {} } },
+      },
+    };
+    root.nodes = [node];
+    let observed = node;
+    render(
+      <FlowBindings
+        node={node}
+        root={root}
+        schemas={[input, result]}
+        onChange={(next) => {
+          observed = next;
+        }}
+      />,
+    );
+    await userEvent.click(screen.getByText('Advanced input and Context mappings'));
+    if (sourceKind === 'record_unless_incoming') {
+      expect(screen.getByRole('combobox', { name: 'Record view' })).toBeTruthy();
+      expect(
+        screen.getByRole('textbox', { name: 'Alternate input field path' }).getAttribute('value'),
+      ).toBe('/material');
+      expect(
+        screen
+          .getByRole('textbox', { name: 'Alternate input field path' })
+          .getAttribute('maxlength'),
+      ).toBe('256');
+    }
+    expect(screen.getByRole('combobox', { name: 'Input schema' }).textContent).toContain(
+      'Step input · systems_analysis',
+    );
+    const source = screen.getByRole('combobox', { name: 'Source schema' });
+    expect(source.textContent).toContain('Step input · systems_analysis');
+    await userEvent.click(source);
+    await userEvent.click(screen.getByRole('option', { name: 'systems_analysis.result' }));
+    expect(observed.input_schema).toEqual(input.reference);
+    expect(observed.input_binding?.sources.selected).toEqual({
+      ...selected,
+      schema: result.reference,
+    });
+  },
+);
 
 it('declares a bounded summary and Work input source through typed controls without copying a transcript', async () => {
   const flow = configurationFixture().configuration.flow;
@@ -187,6 +211,66 @@ it('selects a conditional candidate and a collection of retained Artifacts witho
     '/review',
   );
 });
+
+it.each([
+  {},
+  { capture_on_work_base_when_present: null },
+  { capture_on_work_base_when_present: '' },
+])(
+  'distinguishes a disabled Work-base capture guard from the root pointer in %j',
+  async (guard) => {
+    const flow = configurationFixture().configuration.flow;
+    const root = flow.closure.definitions[0]!;
+    let observed: (typeof root.nodes)[number] = {
+      ...root.nodes[0]!,
+      context_binding: {
+        entries: {},
+        work_task: 'task',
+        candidate_revision: { value: { mapping: 'pointer', path: '/review/revision' } },
+        ...guard,
+      },
+    };
+    function Harness() {
+      const [node, setNode] = useState(observed);
+      return (
+        <FlowBindings
+          root={root}
+          schemas={flow.data_schemas}
+          node={node}
+          onChange={(next) => {
+            observed = next;
+            setNode(next);
+          }}
+        />
+      );
+    }
+    render(<Harness />);
+    await userEvent.click(screen.getByText('Advanced input and Context mappings'));
+    const enabled = guard.capture_on_work_base_when_present === '';
+    const toggle = screen.getByRole('checkbox', {
+      name: 'Use the Work revision as the capture base',
+    });
+    expect(toggle).toHaveProperty('checked', enabled);
+    if (!enabled) {
+      expect(screen.queryByRole('textbox', { name: 'Work-base capture condition' })).toBeNull();
+      await userEvent.click(toggle);
+      expect(observed.context_binding?.capture_on_work_base_when_present).toBe('');
+    }
+    const pointer = screen.getByRole('textbox', { name: 'Work-base capture condition' });
+    expect(pointer.getAttribute('maxlength')).toBe('256');
+    await userEvent.type(pointer, '/review');
+    expect(observed.context_binding?.capture_on_work_base_when_present).toBe('/review');
+    await userEvent.clear(pointer);
+    expect(observed.context_binding?.capture_on_work_base_when_present).toBe('');
+    expect(toggle).toHaveProperty('checked', true);
+    await userEvent.click(toggle);
+    expect(observed.context_binding?.capture_on_work_base_when_present).toBeNull();
+    expect(screen.queryByRole('textbox', { name: 'Work-base capture condition' })).toBeNull();
+    await userEvent.click(toggle);
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Select a candidate revision' }));
+    expect(observed.context_binding?.capture_on_work_base_when_present).toBeNull();
+  },
+);
 
 it('connects the admitted Work task explicitly without changing payload mappings or other Context entries', async () => {
   const flow = configurationFixture().configuration.flow;

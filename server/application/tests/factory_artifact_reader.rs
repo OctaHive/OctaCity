@@ -195,6 +195,16 @@ async fn prepared_reader_with_media(
   transport_media_type: &'static str,
   body: &[u8],
 ) -> (Reader, ReadFactoryArtifact, Arc<Bytes>) {
+  prepared_named_reader(project, "frozen-input", media_type, transport_media_type, body).await
+}
+
+async fn prepared_named_reader(
+  project: Option<ProjectId>,
+  name: &str,
+  media_type: &'static str,
+  transport_media_type: &'static str,
+  body: &[u8],
+) -> (Reader, ReadFactoryArtifact, Arc<Bytes>) {
   let mut fixture = authoritative_store_contract_fixture();
   if let Some(project) = project {
     fixture.request.build.project_id = project;
@@ -237,7 +247,7 @@ async fn prepared_reader_with_media(
       lease,
       job_id,
       attempt: AttemptNumber::new(1).unwrap(),
-      logical_name: ArtifactName::new("frozen-input").unwrap(),
+      logical_name: ArtifactName::new(name).unwrap(),
       producer_run_id: 1,
       producer_task_id: 1,
       artifact_type: ArtifactType::Artifact,
@@ -871,6 +881,466 @@ fn candidate_context_requires_selected_verified_publication_ancestry() {
           "a control edge cannot grant unselected candidate ancestry"
         );
         assert_eq!(bytes.0.load(Ordering::SeqCst), 1);
+      }
+    }
+  });
+}
+
+#[test]
+fn retained_manifest_preparation_reads_only_the_capture_frozen_at_rework_admission() {
+  use octacity_protocol as wire;
+  use octacity_server_application::*;
+  use octacity_server_factory::*;
+  use octacity_server_store::{FactoryWorkSourceScope, ManagementSecurityScope, PrReworkIntent, testing::*};
+  use std::collections::BTreeMap;
+
+  struct Clock;
+  impl FactoryExecutionClock for Clock {
+    fn now(&self) -> Result<Timestamp, ApplicationError> {
+      Ok(at(103))
+    }
+  }
+
+  ready(async {
+    for authorized in [true, false] {
+      let key = |name: &str| FactoryKey::new(name).unwrap();
+      let sha = FactoryDigest::from_bytes([7; 32]);
+      let mut manifest = serde_json::to_vec(&wire::CapturedChangeSetManifestV1 {
+        format_version: 1,
+        base_revision: "a".repeat(40),
+        candidate_revision: "b".repeat(40),
+        node_attempt_id: NodeAttemptId::generate().to_string(),
+        capture_tool: wire::FactoryImmutableReferenceV3 {
+          identity: "git.capture".into(),
+          version: "v1".into(),
+          sha256: sha.to_string(),
+        },
+        changed_paths: vec![],
+        cumulative_changes: None,
+        retained_files: BTreeMap::from([("src/previous.rs".into(), Some(sha.to_string()))]),
+        bundle: wire::CapturedChangeSetFileV1 {
+          name: wire::CHANGE_SET_BUNDLE_OUTPUT.into(),
+          size_bytes: 128,
+          sha256: sha.to_string(),
+        },
+        patch: None,
+      })
+      .unwrap();
+      manifest.push(b'\n');
+      let fixture = factory_node_journal_contract_fixture();
+      let (reader, request, bytes) = prepared_named_reader(
+        Some(fixture.admission.work.subject().project_id()),
+        wire::CHANGE_SET_MANIFEST_OUTPUT,
+        wire::CHANGE_SET_MANIFEST_MEDIA_TYPE,
+        "application/octet-stream",
+        &manifest,
+      )
+      .await;
+      let original = fixture
+        .admission
+        .flow
+        .closure()
+        .definition(fixture.admission.flow.closure().root())
+        .unwrap();
+      let chosen = &request.artifact;
+      let retained = if authorized {
+        chosen.clone()
+      } else {
+        FactoryArtifactReference::new(ArtifactId::generate(), sha, chosen.encoded_size()).unwrap()
+      };
+      let text = |maximum| FlowValueSchema::String {
+        min_bytes: 1,
+        max_bytes: maximum,
+      };
+      let reference = FlowValueSchema::Object {
+        fields: BTreeMap::from([
+          (key("artifact_id"), FlowFieldSchema::required(text(36))),
+          (key("content_digest"), FlowFieldSchema::required(text(64))),
+          (
+            key("encoded_size"),
+            FlowFieldSchema::required(FlowValueSchema::Integer {
+              minimum: 1,
+              maximum: 4096,
+            }),
+          ),
+        ]),
+      };
+      let rework = PrReworkIntent::execution_schema(
+        FlowValueSchema::Boolean,
+        reference.clone(),
+        FlowValueSchema::Array {
+          item: Box::new(text(96)),
+          min_items: 1,
+          max_items: 8,
+        },
+      )
+      .unwrap();
+      let node_input = FlowDataSchema::new(
+        key("manifest-selection"),
+        key("v1"),
+        FlowValueSchema::Object {
+          fields: BTreeMap::from([
+            (key("head"), FlowFieldSchema::required(text(256))),
+            (key("manifest"), FlowFieldSchema::required(reference)),
+          ]),
+        },
+      )
+      .unwrap();
+      let node_binding: FlowInputBinding = serde_json::from_value(serde_json::json!({
+        "sources": {"head":{"source":"incoming","schema":rework.reference(),"path":"/head"}},
+        "mapping":{"value":{"mapping":"object","fields":{
+          "head":{"mapping":"pointer","path":"/head"},
+          "manifest":{"mapping":"constant","value":chosen},
+        }}}
+      }))
+      .unwrap();
+      let context = FlowContextBinding::new(
+        None,
+        BTreeMap::from([(
+          key("task"),
+          FlowContextSelection {
+            when_present: None,
+            source_kind: ContextSourceKind::Task,
+            source: FlowDataMapping::new(FlowValueMapping::Constant {
+              value: serde_json::to_value(FactoryContextReference::Artifact(chosen.clone())).unwrap(),
+            })
+            .unwrap(),
+          },
+        )]),
+      )
+      .unwrap()
+      .with_retained_deliverable_manifest("/manifest".into())
+      .unwrap();
+      let mut node = serde_json::to_value(&original.nodes()[0]).unwrap();
+      node["input_schema"] = serde_json::to_value(node_input.reference()).unwrap();
+      let node: FlowNodeDefinition = serde_json::from_value(node).unwrap();
+      let definition = FlowDefinition::new(FlowDefinitionInput {
+        id: original.reference().id(),
+        version: original.reference().version(),
+        input_schema: Some(node_input.reference().clone()),
+        entry: original.entry().clone(),
+        nodes: vec![
+          node
+            .with_input_binding(node_binding)
+            .unwrap()
+            .with_context_binding(context)
+            .unwrap(),
+        ],
+        transitions: original.transitions().to_vec(),
+        terminals: original.terminals().to_vec(),
+        context_projections: vec![],
+        data_projections: vec![],
+        execution: original.execution().clone(),
+      })
+      .unwrap();
+      let flow = FlowRun::root(&fixture.admission.run, definition.reference()).unwrap();
+      let cycle = WorkflowCycle::initial(&flow).unwrap();
+      let admitted = AdmittedFlow::new(
+        PinnedFlowDefinitionClosure::new(definition.reference(), vec![definition]).unwrap(),
+        fixture.admission.flow.limits().clone(),
+        flow,
+        cycle,
+        fixture.admission.flow.wip_limits(),
+      )
+      .unwrap()
+      .with_data_schemas(vec![fixture.schema.clone(), node_input, rework.clone()])
+      .unwrap();
+      let incoming = FlowIncomingData::new(
+        &fixture.admission.work,
+        &admitted,
+        FlowPayload::new(
+          &rework,
+          serde_json::json!({
+            "head": fixture.admission.work.subject().repository().unwrap().base_revision(),
+            "branch":"factory/follow-up",
+            "origin_run":FactoryRunId::generate(),
+            "publication":sha,
+            "triggers":[sha],
+            "remediation":[],
+            "material":{
+              "accepted":true,"inventory":chosen,"classes":["unit"],"accepted_contract":sha,
+              "verification":sha,"retained_manifest":retained,
+            },
+          }),
+        )
+        .unwrap(),
+      )
+      .unwrap();
+      let store = InMemoryFactoryConfigurationStore::new();
+      let run = fixture.admission.run.id();
+      store
+        .seed_factory_admission_with_incoming(
+          PublishedFactoryAdmission {
+            flow: admitted,
+            ..fixture.admission
+          },
+          FactoryWorkSourceScope {
+            source: key("delivery-pr-rework"),
+            security_scope: ManagementSecurityScope::trusted_network(),
+          },
+          sha,
+          management_mutation_with_request((), "rework-manifest").audit(),
+          Some(incoming),
+        )
+        .unwrap();
+      let snapshot = store.factory_run_snapshot(run).await.unwrap();
+      let target = FactoryNodeTarget {
+        flow_run_id: snapshot.admitted_flow.root_run().id(),
+        cycle_id: snapshot.admitted_flow.initial_cycle().id(),
+        node: original.entry().clone(),
+      };
+      let prepared = FactoryArtifactFlowInputs::new(Arc::new(reader), Arc::new(Clock))
+        .prepare(&snapshot, &target)
+        .await;
+      if authorized {
+        let prepared = prepared.unwrap();
+        assert_eq!(
+          prepared.context().unwrap().retained_deliverable_paths()[0].as_str(),
+          "src/previous.rs"
+        );
+        assert_eq!(bytes.0.load(Ordering::SeqCst), 2);
+      } else {
+        assert!(
+          matches!(prepared, Err(ApplicationError::ContextInputUnavailable { input, failure: ApplicationFailure::Invalid })
+          if input.as_str() == "retained_deliverable_manifest")
+        );
+        assert_eq!(bytes.0.load(Ordering::SeqCst), 0);
+      }
+    }
+  });
+}
+
+#[test]
+fn missing_or_substituted_rework_inventory_blocks_the_run_during_context_preparation() {
+  use octacity_server_application::*;
+  use octacity_server_factory::*;
+  use octacity_server_store::testing::*;
+  use std::collections::BTreeMap;
+
+  struct Clock;
+  impl FactoryExecutionClock for Clock {
+    fn now(&self) -> Result<Timestamp, ApplicationError> {
+      Ok(at(103))
+    }
+  }
+  struct NoExecution;
+  #[async_trait]
+  impl FactoryNodeExecutor for NoExecution {
+    async fn observe(&self, _: FactoryNodeExecutionRequest<'_>) -> Result<FactoryNodeExecutionStep, ApplicationError> {
+      panic!("an invalid inventory selection must be diagnosed before execution");
+    }
+    async fn cancel(
+      &self,
+      _: FactoryNodeExecutionRequest<'_>,
+      _: Timestamp,
+    ) -> Result<FactoryNodeCancellationStep, ApplicationError> {
+      panic!("there is no accepted Build to cancel");
+    }
+  }
+
+  ready(async {
+    let key = |name: &str| FactoryKey::new(name).unwrap();
+    for (version, substituted) in [("v2", false), ("v1", false), ("v2", true)] {
+      let fixture = factory_node_journal_contract_fixture();
+      let work = &fixture.admission.work;
+      let (reader, request, bytes) = prepared_reader(Some(work.subject().project_id())).await;
+      bytes.3.store(!substituted, Ordering::SeqCst);
+      let original = fixture
+        .admission
+        .flow
+        .closure()
+        .definition(fixture.admission.flow.closure().root())
+        .unwrap();
+      let head = work.subject().repository().unwrap().base_revision();
+      let artifact = &request.artifact;
+      let digest = FactoryDigest::from_bytes([7; 32]);
+      let text = |maximum| FlowValueSchema::String {
+        min_bytes: 1,
+        max_bytes: maximum,
+      };
+      let reference = FlowValueSchema::Object {
+        fields: BTreeMap::from([
+          (key("artifact_id"), FlowFieldSchema::required(text(36))),
+          (key("content_digest"), FlowFieldSchema::required(text(64))),
+          (
+            key("encoded_size"),
+            FlowFieldSchema::required(FlowValueSchema::Integer {
+              minimum: 1,
+              maximum: 4096,
+            }),
+          ),
+        ]),
+      };
+      let node_input = FlowDataSchema::new(
+        key("validation-input"),
+        key("v1"),
+        FlowValueSchema::Object {
+          fields: BTreeMap::from([
+            (key("head"), FlowFieldSchema::required(text(256))),
+            (key("protected_inventory"), FlowFieldSchema::required(reference.clone())),
+          ]),
+        },
+      )
+      .unwrap();
+      let mut payload = serde_json::json!({
+        "head":head, "branch":"factory/follow-up", "origin_run":FactoryRunId::generate(),
+        "publication":digest, "triggers":[digest],
+      });
+      let (rework, inventory_mapping) = if version == "v2" {
+        let mut pinned = serde_json::to_value(artifact).unwrap();
+        if substituted {
+          pinned["artifact_id"] = serde_json::json!(ArtifactId::generate());
+        }
+        payload["remediation"] = serde_json::json!([]);
+        payload["material"] = serde_json::json!({
+          "accepted":true, "inventory":pinned, "classes":["unit"], "accepted_contract":digest, "verification":digest,
+        });
+        (
+          PrReworkIntent::execution_schema(
+            FlowValueSchema::Boolean,
+            reference,
+            FlowValueSchema::Array {
+              item: Box::new(text(96)),
+              min_items: 1,
+              max_items: 8,
+            },
+          )
+          .unwrap(),
+          serde_json::json!({"mapping":"pointer", "path":"/rework/material/inventory"}),
+        )
+      } else {
+        (
+          PrReworkIntent::schema(),
+          serde_json::json!({"mapping":"constant","value":artifact}),
+        )
+      };
+      let binding: FlowInputBinding = serde_json::from_value(serde_json::json!({
+        "sources":{"rework":{"source":"incoming","schema":rework.reference(),"path":""}},
+        "mapping":{"value":{"mapping":"object","fields":{
+          "head":{"mapping":"pointer","path":"/rework/head"},
+          "protected_inventory":inventory_mapping,
+        }}}
+      }))
+      .unwrap();
+      let context: FlowContextBinding = serde_json::from_value(serde_json::json!({
+        "entries":{"protected_inventory":{
+          "source_kind":"evidence","source":{"value":{"mapping":"object","fields":{
+            "kind":{"mapping":"constant","value":"artifact"},
+            "value":if substituted {
+              serde_json::json!({"mapping":"constant", "value":artifact})
+            } else {
+              serde_json::json!({"mapping":"pointer", "path":"/protected_inventory"})
+            },
+          }}}
+        }}
+      }))
+      .unwrap();
+      let mut node = serde_json::to_value(&original.nodes()[0]).unwrap();
+      node["input_schema"] = serde_json::to_value(node_input.reference()).unwrap();
+      let node: FlowNodeDefinition = serde_json::from_value(node).unwrap();
+      let definition = FlowDefinition::new(FlowDefinitionInput {
+        id: original.reference().id(),
+        version: original.reference().version(),
+        input_schema: Some(node_input.reference().clone()),
+        entry: original.entry().clone(),
+        nodes: vec![
+          node
+            .with_input_binding(binding)
+            .unwrap()
+            .with_context_binding(context)
+            .unwrap(),
+        ],
+        transitions: original.transitions().to_vec(),
+        terminals: original.terminals().to_vec(),
+        context_projections: vec![],
+        data_projections: vec![],
+        execution: original.execution().clone(),
+      })
+      .unwrap();
+      let flow = FlowRun::root(&fixture.admission.run, definition.reference()).unwrap();
+      let cycle = WorkflowCycle::initial(&flow).unwrap();
+      let admitted = AdmittedFlow::new(
+        PinnedFlowDefinitionClosure::new(definition.reference(), vec![definition]).unwrap(),
+        fixture.admission.flow.limits().clone(),
+        flow,
+        cycle,
+        fixture.admission.flow.wip_limits(),
+      )
+      .unwrap()
+      .with_data_schemas(vec![fixture.schema.clone(), node_input, rework.clone()])
+      .unwrap();
+      let incoming = FlowIncomingData::new(work, &admitted, FlowPayload::new(&rework, payload).unwrap()).unwrap();
+      let store = Arc::new(InMemoryFactoryConfigurationStore::new());
+      let run = fixture.admission.run.id();
+      store
+        .seed_factory_admission_with_incoming(
+          PublishedFactoryAdmission {
+            flow: admitted,
+            ..fixture.admission
+          },
+          FactoryWorkSourceScope {
+            source: key("delivery-pr-rework"),
+            security_scope: octacity_server_store::ManagementSecurityScope::trusted_network(),
+          },
+          digest,
+          management_mutation_with_request((), "missing-inventory").audit(),
+          Some(incoming),
+        )
+        .unwrap();
+      let clock = Arc::new(Clock);
+      let snapshot = store.factory_run_snapshot(run).await.unwrap();
+      let claim = FactoryRunClaimRecord::new(
+        run,
+        key("worker.verifier"),
+        FactoryClaim::new(FactoryClaimFence::new(digest), at(102), at(120)).unwrap(),
+      );
+      store
+        .claim_factory_run(ClaimFactoryRun {
+          run_id: run,
+          expected_version: snapshot.run.version(),
+          record: claim.clone(),
+          audit: FactoryAuditFact::new(
+            run,
+            AuditActorKind::Worker,
+            None,
+            key("factory.claimed"),
+            digest,
+            key("accepted"),
+            at(102),
+          ),
+        })
+        .await
+        .unwrap();
+      let runner = FactoryFlowRunner::new(
+        store.clone(),
+        Arc::new(NoExecution),
+        Arc::new(FactoryArtifactFlowInputs::new(Arc::new(reader), clock.clone())),
+        clock,
+      );
+      let step = runner.reconcile_flow(run, claim.id, at(103)).await;
+      let snapshot = store.factory_run_snapshot(run).await.unwrap();
+      if substituted {
+        assert!(
+          step.is_ok(),
+          "a mismatched v2 Context must stop before reading the alternate inventory: {step:?}"
+        );
+      }
+      assert_eq!(bytes.0.load(Ordering::SeqCst), usize::from(!substituted));
+      assert!(snapshot.flow.attempts.is_empty());
+      if version == "v1" {
+        assert_eq!(step.unwrap_err().classification(), ApplicationFailure::Unavailable);
+        assert_ne!(snapshot.run.state(), FactoryRunState::Stopped);
+      } else {
+        assert_eq!(step.unwrap(), FactoryFlowStep::Advanced);
+        assert_eq!(snapshot.run.state(), FactoryRunState::Stopped);
+        let diagnostics = FactoryRunSummaryDiagnostics::from_snapshot(&snapshot).unwrap();
+        let wire = serde_json::to_value(diagnostics).unwrap();
+        assert_eq!(
+          wire["flow_failure"]["reason"],
+          serde_json::json!({
+            "kind":"context_input_invalid", "input":"protected_inventory",
+          })
+        );
       }
     }
   });

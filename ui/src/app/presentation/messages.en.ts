@@ -2314,6 +2314,10 @@ export const enMessages = {
   'factory.verificationNeedsInput':
     'Verification requires additional input. Open the step diagnostics before starting a new Run.',
   'factory.terminalReached': 'Reached the configured Flow terminal: {terminal}.',
+  'factory.prReworkInputsUnavailable':
+    'The original verification inputs are unavailable. The PR rework did not start.',
+  'factory.prReworkHeadMismatch':
+    'The observed PR head differs from the revision pinned to this Run.',
   'factory.publicationFailure.validation_expired':
     'The code review or protected validation expired before the pull request was published.',
   'factory.publicationFailure.provider_rejected':
@@ -2769,6 +2773,11 @@ export const enMessages = {
   'factory.inputSourceName': 'Input source name',
   'factory.inputSource': 'Input source',
   'factory.sourcePath': 'Source field path',
+  'factory.alternateInputPath': 'Alternate input field path',
+  'factory.captureOnWorkBase': 'Use the Work revision as the capture base',
+  'factory.captureOnWorkBasePath': 'Work-base capture condition',
+  'factory.captureOnWorkBaseHelp':
+    'Use a JSON Pointer to test whether an input field is present. Leave the path empty to use the Work revision whenever a candidate is selected.',
   'factory.sourceSchema': 'Source schema',
   'factory.sourceNode': 'Source node',
   'factory.retainedStepInput': 'Retained step input',
@@ -2810,6 +2819,8 @@ export const enMessages = {
   'factory.source.caller_input': 'Caller input',
   'factory.source.predecessor': 'Predecessor result',
   'factory.source.incoming': 'Incoming projection',
+  'factory.source.optional_incoming': 'Optional incoming projection',
+  'factory.source.record_unless_incoming': 'Earlier result unless alternate input is present',
   'factory.source.work': 'Work',
   'factory.source.record': 'Node record',
   'factory.context.task': 'Task',
@@ -3730,6 +3741,14 @@ export const enMessages = {
     'Step deadline expired before Build creation.',
   'factory.buildPreparation.repository_verifier_isolation_required':
     'The pinned verifier requires isolation before it can run repository checks.',
+  'factory.buildPreparation.pr_rework_verification_unavailable':
+    'The original protected verification inputs are missing or have expired.',
+  'factory.buildPreparation.pr_rework_verification_mismatch':
+    'The original protected verification inputs or verifier differ from the values pinned to this Run.',
+  'factory.validationRejection.validation_inputs_unavailable':
+    'The verifier’s input evidence could not be restored.',
+  'factory.validationRejection.validation_evidence_expired':
+    'The verification report had expired by the time the result was observed.',
   'agentActivity.awaitingBuild': 'Waiting for execution details.',
   'factory.resourceArtifactCount': 'Artifact count',
   'factory.resourceArtifactBytes': 'Artifact bytes',

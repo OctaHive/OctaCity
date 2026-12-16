@@ -1,0 +1,36 @@
+{
+  "key": "pr_rework_entry",
+  "kind": "deterministic_gate",
+  "input_schema": "pr_rework_route",
+  "outcomes": [
+    {"key": "initial_delivery", "kind": "success", "schema": "pr_rework_route"},
+    {"key": "pr_rework_pending_execution", "kind": "failure", "schema": "pr_rework_route"}
+  ],
+  "budget": {
+    "max_attempts": 1,
+    "max_elapsed_millis": 1000,
+    "max_tokens": 0,
+    "max_cost_micro_units": 0,
+    "max_output_bytes": 65536
+  },
+  "required": true,
+  "input_binding": {
+    "sources": {},
+    "mapping": {
+      "value": {
+        "mapping": "if_present",
+        "path": "/rework",
+        "then": {"mapping": "pointer", "path": ""},
+        "otherwise": {"mapping": "constant", "value": {}}
+      }
+    }
+  },
+  "gate": {
+    "rules": [{
+      "when": {"operation": "exists", "operand": {"source": "path", "path": "/rework"}},
+      "outcome": "pr_rework_pending_execution"
+    }],
+    "fallback": "initial_delivery",
+    "default_output": {"value": {"mapping": "pointer", "path": ""}}
+  }
+}

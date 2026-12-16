@@ -1,8 +1,8 @@
 //! Installed test-authoring capability, without logical Flow stage dispatch.
 use crate::{
-  ApplicationError, FactoryNodeBuildAdapter, FactoryNodeBuildOutputSource, FactoryNodeBuildOutputs,
-  FactoryNodeCancellationStep, FactoryNodeExecutionRequest, FactoryNodeExecutionStep, FactoryNodeExecutor,
-  OrdinaryBuildCancellationApplication, verify_factory_protected_test_bundle,
+  ApplicationError, FactoryNodeBuildAdapter, FactoryNodeBuildOutputObservation, FactoryNodeBuildOutputSource,
+  FactoryNodeBuildOutputs, FactoryNodeCancellationStep, FactoryNodeExecutionRequest, FactoryNodeExecutionStep,
+  FactoryNodeExecutor, OrdinaryBuildCancellationApplication, verify_factory_protected_test_bundle,
 };
 use async_trait::async_trait;
 use octacity_server_domain::Timestamp;
@@ -83,7 +83,12 @@ where
         builds: self.builds.as_ref(),
         source: self.outputs.as_ref(),
         intent,
-        verify: |execution: &octacity_server_factory::FlowBuildExecution, outputs: &FactoryNodeBuildOutputs| {
+        validation: None,
+        qualify: |execution: &octacity_server_factory::FlowBuildExecution,
+                  observation: &FactoryNodeBuildOutputObservation| {
+          let FactoryNodeBuildOutputObservation::Verified(outputs) = observation else {
+            return Ok(None);
+          };
           verify_protected_test_handoff(intent, execution, outputs, &plan, &self.manifest, schema, observed_at)
             .map(|()| None)
         },

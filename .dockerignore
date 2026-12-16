@@ -176,6 +176,7 @@ config/factory/presets/ticket-delivery/*
 !config/factory/presets/ticket-delivery/parameters-v1.json
 !config/factory/presets/ticket-delivery/predecessor-route-v1.json
 !config/factory/presets/ticket-delivery/issue-route-v1.json
+!config/factory/presets/ticket-delivery/pr-rework-entry-v1.json
 !config/factory/flows/
 config/factory/flows/*
 !config/factory/flows/base-flow/

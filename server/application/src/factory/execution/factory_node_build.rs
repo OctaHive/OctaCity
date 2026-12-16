@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use octacity_server_artifacts::{ArtifactIdentity, ArtifactRecord, ArtifactState, ArtifactType};
 use octacity_server_domain::{AttemptId, BuildId, JobId, Timestamp};
 use octacity_server_factory::*;
+use octacity_server_orchestrator::BuildState;
 use octacity_server_store::BuildQueryStore;
 use std::sync::Arc;
 
@@ -52,8 +53,9 @@ pub enum FactoryNodeBuildOutputObservation {
   Verified(Box<FactoryNodeBuildOutputs>),
   /// The capability failed technically; no semantic result or transition exists.
   ExecutionStopped {
-    /// Measured aggregate resources; Node Attempt creation already charged attempts.
-    usage: BudgetUsage,
+    /// Measured resources when available. Otherwise the owner recovers accounting
+    /// independently after confirming that the exact operation has stopped.
+    usage: Option<BudgetUsage>,
     /// Safe validation metadata, without the rejected answer.
     rejection: Option<FlowResultRejection>,
   },
@@ -126,6 +128,17 @@ pub trait FactoryNodeBuildOutputSource: Send + Sync {
     attempt: AttemptId,
     max_bytes: u64,
   ) -> Result<FactoryNodeBuildOutputObservation, OrdinaryBuildApplicationError>;
+
+  /// Reuses the exact protected inputs already qualified for this observation.
+  async fn published_outputs_with_validation(
+    &self,
+    build: BuildId,
+    attempt: AttemptId,
+    max_bytes: u64,
+    _validation: &crate::FactoryProtectedValidationMaterialization,
+  ) -> Result<FactoryNodeBuildOutputObservation, OrdinaryBuildApplicationError> {
+    self.published_outputs(build, attempt, max_bytes).await
+  }
 }
 
 use crate::factory::execution::factory_build::MAX_FACTORY_BUILD_JOBS as MAX_BUILD_JOBS;
@@ -195,7 +208,6 @@ pub struct FactoryNodeBuildAdapter<B, O> {
   builds: Arc<B>,
   outputs: Arc<O>,
   action_input: Option<serde_json::Value>,
-  accepted_build: Option<FactoryBuildAcceptance>,
 }
 impl<B, O> FactoryNodeBuildAdapter<B, O>
 where
@@ -209,13 +221,7 @@ where
       builds,
       outputs,
       action_input: None,
-      accepted_build: None,
     }
-  }
-  /// Observe an acceptance read by operation from the ordinary Build owner.
-  pub(crate) fn with_accepted_build(mut self, accepted: FactoryBuildAcceptance) -> Self {
-    self.accepted_build = Some(accepted);
-    self
   }
   // Installed capabilities derive this bounded document from the frozen owner
   // request. The common adapter does not interpret business policy or Flow names.
@@ -232,7 +238,6 @@ where
       builds: self.builds.clone(),
       outputs: self.outputs.clone(),
       action_input: Some(input),
-      accepted_build: self.accepted_build.clone(),
     })
   }
   /// Dispatches or observes the stable operation under current fenced ownership.
@@ -261,12 +266,7 @@ where
       return Err(ApplicationError::invalid());
     }
     request.causality.action_input = self.action_input.clone();
-    let observation = if let Some(accepted) = &self.accepted_build {
-      intent.node().verify_observer(&ownership, at).map_err(invalid)?;
-      Some(observe_accepted_build(self.builds.as_ref(), &request, accepted.clone(), at).await?)
-    } else {
-      observe_build(self.builds.as_ref(), request, intent.node(), ownership.clone(), at).await?
-    };
+    let observation = observe_build(self.builds.as_ref(), request, intent.node(), ownership.clone(), at).await?;
     let Some(observation) = observation else {
       return Ok(FactoryNodeBuildStep::DispatchExpired);
     };
@@ -300,7 +300,8 @@ where
         let outputs = match observation {
           FactoryNodeBuildOutputObservation::Verified(outputs) => *outputs,
           FactoryNodeBuildOutputObservation::ExecutionStopped { usage, rejection } => {
-            if usage.attempts != 0 || usage.output_bytes > intent.budget().max_output_bytes() {
+            if usage.is_some_and(|usage| usage.attempts != 0 || usage.output_bytes > intent.budget().max_output_bytes())
+            {
               return Err(ApplicationError::invalid());
             }
             return Ok(FactoryNodeBuildStep::ExecutionStopped {
@@ -311,7 +312,7 @@ where
               build_id: observed.build_id,
               attempt_id: observed.attempt_id,
               state: octacity_server_orchestrator::BuildState::Succeeded,
-              usage: Some(usage),
+              usage,
               rejection,
             });
           }
@@ -836,28 +837,32 @@ pub(crate) async fn observe_build<B: OrdinaryBuildApplication + BuildQueryStore>
   {
     Some(accepted) => accepted,
     None if at >= node.deadline() => return Ok(None),
-    None => {
-      let accepted = builds
-        .create_factory_build(request.clone())
-        .await
-        .map_err(|error| match error {
-          OrdinaryBuildApplicationError::Invalid => {
-            ApplicationError::FactoryPreparationRejected(FlowPreparationFailure::BuildRequestInvalid)
-          }
-          other => build_error(other),
-        })?;
-      validate_acceptance(&accepted, request.effective_permissions.digest())?;
-      // Admission can finish after this pass's observation time. Retain its
-      // atomically verified receipt first; the next fenced owner pass observes
-      // the Build using its own fresh time rather than manufacturing one here.
-      return Ok(Some(BuildObservation::Waiting(ObservedBuild {
-        build_id: accepted.build_id,
-        attempt_id: accepted.attempt_id,
-        jobs: accepted.job_ids,
-      })));
-    }
+    None => return Ok(Some(BuildObservation::Waiting(dispatch_build(builds, request).await?))),
   };
   observe_accepted_build(builds, &request, accepted, at).await.map(Some)
+}
+
+/// Retains the accepted execution before observing it under a fresh clock.
+async fn dispatch_build<B: OrdinaryBuildApplication>(
+  builds: &B,
+  request: CreateFactoryBuild,
+) -> Result<ObservedBuild, ApplicationError> {
+  let permissions = request.effective_permissions.digest();
+  let accepted = builds
+    .create_factory_build(request)
+    .await
+    .map_err(|error| match error {
+      OrdinaryBuildApplicationError::Invalid => {
+        ApplicationError::FactoryPreparationRejected(FlowPreparationFailure::BuildRequestInvalid)
+      }
+      other => build_error(other),
+    })?;
+  validate_acceptance(&accepted, permissions)?;
+  Ok(ObservedBuild {
+    build_id: accepted.build_id,
+    attempt_id: accepted.attempt_id,
+    jobs: accepted.job_ids,
+  })
 }
 async fn observe_accepted_build<B: BuildQueryStore>(
   builds: &B,
@@ -1014,6 +1019,21 @@ where
     &self,
     request: crate::FactoryNodeExecutionRequest<'_>,
   ) -> Result<crate::FactoryNodeExecutionStep, ApplicationError> {
+    self.observe_execution(request, async || None).await
+  }
+}
+
+impl<B, O> FactoryNodeBuildAdapter<B, O>
+where
+  B: OrdinaryBuildApplication + BuildQueryStore,
+  O: FactoryNodeBuildOutputSource,
+{
+  /// Adds a capability's diagnosis only after the exact failed ordinary execution is quiescent.
+  pub(crate) async fn observe_execution(
+    &self,
+    request: crate::FactoryNodeExecutionRequest<'_>,
+    diagnose_failure: impl AsyncFnOnce() -> Option<FlowResultRejection>,
+  ) -> Result<crate::FactoryNodeExecutionStep, ApplicationError> {
     let intent = request.build.ok_or_else(ApplicationError::invalid)?;
     if intent.node() != request.attempt || intent.input() != request.input {
       return Err(ApplicationError::invalid());
@@ -1040,6 +1060,7 @@ where
         execution,
         usage,
         rejection,
+        state,
         ..
       } => {
         let accepted = self
@@ -1064,6 +1085,11 @@ where
             execution: Some(execution),
           });
         };
+        let rejection = if state == BuildState::Failed {
+          diagnose_failure().await
+        } else {
+          rejection
+        };
         let consumption = match usage {
           Some(usage) => FactoryTerminalBuildUsage {
             usage,
@@ -1084,6 +1110,7 @@ where
               return Ok(crate::FactoryNodeExecutionStep::StoppedWithoutUsage {
                 execution,
                 execution_timed_out: stopped.timed_out,
+                rejection,
               });
             }
             Err(error) => return Err(build_error(error)),
