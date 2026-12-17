@@ -11,7 +11,7 @@ async fn delivery_pr_monitor_enrollment_and_poll_lease_survive_restart() {
   };
 
   let database = TestDatabase::migrated().await;
-  let at = database.future_monitor_times().await;
+  let at = database.future_times().await;
   let store = PostgresStore::new(database.pool.clone());
   let project = project(&store).await;
   let issue = store
@@ -586,7 +586,7 @@ async fn confirmed_delivery_registers_an_existing_manual_pr_without_replacing_it
   use octacity_server_factory::{CandidateSubject, ExactSubject, FactoryDigest, FactoryRunId, WorkEnvelopeId};
 
   let database = TestDatabase::migrated().await;
-  let at = database.future_monitor_times().await;
+  let at = database.future_times().await;
   let store = PostgresStore::new(database.pool.clone());
   let project = project(&store).await;
   let issue = store

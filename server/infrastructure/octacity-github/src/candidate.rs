@@ -1,9 +1,9 @@
 //! Exact retained candidate verification and non-overwriting branch publication.
 use crate::config::{Config, Credential, read_private};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use octacity_delivery_protocol::{ArtifactInput, DeliveryIntent, FailureClass};
+use octacity_delivery_protocol::{ArtifactInput, DeliveryIntent, FailureClass, ReviewBranchUpdateIntent};
 use octacity_protocol::CapturedChangeSetManifestV1;
-use processkit::{Command, OutputBufferPolicy, OverflowMode};
+use processkit::{Command, OutputBufferPolicy, OverflowMode, ProcessResult};
 use sha2::{Digest as _, Sha256};
 use std::{fs, time::Duration};
 use tokio_util::sync::CancellationToken;
@@ -14,35 +14,63 @@ pub(crate) struct Candidate<'a> {
   config: &'a Config,
   credential: &'a Credential,
   cancellation: &'a CancellationToken,
-  remote: String,
+  remote: &'a str,
+}
+
+pub(crate) struct CandidateProof<'a> {
+  base: &'a str,
+  candidate: &'a str,
+  expected_parent: Option<&'a str>,
+  bundle: &'a ArtifactInput,
+  manifest: &'a ArtifactInput,
+}
+impl<'a> From<&'a DeliveryIntent> for CandidateProof<'a> {
+  fn from(intent: &'a DeliveryIntent) -> Self {
+    Self {
+      base: &intent.base_revision,
+      candidate: &intent.candidate_revision,
+      expected_parent: None,
+      bundle: &intent.bundle,
+      manifest: &intent.manifest,
+    }
+  }
+}
+impl<'a> From<&'a ReviewBranchUpdateIntent> for CandidateProof<'a> {
+  fn from(intent: &'a ReviewBranchUpdateIntent) -> Self {
+    Self {
+      base: &intent.base_revision,
+      candidate: &intent.candidate_revision,
+      expected_parent: Some(&intent.expected_head),
+      bundle: &intent.bundle,
+      manifest: &intent.manifest,
+    }
+  }
 }
 impl<'a> Candidate<'a> {
   pub(crate) async fn prepare(
     config: &'a Config,
     credential: &'a Credential,
-    intent: &DeliveryIntent,
+    remote: &'a str,
+    proof: CandidateProof<'_>,
     cancellation: &'a CancellationToken,
   ) -> Result<Self, FailureClass> {
-    let manifest_bytes = input(config, &intent.manifest)?;
+    let manifest_bytes = input(config, proof.manifest)?;
     let manifest =
       CapturedChangeSetManifestV1::decode_canonical(&manifest_bytes).map_err(|_| FailureClass::InvalidRequest)?;
-    let bundle = input(config, &intent.bundle)?;
-    if manifest.candidate_revision != intent.candidate_revision
-      || manifest.bundle.sha256 != intent.bundle.sha256
-      || manifest.bundle.size_bytes != intent.bundle.size_bytes
+    let bundle = input(config, proof.bundle)?;
+    if manifest.candidate_revision != proof.candidate
+      || manifest.bundle.sha256 != proof.bundle.sha256
+      || manifest.bundle.size_bytes != proof.bundle.size_bytes
+      || proof
+        .expected_parent
+        .is_some_and(|parent| parent != manifest.base_revision)
       || manifest
         .cumulative_changes
         .as_ref()
-        .is_none_or(|changes| changes.base_revision != intent.base_revision)
+        .is_none_or(|changes| changes.base_revision != proof.base)
     {
       return Err(FailureClass::Conflict);
     }
-    let remote = config
-      .repositories
-      .get(&intent.repository.repository_locator)
-      .ok_or(FailureClass::Permanent)?
-      .remote
-      .clone();
     let scratch = tempfile::Builder::new();
     #[cfg(unix)]
     let mut scratch = scratch;
@@ -70,8 +98,8 @@ impl<'a> Candidate<'a> {
         "fetch",
         "--no-tags",
         "--no-write-fetch-head",
-        &candidate.remote,
-        &format!("{}:refs/octacity/base", intent.base_revision),
+        candidate.remote,
+        &format!("{}:refs/octacity/base", proof.base),
       ])
       .await?;
     let bundle_path = candidate.scratch.path().join("candidate.bundle");
@@ -82,7 +110,7 @@ impl<'a> Candidate<'a> {
     if heads
       .next()
       .and_then(|line| line.split_once(' '))
-      .is_none_or(|(sha, _)| sha != intent.candidate_revision)
+      .is_none_or(|(sha, _)| sha != proof.candidate)
       || heads.next().is_some()
     {
       return Err(FailureClass::Conflict);
@@ -93,14 +121,14 @@ impl<'a> Candidate<'a> {
         "--no-tags",
         "--no-write-fetch-head",
         bundle_path,
-        &format!("{}:refs/octacity/candidate", intent.candidate_revision),
+        &format!("{}:refs/octacity/candidate", proof.candidate),
       ])
       .await?;
     if candidate
       .run(&["rev-parse", "refs/octacity/candidate^{commit}"])
       .await?
       .trim()
-      != intent.candidate_revision
+      != proof.candidate
       || candidate
         .run(&["show", "--no-patch", "--format=%P", "refs/octacity/candidate"])
         .await?
@@ -110,12 +138,7 @@ impl<'a> Candidate<'a> {
       return Err(FailureClass::Conflict);
     }
     candidate
-      .run(&[
-        "merge-base",
-        "--is-ancestor",
-        &intent.base_revision,
-        &intent.candidate_revision,
-      ])
+      .run(&["merge-base", "--is-ancestor", proof.base, proof.candidate])
       .await?;
     Ok(candidate)
   }
@@ -127,11 +150,41 @@ impl<'a> Candidate<'a> {
         "push",
         "--porcelain",
         &format!("--force-with-lease={}:", intent.target.candidate_reference),
-        &self.remote,
+        self.remote,
         &format!("{}:{}", intent.candidate_revision, intent.target.candidate_reference),
       ])
       .await?;
     Ok(())
+  }
+
+  pub(crate) async fn update_branch(&self, intent: &ReviewBranchUpdateIntent) -> Result<(), FailureClass> {
+    let reference = &intent.target.candidate_reference;
+    let refspec = format!("{}:{reference}", intent.candidate_revision);
+    // Preparation verified the sole parent. The explicit lease also fences
+    // a head change between the PR read and the actual Git ref transaction.
+    let output = self
+      .output(&[
+        "push",
+        "--porcelain",
+        &format!("--force-with-lease={reference}:{}", intent.expected_head),
+        self.remote,
+        &refspec,
+      ])
+      .await?;
+    let stdout = std::str::from_utf8(output.stdout()).map_err(|_| FailureClass::Transient)?;
+    let mut updates = stdout.lines().filter_map(|line| {
+      let (status, rest) = line.split_once('\t')?;
+      let (spec, summary) = rest.split_once('\t')?;
+      (spec == refspec).then_some((status, summary))
+    });
+    match (output.is_success(), updates.next(), updates.next()) {
+      (true, Some((" ", _)), None) => Ok(()),
+      // Git saw the exact candidate already at the ref. Recovery must still
+      // observe the original PR before it can return a receipt.
+      (true, Some(("=", _)), None) => Err(FailureClass::Transient),
+      (false, Some(("!", "[rejected] (stale info)")), None) => Err(FailureClass::Conflict),
+      _ => Err(FailureClass::Transient),
+    }
   }
   async fn run(&self, args: &[&str]) -> Result<String, FailureClass> {
     self.command(args, FailureClass::Conflict).await
@@ -142,6 +195,13 @@ impl<'a> Candidate<'a> {
     self.command(args, FailureClass::Transient).await
   }
   async fn command(&self, args: &[&str], nonzero: FailureClass) -> Result<String, FailureClass> {
+    let output = self.output(args).await?;
+    if !output.is_success() {
+      return Err(nonzero);
+    }
+    String::from_utf8(output.stdout().to_vec()).map_err(|_| FailureClass::ProtocolFault)
+  }
+  async fn output(&self, args: &[&str]) -> Result<ProcessResult<Vec<u8>>, FailureClass> {
     self.config.verify_git().map_err(|_| FailureClass::Permanent)?;
     let basic = Zeroizing::new(format!("x-access-token:{}", self.credential.token.as_str()));
     let header = Zeroizing::new(format!("Authorization: Basic {}", STANDARD.encode(basic.as_bytes())));
@@ -194,10 +254,7 @@ impl<'a> Candidate<'a> {
       }
     })?;
     self.config.verify_git().map_err(|_| FailureClass::Permanent)?;
-    if !output.is_success() {
-      return Err(nonzero);
-    }
-    String::from_utf8(output.stdout().to_vec()).map_err(|_| FailureClass::ProtocolFault)
+    Ok(output)
   }
 }
 fn input(config: &Config, input: &ArtifactInput) -> Result<Zeroizing<Vec<u8>>, FailureClass> {

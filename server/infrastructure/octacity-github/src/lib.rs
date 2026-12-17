@@ -23,7 +23,7 @@ mod work_api;
 mod work_config;
 mod work_protocol;
 use config::Config;
-use octacity_delivery_protocol::{Command, Failure, FailureClass, Outcome, Request};
+use octacity_delivery_protocol::{Command, Failure, FailureClass, Outcome, Request, ReviewBranchUpdateReceipt};
 pub use protocol_io::serve;
 use std::path::Path;
 use tokio_util::sync::CancellationToken;
@@ -44,10 +44,7 @@ pub struct GithubDeliveryReviewLinks(url::Url);
 impl GithubDeliveryReviewLinks {
   /// Resolves the numeric PR identity returned by this provider.
   pub fn resolve(&self, identity: &str) -> Result<url::Url, GithubConfigError> {
-    let number = identity.parse::<u64>().map_err(|_| GithubConfigError)?;
-    if number == 0 || number.to_string() != identity {
-      return Err(GithubConfigError);
-    }
+    native_id(identity).ok_or(GithubConfigError)?;
     self.0.join(identity).map_err(|_| GithubConfigError)
   }
 }
@@ -76,7 +73,13 @@ impl GithubPlugin {
     }
     let repository = self.config.delivery_repository(repository_locator, repository_id)?;
     self.config.authorize_network(repository, network_hosts)?;
-    let mut url = url::Url::parse(&repository.remote).map_err(|_| GithubConfigError)?;
+    let mut url = self.review_repository_url(repository)?;
+    url.set_path(&format!("/{}/{}/pull/", repository.owner, repository.name));
+    Ok(GithubDeliveryReviewLinks(url))
+  }
+
+  fn review_repository_url(&self, repository: &config::Repository) -> Result<url::Url, GithubConfigError> {
+    let url = url::Url::parse(&repository.remote).map_err(|_| GithubConfigError)?;
     let api = &self.config.api_base;
     // GitHub.com uses separate public API and browser hosts; Enterprise can use one origin.
     let public_github = api.host_str() == Some("api.github.com")
@@ -89,8 +92,7 @@ impl GithubPlugin {
     {
       return Err(GithubConfigError);
     }
-    url.set_path(&format!("{path}/pull/"));
-    Ok(GithubDeliveryReviewLinks(url))
+    Ok(url)
   }
   /// Executes one scoped Delivery operation. Provider details never become diagnostics.
   pub async fn execute(&self, request: &Request, cancellation: CancellationToken) -> Outcome {
@@ -100,46 +102,70 @@ impl GithubPlugin {
     if cancellation.is_cancelled() {
       return failure(FailureClass::Cancelled);
     }
-    let intent = match &request.command {
-      Command::Observe(intent) | Command::Publish(intent) => intent,
+    let (access, configuration, hosts) = match &request.command {
+      Command::Observe(intent) | Command::Publish(intent) => {
+        (&intent.repository, &intent.configuration_digest, &intent.network_hosts)
+      }
+      Command::UpdateReviewBranch(intent) | Command::ObserveReviewBranch(intent) => {
+        (&intent.repository, &intent.configuration_digest, &intent.network_hosts)
+      }
+      Command::ObserveReviewBranchUpdate(intent)
+      | Command::ObserveReviewBranchSummary(intent)
+      | Command::ReconcileReviewBranchSummary(intent) => (
+        &intent.update.repository,
+        &intent.update.configuration_digest,
+        &intent.update.network_hosts,
+      ),
       Command::Cancel { target_delivery_id } => {
         return Outcome::Acknowledged {
           delivery_id: target_delivery_id.clone(),
         };
       }
     };
-    if intent.configuration_digest != self.config.digest {
+    if configuration != &self.config.digest {
       return failure(FailureClass::Conflict);
     }
     let repository = match self
       .config
-      .delivery_repository(&intent.repository.repository_locator, &intent.repository.repository_id)
+      .delivery_repository(&access.repository_locator, &access.repository_id)
     {
       Ok(repository) => repository,
       Err(_) => return failure(FailureClass::Permanent),
     };
-    if self
-      .config
-      .authorize_network(repository, &intent.network_hosts)
-      .is_err()
-    {
+    if self.config.authorize_network(repository, hosts).is_err() {
       return failure(FailureClass::InvalidRequest);
     }
-    let credential = match self.config.delivery_credential(intent) {
+    let credential = match self.config.delivery_credential(access) {
       Ok(credential) => credential,
       Err(_) => return failure(FailureClass::Permanent),
     };
     let operation = async {
-      if !api::object_id(&intent.base_revision) || !api::object_id(&intent.candidate_revision) {
+      let (base, candidate, target) = match &request.command {
+        Command::Observe(intent) | Command::Publish(intent) => {
+          (&intent.base_revision, &intent.candidate_revision, &intent.target)
+        }
+        Command::UpdateReviewBranch(intent) | Command::ObserveReviewBranch(intent) => {
+          (&intent.base_revision, &intent.candidate_revision, &intent.target)
+        }
+        Command::ObserveReviewBranchUpdate(intent)
+        | Command::ObserveReviewBranchSummary(intent)
+        | Command::ReconcileReviewBranchSummary(intent) => (
+          &intent.update.base_revision,
+          &intent.update.candidate_revision,
+          &intent.update.target,
+        ),
+        Command::Cancel { .. } => return Err(FailureClass::Unsupported),
+      };
+      if !api::object_id(base) || !api::object_id(candidate) {
         return Err(FailureClass::InvalidRequest);
       }
-      api::branch(&intent.target.base_reference)?;
-      api::branch(&intent.target.candidate_reference)?;
+      api::branch(&target.base_reference)?;
+      api::branch(&target.candidate_reference)?;
       // The shared SDK client consumes a provider repository and scoped grant,
       // rather than a Delivery DTO; other capabilities reuse this transport.
       let api = api::GithubApi::new(&self.config, repository, &credential)?;
       match &request.command {
-        Command::Observe(_) => api.inspect(intent).await.map(|observation| match observation {
+        Command::Observe(intent) => api.inspect(intent).await.map(|observation| match observation {
           None => Outcome::Absent,
           Some(observation)
             if !observation.metadata_matches
@@ -153,8 +179,15 @@ impl GithubPlugin {
           }
           Some(observation) => Outcome::Observed(Box::new(observation.receipt)),
         }),
-        Command::Publish(_) => {
-          let candidate = candidate::Candidate::prepare(&self.config, &credential, intent, &cancellation).await?;
+        Command::Publish(intent) => {
+          let candidate = candidate::Candidate::prepare(
+            &self.config,
+            &credential,
+            &repository.remote,
+            intent.into(),
+            &cancellation,
+          )
+          .await?;
           let observed = api.inspect(intent).await?;
           if let Some(observation) = observed
             .as_ref()
@@ -194,7 +227,55 @@ impl GithubPlugin {
           }
           Ok(Outcome::Observed(Box::new(receipt)))
         }
-        _ => Err(FailureClass::Unsupported),
+        Command::UpdateReviewBranch(intent) => {
+          let (number, repository_id) = self.review_scope(repository, intent)?;
+          let candidate = candidate::Candidate::prepare(
+            &self.config,
+            &credential,
+            &repository.remote,
+            intent.into(),
+            &cancellation,
+          )
+          .await?;
+          if let Err(failure) = api.require_open_review(intent, number, repository_id).await {
+            return Ok(Outcome::Failure(failure));
+          }
+          // A revoked or replaced local grant cannot authorize a push that
+          // was prepared with the previous token. GitHub enforces current
+          // remote permissions when receiving the ref update.
+          self.require_current_delivery_grant(access, &credential)?;
+          candidate.update_branch(intent).await?;
+          Ok(Outcome::ReviewBranchUpdated(Box::new(
+            ReviewBranchUpdateReceipt::acknowledged(intent),
+          )))
+        }
+        Command::ObserveReviewBranch(intent) => {
+          let (number, repository_id) = self.review_scope(repository, intent)?;
+          Ok(match api.observe_review_branch(intent, number, repository_id).await {
+            Ok(Some(observation)) => Outcome::ReviewBranchObserved(Box::new(observation)),
+            Ok(None) => Outcome::Absent,
+            Err(failure) => Outcome::Failure(failure),
+          })
+        }
+        Command::ObserveReviewBranchSummary(intent) => {
+          let (number, repository_id) = self.review_scope(repository, &intent.update)?;
+          Ok(match api.observe_review_summary(intent, number, repository_id).await {
+            Ok(observation) => Outcome::ReviewBranchObserved(Box::new(observation)),
+            Err(failure) => Outcome::Failure(failure),
+          })
+        }
+        Command::ObserveReviewBranchUpdate(intent) | Command::ReconcileReviewBranchSummary(intent) => {
+          let (number, repository_id) = self.review_scope(repository, &intent.update)?;
+          let writer = matches!(request.command, Command::ReconcileReviewBranchSummary(_))
+            .then_some(|| self.require_current_delivery_grant(access, &credential));
+          match api.reconcile_review_branch(intent, number, repository_id, writer).await {
+            Ok(Some(observation)) => Ok(Outcome::ReviewBranchObserved(Box::new(observation))),
+            Ok(None) if writer.is_none() => Ok(Outcome::Absent),
+            Ok(None) => Err(FailureClass::Conflict),
+            Err(failure) => Ok(Outcome::Failure(failure)),
+          }
+        }
+        Command::Cancel { .. } => Err(FailureClass::Unsupported),
       }
     };
     tokio::select! {
@@ -203,6 +284,41 @@ impl GithubPlugin {
       result = operation => result.unwrap_or_else(failure),
     }
   }
+
+  fn review_scope(
+    &self,
+    repository: &config::Repository,
+    intent: &octacity_delivery_protocol::ReviewBranchUpdateIntent,
+  ) -> Result<(u64, u64), FailureClass> {
+    if !api::object_id(&intent.expected_head) {
+      return Err(FailureClass::InvalidRequest);
+    }
+    let number = native_id(&intent.review_identity).ok_or(FailureClass::InvalidRequest)?;
+    let repository_id = native_id(&intent.native_repository_id).ok_or(FailureClass::InvalidRequest)?;
+    self
+      .review_repository_url(repository)
+      .map_err(|_| FailureClass::Permanent)?;
+    Ok((number, repository_id))
+  }
+
+  fn require_current_delivery_grant(
+    &self,
+    access: &octacity_delivery_protocol::RepositoryAccess,
+    credential: &config::Credential,
+  ) -> Result<(), FailureClass> {
+    let current = self
+      .config
+      .delivery_credential(access)
+      .map_err(|_| FailureClass::Permanent)?;
+    if current.token != credential.token {
+      return Err(FailureClass::Permanent);
+    }
+    Ok(())
+  }
+}
+fn native_id(value: &str) -> Option<u64> {
+  let id = value.parse::<u64>().ok()?;
+  (id > 0 && id.to_string() == value).then_some(id)
 }
 fn failure(class: FailureClass) -> Outcome {
   Outcome::Failure(Failure {

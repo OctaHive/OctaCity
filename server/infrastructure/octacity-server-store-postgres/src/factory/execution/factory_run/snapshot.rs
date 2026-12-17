@@ -365,11 +365,13 @@ pub(super) async fn read_workflow_cycles(
   Ok(cycles)
 }
 
+pub(super) const COUNT_RUN_OUTBOX: &str = "SELECT COUNT(*) FROM factory_outbox_current WHERE run_id=$1";
+
 pub(super) async fn snapshot_record_counts(
   transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
   run_id: FactoryRunId,
 ) -> Result<(usize, usize), StoreError> {
-  let (record_count, control_count): (i64, i64) = sqlx::query_as(
+  let (record_count, control_count): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
     "SELECT \
        (SELECT COUNT(*) FROM factory_run_current WHERE run_id = $1 AND claim_id IS NOT NULL) + \
        (SELECT COUNT(*) FROM factory_run_budgets WHERE run_id = $1) + \
@@ -385,10 +387,10 @@ pub(super) async fn snapshot_record_counts(
        (SELECT COUNT(*) FROM factory_flow_profile_selections WHERE run_id = $1) + \
        (SELECT COUNT(*) FROM factory_flow_records WHERE run_id = $1) + \
        (SELECT COUNT(*) FROM factory_node_attempt_completions WHERE run_id = $1) + \
-       (SELECT COUNT(*) FROM factory_outbox_records WHERE run_id = $1) + \
+       ({COUNT_RUN_OUTBOX}) + \
        (SELECT COUNT(*) FROM factory_run_controls WHERE run_id = $1), \
        (SELECT COUNT(*) FROM factory_run_controls WHERE run_id = $1)",
-  )
+  )))
   .bind(run_id.as_uuid())
   .fetch_one(&mut **transaction)
   .await
@@ -403,19 +405,30 @@ async fn outbox_rows(
   transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
   run_id: FactoryRunId,
 ) -> Result<Vec<octacity_server_store::FactoryOutboxRecord>, StoreError> {
-  sqlx::query_as::<_, OutboxRow>(
-    "SELECT id, operation_id, run_id, issue, kind, input_digest, state, failure, attempt, \
-            FLOOR(EXTRACT(EPOCH FROM available_at) * 1000)::BIGINT AS available_at_millis, \
-            FLOOR(EXTRACT(EPOCH FROM recorded_at) * 1000)::BIGINT AS recorded_at_millis, \
-            owner, fence, FLOOR(EXTRACT(EPOCH FROM claimed_at) * 1000)::BIGINT AS claimed_at_millis, \
-            FLOOR(EXTRACT(EPOCH FROM claim_expires_at) * 1000)::BIGINT AS claim_expires_at_millis \
-     FROM factory_outbox_records WHERE run_id = $1 ORDER BY id",
-  )
-  .bind(run_id.as_uuid())
-  .fetch_all(&mut **transaction)
-  .await
-  .map_err(unavailable)?
-  .into_iter()
-  .map(decode_outbox)
-  .collect()
+  sqlx::query_as::<_, OutboxRow>(OUTBOX_SNAPSHOT)
+    .bind(run_id.as_uuid())
+    .fetch_all(&mut **transaction)
+    .await
+    .map_err(unavailable)?
+    .into_iter()
+    .map(decode_outbox)
+    .collect()
 }
+
+// The original pending row carries acceptance provenance for Source ordering.
+// It is optional in retained history and may already be the current row.
+// Limiting the lateral read keeps both lookups tied to the selected operation.
+pub(super) const OUTBOX_SNAPSHOT: &str = "SELECT effect.id, effect.operation_id, effect.run_id, effect.issue, effect.kind, effect.input_digest, \
+          effect.state, effect.failure, effect.attempt, \
+          FLOOR(EXTRACT(EPOCH FROM effect.available_at) * 1000)::BIGINT AS available_at_millis, \
+          FLOOR(EXTRACT(EPOCH FROM effect.recorded_at) * 1000)::BIGINT AS recorded_at_millis, \
+          effect.owner, effect.fence, FLOOR(EXTRACT(EPOCH FROM effect.claimed_at) * 1000)::BIGINT AS claimed_at_millis, \
+          FLOOR(EXTRACT(EPOCH FROM effect.claim_expires_at) * 1000)::BIGINT AS claim_expires_at_millis \
+   FROM factory_outbox_current AS current \
+   CROSS JOIN LATERAL ( \
+     SELECT * FROM factory_outbox_records WHERE id = current.record_id \
+     UNION ALL \
+     SELECT * FROM factory_outbox_records WHERE operation_id = current.operation_id AND run_id = current.run_id \
+       AND attempt = 0 AND state = 'pending' AND id <> current.record_id \
+     LIMIT 2 \
+   ) AS effect WHERE current.run_id = $1 ORDER BY effect.id";

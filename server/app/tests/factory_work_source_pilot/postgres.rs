@@ -39,6 +39,11 @@ async fn imported_card_keeps_independent_work_across_reporter_restart_and_second
     )
     .await;
     let fixture = fixture.into_postgres(database.pool.clone()).await;
+    // The later HTTP-driven Run uses wall time, so its controlled admission must not be in the future.
+    let downstream_at = database.database_time_millis().await;
+    let epoch = downstream_at - 2100;
+    let reporter_lease_millis = 60_000;
+    fixture.clock.0.store(epoch + 100, Ordering::SeqCst);
     let Pilot {
       fixture,
       profile,
@@ -57,30 +62,35 @@ async fn imported_card_keeps_independent_work_across_reporter_restart_and_second
       .with_managed_connections(ManagedIntegrationConnections::new(fixture.store.clone()));
     assert_eq!(worker.run_once(CancellationToken::new()).await.unwrap().completed, 2);
     let assessment = fixture.runs().await[0].id;
-    accept_status_at(&fixture, managed_projector(&fixture, &profile), assessment, 100).await;
+    accept_status_at(&fixture, managed_projector(&fixture, &profile), assessment, epoch + 100).await;
     assert_eq!(
-      reporting_worker(&fixture, managed_projector(&fixture, &profile), "pilot-first", 10000)
-        .run_once(time(120))
-        .await
-        .unwrap()
-        .retrying,
+      reporting_worker(
+        &fixture,
+        managed_projector(&fixture, &profile),
+        "pilot-first",
+        reporter_lease_millis,
+      )
+      .run_once(time(epoch + 120))
+      .await
+      .unwrap()
+      .retrying,
       1
     );
-    fixture.clock.0.store(220, Ordering::SeqCst);
+    fixture.clock.0.store(epoch + 220, Ordering::SeqCst);
     assert_eq!(
       reporting_worker(
         &fixture,
         managed_projector(&fixture, &profile),
         "pilot-restarted",
-        10000
+        reporter_lease_millis,
       )
-      .run_once(time(220))
+      .run_once(time(epoch + 220))
       .await
       .unwrap()
       .delivered,
       1
     );
-    fixture.clock.0.store(2100, Ordering::SeqCst);
+    fixture.clock.0.store(downstream_at, Ordering::SeqCst);
     assert_eq!(worker.run_once(CancellationToken::new()).await.unwrap().completed, 2);
     let runs = fixture.runs().await;
     assert_eq!(runs.len(), 2);
@@ -127,7 +137,15 @@ async fn imported_card_keeps_independent_work_across_reporter_restart_and_second
       issue,
       "clarification, retry and completion never move business status"
     );
-    let issue = conflict::qualify(&fixture, &profile, &connection, issue, &labels).await;
+    let issue = conflict::qualify(
+      &fixture,
+      &profile,
+      &connection,
+      issue,
+      &labels,
+      database.database_time_millis().await,
+    )
+    .await;
     let server = ServerRuntime::start(runtime::runtime_config(root.path(), url.as_str(), "http://127.0.0.1:9"))
       .await
       .unwrap();

@@ -28,6 +28,7 @@ impl octacity_server_application::WorkSourceObservations for ResolutionReader {
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn issue_reporter_resolution_rechecks_current_writer_grant_before_accepting_policy() {
   let (fixture, database, store) = standalone("resolution-authority").await;
+  let time = fixture.timeline();
   let (_, profile, command) = manual_issue(&store, &fixture).await;
   let accepted = store
     .transition_issue(management_mutation(command))
@@ -36,7 +37,7 @@ async fn issue_reporter_resolution_rechecks_current_writer_grant_before_acceptin
     .issue;
   let root = fixture.root.path().join("resolution-authority");
   std::fs::write(root.join("reporter-mode.json"), r#"{"conflict_on_apply":true}"#).unwrap();
-  fixture.clock.0.store(120, Ordering::SeqCst);
+  fixture.clock.0.store(time(120).unix_millis(), Ordering::SeqCst);
   issue_worker(&fixture, store.clone(), vec![profile.clone()])
     .run_once(time(120))
     .await
@@ -142,7 +143,7 @@ async fn issue_reporter_resolution_rechecks_current_writer_grant_before_acceptin
     )))
     .await
     .unwrap();
-  fixture.clock.0.store(200, Ordering::SeqCst);
+  fixture.clock.0.store(time(200).unix_millis(), Ordering::SeqCst);
   let resolved = handler.handle_command(&context, resolution.clone()).await.unwrap();
   assert!(resolved.projection.is_some());
   assert_eq!(
@@ -158,7 +159,7 @@ async fn issue_reporter_resolution_rechecks_current_writer_grant_before_acceptin
     captured
   );
   std::fs::write(root.join("reporter-mode.json"), "{}").unwrap();
-  fixture.clock.0.store(220, Ordering::SeqCst);
+  fixture.clock.0.store(time(220).unix_millis(), Ordering::SeqCst);
   let unqualified = issue_worker(&fixture, store.clone(), vec![profile.clone()]);
   assert_eq!(
     unqualified.run_once(time(220)).await.unwrap().failed,
@@ -188,7 +189,7 @@ async fn issue_reporter_resolution_rechecks_current_writer_grant_before_acceptin
   };
   repair.idempotency_key = IdempotencyKey::new("composed-writer-repair").unwrap();
   repair.resolved_at = time(240);
-  fixture.clock.0.store(240, Ordering::SeqCst);
+  fixture.clock.0.store(time(240).unix_millis(), Ordering::SeqCst);
   let repaired = handler.handle_command(&context, repair).await.unwrap();
   let qualified = issue_worker_with_connections(
     &fixture,
@@ -196,7 +197,7 @@ async fn issue_reporter_resolution_rechecks_current_writer_grant_before_acceptin
     vec![profile],
     Some(ManagedIntegrationConnections::new(fixture.store.clone())),
   );
-  fixture.clock.0.store(260, Ordering::SeqCst);
+  fixture.clock.0.store(time(260).unix_millis(), Ordering::SeqCst);
   assert_eq!(qualified.run_once(time(260)).await.unwrap().delivered, 1);
   assert_eq!(
     store
@@ -226,6 +227,7 @@ async fn issue_reporter_resolution_rechecks_current_writer_grant_before_acceptin
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn issue_reporter_resolution_publishes_one_reviewed_policy_intent_without_another_status_action() {
   let (fixture, database, store) = standalone("resolution-tracker").await;
+  let time = fixture.timeline();
   let (_, profile, command) = manual_issue(&store, &fixture).await;
   let accepted = store
     .transition_issue(management_mutation(command))
@@ -234,7 +236,7 @@ async fn issue_reporter_resolution_publishes_one_reviewed_policy_intent_without_
     .issue;
   let root = fixture.root.path().join("resolution-tracker");
   std::fs::write(root.join("reporter-mode.json"), r#"{"conflict_on_apply":true}"#).unwrap();
-  fixture.clock.0.store(120, Ordering::SeqCst);
+  fixture.clock.0.store(time(120).unix_millis(), Ordering::SeqCst);
   let worker = issue_worker(&fixture, store.clone(), vec![profile.clone()]);
   assert_eq!(worker.run_once(time(120)).await.unwrap().failed, 1);
   let calls = std::fs::read_to_string(root.join("reporter-requests.jsonl")).unwrap();
@@ -334,7 +336,7 @@ async fn issue_reporter_resolution_publishes_one_reviewed_policy_intent_without_
       .is_err()
   );
   std::fs::write(root.join("reporter-mode.json"), "{}").unwrap();
-  fixture.clock.0.store(220, Ordering::SeqCst);
+  fixture.clock.0.store(time(220).unix_millis(), Ordering::SeqCst);
   assert_eq!(worker.run_once(time(220)).await.unwrap().delivered, 1);
   let restarted = octacity_server_store_postgres::PostgresStore::new(database.pool.clone());
   let replay = restarted
@@ -367,6 +369,7 @@ async fn issue_reporter_resolution_publishes_one_reviewed_policy_intent_without_
 async fn issue_reporter_revoked_or_disabled_writer_stops_calls_without_losing_local_results() {
   for disabled in [false, true] {
     let (fixture, database, store) = standalone("managed-issue-tracker").await;
+    let time = fixture.timeline();
     let (_, profile, command) = manual_issue(&store, &fixture).await;
     let (access, id) = managed_access(&fixture, profile.binding(), IntegrationPurpose::TaskUpdate).await;
     let worker = issue_worker(&fixture, store.clone(), vec![profile.with_managed_access(access)]);
@@ -377,7 +380,7 @@ async fn issue_reporter_revoked_or_disabled_writer_stops_calls_without_losing_lo
       r#"{"failure":{"class":"transient","retry_after_millis":null}}"#,
     )
     .unwrap();
-    fixture.clock.0.store(120, Ordering::SeqCst);
+    fixture.clock.0.store(time(120).unix_millis(), Ordering::SeqCst);
     assert_eq!(worker.run_once(time(120)).await.unwrap().retrying, 1);
     let captured = std::fs::read_to_string(root.join("reporter-requests.jsonl")).unwrap();
     if disabled {
@@ -419,7 +422,7 @@ async fn issue_reporter_revoked_or_disabled_writer_stops_calls_without_losing_lo
         .unwrap();
     }
     std::fs::write(root.join("reporter-mode.json"), "{}").unwrap();
-    fixture.clock.0.store(220, Ordering::SeqCst);
+    fixture.clock.0.store(time(220).unix_millis(), Ordering::SeqCst);
     assert_eq!(worker.run_once(time(220)).await.unwrap().failed, 1);
     assert_eq!(
       std::fs::read_to_string(root.join("reporter-requests.jsonl")).unwrap(),
@@ -454,6 +457,7 @@ async fn issue_reporter_unsupported_is_terminal_and_provider_outage_exhausts_ori
     ("transient", FactoryOutboxFailure::Exhausted, 3),
   ] {
     let (fixture, database, store) = standalone("bounded-tracker").await;
+    let time = fixture.timeline();
     let (_, profile, command) = manual_issue(&store, &fixture).await;
     let accepted = store.transition_issue(management_mutation(command)).await.unwrap();
     let root = fixture.root.path().join("bounded-tracker");
@@ -465,7 +469,7 @@ async fn issue_reporter_unsupported_is_terminal_and_provider_outage_exhausts_ori
     let worker = issue_worker(&fixture, store.clone(), vec![profile]);
     for attempt in 0..attempts {
       let now = 120 + 100 * attempt;
-      fixture.clock.0.store(now, Ordering::SeqCst);
+      fixture.clock.0.store(time(now).unix_millis(), Ordering::SeqCst);
       let result = worker.run_once(time(now)).await.unwrap();
       assert_eq!(result.retrying, u16::from(attempt + 1 < attempts));
       assert_eq!(result.failed, u16::from(attempt + 1 == attempts));
@@ -482,7 +486,7 @@ async fn issue_reporter_unsupported_is_terminal_and_provider_outage_exhausts_ori
       store.issue_push_projection(operation).await.unwrap().record.failure,
       Some(expected)
     );
-    fixture.clock.0.store(1020, Ordering::SeqCst);
+    fixture.clock.0.store(time(1020).unix_millis(), Ordering::SeqCst);
     assert_eq!(worker.run_once(time(1020)).await.unwrap().claimed, 0);
     assert_eq!(
       store
@@ -499,13 +503,14 @@ async fn issue_reporter_unsupported_is_terminal_and_provider_outage_exhausts_ori
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn issue_reporter_conflict_is_retained_without_retry_or_local_status_rollback() {
   let (fixture, database, store) = standalone("conflict-tracker").await;
+  let time = fixture.timeline();
   let (_, profile, command) = manual_issue(&store, &fixture).await;
   let accepted = store.transition_issue(management_mutation(command)).await.unwrap();
   let root = fixture.root.path().join("conflict-tracker");
   std::fs::write(root.join("reporter-mode.json"), r#"{"conflict_on_apply":true}"#).unwrap();
   let human = serde_json::json!({"b".repeat(64):"human-edit"});
   std::fs::write(root.join("reporter-state.json"), human.to_string()).unwrap();
-  fixture.clock.0.store(120, Ordering::SeqCst);
+  fixture.clock.0.store(time(120).unix_millis(), Ordering::SeqCst);
   let worker = issue_worker(&fixture, store.clone(), vec![profile]);
   assert_eq!(worker.run_once(time(120)).await.unwrap().failed, 1);
   let calls = std::fs::read_to_string(root.join("reporter-requests.jsonl")).unwrap();
@@ -518,7 +523,7 @@ async fn issue_reporter_conflict_is_retained_without_retry_or_local_status_rollb
   let restarted = octacity_server_store_postgres::PostgresStore::new(database.pool.clone());
   let original = restarted.issue_push_projection(operation).await.unwrap();
   assert_eq!(original.record.failure, Some(FactoryOutboxFailure::Conflict));
-  fixture.clock.0.store(220, Ordering::SeqCst);
+  fixture.clock.0.store(time(220).unix_millis(), Ordering::SeqCst);
   assert_eq!(worker.run_once(time(220)).await.unwrap().claimed, 0);
   assert_eq!(
     restarted

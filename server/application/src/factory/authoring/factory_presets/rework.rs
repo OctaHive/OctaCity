@@ -12,8 +12,8 @@ const UNAVAILABLE: &str = "pr_rework_inputs_unavailable";
 const HEAD_MISMATCH: &str = "pr_rework_head_mismatch";
 const VERIFIED: &str = "pr_rework_verified";
 
-pub(super) fn bind_execution(template: &mut FlowDefinitionTemplate) -> Result<(), FactoryError> {
-  let incoming = install_execution_schema(template)?;
+pub(super) fn bind_execution(template: &mut FlowDefinitionTemplate, publish: bool) -> Result<(), FactoryError> {
+  let incoming = install_execution_schema(template, publish)?;
   let reference = incoming.reference();
   let initial = key("initial_delivery");
   let waiting = key("pr_rework_pending_execution");
@@ -54,7 +54,11 @@ pub(super) fn bind_execution(template: &mut FlowDefinitionTemplate) -> Result<()
     template.terminals.insert(reason, route_schema.clone());
   }
   bind_verifier_inputs(template, reference)?;
-  bind_verified_terminal(template, &incoming)?;
+  if publish {
+    bind_publication(template, &incoming)?;
+  } else {
+    bind_verified_terminal(template, &incoming)?;
+  }
   bind_coder_corrections(template, &incoming)
 }
 
@@ -109,7 +113,10 @@ fn entry_gate(initial: FactoryKey) -> Result<FlowGateProgram, FactoryError> {
     .with_output_mapping(key(READY), ready)
 }
 
-fn install_execution_schema(template: &mut FlowDefinitionTemplate) -> Result<FlowDataSchema, FactoryError> {
+fn install_execution_schema(
+  template: &mut FlowDefinitionTemplate,
+  publish: bool,
+) -> Result<FlowDataSchema, FactoryError> {
   let schemas = template.data_schemas()?;
   let shape = |name| {
     schemas
@@ -117,11 +124,28 @@ fn install_execution_schema(template: &mut FlowDefinitionTemplate) -> Result<Flo
       .map(|schema| schema.shape().clone())
       .ok_or_else(invalid)
   };
-  let incoming = PrReworkIntent::execution_schema(
+  let mut incoming = PrReworkIntent::execution_schema(
     shape("summary")?,
     shape("artifact_reference")?,
     shape("protected_test_scope")?,
   )?;
+  if publish {
+    let FlowValueSchema::Object { mut fields } = incoming.shape().clone() else {
+      return Err(invalid());
+    };
+    fields.insert(
+      key("native_repository"),
+      FlowFieldSchema::required(FlowValueSchema::String {
+        min_bytes: 1,
+        max_bytes: octacity_server_factory::MAX_EXTERNAL_WORK_IDENTITY_BYTES,
+      }),
+    );
+    incoming = FlowDataSchema::new(
+      incoming.reference().identity().clone(),
+      incoming.reference().version().clone(),
+      FlowValueSchema::Object { fields },
+    )?;
+  }
   let reference = incoming.reference();
   template.schemas.insert(
     reference.identity().clone(),
@@ -163,7 +187,7 @@ pub(super) fn bind_issue_schema(template: &mut FlowDefinitionTemplate) -> Result
     existing.version.clone(),
     existing.shape.clone(),
   )?;
-  let incoming = install_execution_schema(template)?;
+  let incoming = install_execution_schema(template, PrReworkIntent::publishes_branch(&old))?;
   let reference = incoming.reference();
   if old.reference() != reference {
     for node in &mut template.nodes {
@@ -183,6 +207,73 @@ pub(super) fn bind_issue_schema(template: &mut FlowDefinitionTemplate) -> Result
       node.input_binding = FlowInputBinding::new(sources, node.input_binding.mapping().clone())?;
     }
   }
+  Ok(())
+}
+
+fn bind_publication(template: &mut FlowDefinitionTemplate, incoming: &FlowDataSchema) -> Result<(), FactoryError> {
+  let alias = key("pull_request_update_receipt");
+  let receipt = crate::factory::artifacts::factory_candidate_publication::review_branch_receipt_shape(
+    template
+      .schemas
+      .get(&key("pull_request_receipt"))
+      .ok_or_else(invalid)?
+      .shape
+      .clone(),
+  )?;
+  template.schemas.insert(
+    alias.clone(),
+    FlowTemplateSchema {
+      identity: key("factory.ticket-delivery.pull-request-update-receipt"),
+      version: key("v1"),
+      shape: receipt,
+    },
+  );
+  let input_alias = node(template, "publish_pull_request")?.input_schema.clone();
+  let input = template.schemas.get_mut(&input_alias).ok_or_else(invalid)?;
+  let FlowValueSchema::Object { fields } = &mut input.shape else {
+    return Err(invalid());
+  };
+  fields.insert(
+    key("pr_publication"),
+    FlowFieldSchema::optional(shape_from(incoming, "publication")?),
+  );
+  input.version = key("pr-rework-v1");
+  let publisher = node(template, "publish_pull_request")?;
+  let mut sources = publisher.input_binding.sources().clone();
+  let mut selected = object_fields(publisher.input_binding.mapping().value())?;
+  sources.insert(
+    key("pr_publication"),
+    incoming_source(incoming.reference(), "/publication"),
+  );
+  selected.insert(key("pr_publication"), pointer("/pr_publication"));
+  publisher.input_binding = FlowInputBinding::new(
+    sources,
+    mapping(when_present(
+      "/pr_publication",
+      FlowValueMapping::Object { fields: selected },
+      publisher.input_binding.mapping().value().clone(),
+    ))?,
+  )?;
+  let action = publisher.action.as_ref().ok_or_else(invalid)?;
+  let mut parameters = action.parameters().clone();
+  let result = key("reworked");
+  parameters["rework_outcome"] = serde_json::json!(result);
+  publisher.action = Some(FlowActionBinding::new(
+    action.plugin().clone(),
+    action.action().clone(),
+    parameters,
+  )?);
+  publisher
+    .outcomes
+    .push(outcome(result.clone(), FlowOutcomeKind::Success, alias.clone()));
+  let publisher_key = publisher.key.clone();
+  let terminal = key("pull_request_updated");
+  template.transitions.push(FlowTransition::new(
+    publisher_key,
+    result,
+    FlowTransitionTarget::Terminal(terminal.clone()),
+  ));
+  template.terminals.insert(terminal, alias);
   Ok(())
 }
 

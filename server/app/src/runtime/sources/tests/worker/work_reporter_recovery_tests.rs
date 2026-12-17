@@ -152,7 +152,13 @@ async fn losing_the_outbox_fence_during_observation_prevents_the_old_owner_from_
   .await
   .unwrap();
   std::fs::write(directory.join("reporter-release"), b"release").unwrap();
-  assert!(pending.await.unwrap().is_err());
+  assert_eq!(
+    pending.await.unwrap().unwrap(),
+    FactoryOutboxDispatchSummary {
+      claimed: 1,
+      ..Default::default()
+    }
+  );
   assert_eq!(recovery.await.unwrap().unwrap().delivered, 1);
   let calls = calls(&directory);
   assert_eq!(
@@ -196,8 +202,12 @@ async fn applied_effects_survive_fence_loss_and_worker_restart_without_a_second_
     assert_eq!(restarted.run_once(time(1120)).await.unwrap().delivered, 1);
     std::fs::write(directory.join("reporter-release"), b"release").unwrap();
     if let Some(pending) = pending {
-      assert!(
-        pending.await.unwrap().is_err(),
+      assert_eq!(
+        pending.await.unwrap().unwrap(),
+        FactoryOutboxDispatchSummary {
+          claimed: 1,
+          ..Default::default()
+        },
         "the stale response cannot settle a replacement claim"
       );
     }

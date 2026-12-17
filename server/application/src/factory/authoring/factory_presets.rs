@@ -31,6 +31,11 @@ pub fn delivery_v7_template_fixture() -> FlowDefinitionTemplate {
 pub fn delivery_v13_template_fixture() -> FlowDefinitionTemplate {
   delivery_template_fixture(release::OCTACITY_DELIVERY_REWORK_EXECUTION)
 }
+/// Resolves the release that can update a PR for shared Delivery tests.
+#[cfg(any(test, feature = "test-support"))]
+pub fn delivery_v15_template_fixture() -> FlowDefinitionTemplate {
+  delivery_template_fixture(release::OCTACITY_DELIVERY_REWORK_PUBLICATION)
+}
 
 #[cfg(any(test, feature = "test-support"))]
 fn delivery_template_fixture(release: release::Release) -> FlowDefinitionTemplate {

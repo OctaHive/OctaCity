@@ -41,9 +41,31 @@ pub struct FactoryOutboxDispatchSummary {
   pub delivered: u16,
   /// Events rescheduled within their published retry policy.
   pub retrying: u16,
-  /// Events that exhausted their own reporting policy.
+  /// Events settled with a terminal failure.
   pub failed: u16,
 }
+
+/// Settles one item and records only the outcome accepted by the store.
+pub(crate) async fn settle_outbox_item(
+  store: &dyn FactoryRunStore,
+  request: SettleFactoryOutbox,
+  summary: &mut FactoryOutboxDispatchSummary,
+) -> Result<(), ApplicationError> {
+  let settled = match store.settle_factory_outbox(request).await {
+    Ok(settled) => settled,
+    // Retention and lease takeover can remove the authority for one item.
+    Err(StoreError::NotFound { .. } | StoreError::Conflict { .. }) => return Ok(()),
+    Err(error) => return Err(error.into()),
+  };
+  match settled.state {
+    FactoryOutboxState::Delivered => summary.delivered += 1,
+    FactoryOutboxState::Pending => summary.retrying += 1,
+    FactoryOutboxState::Failed => summary.failed += 1,
+    FactoryOutboxState::Claimed => return Err(ApplicationError::invalid()),
+  }
+  Ok(())
+}
+
 /// Runtime extension for deferred technical effects; it owns no Flow decisions.
 #[async_trait::async_trait]
 pub trait FactoryOutboxDispatcher: Send + Sync {
@@ -149,10 +171,17 @@ impl<S: FactoryRunStore + IssueSourceProjectionStore> FactoryWorkStatusOutboxWor
     for owned in claimed {
       let row = owned.record;
       let claim = row.claim.ok_or_else(ApplicationError::invalid)?;
+      if self.now(at)? >= claim.expires_at() {
+        continue;
+      }
       let snapshot;
       let material = match row.subject {
         FactoryOutboxSubject::Run(run) => {
-          snapshot = self.store.factory_run_snapshot(run).await?;
+          snapshot = match self.store.factory_run_snapshot(run).await {
+            Ok(snapshot) => snapshot,
+            Err(StoreError::NotFound { .. }) => continue,
+            Err(error) => return Err(error.into()),
+          };
           self.material(&snapshot, &row, at)
         }
         FactoryOutboxSubject::Issue(_) => self.issue_material(&row, at).await,
@@ -177,9 +206,9 @@ impl<S: FactoryRunStore + IssueSourceProjectionStore> FactoryWorkStatusOutboxWor
           } else {
             let result = request.dispatch(projector.as_ref()).await;
             let now = self.now(at)?;
-            claim
-              .verify_fence(claim.fence(), now)
-              .map_err(|_| ApplicationError::invalid())?;
+            if now >= claim.expires_at() {
+              continue;
+            }
             match result {
               Ok((_, usage))
                 if usage.attempts == 0 && usage.validate(request.budget()).is_ok() && now < request.deadline() =>
@@ -215,24 +244,21 @@ impl<S: FactoryRunStore + IssueSourceProjectionStore> FactoryWorkStatusOutboxWor
         }
       };
       let now = self.now(at)?;
-      claim
-        .verify_fence(claim.fence(), now)
-        .map_err(|_| ApplicationError::invalid())?;
-      self
-        .store
-        .settle_factory_outbox(SettleFactoryOutbox {
+      if now >= claim.expires_at() {
+        continue;
+      }
+      settle_outbox_item(
+        self.store.as_ref(),
+        SettleFactoryOutbox {
           operation_id: row.operation_id,
           owner: self.settings.owner.clone(),
           fence: claim.fence(),
           observed_at: now,
           settlement,
-        })
-        .await?;
-      match settlement {
-        FactoryOutboxSettlement::Delivered => summary.delivered += 1,
-        FactoryOutboxSettlement::RetryAt(_) => summary.retrying += 1,
-        FactoryOutboxSettlement::Failed | FactoryOutboxSettlement::Rejected(_) => summary.failed += 1,
-      }
+        },
+        &mut summary,
+      )
+      .await?;
     }
     Ok(summary)
   }
@@ -310,14 +336,7 @@ pub fn accepted_factory_status_source_update(
     .outbox
     .iter()
     .filter(|row| row.operation_id == request.operation_id)
-    .max_by_key(|row| {
-      let state = match row.state {
-        FactoryOutboxState::Pending => 0,
-        FactoryOutboxState::Claimed => 1,
-        FactoryOutboxState::Delivered | FactoryOutboxState::Failed => 2,
-      };
-      (row.attempt, state, row.recorded_at, row.id)
-    })
+    .max_by_key(|row| row.order_key())
     .ok_or_else(ApplicationError::invalid)?;
   let material = accepted_status_material(snapshot, row, at)?;
   if material.plugin != plugin || material.request != *request {

@@ -9,15 +9,18 @@ pub(in crate::runtime) mod factory_delivery_file;
 
 use octacity_delivery_protocol::{
   ArtifactInput, Command, CredentialClass, CredentialHandle, DELIVERY_PROTOCOL_VERSION, DeliveryIntent,
-  DeliveryReceipt, FailureClass, Outcome, RepositoryAccess, Request, ReviewMetadata, ReviewState, TargetPolicy,
+  DeliveryReceipt, FailureClass, Outcome, REVIEW_BRANCH_UPDATE_PROTOCOL_VERSION, REVIEW_SUMMARY_PROTOCOL_VERSION,
+  RepositoryAccess, Request, ReviewBranchObservation, ReviewBranchReconciliation, ReviewBranchUpdateIntent,
+  ReviewMetadata, ReviewState, ReviewSummaryStatus, TargetPolicy,
 };
 use octacity_server_application::{
   ApplicationError, FactoryCandidatePublication, FactoryCandidatePublicationRequest, FactoryCandidatePublisher,
-  FactoryExecutionClock, FactoryPublicationRejection,
+  FactoryExecutionClock, FactoryPublicationRejection, FactoryReviewSummaryObservation,
 };
 use octacity_server_delivery::DeliveryAdapterRegistry;
 use octacity_server_domain::{ProjectId, RepositoryId, Timestamp};
 use octacity_server_factory::*;
+use octacity_server_store::FactoryOutboxFailure;
 use std::{
   collections::BTreeMap,
   sync::{Arc, Mutex},
@@ -188,6 +191,13 @@ pub struct HostedFactoryCandidatePublisher {
   cancellation: CancellationToken,
   active: Mutex<BTreeMap<FactoryDigest, (CancellationToken, u32)>>,
 }
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum DeliveryEffect {
+  Observe,
+  ObserveSummary,
+  Publish,
+  Summarize,
+}
 impl HostedFactoryCandidatePublisher {
   /// Installs exact policies and protected materialization without resolving credentials.
   pub fn new(
@@ -248,59 +258,143 @@ impl HostedFactoryCandidatePublisher {
     }
     Ok(policy)
   }
-  fn intent(&self, request: &FactoryCandidatePublicationRequest, policy: &FactoryDeliveryPolicy) -> DeliveryIntent {
-    let input =
-      |role: &str, artifact: &FactoryArtifactReference| delivery_artifact_input(request.operation_id, role, artifact);
-    DeliveryIntent {
-      delivery_id: request.operation_id.to_string(),
-      repository: RepositoryAccess {
-        repository_id: policy.draft.repository_id.to_string(),
-        repository_locator: policy.draft.repository_locator.clone(),
-        credential: CredentialHandle {
-          class: CredentialClass::DeliveryWrite,
-          handle: policy.draft.credential_handle.clone(),
-        },
+  fn command(
+    request: &FactoryCandidatePublicationRequest,
+    policy: &FactoryDeliveryPolicy,
+    inputs: &FactoryDeliveryInputs,
+    effect: DeliveryEffect,
+    protocol_version: u16,
+  ) -> Result<Command, ApplicationError> {
+    let draft = &policy.draft;
+    let repository = RepositoryAccess {
+      repository_id: draft.repository_id.to_string(),
+      repository_locator: draft.repository_locator.clone(),
+      credential: CredentialHandle {
+        class: CredentialClass::DeliveryWrite,
+        handle: draft.credential_handle.clone(),
       },
-      base_revision: request.candidate.exact().base_revision().to_string(),
-      candidate_revision: request.candidate.candidate_revision().to_string(),
-      // Delivery v1 names the retained manifest SHA here. The domain candidate
-      // keeps its separate composite identity, verified before staging bytes.
+    };
+    let base_revision = request.candidate.exact().base_revision().to_string();
+    let candidate_revision = request.candidate.candidate_revision().to_string();
+    let configuration_digest = draft.configuration_digest.to_string();
+    let network_hosts = draft
+      .network_hosts
+      .iter()
+      .map(|host| host.as_str().to_owned())
+      .collect();
+    if let Some(update) = &request.rework {
+      let suffix = update
+        .branch
+        .as_str()
+        .strip_prefix(&draft.target.candidate_reference_prefix)
+        .and_then(|suffix| suffix.parse::<FactoryDigest>().ok())
+        .ok_or_else(ApplicationError::invalid)?;
+      let branch_update = ReviewBranchUpdateIntent {
+        delivery_id: update.update_id.to_string(),
+        publication_id: update.publication.to_string(),
+        repository,
+        native_repository_id: update.repository.as_str().to_owned(),
+        review_identity: update.review.as_str().to_owned(),
+        base_revision,
+        expected_head: update.head.to_string(),
+        candidate_revision,
+        decision_digest: update.decision.to_string(),
+        verification_digest: update.verification.to_string(),
+        configuration_digest,
+        network_hosts,
+        target: draft.target.materialize(suffix),
+        bundle: inputs.bundle.clone(),
+        manifest: inputs.manifest.clone(),
+      };
+      if effect == DeliveryEffect::Publish {
+        return Ok(Command::UpdateReviewBranch(branch_update));
+      }
+      if effect == DeliveryEffect::Observe && protocol_version == REVIEW_SUMMARY_PROTOCOL_VERSION {
+        return Ok(Command::ObserveReviewBranch(branch_update));
+      }
+      let summary = request
+        .review_metadata
+        .as_ref()
+        .and_then(|metadata| metadata.summary_with_verification(ReviewMetadata::MAX_SUMMARY_BYTES))
+        .ok_or_else(ApplicationError::invalid)?;
+      let reconciliation = ReviewBranchReconciliation {
+        update: branch_update,
+        summary,
+      };
+      return Ok(if effect == DeliveryEffect::Summarize {
+        Command::ReconcileReviewBranchSummary(reconciliation)
+      } else if protocol_version == REVIEW_SUMMARY_PROTOCOL_VERSION {
+        Command::ObserveReviewBranchSummary(reconciliation)
+      } else {
+        Command::ObserveReviewBranchUpdate(reconciliation)
+      });
+    }
+    let review = request.review_metadata.as_ref().map_or_else(
+      || draft.review.clone(),
+      |metadata| ReviewMetadata {
+        title: metadata.title().to_owned(),
+        summary: metadata
+          .summary_with_verification(ReviewMetadata::MAX_SUMMARY_BYTES)
+          .unwrap_or_else(|| metadata.summary().to_owned()),
+        draft: draft.review.draft,
+      },
+    );
+    review
+      .validate()
+      .map_err(|_| ApplicationError::PublicationRejected(FactoryPublicationRejection::InvalidReviewMetadata))?;
+    let intent = DeliveryIntent {
+      delivery_id: request.operation_id.to_string(),
+      repository,
+      base_revision,
+      candidate_revision,
+      // Delivery v1 calls the retained manifest SHA changeset_digest.
       changeset_digest: request.manifest.content_digest().to_string(),
       decision_digest: request.accepted_input_digest.to_string(),
-      configuration_digest: policy.draft.configuration_digest.to_string(),
-      network_hosts: policy
-        .draft
-        .network_hosts
-        .iter()
-        .map(|host| host.as_str().to_owned())
-        .collect(),
-      target: policy.draft.target.materialize(request.operation_id),
-      bundle: input("bundle", &request.bundle),
-      manifest: input("manifest", &request.manifest),
-      review: request.review_metadata.as_ref().map_or_else(
-        || policy.draft.review.clone(),
-        |metadata| ReviewMetadata {
-          title: metadata.title().to_owned(),
-          summary: metadata
-            .summary_with_verification(ReviewMetadata::MAX_SUMMARY_BYTES)
-            .unwrap_or_else(|| metadata.summary().to_owned()),
-          draft: policy.draft.review.draft,
-        },
-      ),
+      configuration_digest,
+      network_hosts,
+      target: draft.target.materialize(request.operation_id),
+      bundle: inputs.bundle.clone(),
+      manifest: inputs.manifest.clone(),
+      review,
+    };
+    match effect {
+      DeliveryEffect::Observe => Ok(Command::Observe(intent)),
+      DeliveryEffect::Publish => Ok(Command::Publish(intent)),
+      DeliveryEffect::ObserveSummary | DeliveryEffect::Summarize => Err(ApplicationError::invalid()),
     }
   }
   async fn execute(
     &self,
     request: &FactoryCandidatePublicationRequest,
-    publish: bool,
+    effect: DeliveryEffect,
   ) -> Result<Option<FactoryCandidatePublication>, ApplicationError> {
+    let publish = matches!(effect, DeliveryEffect::Publish | DeliveryEffect::Summarize);
+    let elapsed_error = || {
+      if matches!(effect, DeliveryEffect::ObserveSummary | DeliveryEffect::Summarize) {
+        ApplicationError::unavailable()
+      } else {
+        ApplicationError::invalid()
+      }
+    };
     let policy = self.authorize(request)?;
     let now = self.clock.now()?;
-    let authority_end = request.deadline.min(request.authority_expires_at);
-    if now >= authority_end || now < request.started_at {
+    if now < request.started_at {
       return Err(ApplicationError::invalid());
     }
-    let authority_end = if publish && let Some(cutoff) = request.publish_until {
+    let budget_millis = i64::try_from(request.budget.max_elapsed_millis()).map_err(|_| ApplicationError::invalid())?;
+    let budget_end = request.started_at.unix_millis().saturating_add(budget_millis);
+    let authority_end = Timestamp::from_unix_millis(
+      request
+        .deadline
+        .min(request.authority_expires_at)
+        .unix_millis()
+        .min(budget_end),
+    )
+    .map_err(|_| ApplicationError::invalid())?;
+    if now >= authority_end {
+      return Err(elapsed_error());
+    }
+    let dispatch_end = if publish && let Some(cutoff) = request.publish_until {
       if now >= cutoff {
         return Err(ApplicationError::PublicationRejected(
           FactoryPublicationRejection::ValidationExpired,
@@ -310,20 +404,9 @@ impl HostedFactoryCandidatePublisher {
     } else {
       authority_end
     };
-    let elapsed =
-      u64::try_from(now.unix_millis() - request.started_at.unix_millis()).map_err(|_| ApplicationError::invalid())?;
-    let remaining = request
-      .budget
-      .max_elapsed_millis()
-      .checked_sub(elapsed)
-      .filter(|left| *left > 0)
-      .ok_or_else(ApplicationError::invalid)?;
-    let timeout = self
-      .timeout
-      .min(Duration::from_millis(remaining))
-      .min(Duration::from_millis(
-        (authority_end.unix_millis() - now.unix_millis()) as u64,
-      ));
+    let timeout = self.timeout.min(Duration::from_millis(
+      (dispatch_end.unix_millis() - now.unix_millis()) as u64,
+    ));
     let adapter = self
       .registry
       .resolve(
@@ -334,32 +417,31 @@ impl HostedFactoryCandidatePublisher {
     if adapter.manifest.capabilities.configuration_digest != policy.draft.configuration_digest.to_string() {
       return Err(ApplicationError::invalid());
     }
-    let intent = self.intent(request, policy);
-    intent
-      .review
-      .validate()
-      .map_err(|_| ApplicationError::PublicationRejected(FactoryPublicationRejection::InvalidReviewMetadata))?;
     let review_links = if request.require_review_url {
       Some(policy.review_links.as_deref().ok_or_else(ApplicationError::invalid)?)
     } else {
       None
     };
+    let inputs = FactoryDeliveryInputs {
+      bundle: delivery_artifact_input(request.operation_id, "bundle", &request.bundle),
+      manifest: delivery_artifact_input(request.operation_id, "manifest", &request.manifest),
+    };
+    let protocol_version = if request.rework.is_none() {
+      DELIVERY_PROTOCOL_VERSION
+    } else if (adapter.manifest.protocol.min..=adapter.manifest.protocol.max).contains(&REVIEW_SUMMARY_PROTOCOL_VERSION)
+    {
+      REVIEW_SUMMARY_PROTOCOL_VERSION
+    } else {
+      REVIEW_BRANCH_UPDATE_PROTOCOL_VERSION
+    };
     let wire = Request {
-      protocol_version: DELIVERY_PROTOCOL_VERSION,
+      protocol_version,
       request_id: request.operation_id.to_string(),
-      command: if publish {
-        Command::Publish(intent.clone())
-      } else {
-        Command::Observe(intent.clone())
-      },
+      command: Self::command(request, policy, &inputs, effect, protocol_version)?,
     };
     wire.validate().map_err(|_| ApplicationError::invalid())?;
     let active = self.active_operation(request.operation_id)?;
-    if publish {
-      let inputs = FactoryDeliveryInputs {
-        bundle: intent.bundle,
-        manifest: intent.manifest,
-      };
+    if effect == DeliveryEffect::Publish {
       tokio::select! {
         biased;
         _=active.token.cancelled()=>return Err(ApplicationError::unavailable()),
@@ -369,16 +451,16 @@ impl HostedFactoryCandidatePublisher {
       }
     }
     let end = self.clock.now()?;
-    if end >= authority_end {
-      if publish && end < request.deadline.min(request.authority_expires_at) {
+    if end >= dispatch_end {
+      if publish && end < authority_end {
         return Err(ApplicationError::PublicationRejected(
           FactoryPublicationRejection::ValidationExpired,
         ));
       }
-      return Err(ApplicationError::invalid());
+      return Err(elapsed_error());
     }
     let timeout = timeout.min(Duration::from_millis(
-      (authority_end.unix_millis() - end.unix_millis()) as u64,
+      (dispatch_end.unix_millis() - end.unix_millis()) as u64,
     ));
     let outcome = adapter
       .execute(wire, timeout, self.grace, active.token.clone())
@@ -388,6 +470,19 @@ impl HostedFactoryCandidatePublisher {
         | octacity_server_delivery::HostFailureClass::Cancelled => ApplicationError::unavailable(),
         _ => ApplicationError::invalid(),
       })?;
+    let response_usage = || {
+      let observed_at = self.clock.now()?;
+      if observed_at < request.started_at {
+        return Err(ApplicationError::invalid());
+      }
+      if observed_at >= authority_end {
+        return Err(elapsed_error());
+      }
+      Ok(BudgetUsage {
+        elapsed_millis: (observed_at.unix_millis() - request.started_at.unix_millis()) as u64,
+        ..Default::default()
+      })
+    };
     match outcome {
       Outcome::Absent if !publish => Ok(None),
       Outcome::RepairRequired(receipt) if !publish => {
@@ -395,15 +490,47 @@ impl HostedFactoryCandidatePublisher {
         if let Some(cutoff) = request.publish_until
           && self.clock.now()? >= cutoff
         {
-          return self.publication(request, review_links, *receipt).map(Some);
+          return self
+            .publication(request, review_links, *receipt, response_usage()?)
+            .map(Some);
         }
         Ok(None)
       }
-      Outcome::Observed(receipt) if receipt.review.is_some() => {
-        self.publication(request, review_links, *receipt).map(Some)
-      }
+      Outcome::Observed(receipt) if receipt.review.is_some() => self
+        .publication(request, review_links, *receipt, response_usage()?)
+        .map(Some),
       // A partially published branch is repairable by the adapter's original identity.
       Outcome::Observed(_) if !publish => Ok(None),
+      Outcome::ReviewBranchUpdated(receipt) => self
+        .update_publication(
+          request,
+          review_links,
+          ReviewBranchObservation {
+            receipt: *receipt,
+            state: ReviewState::Open,
+            summary_confirmed: false,
+            summary_status: None,
+          },
+          response_usage()?,
+        )
+        .map(Some),
+      Outcome::ReviewBranchObserved(observation) => self
+        .update_publication(request, review_links, *observation, response_usage()?)
+        .map(Some),
+      Outcome::Failure(failure)
+        if request.rework.is_some()
+          && failure.class == FailureClass::Transient
+          && let Some(delay) = failure.retry_after_millis =>
+      {
+        let retry_at = self
+          .clock
+          .now()?
+          .unix_millis()
+          .checked_add(i64::from(delay))
+          .and_then(|millis| Timestamp::from_unix_millis(millis).ok())
+          .ok_or_else(ApplicationError::invalid)?;
+        Err(ApplicationError::PublicationDeferred(retry_at))
+      }
       Outcome::Failure(failure) => Err(match failure.class {
         FailureClass::Transient | FailureClass::Cancelled => ApplicationError::unavailable(),
         FailureClass::Conflict => ApplicationError::PreconditionFailed,
@@ -420,39 +547,95 @@ impl HostedFactoryCandidatePublisher {
     request: &FactoryCandidatePublicationRequest,
     review_links: Option<&ReviewLinkResolver>,
     receipt: DeliveryReceipt,
+    mut usage: BudgetUsage,
   ) -> Result<FactoryCandidatePublication, ApplicationError> {
-    let now = self.clock.now()?;
-    if now >= request.deadline.min(request.authority_expires_at) || now < request.started_at {
-      return Err(ApplicationError::invalid());
-    }
     let bytes = serde_json::to_vec(&receipt).map_err(|_| ApplicationError::invalid())?;
+    usage.output_bytes = bytes.len() as u64;
     let review = receipt.review.ok_or_else(ApplicationError::invalid)?;
     let state = match review.state {
       ReviewState::Open => octacity_server_application::FactoryReviewState::Open,
       ReviewState::MergedExternally => octacity_server_application::FactoryReviewState::MergedExternally,
       ReviewState::Closed => return Err(ApplicationError::PreconditionFailed),
     };
-    let usage = BudgetUsage {
-      elapsed_millis: (now.unix_millis() - request.started_at.unix_millis()) as u64,
-      output_bytes: bytes.len() as u64,
-      ..Default::default()
-    };
-    usage
-      .validate(request.budget)
-      .map_err(|_| ApplicationError::invalid())?;
-    let mut facts = octacity_server_application::FactoryPublicationFacts::new(
+    let facts = octacity_server_application::FactoryPublicationFacts::new(
       receipt.branch_reference,
       octacity_server_domain::ImmutableRevision::new(receipt.remote_head).map_err(|_| ApplicationError::invalid())?,
       review.identity.clone(),
       state,
     )?;
+    self.record_publication(
+      request,
+      review_links,
+      &review.identity,
+      facts,
+      FactoryDigest::sha256("octacity.factory.delivery-receipt.v1", &[&bytes]),
+      usage,
+    )
+  }
+
+  fn update_publication(
+    &self,
+    request: &FactoryCandidatePublicationRequest,
+    review_links: Option<&ReviewLinkResolver>,
+    observation: ReviewBranchObservation,
+    mut usage: BudgetUsage,
+  ) -> Result<FactoryCandidatePublication, ApplicationError> {
+    let bytes = serde_json::to_vec(&observation.receipt).map_err(|_| ApplicationError::invalid())?;
+    usage.output_bytes = serde_json::to_vec(&observation)
+      .map_err(|_| ApplicationError::invalid())?
+      .len() as u64;
+    let receipt = observation.receipt;
+    let state = match observation.state {
+      ReviewState::Open => octacity_server_application::FactoryReviewState::Open,
+      ReviewState::MergedExternally => octacity_server_application::FactoryReviewState::MergedExternally,
+      ReviewState::Closed => octacity_server_application::FactoryReviewState::Closed,
+    };
+    let facts = octacity_server_application::FactoryPublicationFacts::new(
+      receipt.target.candidate_reference,
+      octacity_server_domain::ImmutableRevision::new(receipt.remote_head).map_err(|_| ApplicationError::invalid())?,
+      receipt.review_identity.clone(),
+      state,
+    )?
+    .with_summary_observation(match observation.summary_status {
+      Some(ReviewSummaryStatus::Confirmed) => FactoryReviewSummaryObservation::Confirmed,
+      Some(ReviewSummaryStatus::Missing) => FactoryReviewSummaryObservation::Missing,
+      Some(ReviewSummaryStatus::Unavailable) => FactoryReviewSummaryObservation::Pending,
+      Some(ReviewSummaryStatus::Conflict) => FactoryReviewSummaryObservation::Rejected(FactoryOutboxFailure::Conflict),
+      Some(ReviewSummaryStatus::Forbidden) => {
+        FactoryReviewSummaryObservation::Rejected(FactoryOutboxFailure::Forbidden)
+      }
+      None if observation.summary_confirmed => FactoryReviewSummaryObservation::Confirmed,
+      None => FactoryReviewSummaryObservation::Unqualified,
+    });
+    self.record_publication(
+      request,
+      review_links,
+      &receipt.review_identity,
+      facts,
+      FactoryDigest::sha256("octacity.factory.delivery-review-branch-receipt.v2", &[&bytes]),
+      usage,
+    )
+  }
+
+  fn record_publication(
+    &self,
+    request: &FactoryCandidatePublicationRequest,
+    review_links: Option<&ReviewLinkResolver>,
+    review: &str,
+    mut facts: octacity_server_application::FactoryPublicationFacts,
+    receipt: FactoryDigest,
+    usage: BudgetUsage,
+  ) -> Result<FactoryCandidatePublication, ApplicationError> {
+    usage
+      .validate(request.budget)
+      .map_err(|_| ApplicationError::invalid())?;
     if let Some(resolve) = review_links {
-      facts = facts.with_review_url(resolve(&review.identity)?)?;
+      facts = facts.with_review_url(resolve(review)?)?;
     }
     Ok(FactoryCandidatePublication {
       operation_id: request.operation_id,
       candidate: request.candidate.clone(),
-      receipt: FactoryDigest::sha256("octacity.factory.delivery-receipt.v1", &[&bytes]),
+      receipt,
       facts,
       usage,
     })
@@ -464,13 +647,31 @@ impl FactoryCandidatePublisher for HostedFactoryCandidatePublisher {
     &self,
     request: &FactoryCandidatePublicationRequest,
   ) -> Result<Option<FactoryCandidatePublication>, ApplicationError> {
-    self.execute(request, false).await
+    self.execute(request, DeliveryEffect::Observe).await
   }
   async fn publish(
     &self,
     request: &FactoryCandidatePublicationRequest,
   ) -> Result<FactoryCandidatePublication, ApplicationError> {
-    self.execute(request, true).await?.ok_or_else(ApplicationError::invalid)
+    self
+      .execute(request, DeliveryEffect::Publish)
+      .await?
+      .ok_or_else(ApplicationError::invalid)
+  }
+  async fn observe_summary(
+    &self,
+    request: &FactoryCandidatePublicationRequest,
+  ) -> Result<Option<FactoryCandidatePublication>, ApplicationError> {
+    self.execute(request, DeliveryEffect::ObserveSummary).await
+  }
+  async fn reconcile_summary(
+    &self,
+    request: &FactoryCandidatePublicationRequest,
+  ) -> Result<FactoryCandidatePublication, ApplicationError> {
+    self
+      .execute(request, DeliveryEffect::Summarize)
+      .await?
+      .ok_or_else(ApplicationError::invalid)
   }
   async fn cancel(
     &self,
@@ -504,10 +705,17 @@ impl FactoryCandidatePublisher for HostedFactoryCandidatePublisher {
     let outcome = adapter
       .execute(
         Request {
-          protocol_version: DELIVERY_PROTOCOL_VERSION,
+          protocol_version: request
+            .rework
+            .as_ref()
+            .map_or(DELIVERY_PROTOCOL_VERSION, |_| REVIEW_BRANCH_UPDATE_PROTOCOL_VERSION),
           request_id: request.operation_id.to_string(),
           command: Command::Cancel {
-            target_delivery_id: request.operation_id.to_string(),
+            target_delivery_id: request
+              .rework
+              .as_ref()
+              .map_or(request.operation_id, |update| update.update_id)
+              .to_string(),
           },
         },
         self.timeout,

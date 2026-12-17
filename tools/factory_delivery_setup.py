@@ -2062,7 +2062,7 @@ def stage_publication(directory: Path, catalog: dict, project: dict, repository:
         f'owner = "{owner}"\nname = "{name}"\nremote = "{remote}"\n').encode()
     digest = hashlib.sha256(configuration).hexdigest()
     manifest = (f'manifest_version = 1\nadapter_id = "github"\nexecutable = "octacity-github"\n'
-        f'executable_sha256 = "{plugin["digest"]}"\n[protocol]\nmin = 1\nmax = 1\n[capabilities]\n'
+        f'executable_sha256 = "{plugin["digest"]}"\n[protocol]\nmin = 1\nmax = 3\n[capabilities]\n'
         f'observe = true\npublish = true\ncancel = true\nidempotency = "observe_before_retry"\n'
         f'credential_class = "delivery_write"\nconfiguration_digest = "{digest}"\n').encode()
     for filename, content, mode in (("octacity-github", plugin_bytes, 0o700), ("github-plugin.toml", configuration, 0o600),

@@ -125,6 +125,17 @@ struct Harness {
   outcome: FlowOutcomeDefinition,
 }
 fn harness(binding: FlowActionBinding, permissions: FactoryPermissionSet) -> Harness {
+  harness_in_store(
+    binding,
+    permissions,
+    Arc::new(store_testing::InMemoryFactoryConfigurationStore::new()),
+  )
+}
+fn harness_in_store(
+  binding: FlowActionBinding,
+  permissions: FactoryPermissionSet,
+  store: Arc<store_testing::InMemoryFactoryConfigurationStore>,
+) -> Harness {
   let schema = FlowDataSchema::new(
     key("action.receipt"),
     key("v1"),
@@ -139,7 +150,15 @@ fn harness(binding: FlowActionBinding, permissions: FactoryPermissionSet) -> Har
     },
   )
   .unwrap();
-  harness_with_result(binding, permissions, schema)
+  harness_for_input_with_store(
+    binding,
+    permissions,
+    schema,
+    store_testing::factory_node_journal_contract_fixture().admission.work,
+    FlowDataSchema::new(key("action.input"), key("v1"), FlowValueSchema::Boolean).unwrap(),
+    serde_json::json!(true),
+    store,
+  )
 }
 fn harness_with_result(
   binding: FlowActionBinding,
@@ -162,6 +181,25 @@ fn harness_for_input(
   work: WorkEnvelope,
   input_schema: FlowDataSchema,
   input_value: serde_json::Value,
+) -> Harness {
+  harness_for_input_with_store(
+    binding,
+    permissions,
+    schema,
+    work,
+    input_schema,
+    input_value,
+    Arc::new(store_testing::InMemoryFactoryConfigurationStore::new()),
+  )
+}
+fn harness_for_input_with_store(
+  binding: FlowActionBinding,
+  permissions: FactoryPermissionSet,
+  schema: FlowDataSchema,
+  work: WorkEnvelope,
+  input_schema: FlowDataSchema,
+  input_value: serde_json::Value,
+  store: Arc<store_testing::InMemoryFactoryConfigurationStore>,
 ) -> Harness {
   let outcome = FlowOutcomeDefinition::new(key("done"), FlowOutcomeKind::Success, schema.reference().clone());
   let budget = BudgetLimit::new(4, 1000, 100, 100, 10000).unwrap();
@@ -222,7 +260,6 @@ fn harness_for_input(
     cycle_id: input.cycle_id(),
     node: input.node().clone(),
   };
-  let store = Arc::new(store_testing::InMemoryFactoryConfigurationStore::new());
   let audit = store_testing::management_mutation_with_request((), "action-admission")
     .audit()
     .clone();
@@ -235,7 +272,7 @@ fn harness_for_input(
         admitted_at: at(1),
       },
       FactoryWorkSourceScope {
-        source: "manual".parse().unwrap(),
+        source: key(&format!("manual.{}", run.id())),
         security_scope: audit.security_scope().clone(),
       },
       FactoryDigest::from_bytes([1; 32]),
@@ -556,6 +593,85 @@ fn optional_status_reporting_is_queued_with_the_node_result_before_contacting_th
     );
     assert_eq!(final_snapshot.run, snapshot.run);
     assert_eq!(final_snapshot.flow, snapshot.flow);
+  });
+}
+
+#[test]
+fn reporter_continues_past_an_effect_removed_before_settlement() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let store = Arc::new(store_testing::InMemoryFactoryConfigurationStore::new());
+    let projector = reporter();
+    let mut operations = Vec::new();
+    for (started_at, status) in [(11, "removed"), (13, "retained")] {
+      let h = harness_in_store(
+        binding(
+          "reporter",
+          "set_status",
+          serde_json::json!({"status":status,"outbox":{"max_attempts":2,"retry_delay_millis":5}}),
+        ),
+        permissions("reporter"),
+        store.clone(),
+      );
+      let runner = FactoryNodeRunner::new(
+        store.clone(),
+        Arc::new(FactoryFlowActionAdapter::new(Arc::new(FactoryWorkStatusAction::new(
+          reference("reporter"),
+          projector.clone(),
+          h.outcome,
+        )))),
+        crate::factory_node_test_support::clock(),
+      );
+      runner
+        .run_once(h.run, h.claim, h.target.clone(), Some(h.input), at(started_at))
+        .await
+        .unwrap();
+      assert!(matches!(
+        runner
+          .run_once(h.run, h.claim, h.target, None, at(started_at + 1))
+          .await
+          .unwrap(),
+        FactoryNodeStep::Completed(_)
+      ));
+      let snapshot = store.factory_run_snapshot(h.run).await.unwrap();
+      operations.push(
+        snapshot
+          .outbox
+          .iter()
+          .find(|row| row.kind == key("work.status.projection"))
+          .unwrap()
+          .operation_id,
+      );
+    }
+    store.remove_outbox_on_settlement_fixture(operations[0]).unwrap();
+    let worker = FactoryWorkStatusOutboxWorker::new(
+      store,
+      std::collections::BTreeMap::from([(
+        reference("reporter"),
+        projector.clone() as Arc<dyn FactoryWorkStatusProjector>,
+      )]),
+      FactoryReporterWorkerSettings::new(key("reporter.worker"), 100, 4).unwrap(),
+      crate::factory_node_test_support::clock(),
+    )
+    .unwrap();
+    assert_eq!(
+      worker.run_once(at(20)).await.unwrap(),
+      FactoryOutboxDispatchSummary {
+        claimed: 2,
+        delivered: 1,
+        retrying: 0,
+        failed: 0
+      }
+    );
+    assert_eq!(
+      projector
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|request| request.operation_id)
+        .collect::<Vec<_>>(),
+      operations
+    );
   });
 }
 

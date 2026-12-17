@@ -54,6 +54,7 @@ async fn issue_synchronization_reads_original_pending_effect_without_dispatch_or
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn issue_synchronization_pages_exact_original_receipts_under_current_scope() {
   let (fixture, database, store) = standalone("sync-history").await;
+  let time = fixture.timeline();
   let (_, profile, command) = manual_issue(&store, &fixture).await;
   let accepted = store
     .transition_issue(management_mutation(command))
@@ -75,7 +76,7 @@ async fn issue_synchronization_pages_exact_original_receipts_under_current_scope
     .remove(0);
   let root = fixture.root.path().join("sync-history");
   std::fs::write(root.join("reporter-mode.json"), r#"{"conflict_on_apply":true}"#).unwrap();
-  fixture.clock.0.store(120, Ordering::SeqCst);
+  fixture.clock.0.store(time(120).unix_millis(), Ordering::SeqCst);
   assert_eq!(
     issue_worker(&fixture, store.clone(), vec![profile])
       .run_once(time(120))

@@ -40,6 +40,19 @@ or applying ad-hoc down SQL. Those actions can make the history appear older
 without restoring the data shape and object-store state expected by the old
 binary.
 
+Migration 0151 builds the Factory outbox's current-state table from the existing
+journal. It holds a write lock on the journal until the backfill commits.
+After the upgrade, the store updates the current state in the same SQL
+statement that appends the journal record. The existing journal remains
+available for reading and retains its records and identifiers.
+Retention removes the current state and its journal record together in the
+bounded cleanup pass. Migration 0152 also keeps publication checkpoint
+cleanup under that pass by removing its cascading foreign key.
+Migration 0153 adds a Run-scoped index to the current-state table. Run
+snapshots count operations there and use the journal keys to read the latest
+record and the original pending record when present. Diagnostics read the
+latest record through the same current-state pointer.
+
 ## Executable rehearsal
 
 The PostgreSQL migration contract creates an actual disposable database at the

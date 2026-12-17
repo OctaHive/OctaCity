@@ -678,6 +678,26 @@ async fn assert_configured_node_discovery(kind: &str) {
   .await;
   let restarted = PostgresStore::new(database.pool.clone());
   verify_factory_node_journal_contract(&postgres, &restarted, &node_fixture).await;
+  if kind == "candidate" {
+    use octacity_server_store::{FactoryOutboxRecord, FactoryRunStore as _};
+    let run = node_fixture.admission.run.id();
+    let snapshot = restarted.factory_run_snapshot(run).await.unwrap();
+    let completion = &snapshot.flow.completions[0];
+    let mut effect = FactoryOutboxRecord::pending(
+      digest(80),
+      run,
+      key("delivery.review-summary"),
+      completion.output_digest(),
+      time(20),
+      time(20),
+    );
+    assert_eq!(
+      restarted.factory_outbox_attempt(&effect).await.unwrap().unwrap().id(),
+      completion.node_attempt_id(),
+    );
+    effect.input_digest = digest(81);
+    assert_eq!(restarted.factory_outbox_attempt(&effect).await.unwrap(), None);
+  }
   let summary = restarted
     .factory_run_summary(node_fixture.admission.run.id(), FactoryRunListVisibility::all())
     .await
@@ -2408,6 +2428,218 @@ mod run_contract {
 
   #[tokio::test]
   #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+  async fn a_review_publication_checkpoint_preserves_the_target_and_longest_cooldown() {
+    use octacity_server_store::FactoryReviewPublicationCheckpoint;
+
+    let setup = Setup::new().await;
+    let run = setup.admission.run.id();
+    let operation = digest(81);
+    let restarted = PostgresStore::new(setup.database.pool.clone());
+    assert_eq!(
+      restarted
+        .factory_review_publication_checkpoint(run, operation)
+        .await
+        .unwrap(),
+      None
+    );
+    let mut checkpoint = FactoryReviewPublicationCheckpoint {
+      review: octacity_server_factory::FactorySafeText::new("23").unwrap(),
+      retry_at: None,
+    };
+    setup
+      .postgres
+      .save_factory_review_publication_checkpoint(run, operation, &checkpoint)
+      .await
+      .unwrap();
+    checkpoint.retry_at = Some(time(1_234_567));
+    restarted
+      .save_factory_review_publication_checkpoint(run, operation, &checkpoint)
+      .await
+      .unwrap();
+    let mut earlier = checkpoint.clone();
+    earlier.retry_at = Some(time(10));
+    setup
+      .postgres
+      .save_factory_review_publication_checkpoint(run, operation, &earlier)
+      .await
+      .unwrap();
+    earlier.review = octacity_server_factory::FactorySafeText::new("24").unwrap();
+    assert!(matches!(
+      setup
+        .postgres
+        .save_factory_review_publication_checkpoint(run, operation, &earlier)
+        .await,
+      Err(StoreError::Conflict { .. })
+    ));
+    assert_eq!(
+      restarted
+        .factory_review_publication_checkpoint(run, operation)
+        .await
+        .unwrap(),
+      Some(checkpoint)
+    );
+    setup.cleanup().await;
+  }
+
+  #[tokio::test]
+  #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+  async fn review_summary_history_does_not_exhaust_the_run_snapshot() {
+    let setup = Setup::new().await;
+    let run = setup.admission.run.id();
+    let kind = key("delivery.review-summary.capacity");
+    let initial = FactoryOutboxRecord::pending(digest(80), run, kind.clone(), digest(81), time(10), time(10));
+    let mut pending = initial.clone();
+    let limit = octacity_server_store::MAX_FACTORY_RUN_SNAPSHOT_RECORDS;
+    let mut ids = Vec::with_capacity(limit + 1);
+    for _ in 0..=limit {
+      ids.push(pending.id.as_bytes().to_vec());
+      pending = FactoryOutboxRecord::retry(&pending, time(10), time(10)).unwrap();
+    }
+    let mut batch = setup.database.pool.begin().await.unwrap();
+    sqlx::query(crate::support::project_outbox_append(
+      "INSERT INTO factory_outbox_records \
+         (id, operation_id, run_id, kind, input_digest, state, attempt, available_at, recorded_at) \
+       SELECT id, $1, $2, $3, $4, 'pending', ordinality - 1, to_timestamp(0.01), to_timestamp(0.01) \
+       FROM unnest($5::bytea[]) WITH ORDINALITY AS history(id, ordinality)",
+    ))
+    .bind(pending.operation_id.as_bytes().to_vec())
+    .bind(run.as_uuid())
+    .bind(kind.as_str())
+    .bind(pending.input_digest.as_bytes().to_vec())
+    .bind(ids)
+    .execute(&mut *batch)
+    .await
+    .unwrap();
+    let queue_writes: i64 = sqlx::query_scalar(
+      "SELECT n_tup_ins + n_tup_upd FROM pg_stat_xact_user_tables WHERE relname = 'factory_outbox_current'",
+    )
+    .fetch_one(&mut *batch)
+    .await
+    .unwrap();
+    assert_eq!(queue_writes, 1, "one journal batch projects only its last state");
+    batch.commit().await.unwrap();
+    let current = setup
+      .postgres
+      .claim_factory_outbox(
+        ClaimFactoryOutbox::new(key("summary"), time(11), time(20), 1)
+          .unwrap()
+          .only_kind(kind),
+      )
+      .await
+      .unwrap()
+      .pop()
+      .unwrap()
+      .record;
+    let snapshot = setup.postgres.factory_run_snapshot(run).await.unwrap();
+    assert_eq!(
+      snapshot.outbox.len(),
+      3,
+      "admission, plus the initial and current summary rows"
+    );
+    assert!(snapshot.outbox.contains(&initial));
+    assert!(snapshot.outbox.contains(&current));
+    let history: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM factory_outbox_records WHERE operation_id=$1")
+      .bind(current.operation_id.as_bytes().to_vec())
+      .fetch_one(&setup.database.pool)
+      .await
+      .unwrap();
+    assert_eq!(history, (limit + 2) as i64);
+    setup.cleanup().await;
+  }
+
+  #[tokio::test]
+  #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+  async fn an_outbox_claim_keeps_a_run_at_its_snapshot_capacity_readable() {
+    let setup = Setup::new().await;
+    let run = setup.admission.run.id();
+    let kind = key("delivery.review-summary.capacity");
+    // Admission has one outbox event plus its budget, lifecycle, root Flow and initial cycle.
+    let count = octacity_server_store::MAX_FACTORY_RUN_SNAPSHOT_RECORDS - 5;
+    let (ids, operations): (Vec<_>, Vec<_>) = (0..count)
+      .map(|index| {
+        let operation = FactoryDigest::content_sha256(&index.to_be_bytes());
+        let pending = FactoryOutboxRecord::pending(operation, run, kind.clone(), digest(81), time(10), time(10));
+        (pending.id.as_bytes().to_vec(), operation.as_bytes().to_vec())
+      })
+      .unzip();
+    sqlx::query(crate::support::project_outbox_append(
+      "INSERT INTO factory_outbox_records \
+         (id, operation_id, run_id, kind, input_digest, state, attempt, available_at, recorded_at) \
+       SELECT id, operation_id, $1, $2, $3, 'pending', 0, to_timestamp(0.01), to_timestamp(0.01) \
+       FROM unnest($4::bytea[], $5::bytea[]) AS events(id, operation_id)",
+    ))
+    .bind(run.as_uuid())
+    .bind(kind.as_str())
+    .bind(digest(81).as_bytes().to_vec())
+    .bind(ids)
+    .bind(operations)
+    .execute(&setup.database.pool)
+    .await
+    .unwrap();
+    let before = setup.postgres.factory_run_snapshot(run).await.unwrap();
+    assert_eq!(before.outbox.len(), count + 1);
+    let claims = setup
+      .postgres
+      .claim_factory_outbox(
+        ClaimFactoryOutbox::new(key("summary"), time(11), time(20), 1)
+          .unwrap()
+          .only_kind(kind),
+      )
+      .await
+      .unwrap();
+    let after = setup.postgres.factory_run_snapshot(run).await.unwrap();
+    assert_eq!(after.outbox.len(), before.outbox.len() + 1);
+    assert!(after.outbox.contains(&claims[0].record));
+    setup.cleanup().await;
+  }
+
+  #[tokio::test]
+  #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+  async fn outbox_settlement_checks_lease_after_waiting_for_the_subject_lock() {
+    let setup = Setup::new().await;
+    let now = setup.database.database_time_millis().await;
+    let until = now + 1500;
+    let first = setup
+      .postgres
+      .claim_factory_outbox(ClaimFactoryOutbox::new(key("dispatcher.one"), time(now), time(until), 1).unwrap())
+      .await
+      .unwrap()
+      .pop()
+      .unwrap()
+      .record;
+    let mut blocker = setup.database.pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM factory_runs WHERE id = $1 FOR UPDATE")
+      .bind(setup.admission.run.id().as_uuid())
+      .execute(&mut *blocker)
+      .await
+      .unwrap();
+    let observed = setup.database.database_time_millis().await;
+    assert!(observed < until);
+    let (result, release) = tokio::join!(
+      setup.postgres.settle_factory_outbox(SettleFactoryOutbox {
+        operation_id: first.operation_id,
+        owner: first.owner.clone().unwrap(),
+        fence: first.claim.unwrap().fence(),
+        observed_at: time(observed),
+        settlement: FactoryOutboxSettlement::Delivered,
+      }),
+      setup.database.release_blocker_at(blocker, until + 1, None),
+    );
+    release.unwrap();
+    assert!(matches!(result, Err(StoreError::Conflict { .. })));
+    let now = setup.database.database_time_millis().await;
+    let next = setup
+      .postgres
+      .claim_factory_outbox(ClaimFactoryOutbox::new(key("dispatcher.two"), time(now), time(now + 10000), 1).unwrap())
+      .await
+      .unwrap();
+    assert_eq!(next[0].record.operation_id, first.operation_id);
+    assert_eq!(next[0].record.attempt, 1);
+    setup.cleanup().await;
+  }
+
+  #[tokio::test]
+  #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
   async fn outbox_kind_selection_does_not_consume_another_workers_event() {
     let setup = Setup::new().await;
     let unrelated = setup
@@ -2437,16 +2669,19 @@ mod run_contract {
   #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
   async fn expired_outbox_work_is_retried_and_terminal_settlement_replays() {
     let setup = Setup::new().await;
+    let start = setup.database.database_time_millis().await + 60_000;
     let first = setup
       .postgres
-      .claim_factory_outbox(ClaimFactoryOutbox::new(key("dispatcher.one"), time(10), time(20), 1).unwrap())
+      .claim_factory_outbox(ClaimFactoryOutbox::new(key("dispatcher.one"), time(start), time(start + 10), 1).unwrap())
       .await
       .unwrap()
       .pop()
       .unwrap();
     let second = setup
       .postgres
-      .claim_factory_outbox(ClaimFactoryOutbox::new(key("dispatcher.two"), time(20), time(30), 1).unwrap())
+      .claim_factory_outbox(
+        ClaimFactoryOutbox::new(key("dispatcher.two"), time(start + 10), time(start + 20), 1).unwrap(),
+      )
       .await
       .unwrap()
       .pop()
@@ -2460,7 +2695,7 @@ mod run_contract {
           operation_id: first.record.operation_id,
           owner: key("dispatcher.one"),
           fence: first.record.claim.unwrap().fence(),
-          observed_at: time(21),
+          observed_at: time(start + 11),
           settlement: FactoryOutboxSettlement::Delivered,
         })
         .await,
@@ -2470,13 +2705,128 @@ mod run_contract {
       operation_id: second.record.operation_id,
       owner: key("dispatcher.two"),
       fence: second.record.claim.unwrap().fence(),
-      observed_at: time(21),
+      observed_at: time(start + 11),
       settlement: FactoryOutboxSettlement::Delivered,
     };
     let delivered = setup.postgres.settle_factory_outbox(settlement.clone()).await.unwrap();
     assert_eq!(
       setup.postgres.settle_factory_outbox(settlement).await.unwrap(),
       delivered
+    );
+    setup.cleanup().await;
+  }
+
+  #[tokio::test]
+  #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+  async fn an_uncertain_outbox_write_cannot_be_authorized_again_after_takeover() {
+    let setup = Setup::new().await;
+    let now = sqlx::query_scalar::<_, i64>("SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT")
+      .fetch_one(&setup.database.pool)
+      .await
+      .unwrap();
+    let until = now + 10_000;
+    let first = setup
+      .postgres
+      .claim_factory_outbox(ClaimFactoryOutbox::new(key("dispatcher.one"), time(now), time(until), 1).unwrap())
+      .await
+      .unwrap()
+      .pop()
+      .unwrap()
+      .record;
+    let (a, b) = tokio::join!(
+      setup.postgres.reserve_factory_outbox_write(&first, time(now)),
+      setup.postgres.reserve_factory_outbox_write(&first, time(now)),
+    );
+    assert_ne!(a.unwrap(), b.unwrap());
+    let restarted = PostgresStore::new(setup.database.pool.clone());
+    let second = restarted
+      .claim_factory_outbox(
+        ClaimFactoryOutbox::new(key("dispatcher.two"), time(until), time(until + 10_000), 1).unwrap(),
+      )
+      .await
+      .unwrap()
+      .pop()
+      .unwrap()
+      .record;
+    assert_eq!(first.operation_id, second.operation_id);
+    assert!(
+      !restarted
+        .reserve_factory_outbox_write(&second, time(until + 1))
+        .await
+        .unwrap()
+    );
+    assert!(matches!(
+      restarted.reserve_factory_outbox_write(&first, time(until + 1)).await,
+      Err(StoreError::Conflict { .. })
+    ));
+    setup.cleanup().await;
+  }
+
+  #[tokio::test]
+  #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+  async fn outbox_write_reservation_keeps_its_permit_when_a_waiting_claim_expires() {
+    let setup = Setup::new().await;
+    let pool = &setup.database.pool;
+    let db_now = || async {
+      sqlx::query_scalar::<_, i64>("SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    };
+    let now = db_now().await;
+    let until = now + 1500;
+    let first = setup
+      .postgres
+      .claim_factory_outbox(ClaimFactoryOutbox::new(key("dispatcher.one"), time(now), time(until), 1).unwrap())
+      .await
+      .unwrap()
+      .pop()
+      .unwrap()
+      .record;
+
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM factory_runs WHERE id = $1 FOR UPDATE")
+      .bind(setup.admission.run.id().as_uuid())
+      .execute(&mut *blocker)
+      .await
+      .unwrap();
+    let stale_at = db_now().await;
+    assert!(stale_at < until);
+    {
+      let stale = setup.postgres.reserve_factory_outbox_write(&first, time(stale_at));
+      tokio::pin!(stale);
+      assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), &mut stale)
+          .await
+          .is_err()
+      );
+      sqlx::query(
+        "SELECT pg_sleep(GREATEST(0, ($1::double precision / 1000.0) - EXTRACT(EPOCH FROM clock_timestamp())))",
+      )
+      .bind(until + 1)
+      .execute(&mut *blocker)
+      .await
+      .unwrap();
+      blocker.commit().await.unwrap();
+      assert!(matches!(stale.await, Err(StoreError::Conflict { .. })));
+    }
+
+    let now = db_now().await;
+    let next = setup
+      .postgres
+      .claim_factory_outbox(ClaimFactoryOutbox::new(key("dispatcher.two"), time(now), time(now + 10_000), 1).unwrap())
+      .await
+      .unwrap()
+      .pop()
+      .unwrap()
+      .record;
+    assert_eq!(next.operation_id, first.operation_id);
+    assert!(
+      setup
+        .postgres
+        .reserve_factory_outbox_write(&next, time(now))
+        .await
+        .unwrap()
     );
     setup.cleanup().await;
   }

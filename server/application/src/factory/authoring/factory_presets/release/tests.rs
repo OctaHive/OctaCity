@@ -645,6 +645,7 @@ fn ticket_delivery_publishes_exact_installed_commands_and_review_target_as_ordin
     ),
     receipt_schema: Some(receipt),
     review_url: true,
+    review_branch_update: true,
     permissions: Default::default(),
   };
   let command_bindings = super::super::delivery::bind_installed_steps(
@@ -748,4 +749,57 @@ fn ticket_delivery_publishes_exact_installed_commands_and_review_target_as_ordin
     action.parameters()["target"],
     serde_json::to_value(publication.target).unwrap()
   );
+}
+
+#[test]
+fn review_branch_publication_is_opt_in_for_new_presets() {
+  let load = |version| {
+    RELEASES
+      .iter()
+      .find(|release| release.identity == "ticket-delivery" && release.version == version)
+      .unwrap_or_else(|| panic!("missing Delivery {version}"))
+      .load()
+      .unwrap()
+      .0
+  };
+  let publisher = |template: &FlowDefinitionTemplate| {
+    template
+      .nodes
+      .iter()
+      .find(|node| node.key.as_str() == "publish_pull_request")
+      .unwrap()
+      .action
+      .clone()
+      .unwrap()
+  };
+  for (old, new) in [("v12", "v14"), ("v13", "v15")] {
+    let old = load(old);
+    let new = load(new);
+    assert!(publisher(&old).parameters().get("rework_outcome").is_none());
+    assert_eq!(publisher(&new).parameters()["rework_outcome"], "reworked");
+    assert!(
+      old
+        .transitions
+        .iter()
+        .any(|edge| edge.outcome().as_str() == "rework_verified")
+    );
+    assert!(
+      !new
+        .transitions
+        .iter()
+        .any(|edge| edge.outcome().as_str() == "rework_verified")
+    );
+    assert!(
+      new
+        .transitions
+        .iter()
+        .any(|edge| edge.predecessor().as_str() == "publish_pull_request" && edge.outcome().as_str() == "reworked")
+    );
+    assert!(
+      new
+        .transitions
+        .iter()
+        .any(|edge| edge.predecessor().as_str() == "publish_pull_request" && edge.outcome().as_str() == "published")
+    );
+  }
 }

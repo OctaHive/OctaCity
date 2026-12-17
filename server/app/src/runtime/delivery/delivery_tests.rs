@@ -24,15 +24,22 @@ fn key(s: &str) -> FactoryKey {
 fn at(n: i64) -> Timestamp {
   Timestamp::from_unix_millis(n).unwrap()
 }
-struct Clock(AtomicI64);
+struct Clock(AtomicI64, std::sync::Mutex<std::collections::VecDeque<i64>>);
 impl Default for Clock {
   fn default() -> Self {
-    Self(AtomicI64::new(10))
+    Self(AtomicI64::new(10), Default::default())
   }
 }
 impl FactoryExecutionClock for Clock {
   fn now(&self) -> Result<Timestamp, ApplicationError> {
-    Ok(at(self.0.load(Ordering::SeqCst)))
+    Ok(at(
+      self
+        .1
+        .lock()
+        .unwrap()
+        .pop_front()
+        .unwrap_or_else(|| self.0.load(Ordering::SeqCst)),
+    ))
   }
 }
 struct NoMaterial;
@@ -102,6 +109,7 @@ fn fixture_for(
     target,
     review_metadata: None,
     require_review_url: false,
+    rework: None,
     permissions: FactoryPermissionSet::default(),
     budget: BudgetLimit::new(1, 1000, 1, 1, 1_048_576).unwrap(),
     deadline: at(1000),
@@ -529,4 +537,205 @@ async fn cancelling_delivery_stops_the_original_host_before_acknowledging_comple
       .is_err()
   );
   assert!(publisher.cancel(&request, at(10)).await.unwrap().is_some());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn hosted_v2_keeps_branch_receipt_and_distinguishes_summary_absence_from_confirmation() {
+  hosted_review_publication(2).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn hosted_v3_observes_branch_and_managed_summary_independently() {
+  hosted_review_publication(3).await;
+}
+
+#[cfg(unix)]
+async fn hosted_review_publication(version: u16) {
+  use octacity_server_application::{
+    FactoryPublicationReview, FactoryReviewBranchUpdate, FactoryReviewSummaryObservation,
+  };
+  use sha2::{Digest as _, Sha256};
+  use std::{fs, os::unix::fs::PermissionsExt as _};
+
+  let root = tempfile::tempdir().unwrap();
+  let dir = root.path().join("provider-plugin");
+  fs::create_dir(&dir).unwrap();
+  let original_id = FactoryDigest::from_bytes([7; 32]);
+  let branch = format!("refs/heads/review/accepted-candidate-{original_id}");
+  let plugin_ref = |digest| ImmutableReference::new(key("provider-plugin"), key("v1"), digest);
+  let (_, mut request) = fixture(plugin_ref(original_id));
+  let configuration = FactoryDigest::from_bytes([5; 32]);
+  let update = FactoryReviewBranchUpdate {
+    update_id: FactoryDigest::from_bytes([8; 32]),
+    publication: original_id,
+    repository: "417".parse().unwrap(),
+    review: FactorySafeText::new("23").unwrap(),
+    branch: FactorySafeText::new(&branch).unwrap(),
+    head: request.candidate.exact().base_revision().clone(),
+    decision: FactoryDigest::from_bytes([9; 32]),
+    verification: FactoryDigest::from_bytes([10; 32]),
+  };
+  let receipt = serde_json::json!({
+    "delivery_id": update.update_id, "publication_id": update.publication,
+    "repository_id": request.candidate.exact().repository_id(), "native_repository_id": "417",
+    "review_identity": "23", "target": {"base_reference":"refs/heads/main", "candidate_reference":branch},
+    "previous_head": update.head, "remote_head": request.candidate.candidate_revision(),
+    "decision_digest": update.decision, "verification_digest": update.verification,
+    "manifest_digest": request.manifest.content_digest(), "configuration_digest": configuration,
+  });
+  let response = |status, payload| {
+    serde_json::json!({
+      "protocol_version":version, "request_id":request.operation_id, "outcome":{"status":status,"payload":payload}
+    })
+  };
+  let pushed = response("review_branch_updated", receipt.clone());
+  let observed = |confirmed, summary_status| {
+    response(
+      "review_branch_observed",
+      serde_json::json!({
+        "receipt":receipt,"state":"open","summary_confirmed":confirmed,"summary_status":summary_status
+      }),
+    )
+  };
+  let missing = observed(false, "missing");
+  let branch_only = response(
+    "review_branch_observed",
+    serde_json::json!({
+      "receipt":receipt,"state":"open","summary_confirmed":false
+    }),
+  );
+  let summary_operation = if version == 3 {
+    "observe_review_branch_summary"
+  } else {
+    "observe_review_branch_update"
+  };
+  let done = observed(true, "confirmed");
+  let throttled = response(
+    "failure",
+    serde_json::json!({"class":"transient","retry_after_millis":19}),
+  );
+  let script = format!(
+    r#"#!/bin/sh
+IFS= read -r frame || exit 91
+if [ -f throttled ]; then printf '%s\n' '{throttled}'; exit 0; fi
+case "$frame" in
+  *'"operation":"update_review_branch"'*) reply='{pushed}' ;;
+  *'"operation":"observe_review_branch"'*) reply='{branch_only}' ;;
+  *'"operation":"{summary_operation}"'*'fixture.public_test'*) touch observed; reply='{missing}' ;;
+  *'"operation":"reconcile_review_branch_summary"'*'fixture.public_test'*) reply='{done}' ;;
+  *) exit 92 ;;
+esac
+printf '%s\n' "$reply"
+"#
+  );
+  let sha = hex::encode(Sha256::digest(script.as_bytes()));
+  fs::write(dir.join("plugin"), script).unwrap();
+  fs::set_permissions(dir.join("plugin"), fs::Permissions::from_mode(0o700)).unwrap();
+  fs::write(dir.join("adapter.toml"), format!(
+    "manifest_version=1\nadapter_id=\"provider-plugin\"\nexecutable=\"plugin\"\nexecutable_sha256={sha:?}\n[protocol]\nmin=1\nmax={version}\n[capabilities]\nobserve=true\npublish=true\ncancel=true\nidempotency=\"observe_before_retry\"\ncredential_class=\"delivery_write\"\nconfiguration_digest={:?}\n", configuration.to_string()
+  )).unwrap();
+  let plugin = plugin_ref(sha.parse().unwrap());
+  let (policy, _) = fixture_for(
+    plugin.clone(),
+    request.candidate.exact().project_id(),
+    request.candidate.exact().repository_id(),
+    "refs/heads/main",
+    configuration,
+  );
+  request.target = policy.reference().clone();
+  request.permissions = policy.required_permissions(None).unwrap();
+  request.rework = Some(update);
+  let material = Arc::new(Material::default());
+  let clock = Arc::new(Clock::default());
+  let publisher = HostedFactoryCandidatePublisher::new(
+    Arc::new(DeliveryAdapterRegistry::discover(root.path()).unwrap()),
+    vec![policy],
+    material.clone(),
+    clock.clone(),
+    Duration::from_secs(3),
+    Duration::from_millis(50),
+    CancellationToken::new(),
+  )
+  .unwrap();
+
+  request.budget = BudgetLimit::new(1, 10_000, 1, 1, 1_048_576).unwrap();
+  request.deadline = at(10_000);
+  request.authority_expires_at = request.deadline;
+  request.publish_until = Some(at(5000));
+  request.review_metadata = Some(FactoryPublicationReview::verified_fixture(
+    "Verified changes",
+    "Addressed feedback".into(),
+  ));
+  if version == 3 {
+    fs::write(dir.join("throttled"), []).unwrap();
+    assert!(matches!(
+      publisher.publish(&request).await,
+      Err(ApplicationError::PublicationDeferred(retry_at)) if retry_at == at(29)
+    ));
+    assert!(matches!(
+      publisher.observe(&request).await,
+      Err(ApplicationError::PublicationDeferred(retry_at)) if retry_at == at(29)
+    ));
+    fs::remove_file(dir.join("throttled")).unwrap();
+  }
+  let staged_before_push = material.staged.load(Ordering::SeqCst);
+  let pushed = publisher.publish(&request).await.unwrap();
+  assert!(
+    !dir.join("observed").exists(),
+    "a push acknowledgment must not wait for the comment lookup"
+  );
+  if version == 3 {
+    let branch = publisher.observe(&request).await.unwrap().unwrap();
+    assert_eq!(branch.receipt, pushed.receipt);
+    assert!(
+      !dir.join("observed").exists(),
+      "branch recovery must skip the comment listing"
+    );
+  }
+  let observed = publisher.observe_summary(&request).await.unwrap().unwrap();
+  assert_eq!(observed.receipt, pushed.receipt);
+  assert_eq!(
+    observed.facts,
+    pushed
+      .facts
+      .clone()
+      .with_summary_observation(FactoryReviewSummaryObservation::Missing)
+  );
+  let summarized = publisher.reconcile_summary(&request).await.unwrap();
+  assert_eq!(summarized.receipt, pushed.receipt);
+  assert_eq!(
+    summarized.facts,
+    pushed
+      .facts
+      .with_summary_observation(FactoryReviewSummaryObservation::Confirmed)
+  );
+  assert_eq!(material.staged.load(Ordering::SeqCst), staged_before_push + 1);
+
+  clock.0.store(5000, Ordering::SeqCst);
+  assert!(matches!(
+    publisher.reconcile_summary(&request).await,
+    Err(ApplicationError::PublicationRejected(_))
+  ));
+  assert!(publisher.observe(&request).await.unwrap().is_some());
+
+  // Preparation can spend the whole invocation budget while the recovery window is still open.
+  request.authority_expires_at = at(21_000);
+  let spent = request.started_at.unix_millis() + request.budget.max_elapsed_millis() as i64;
+  for (deadline, boundary) in [(20_000, spent), (spent - 1, spent - 1)] {
+    request.deadline = at(deadline);
+    clock.0.store(boundary, Ordering::SeqCst);
+    assert!(matches!(
+      publisher.observe_summary(&request).await,
+      Err(ApplicationError::Store(octacity_server_store::StoreError::Unavailable))
+    ));
+    // The host can also cross the active boundary before accepting the response.
+    let before = request.started_at.unix_millis() + 1;
+    clock.1.lock().unwrap().extend([before, before, boundary + 1]);
+    assert!(matches!(
+      publisher.observe_summary(&request).await,
+      Err(ApplicationError::Store(octacity_server_store::StoreError::Unavailable))
+    ));
+  }
 }

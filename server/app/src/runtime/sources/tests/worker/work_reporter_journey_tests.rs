@@ -57,6 +57,7 @@ async fn reporter_ownership_contract<
   fixture: Fixture<S>,
   profile: FactoryReporterProfile,
 ) {
+  let time = fixture.timeline();
   let projector = hosted(&fixture, vec![profile]);
   let run = queue(&fixture, projector.clone()).await;
   let before = fixture.store.factory_run_snapshot(run).await.unwrap();

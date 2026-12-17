@@ -131,6 +131,7 @@ pub(super) const TRIAGE: Release = Release {
   elapsed_limit: None,
   rework_entry: None,
   execute_rework: false,
+  publish_rework: false,
 };
 const TRIAGE_RETRY_SEARCH: Release = Release {
   version: "v5",
@@ -148,6 +149,7 @@ pub(super) const TICKET_DELIVERY: Release = Release {
   elapsed_limit: None,
   rework_entry: None,
   execute_rework: false,
+  publish_rework: false,
 };
 
 const ISSUE_DELIVERY: Release = Release {
@@ -161,6 +163,7 @@ const ISSUE_DELIVERY: Release = Release {
   elapsed_limit: None,
   rework_entry: None,
   execute_rework: false,
+  publish_rework: false,
 };
 
 const PREDECESSOR_DELIVERY_DIAGNOSTICS: Release = Release {
@@ -237,6 +240,20 @@ pub(super) const OCTACITY_DELIVERY_REWORK_EXECUTION: Release = Release {
   ..ISSUE_DELIVERY_GATE_BUDGET
 };
 
+const REPOSITORY_NEUTRAL_DELIVERY_REWORK_PUBLICATION: Release = Release {
+  version: "v14",
+  name: Some("Ticket delivery · PR updates"),
+  publish_rework: true,
+  ..REPOSITORY_NEUTRAL_DELIVERY_REWORK_EXECUTION
+};
+
+pub(super) const OCTACITY_DELIVERY_REWORK_PUBLICATION: Release = Release {
+  version: "v15",
+  name: Some("Ticket delivery · OctaCity PR updates"),
+  publish_rework: true,
+  ..OCTACITY_DELIVERY_REWORK_EXECUTION
+};
+
 #[derive(Clone, Copy)]
 pub(super) struct Release {
   identity: &'static str,
@@ -249,6 +266,7 @@ pub(super) struct Release {
   elapsed_limit: Option<(&'static str, &'static [u8])>,
   rework_entry: Option<(&'static str, &'static [u8])>,
   execute_rework: bool,
+  publish_rework: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -310,7 +328,7 @@ pub(super) struct Incoming {
 }
 
 // Two explicit consumer input modes and one selected-field producer example.
-pub(super) const RELEASES: [Release; 15] = [
+pub(super) const RELEASES: [Release; 17] = [
   TICKET_DELIVERY,
   ISSUE_DELIVERY,
   PREDECESSOR_DELIVERY_DIAGNOSTICS,
@@ -324,6 +342,8 @@ pub(super) const RELEASES: [Release; 15] = [
   REPOSITORY_NEUTRAL_DELIVERY_REWORK,
   REPOSITORY_NEUTRAL_DELIVERY_REWORK_EXECUTION,
   OCTACITY_DELIVERY_REWORK_EXECUTION,
+  REPOSITORY_NEUTRAL_DELIVERY_REWORK_PUBLICATION,
+  OCTACITY_DELIVERY_REWORK_PUBLICATION,
   TRIAGE,
   TRIAGE_RETRY_SEARCH,
 ];
@@ -395,7 +415,7 @@ impl Release {
       super::delivery::add_rework_entry(&mut template, entry)?;
     }
     if self.execute_rework {
-      super::rework::bind_execution(&mut template).map_err(|_| ApplicationError::invalid())?;
+      super::rework::bind_execution(&mut template, self.publish_rework).map_err(|_| ApplicationError::invalid())?;
     }
     if let Some((_, bytes)) = self.elapsed_limit {
       // Apply the release's elapsed-time adjustment before hashing the expanded template.

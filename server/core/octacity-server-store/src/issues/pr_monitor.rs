@@ -105,6 +105,8 @@ pub struct PrReworkIntent {
   head: octacity_server_domain::ImmutableRevision,
   publication: FactoryDigest,
   origin: crate::IssueWorkAssociation,
+  #[serde(skip)]
+  native_repository: octacity_server_factory::ExternalWorkIdentity,
   triggers: std::collections::BTreeSet<PrReworkTrigger>,
   #[serde(skip_serializing_if = "Vec::is_empty")]
   remediation: Vec<FactorySafeText>,
@@ -159,6 +161,7 @@ impl PrReworkIntent {
       head,
       publication: receipt,
       origin: origin.clone(),
+      native_repository: claim.association.selection.item.resource.clone(),
       triggers: triggers.into_iter().collect(),
       remediation: Vec::new(),
       fence: claim.fence,
@@ -365,6 +368,12 @@ impl PrReworkIntent {
       .filter(|schema| schema.reference().version().as_str() == PR_REWORK_EXECUTION_VERSION)
   }
 
+  /// New execution schemas can freeze the native destination for branch publication.
+  pub fn publishes_branch(schema: &octacity_server_factory::FlowDataSchema) -> bool {
+    matches!(schema.shape(), octacity_server_factory::FlowValueSchema::Object { fields }
+      if fields.keys().any(|key| key.as_str() == "native_repository"))
+  }
+
   /// Resolves the preferred exact admitted contract, including the immutable legacy handoff.
   pub fn input_contract<'a>(
     closure: &octacity_server_factory::PinnedFlowDefinitionClosure,
@@ -419,6 +428,9 @@ impl PrReworkIntent {
     });
     if schema.reference().version().as_str() == PR_REWORK_EXECUTION_VERSION {
       value["remediation"] = serde_json::json!(self.remediation);
+      if Self::publishes_branch(schema) {
+        value["native_repository"] = serde_json::json!(self.native_repository);
+      }
       if let Some(material) = material {
         value["material"] = serde_json::to_value(material.clone().for_schema(schema)).map_err(|_| rework_conflict())?;
       }

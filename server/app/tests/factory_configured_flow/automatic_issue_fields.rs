@@ -241,7 +241,8 @@ async fn ordinary_form_captures_invocation_baseline_and_applies_the_exact_accept
       .state(),
     FactoryRunState::Completed
   );
-  assert_eq!(writer.dispatch_once(at(17)).await.unwrap().delivered, 1);
+  let dispatch_time = db.future_times().await;
+  assert_eq!(writer.dispatch_once(dispatch_time(17)).await.unwrap().delivered, 1);
   let saved = field_application(store.clone(), fixture.admission.run.id()).await;
   assert_eq!(saved["status"], "applied");
   assert_eq!(
@@ -256,7 +257,7 @@ async fn ordinary_form_captures_invocation_baseline_and_applies_the_exact_accept
   assert_eq!(origin["invocation"]["node"], json!(record.input().node()));
   assert_eq!(origin["invocation"]["attempt_id"], json!(record.node_attempt_id()));
   assert_eq!(origin["invocation"]["baseline"], json!(before.version));
-  assert_eq!(writer.dispatch_once(at(18)).await.unwrap().claimed, 0);
+  assert_eq!(writer.dispatch_once(dispatch_time(18)).await.unwrap().claimed, 0);
   assert_eq!(store.issue(issue.project_id, issue.id, None).await.unwrap(), applied);
   db.cleanup().await;
 }
@@ -299,7 +300,8 @@ async fn ordinary_form_save_conflict_and_denial_retain_the_accepted_analysis() {
     } else {
       writer
     };
-    let result = writer.dispatch_once(at(17)).await.unwrap();
+    let dispatch_time = db.future_times().await;
+    let result = writer.dispatch_once(dispatch_time(17)).await.unwrap();
     assert_eq!((result.delivered, result.failed), (0, 1));
     assert_eq!(store.issue(issue.project_id, issue.id, None).await.unwrap(), expected);
     let retained = store.factory_run_snapshot(fixture.admission.run.id()).await.unwrap();
@@ -313,7 +315,7 @@ async fn ordinary_form_save_conflict_and_denial_retain_the_accepted_analysis() {
         FactoryOutboxFailure::Conflict
       })
     );
-    assert_eq!(writer.dispatch_once(at(18)).await.unwrap().claimed, 0);
+    assert_eq!(writer.dispatch_once(dispatch_time(18)).await.unwrap().claimed, 0);
     db.cleanup().await;
   }
 }
@@ -352,15 +354,16 @@ async fn ordinary_form_lost_save_ack_replays_the_receipt_after_restart_without_a
     Arc::new(TrustedNetworkManagementPolicy),
   );
   let record = analyze(&db, &store, &fixture, &claim, &clock).await;
+  let dispatch_time = db.future_times().await;
   assert!(
-    writer.dispatch_once(at(17)).await.is_err(),
+    writer.dispatch_once(dispatch_time(17)).await.is_err(),
     "lost acknowledgement leaves a recoverable claim"
   );
   let saved = store.issue(issue.project_id, issue.id, None).await.unwrap();
   assert_eq!(saved.content.priority, Some(IssuePriority::Choice("high".into())));
   let mut content = saved.content.clone();
   content.priority = Some(IssuePriority::Choice("blocker".into()));
-  let later = edit_issue(&store, &saved, content, 18).await;
+  let later = edit_issue(&store, &saved, content, dispatch_time(18).unix_millis()).await;
   let mut catalog = store.issue_properties(issue.project_id, None).await.unwrap();
   catalog
     .definition
@@ -377,7 +380,7 @@ async fn ordinary_form_lost_save_ack_replays_the_receipt_after_restart_without_a
         definition: catalog.definition,
       },
       idempotency_key: "after-accepted-save".parse().unwrap(),
-      published_at: at(19),
+      published_at: dispatch_time(19),
     }))
     .await
     .unwrap();
@@ -407,7 +410,7 @@ async fn ordinary_form_lost_save_ack_replays_the_receipt_after_restart_without_a
     clock,
     Arc::new(TrustedNetworkManagementPolicy),
   );
-  assert_eq!(writer.dispatch_once(at(118)).await.unwrap().delivered, 1);
+  assert_eq!(writer.dispatch_once(dispatch_time(118)).await.unwrap().delivered, 1);
   assert_eq!(
     restarted.issue(issue.project_id, issue.id, None).await.unwrap(),
     later,
@@ -527,7 +530,8 @@ async fn ordinary_form_retains_only_consumed_document_dependencies_and_rejects_r
       .await
       .unwrap()
       .issue;
-    let summary = writer.dispatch_once(at(17)).await.unwrap();
+    let dispatch_time = db.future_times().await;
+    let summary = writer.dispatch_once(dispatch_time(17)).await.unwrap();
     let saved = store.issue(issue.project_id, issue.id, None).await.unwrap();
     if remove_selected {
       assert_eq!(
@@ -558,7 +562,7 @@ async fn ordinary_form_retains_only_consumed_document_dependencies_and_rejects_r
             references: vec![],
           },
           idempotency_key: "remove-consumed-doc".parse().unwrap(),
-          edited_at: at(18),
+          edited_at: dispatch_time(18),
         }))
         .await
         .unwrap()

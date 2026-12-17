@@ -112,11 +112,13 @@ fn requirements_fixture_with_work(
   Arc<Execution>,
   Arc<FactoryNodeExecutorRegistry>,
 ) {
-  // Supply the reviewed caller payload directly when qualifying the branch as a root.
+  // Supply reviewed Issue data at the ordinary entry, keeping the PR router
+  // when the same released Flow also supports follow-up Work.
+  let issue_entry = ordinary_delivery_entry(&template);
   template
     .nodes
     .iter_mut()
-    .find(|node| node.key == template.entry)
+    .find(|node| node.key == issue_entry)
     .unwrap()
     .input_binding = FlowInputBinding::new(
     BTreeMap::new(),
@@ -137,6 +139,22 @@ fn requirements_fixture_with_work(
   )])
   .unwrap();
   (admission, execution, Arc::new(registry))
+}
+
+fn ordinary_delivery_entry(template: &FlowDefinitionTemplate) -> FactoryKey {
+  template
+    .transitions
+    .iter()
+    .find_map(|route| {
+      if route.predecessor() == &template.entry
+        && route.outcome() == &key("initial_delivery")
+        && let FlowTransitionTarget::Node(node) = route.target()
+      {
+        return Some(node.clone());
+      }
+      None
+    })
+    .unwrap_or_else(|| template.entry.clone())
 }
 
 #[test]
@@ -3119,6 +3137,11 @@ async fn ticket_delivery_development_after_wait(
 enum DevelopmentInput<'a> {
   IssueSize(&'a str),
   PullRequest(Value),
+  AdmittedPullRequest {
+    payload: Value,
+    work: Box<WorkEnvelope>,
+    store: Arc<testing::InMemoryFactoryConfigurationStore>,
+  },
 }
 
 async fn run_development(
@@ -3134,13 +3157,16 @@ async fn run_development(
   FactoryKey,
   Arc<testing::InMemoryFactoryConfigurationStore>,
 ) {
-  let (size, rework) = match input {
-    DevelopmentInput::IssueSize(size) => (size, None),
-    DevelopmentInput::PullRequest(payload) => ("small", Some(payload)),
+  let (size, rework, rework_work, existing_store) = match input {
+    DevelopmentInput::IssueSize(size) => (size, None, None, None),
+    DevelopmentInput::PullRequest(payload) => ("small", Some(payload), None, None),
+    DevelopmentInput::AdmittedPullRequest { payload, work, store } => {
+      ("small", Some(payload), Some(*work), Some(store))
+    }
   };
   let mut summary = json!({"work_kind":"defect","size":size,"risk":"low",
     "recommended_route":"requirements","component":"api","severity":"low","dependencies":[]});
-  let input = if template.entry == key("reproduction-needed") {
+  let input = if ordinary_delivery_entry(&template) == key("reproduction-needed") {
     summary["work_kind"] = json!("feature_request");
     summary["priority"] = json!("low");
     summary["reproducibility"] = json!("unknown");
@@ -3208,7 +3234,7 @@ async fn run_development(
   };
   let template = without_protected_test_pool(template);
   let (admission, execution) = if rework.is_some() {
-    let work = testing::factory_node_journal_contract_fixture().admission.work;
+    let work = rework_work.unwrap_or_else(|| testing::factory_node_journal_contract_fixture().admission.work);
     crate::factory_flow_tests::configured_fixture_with_profiles(template, work, configure)
   } else {
     let (admission, execution, _) = delivery_fixture_with_profiles(template, input, configure);
@@ -3229,7 +3255,8 @@ async fn run_development(
   let expects_delayed_observation = restart_after_write
     .as_ref()
     .is_some_and(|publisher| publisher.lose_first_recovery_probe.load(Ordering::SeqCst));
-  let store = Arc::new(testing::InMemoryFactoryConfigurationStore::new());
+  let existing = existing_store.is_some();
+  let store = existing_store.unwrap_or_else(|| Arc::new(testing::InMemoryFactoryConfigurationStore::new()));
   let registry = if let Some(publisher) = publisher {
     let definition = admission
       .flow
@@ -3270,7 +3297,7 @@ async fn run_development(
   };
   let project = admission.work.subject().project_id();
   store.seed_project(project).unwrap();
-  if qualifies_publication {
+  if qualifies_publication && !existing {
     publish_manual_delivery_configuration(&admission, &store).await;
   } else {
     store
@@ -3283,6 +3310,9 @@ async fn run_development(
   let audit = testing::management_mutation_with_request((), "ticket-delivery-development")
     .audit()
     .clone();
+  let origin_to_hide = rework.as_ref().and_then(|payload| {
+    expects_delayed_observation.then(|| serde_json::from_value::<FactoryRunId>(payload["origin_run"].clone()).unwrap())
+  });
   let incoming = rework.map(|mut payload| {
     payload["head"] = json!(exact.base_revision());
     let schema = octacity_server_store::PrReworkIntent::execution_input(&admission.flow).unwrap();
@@ -3325,6 +3355,9 @@ async fn run_development(
       .as_ref()
       .is_some_and(|publisher| publisher.lost.load(Ordering::SeqCst))
     {
+      if let Some(origin) = origin_to_hide {
+        store.forget_factory_run_fixture(origin).unwrap();
+      }
       claim = claim_run(store.as_ref(), run, tick).await;
       owner = make_owner();
       restart_after_write = None;
@@ -3987,6 +4020,7 @@ async fn publish_manual_delivery_configuration(
       repository_id: admission.work.subject().repository().unwrap().repository_id(),
       outcome,
       review_url: true,
+      review_branch_update: true,
       permissions: Default::default(),
     })
     .unwrap();
@@ -4780,4 +4814,389 @@ fn assert_delivery_card(snapshot: &FactoryRunSnapshot, record: &FlowNodeRecord, 
   assert!(
     matches!(content, octacity_server_store::IssueOutcomeContent::Custom { title: name } if name.as_str() == title)
   );
+}
+
+struct SummaryRecoveryClock {
+  time: std::sync::atomic::AtomicI64,
+  claim_wait: std::sync::atomic::AtomicI64,
+}
+impl crate::FactoryExecutionClock for SummaryRecoveryClock {
+  fn now(&self) -> Result<octacity_server_domain::Timestamp, ApplicationError> {
+    let wait = self.claim_wait.swap(0, Ordering::SeqCst);
+    Ok(at(self.time.fetch_add(wait, Ordering::SeqCst)))
+  }
+}
+
+struct SummaryRecoveryPublisher {
+  accepted: FactoryCandidatePublication,
+  retry_delay_millis: std::sync::atomic::AtomicI64,
+  comment_visible: AtomicBool,
+  posts: std::sync::atomic::AtomicUsize,
+}
+#[async_trait]
+impl FactoryCandidatePublisher for SummaryRecoveryPublisher {
+  async fn observe(
+    &self,
+    request: &FactoryCandidatePublicationRequest,
+  ) -> Result<Option<FactoryCandidatePublication>, ApplicationError> {
+    let delay = self.retry_delay_millis.swap(0, Ordering::SeqCst);
+    if delay > 0 {
+      return Err(ApplicationError::PublicationDeferred(at(
+        request.started_at.unix_millis() + delay,
+      )));
+    }
+    let mut observation = self.accepted.clone();
+    observation.operation_id = request.operation_id;
+    observation.facts = observation
+      .facts
+      .with_summary_observation(if self.comment_visible.load(Ordering::SeqCst) {
+        crate::FactoryReviewSummaryObservation::Confirmed
+      } else {
+        crate::FactoryReviewSummaryObservation::Missing
+      });
+    Ok(Some(observation))
+  }
+  async fn publish(
+    &self,
+    _: &FactoryCandidatePublicationRequest,
+  ) -> Result<FactoryCandidatePublication, ApplicationError> {
+    panic!("a summary worker must never push a branch")
+  }
+  async fn reconcile_summary(
+    &self,
+    _: &FactoryCandidatePublicationRequest,
+  ) -> Result<FactoryCandidatePublication, ApplicationError> {
+    self.posts.fetch_add(1, Ordering::SeqCst);
+    Err(ApplicationError::unavailable())
+  }
+  async fn cancel(
+    &self,
+    _: &FactoryCandidatePublicationRequest,
+    _: octacity_server_domain::Timestamp,
+  ) -> Result<Option<BudgetUsage>, ApplicationError> {
+    panic!("a summary worker must never cancel the accepted branch operation")
+  }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SummaryRecoveryCase {
+  LostPushResponse,
+  Closed,
+  SnapshotUnavailable,
+  RetryAfterExpiry,
+  AttemptLookupUnavailable,
+  OutboxRemoved,
+}
+
+#[test]
+fn ticket_delivery_v15_recovers_one_pr_update_after_the_write_response_is_lost() {
+  assert_v15_summary_recovery(SummaryRecoveryCase::LostPushResponse);
+}
+
+#[test]
+fn ticket_delivery_v15_recovers_a_pending_summary_on_a_closed_pr() {
+  assert_v15_summary_recovery(SummaryRecoveryCase::Closed);
+}
+
+#[test]
+fn ticket_delivery_v15_summary_expires_when_its_run_snapshot_is_unavailable() {
+  assert_v15_summary_recovery(SummaryRecoveryCase::SnapshotUnavailable);
+}
+
+#[test]
+fn ticket_delivery_v15_summary_expires_when_provider_backoff_exceeds_its_window() {
+  assert_v15_summary_recovery(SummaryRecoveryCase::RetryAfterExpiry);
+}
+
+#[test]
+fn ticket_delivery_v15_summary_recovers_the_rest_of_a_batch_after_a_lookup_failure() {
+  assert_v15_summary_recovery(SummaryRecoveryCase::AttemptLookupUnavailable);
+}
+
+#[test]
+fn ticket_delivery_v15_summary_recovers_the_rest_of_a_batch_after_retention_removes_an_effect() {
+  assert_v15_summary_recovery(SummaryRecoveryCase::OutboxRemoved);
+}
+
+fn assert_v15_summary_recovery(scenario: SummaryRecoveryCase) {
+  let behavior = if scenario == SummaryRecoveryCase::LostPushResponse {
+    PublicationCase::LostResponse
+  } else {
+    PublicationCase::ClosedAfterWrite
+  };
+  crate::factory_flow_tests::run_ready(async {
+    let checked = || TicketDeliveryChecks {
+      review: ["satisfied"; 2],
+      repository: ["passed"; 2],
+      candidates: Mutex::default(),
+      review_ttl_millis: None,
+      validation_ttl_millis: None,
+    };
+    let publisher = |behavior| {
+      Arc::new(Publisher {
+        behavior,
+        lost: AtomicBool::new(false),
+        lose_first_recovery_probe: AtomicBool::new(behavior == PublicationCase::LostResponse),
+        writes: Mutex::default(),
+        requests: Mutex::default(),
+      })
+    };
+    let template = || {
+      let (mut template, _, _) = publication_permissions(crate::delivery_v15_template_fixture());
+      bind_baseline_observation_schema(&mut template);
+      template
+    };
+    let (origin, terminal, store) = run_development(
+      template(),
+      checked(),
+      Some(publisher(PublicationCase::Normal)),
+      None,
+      0,
+      DevelopmentInput::IssueSize("small"),
+      true,
+    )
+    .await;
+    assert_eq!(terminal, key("delivered_for_review"));
+    let (_, original) = origin.resolved_terminal_result().unwrap().unwrap();
+    let receipt: FactoryDigest = serde_json::from_value(original.payload().value()["receipt"].clone()).unwrap();
+    let (material, _) = octacity_server_store::PrReworkMaterial::from_publication(&origin, receipt)
+      .unwrap()
+      .unwrap();
+    let candidate = original.discovery().unwrap().published_candidate().unwrap();
+    let exact = candidate.exact();
+    let head = candidate.candidate_revision();
+    let branch = &original.payload().value()["external"]["branch_reference"];
+    let work = WorkEnvelope::new(
+      WorkEnvelopeId::generate(),
+      origin.work.configuration().clone(),
+      "rework-follow-up".parse().unwrap(),
+      ExactSubject::new(exact.project_id(), exact.repository_id(), head.clone()),
+      origin.work.artifacts().clone(),
+      WorkClassification::new(
+        origin.work.priority(),
+        origin.work.risk(),
+        origin.work.metadata().clone(),
+      ),
+    )
+    .unwrap();
+    let payload = json!({
+      "branch":branch, "native_repository":"417", "origin_run":origin.run.id(), "publication":receipt,
+      "triggers":[FactoryDigest::from_bytes([99;32])], "remediation":["Address the authorized findings."],
+      "material":material,
+    });
+    let publisher = publisher(behavior);
+    let (rework, terminal, store) = run_development(
+      template(),
+      checked(),
+      Some(publisher.clone()),
+      None,
+      0,
+      DevelopmentInput::AdmittedPullRequest {
+        payload,
+        work: Box::new(work),
+        store,
+      },
+      true,
+    )
+    .await;
+    assert_eq!(terminal, key("pull_request_updated"));
+    let (_, result) = rework.resolved_terminal_result().unwrap().unwrap();
+    let external = &result.payload().value()["external"];
+    assert_eq!(external["review_identity"], "23");
+    assert_eq!(external["branch_reference"], *branch);
+    assert_eq!(external["summary_pending"], true);
+    assert_eq!(external["remote_head"], result.payload().value()["candidate_revision"]);
+    let update = {
+      let requests = publisher.requests.lock().unwrap();
+      assert_eq!(
+        requests.len(),
+        1,
+        "recovering an applied push must only observe the branch"
+      );
+      requests[0].rework.clone().unwrap()
+    };
+    assert_eq!(update.head, *head);
+    assert_eq!(update.publication, receipt);
+    assert_ne!(update.update_id, receipt);
+    assert_eq!(update.repository.as_str(), "417");
+    let queued: Vec<_> = rework
+      .outbox
+      .iter()
+      .filter(|row| row.kind.as_str().starts_with("delivery.review-summary."))
+      .collect();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].operation_id, update.update_id);
+    assert_eq!(queued[0].state, octacity_server_store::FactoryOutboxState::Pending);
+    assert_eq!(queued[0].input_digest, result.digest().unwrap());
+
+    use crate::{FactoryOutboxDispatcher, FactoryReporterWorkerSettings, FactoryReviewSummaryWorker};
+    let definition = rework
+      .admitted_flow
+      .closure()
+      .definition(result.input().definition())
+      .unwrap();
+    let node = definition.node(result.input().node()).unwrap();
+    let accepted = publisher.writes.lock().unwrap().values().next().unwrap().clone();
+    let remote = Arc::new(SummaryRecoveryPublisher {
+      accepted,
+      retry_delay_millis: if scenario == SummaryRecoveryCase::RetryAfterExpiry {
+        1_000_000.into()
+      } else {
+        7.into()
+      },
+      comment_visible: AtomicBool::new(false),
+      posts: Default::default(),
+    });
+    let started = queued[0].available_at;
+    let clock = Arc::new(SummaryRecoveryClock {
+      time: started.unix_millis().into(),
+      claim_wait: 2.into(),
+    });
+    let make_worker = |owner: &str| {
+      FactoryReviewSummaryWorker::new(
+        Arc::new(
+          FactoryCandidatePublicationAction::new(
+            node.action().unwrap().plugin().clone(),
+            remote.clone(),
+            node.outcome(&key("published")).unwrap().clone(),
+          )
+          .with_run_store(store.clone()),
+        ),
+        FactoryReporterWorkerSettings::new(
+          key(owner),
+          100,
+          if matches!(
+            scenario,
+            SummaryRecoveryCase::AttemptLookupUnavailable | SummaryRecoveryCase::OutboxRemoved
+          ) {
+            2
+          } else {
+            1
+          },
+        )
+        .unwrap(),
+        clock.clone(),
+      )
+    };
+    if behavior == PublicationCase::ClosedAfterWrite {
+      store.forget_factory_run_fixture(origin.run.id()).unwrap();
+    }
+
+    let expected_posts = usize::from(behavior == PublicationCase::LostResponse);
+    let attempt = rework
+      .flow
+      .attempts
+      .iter()
+      .find(|attempt| attempt.id() == result.node_attempt_id())
+      .unwrap();
+    let worker = make_worker("summary-first");
+    let expired = at(attempt.deadline().unix_millis() + attempt.budget().max_elapsed_millis() as i64);
+    if matches!(
+      scenario,
+      SummaryRecoveryCase::AttemptLookupUnavailable | SummaryRecoveryCase::OutboxRemoved
+    ) {
+      let earlier = at(started.unix_millis() - 1);
+      let interrupted = FactoryDigest::from_bytes([82; 32]);
+      store
+        .seed_outbox_with_unavailable_attempt_fixture(octacity_server_store::FactoryOutboxRecord::pending(
+          interrupted,
+          rework.run.id(),
+          queued[0].kind.clone(),
+          FactoryDigest::from_bytes([83; 32]),
+          earlier,
+          earlier,
+        ))
+        .unwrap();
+      if scenario == SummaryRecoveryCase::OutboxRemoved {
+        store.remove_outbox_on_settlement_fixture(interrupted).unwrap();
+      }
+      remote.retry_delay_millis.store(0, Ordering::SeqCst);
+      remote.comment_visible.store(true, Ordering::SeqCst);
+      let progress = worker.dispatch_once(started).await.unwrap();
+      assert_eq!(
+        (progress.claimed, progress.delivered, progress.retrying, progress.failed),
+        (
+          2,
+          1,
+          u16::from(scenario == SummaryRecoveryCase::AttemptLookupUnavailable),
+          0
+        )
+      );
+      assert_eq!(remote.posts.load(Ordering::SeqCst), 0);
+      return;
+    }
+    if matches!(
+      scenario,
+      SummaryRecoveryCase::SnapshotUnavailable | SummaryRecoveryCase::RetryAfterExpiry
+    ) {
+      let when = if scenario == SummaryRecoveryCase::SnapshotUnavailable {
+        store
+          .set_factory_snapshot_unavailable_fixture(rework.run.id(), true)
+          .unwrap();
+        expired
+      } else {
+        started
+      };
+      let settled = worker.dispatch_once(when).await.unwrap();
+      assert_eq!((settled.failed, settled.retrying), (1, 0));
+      store
+        .set_factory_snapshot_unavailable_fixture(rework.run.id(), false)
+        .unwrap();
+      assert_eq!(remote.posts.load(Ordering::SeqCst), 0);
+      assert_eq!(worker.dispatch_once(expired).await.unwrap().claimed, 0);
+      let completed = store.factory_run_snapshot(rework.run.id()).await.unwrap();
+      assert_eq!(
+        completed
+          .outbox
+          .iter()
+          .filter(|row| row.operation_id == update.update_id)
+          .max_by_key(|row| row.order_key())
+          .unwrap()
+          .failure,
+        Some(octacity_server_store::FactoryOutboxFailure::Exhausted),
+      );
+      return;
+    }
+
+    let unavailable = worker.dispatch_once(started).await.unwrap();
+    assert_eq!((unavailable.claimed, unavailable.retrying), (1, 1));
+    assert_eq!(remote.posts.load(Ordering::SeqCst), 0);
+    let just_before_retry = at(started.unix_millis() + 8);
+    assert_eq!(worker.dispatch_once(just_before_retry).await.unwrap().claimed, 0);
+    let unknown_post = worker.dispatch_once(at(started.unix_millis() + 9)).await.unwrap();
+    assert_eq!(unknown_post.retrying, 1);
+    assert_eq!(remote.posts.load(Ordering::SeqCst), expected_posts);
+
+    let restarted = make_worker("summary-restarted");
+    let still_missing = restarted.dispatch_once(at(started.unix_millis() + 10)).await.unwrap();
+    assert_eq!(still_missing.retrying, 1);
+    assert_eq!(remote.posts.load(Ordering::SeqCst), expected_posts);
+    remote.comment_visible.store(true, Ordering::SeqCst);
+    let after_write_deadline = at(attempt.deadline().unix_millis() + 1);
+    clock.time.store(after_write_deadline.unix_millis(), Ordering::SeqCst);
+    let recovered = restarted.dispatch_once(after_write_deadline).await.unwrap();
+    assert_eq!(recovered.delivered, 1);
+    assert_eq!(remote.posts.load(Ordering::SeqCst), expected_posts);
+    let completed = store.factory_run_snapshot(rework.run.id()).await.unwrap();
+    assert_eq!(
+      completed
+        .resolved_terminal_result()
+        .unwrap()
+        .unwrap()
+        .1
+        .digest()
+        .unwrap(),
+      result.digest().unwrap()
+    );
+    assert_eq!(
+      completed
+        .outbox
+        .iter()
+        .filter(|row| row.operation_id == update.update_id)
+        .max_by_key(|row| row.order_key())
+        .unwrap()
+        .state,
+      octacity_server_store::FactoryOutboxState::Delivered
+    );
+  });
 }

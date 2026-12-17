@@ -1,6 +1,7 @@
 //! Public plugin operations over HTTP fixtures and installed HTTPS API trust.
 #[path = "https_tests.rs"]
 mod https;
+mod review_branch_update;
 use super::*;
 use octacity_delivery_protocol::{DeliveryIntent, ReviewState, decode_request};
 use sha2::{Digest as _, Sha256};
@@ -271,9 +272,22 @@ fn captured_candidate(root: &std::path::Path, plugin: &mut GithubPlugin, intent:
   git(&source, &["add", "."]);
   git(&source, &["commit", "-m", "accepted candidate"]);
   intent.candidate_revision = git(&source, &["rev-parse", "HEAD"]);
-  let bundle_path = root.join("candidate.bundle");
+  let base = intent.base_revision.clone();
+  capture_artifacts(&source, plugin, intent, &base);
+  // A local forge boundary exercises real Git without permitting file remotes in installed configuration.
+  plugin
+    .config
+    .repositories
+    .get_mut(&intent.repository.repository_locator)
+    .unwrap()
+    .remote = url::Url::from_file_path(&remote).unwrap().to_string();
+}
+
+fn capture_artifacts(source: &Path, plugin: &GithubPlugin, intent: &mut DeliveryIntent, parent: &str) {
+  let scratch = tempfile::tempdir_in(source.parent().unwrap()).unwrap();
+  let bundle_path = scratch.path().join("candidate.bundle");
   git(
-    &source,
+    source,
     &[
       "bundle",
       "create",
@@ -285,13 +299,17 @@ fn captured_candidate(root: &std::path::Path, plugin: &mut GithubPlugin, intent:
   let bundle = fs::read(bundle_path).unwrap();
   intent.bundle.sha256 = hex::encode(Sha256::digest(&bundle));
   intent.bundle.size_bytes = bundle.len() as u64;
+  let content = fs::read(source.join("README.md")).unwrap();
+  let changed = serde_json::json!([{"status":"M","path":"README.md","old_mode":"100644","new_mode":"100644",
+    "content_sha256":hex::encode(Sha256::digest(content))}]);
   let manifest: octacity_protocol::CapturedChangeSetManifestV1 = serde_json::from_value(serde_json::json!({
-    "format_version":1,"base_revision":intent.base_revision,"candidate_revision":intent.candidate_revision,
+    "format_version":1,"base_revision":parent,"candidate_revision":intent.candidate_revision,
     "node_attempt_id":"accepted-attempt","capture_tool":{"identity":"capture","version":"1","sha256":"f".repeat(64)},
-    "changed_paths":[{"status":"M","path":"README.md","old_mode":"100644","new_mode":"100644","content_sha256":hex::encode(Sha256::digest(b"accepted candidate\n"))}],
-    "cumulative_changes":{"base_revision":intent.base_revision,"changed_paths":[{"status":"M","path":"README.md","old_mode":"100644","new_mode":"100644","content_sha256":hex::encode(Sha256::digest(b"accepted candidate\n"))}]},
+    "changed_paths":changed,
+    "cumulative_changes":{"base_revision":intent.base_revision,"changed_paths":changed},
     "bundle":{"name":"change-set.bundle","size_bytes":bundle.len(),"sha256":intent.bundle.sha256}
-  })).unwrap();
+  }))
+  .unwrap();
   let mut bytes = serde_json::to_vec(&manifest).unwrap();
   bytes.push(b'\n');
   intent.manifest.sha256 = hex::encode(Sha256::digest(&bytes));
@@ -306,13 +324,6 @@ fn captured_candidate(root: &std::path::Path, plugin: &mut GithubPlugin, intent:
       &bytes,
     );
   }
-  // A local forge boundary exercises real Git without permitting file remotes in installed configuration.
-  plugin
-    .config
-    .repositories
-    .get_mut(&intent.repository.repository_locator)
-    .unwrap()
-    .remote = url::Url::from_file_path(&remote).unwrap().to_string();
 }
 
 #[tokio::test]
@@ -349,6 +360,13 @@ async fn publication_uses_only_its_installed_private_directory_for_git_scratch()
 async fn forge_server(
   replies: Vec<(&'static str, &'static str, u16, serde_json::Value)>,
 ) -> (url::Url, tokio::task::JoinHandle<()>) {
+  forge_server_before_reply(replies, || {}).await
+}
+
+async fn forge_server_before_reply(
+  replies: Vec<(&'static str, &'static str, u16, serde_json::Value)>,
+  mut before_reply: impl FnMut() + Send + 'static,
+) -> (url::Url, tokio::task::JoinHandle<()>) {
   let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
   let endpoint = url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
   let task = tokio::spawn(async move {
@@ -384,13 +402,21 @@ async fn forge_server(
       socket.read_exact(&mut body).await.unwrap();
       if method == "POST" {
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(json["head"], "review/accepted-candidate");
-        assert_eq!(json["base"], "main");
-        assert_eq!(json["title"], "Accepted candidate");
-        assert!(json.get("merge").is_none());
+        if path.contains("/comments") {
+          assert_eq!(json, value["expected_request"]);
+        } else {
+          assert_eq!(json["head"], "review/accepted-candidate");
+          assert_eq!(json["base"], "main");
+          assert_eq!(json["title"], "Accepted candidate");
+          assert!(json.get("merge").is_none());
+        }
       }
+      let extra_headers = value["retry_after_seconds"]
+        .as_u64()
+        .map_or_else(String::new, |seconds| format!("Retry-After: {seconds}\r\n"));
       let body = serde_json::to_vec(&value).unwrap();
-      socket.write_all(format!("HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).await.unwrap();
+      before_reply();
+      socket.write_all(format!("HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{extra_headers}Connection: close\r\n\r\n", body.len()).as_bytes()).await.unwrap();
       socket.write_all(&body).await.unwrap();
     }
   });

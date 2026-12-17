@@ -5,7 +5,7 @@ use octacity_server_store_postgres::PostgresStore;
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL"]
 async fn pending_delivery_recovers_a_lost_reply_without_a_second_effect() {
-  let (database, mut pilot, run) = admitted().await;
+  let (database, mut pilot, run, epoch) = admitted().await;
   let fixture = &mut pilot.fixture;
   let profile = &pilot.profile;
   let directory = fixture.root.path().join("github");
@@ -24,7 +24,7 @@ async fn pending_delivery_recovers_a_lost_reply_without_a_second_effect() {
   );
   assert_eq!(
     reporting_worker(fixture, managed_projector(fixture, profile), "before-restart", 10000)
-      .run_once(time(120))
+      .run_once(time(epoch + 120))
       .await
       .unwrap()
       .retrying,
@@ -36,10 +36,10 @@ async fn pending_delivery_recovers_a_lost_reply_without_a_second_effect() {
   fixture.store = Arc::new(PostgresStore::new(database.pool.clone()));
   assert_eq!(fixture.store.factory_run_snapshot(run).await.unwrap(), uncertain);
   public_receipt(&database, run, status(&uncertain)).await;
-  fixture.clock.0.store(220, Ordering::SeqCst);
+  fixture.clock.0.store(epoch + 220, Ordering::SeqCst);
   assert_eq!(
     reporting_worker(fixture, managed_projector(fixture, profile), "after-restart", 10000)
-      .run_once(time(220))
+      .run_once(time(epoch + 220))
       .await
       .unwrap()
       .delivered,
@@ -57,10 +57,10 @@ async fn pending_delivery_recovers_a_lost_reply_without_a_second_effect() {
     .filter(|call| call["message"]["command"]["operation"] == "apply")
     .count();
   assert_eq!(writes, 1);
-  fixture.clock.0.store(10000, Ordering::SeqCst);
+  fixture.clock.0.store(epoch + 10000, Ordering::SeqCst);
   assert_eq!(
     reporting_worker(fixture, managed_projector(fixture, profile), "settled", 10000)
-      .run_once(time(10000))
+      .run_once(time(epoch + 10000))
       .await
       .unwrap()
       .claimed,
@@ -73,7 +73,7 @@ async fn pending_delivery_recovers_a_lost_reply_without_a_second_effect() {
 #[ignore = "requires disposable PostgreSQL"]
 async fn failed_or_revoked_delivery_stays_distinct_from_the_accepted_result_after_reopen() {
   for reason in ["revoked", "permanent", "exhausted", "expired"] {
-    let (database, mut pilot, run) = admitted().await;
+    let (database, mut pilot, run, epoch) = admitted().await;
     let fixture = &mut pilot.fixture;
     let directory = fixture.root.path().join("github");
     let accepted = fixture.store.factory_run_snapshot(run).await.unwrap();
@@ -89,7 +89,7 @@ async fn failed_or_revoked_delivery_stays_distinct_from_the_accepted_result_afte
       "first-failure",
       10000,
     )
-    .run_once(time(120))
+    .run_once(time(epoch + 120))
     .await
     .unwrap();
     if reason == "permanent" {
@@ -110,7 +110,7 @@ async fn failed_or_revoked_delivery_stays_distinct_from_the_accepted_result_afte
     let calls_before_recovery = captured_requests(&directory);
     fixture.store = Arc::new(PostgresStore::new(database.pool.clone()));
     assert_eq!(fixture.store.factory_run_snapshot(run).await.unwrap(), interrupted);
-    let resumed_at = time(if reason == "expired" { 10000 } else { 220 });
+    let resumed_at = time(epoch + if reason == "expired" { 10000 } else { 220 });
     fixture.clock.0.store(resumed_at.unix_millis(), Ordering::SeqCst);
     if reason == "revoked" {
       grant(
@@ -165,7 +165,7 @@ async fn failed_or_revoked_delivery_stays_distinct_from_the_accepted_result_afte
         "restart cannot renew the original delivery deadline"
       );
     }
-    fixture.clock.0.store(10000, Ordering::SeqCst);
+    fixture.clock.0.store(epoch + 10000, Ordering::SeqCst);
     assert_eq!(
       reporting_worker(
         fixture,
@@ -173,7 +173,7 @@ async fn failed_or_revoked_delivery_stays_distinct_from_the_accepted_result_afte
         "after-exhaustion",
         10000
       )
-      .run_once(time(10000))
+      .run_once(time(epoch + 10000))
       .await
       .unwrap()
       .claimed,
@@ -183,7 +183,7 @@ async fn failed_or_revoked_delivery_stays_distinct_from_the_accepted_result_afte
   }
 }
 
-async fn admitted() -> (database::TestDatabase, Pilot<PostgresStore>, FactoryRunId) {
+async fn admitted() -> (database::TestDatabase, Pilot<PostgresStore>, FactoryRunId, i64) {
   let database = database::TestDatabase::migrated().await;
   let labels = ["approved", "rejected"];
   let (fixture, profile) = fixture_with_policy(
@@ -198,6 +198,9 @@ async fn admitted() -> (database::TestDatabase, Pilot<PostgresStore>, FactoryRun
   )
   .await;
   let fixture = fixture.into_postgres(database.pool.clone()).await;
+  // Keep the controlled recovery milestones ahead of PostgreSQL's live lease check.
+  let epoch = database.database_time_millis().await + 60_000;
+  fixture.clock.0.store(epoch + 100, Ordering::SeqCst);
   let pilot = pipeline_with_target(fixture, profile, &labels, None).await;
   let source = pilot
     .fixture
@@ -210,10 +213,10 @@ async fn admitted() -> (database::TestDatabase, Pilot<PostgresStore>, FactoryRun
     &pilot.fixture,
     managed_projector(&pilot.fixture, &pilot.profile),
     run,
-    100,
+    epoch + 100,
   )
   .await;
-  (database, pilot, run)
+  (database, pilot, run, epoch)
 }
 
 fn status(snapshot: &FactoryRunSnapshot) -> &FactoryOutboxRecord {

@@ -23,6 +23,7 @@ async fn legacy_issue_reporter_does_not_guess_an_operation_from_another_intent_o
 
 async fn issue_projection_ownership(legacy: bool) {
   let (fixture, database, store) = standalone("opaque-tracker").await;
+  let time = fixture.timeline();
   let (_, profile, command) = manual_issue(&store, &fixture).await;
   let accepted = store.transition_issue(management_mutation(command)).await.unwrap();
   let before = store
@@ -38,7 +39,7 @@ async fn issue_projection_ownership(legacy: bool) {
     .pop()
     .unwrap();
   let operation = before.record.operation_id;
-  fixture.clock.0.store(120, Ordering::SeqCst);
+  fixture.clock.0.store(time(120).unix_millis(), Ordering::SeqCst);
   if legacy {
     // Restore frozen pre-operation-routing publications in this private test DB.
     // A resolution may share an Issue revision while selecting another writer.
@@ -109,6 +110,7 @@ async fn issue_projection_ownership(legacy: bool) {
 #[ignore = "requires disposable OCTACITY_POSTGRES_URL"]
 async fn issue_reporter_resolver_preserves_an_explicit_connection_pin_against_an_equally_granted_alias() {
   let (fixture, database, store) = standalone("opaque-tracker").await;
+  let time = fixture.timeline();
   let (issue, profile, command) = manual_issue(&store, &fixture).await;
   let (original, _) = managed_access_named(
     &fixture,
@@ -161,7 +163,7 @@ async fn issue_reporter_resolver_preserves_an_explicit_connection_pin_against_an
     .await
     .unwrap();
   let accepted = store.transition_issue(management_mutation(command)).await.unwrap();
-  fixture.clock.0.store(120, Ordering::SeqCst);
+  fixture.clock.0.store(time(120).unix_millis(), Ordering::SeqCst);
   let worker = issue_worker_with_connections(
     &fixture,
     store.clone(),
@@ -183,6 +185,7 @@ async fn issue_reporter_resolver_preserves_an_explicit_connection_pin_against_an
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn issue_reporter_receipts_remain_visible_after_retry_and_delivery() {
   let (fixture, database, store) = standalone("receipt-history-tracker").await;
+  let time = fixture.timeline();
   let (_, profile, command) = manual_issue(&store, &fixture).await;
   let accepted = store
     .transition_issue(management_mutation(command))
@@ -199,7 +202,7 @@ async fn issue_reporter_receipts_remain_visible_after_retry_and_delivery() {
   let mode = fixture.root.path().join("receipt-history-tracker/reporter-mode.json");
   std::fs::write(&mode, br#"{"failure":{"class":"transient","retry_after_millis":null}}"#).unwrap();
   let worker = issue_worker(&fixture, store.clone(), vec![profile]);
-  fixture.clock.0.store(120, Ordering::SeqCst);
+  fixture.clock.0.store(time(120).unix_millis(), Ordering::SeqCst);
   assert_eq!(worker.run_once(time(120)).await.unwrap().retrying, 1);
   let retrying = store
     .issue_push_projections(accepted.project_id, accepted.id, &scope, None, 20)
@@ -209,7 +212,7 @@ async fn issue_reporter_receipts_remain_visible_after_retry_and_delivery() {
   assert_eq!(retrying[0].record.operation_id, operation);
   assert_eq!(retrying[0].record.attempt, 1);
   std::fs::write(&mode, "{}").unwrap();
-  fixture.clock.0.store(220, Ordering::SeqCst);
+  fixture.clock.0.store(time(220).unix_millis(), Ordering::SeqCst);
   assert_eq!(worker.run_once(time(220)).await.unwrap().delivered, 1);
   let delivered = store
     .issue_push_projections(accepted.project_id, accepted.id, &scope, None, 20)
@@ -236,6 +239,7 @@ async fn issue_reporter_receipts_remain_visible_after_retry_and_delivery() {
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn manual_issue_push_recovers_unknown_response_without_a_run_or_retargeting() {
   let (fixture, database, store) = standalone("opaque-tracker").await;
+  let time = fixture.timeline();
   let project = fixture.input.project_id();
   let (_, profile, command) = manual_issue(&store, &fixture).await;
   let accepted = store
@@ -245,15 +249,15 @@ async fn manual_issue_push_recovers_unknown_response_without_a_run_or_retargetin
   let make_worker = |store| issue_worker(&fixture, store, vec![profile.clone()]);
   let mode = fixture.root.path().join("opaque-tracker/reporter-mode.json");
   std::fs::write(&mode, r#"{"lose_project_response":true}"#).unwrap();
-  fixture.clock.0.store(120, Ordering::SeqCst);
+  fixture.clock.0.store(time(120).unix_millis(), Ordering::SeqCst);
   assert_eq!(
     make_worker(store.clone()).run_once(time(120)).await.unwrap().retrying,
     1
   );
   // A newer reviewed mapping affects future intents, never the already accepted effect.
-  replace_with_removal(store.as_ref(), &accepted.issue, accepted.issue.status_id, 150).await;
+  replace_with_removal(store.as_ref(), &accepted.issue, accepted.issue.status_id, time(150)).await;
   std::fs::write(&mode, "{}").unwrap();
-  fixture.clock.0.store(220, Ordering::SeqCst);
+  fixture.clock.0.store(time(220).unix_millis(), Ordering::SeqCst);
   let restarted = Arc::new(octacity_server_store_postgres::PostgresStore::new(
     database.pool.clone(),
   ));
@@ -324,7 +328,7 @@ async fn replace_with_removal(
   store: &impl IssueSourceMappingStore,
   issue: &IssueRevision,
   target: IssueStatusId,
-  at: i64,
+  at: Timestamp,
 ) {
   let previous = store
     .issue_source_mapping(
@@ -362,8 +366,8 @@ async fn replace_with_removal(
         labels: vec!["custom-ready".into()],
         states: vec![],
       }),
-      idempotency_key: IdempotencyKey::new(format!("replace-{at}")).unwrap(),
-      published_at: time(at),
+      idempotency_key: IdempotencyKey::new(format!("replace-{}", at.unix_millis())).unwrap(),
+      published_at: at,
     }))
     .await
     .unwrap();
@@ -377,7 +381,10 @@ async fn standalone(
   Arc<octacity_server_store_postgres::PostgresStore>,
 ) {
   let database = TestDatabase::migrated().await;
-  let (fixture, _) = fixture_with_reporting(provider, None, true).await;
+  let (mut fixture, _) = fixture_with_reporting(provider, None, true).await;
+  fixture.time_origin = crate::runtime::postgres_test_support::future_time_origin(&database.pool).await;
+  let time = fixture.timeline();
+  fixture.clock.0.store(time(100).unix_millis(), Ordering::SeqCst);
   let store = Arc::new(octacity_server_store_postgres::PostgresStore::new(
     database.pool.clone(),
   ));
@@ -427,6 +434,7 @@ async fn manual_issue_in_scope<S>(
   fixture: &Fixture<S>,
   scope: &octacity_server_store::ManagementSecurityScope,
 ) -> (IssueRevision, FactoryReporterProfile, TransitionIssue) {
+  let time = fixture.timeline();
   let project = fixture.input.project_id();
   let issue = store
     .create_issue(scoped_issue_mutation(
@@ -601,7 +609,11 @@ async fn manual_issue_in_scope<S>(
 
   (issue, profile, command)
 }
-async fn disable_issue_push(store: &octacity_server_store_postgres::PostgresStore, issue: &IssueRevision) {
+async fn disable_issue_push(
+  store: &octacity_server_store_postgres::PostgresStore,
+  issue: &IssueRevision,
+  published_at: Timestamp,
+) {
   let scope = octacity_server_store::ManagementSecurityScope::trusted_network();
   let previous = store
     .issue_source_mapping(issue.project_id, issue.id, &scope, None)
@@ -632,7 +644,7 @@ async fn disable_issue_push(store: &octacity_server_store_postgres::PostgresStor
         states: vec![],
       }),
       idempotency_key: IdempotencyKey::new("disable-independent-issue-push").unwrap(),
-      published_at: time(116),
+      published_at,
     }))
     .await
     .unwrap();
@@ -678,16 +690,20 @@ fn issue_worker_with_connections<S>(
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn issue_reporter_upgrade_recovers_only_original_desired_material_once() {
   let (fixture, database, store) = standalone("upgrade-tracker").await;
+  let time = fixture.timeline();
   let (_, profile, command) = manual_issue(&store, &fixture).await;
   let accepted = store
     .transition_issue(management_mutation(command.clone()))
     .await
     .unwrap();
   // Restore only the previous technical schema; the genuine accepted mutation and desired state stay intact.
-  sqlx::query("DELETE FROM factory_outbox_records WHERE run_id IS NULL")
-    .execute(&database.pool)
-    .await
-    .unwrap();
+  sqlx::query(
+    "WITH unprojected AS (DELETE FROM factory_outbox_current WHERE run_id IS NULL) \
+     DELETE FROM factory_outbox_records WHERE run_id IS NULL",
+  )
+  .execute(&database.pool)
+  .await
+  .unwrap();
   sqlx::query("DELETE FROM factory_source_projection_intents")
     .execute(&database.pool)
     .await
@@ -717,7 +733,7 @@ async fn issue_reporter_upgrade_recovers_only_original_desired_material_once() {
       .unwrap(),
     octacity_server_store_postgres::MigrationStatus::Current
   );
-  fixture.clock.0.store(120, Ordering::SeqCst);
+  fixture.clock.0.store(time(120).unix_millis(), Ordering::SeqCst);
   assert_eq!(
     issue_worker(&fixture, store.clone(), vec![profile.clone()])
       .run_once(time(120))
@@ -751,6 +767,7 @@ async fn issue_and_factory_effects_share_native_order_and_preserve_independent_f
   for scope in ["independent", "overlap", "partial"] {
     let (memory, work_profile) = fixture("mixed-tracker").await;
     let (fixture, database) = super::ordering::postgres::postgres_fixture(memory).await;
+    let time = fixture.timeline();
     let work_projector = hosted(&fixture, vec![work_profile.clone()]);
     let run = queue(&fixture, work_projector).await;
     let before = fixture.store.factory_run_snapshot(run).await.unwrap();
@@ -774,7 +791,7 @@ async fn issue_and_factory_effects_share_native_order_and_preserve_independent_f
       .unwrap();
     // Switch current ownership explicitly. The already accepted Issue intent remains historical
     // ordered material; an active second producer is rejected by the separate triage tests.
-    disable_issue_push(&fixture.store, &accepted.issue).await;
+    disable_issue_push(&fixture.store, &accepted.issue, time(116)).await;
     let after_review = fixture
       .store
       .issue_push_projections(
@@ -811,11 +828,11 @@ async fn issue_and_factory_effects_share_native_order_and_preserve_independent_f
       serde_json::to_vec(&serde_json::json!({"c".repeat(64):"human-owned"})).unwrap(),
     )
     .unwrap();
-    fixture.clock.0.store(120, Ordering::SeqCst);
+    fixture.clock.0.store(time(120).unix_millis(), Ordering::SeqCst);
     let worker = issue_worker(&fixture, fixture.store.clone(), vec![work_profile, profile]);
     let first = worker.run_once(time(120)).await.unwrap();
     assert_eq!((first.retrying, first.delivered), (1, 1));
-    fixture.clock.0.store(220, Ordering::SeqCst);
+    fixture.clock.0.store(time(220).unix_millis(), Ordering::SeqCst);
     let final_pass = worker.run_once(time(220)).await.unwrap();
     assert_eq!(
       (final_pass.delivered, final_pass.failed),
@@ -843,9 +860,10 @@ async fn issue_and_factory_effects_share_native_order_and_preserve_independent_f
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn factory_only_dispatcher_does_not_consume_issue_projection_events() {
   let (fixture, database, store) = standalone("isolated-tracker").await;
+  let time = fixture.timeline();
   let (_, profile, command) = manual_issue(&store, &fixture).await;
   store.transition_issue(management_mutation(command)).await.unwrap();
-  fixture.clock.0.store(120, Ordering::SeqCst);
+  fixture.clock.0.store(time(120).unix_millis(), Ordering::SeqCst);
   struct WorkOnly;
   #[async_trait::async_trait]
   impl FactoryWorkStatusProjector for WorkOnly {
@@ -868,7 +886,7 @@ async fn factory_only_dispatcher_does_not_consume_issue_projection_events() {
   )
   .unwrap();
   assert_eq!(work_only.run_once(time(120)).await.unwrap().claimed, 0);
-  fixture.clock.0.store(121, Ordering::SeqCst);
+  fixture.clock.0.store(time(121).unix_millis(), Ordering::SeqCst);
   assert_eq!(
     issue_worker(&fixture, store, vec![profile])
       .run_once(time(121))
@@ -884,6 +902,7 @@ async fn factory_only_dispatcher_does_not_consume_issue_projection_events() {
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn issue_reporter_material_read_outage_keeps_the_claim_recoverable() {
   let (fixture, database, store) = standalone("outage-tracker").await;
+  let time = fixture.timeline();
   let (_, profile, command) = manual_issue(&store, &fixture).await;
   let accepted = store
     .transition_issue(management_mutation(command.clone()))
@@ -894,7 +913,7 @@ async fn issue_reporter_material_read_outage_keeps_the_claim_recoverable() {
     .execute(&database.pool)
     .await
     .unwrap();
-  fixture.clock.0.store(120, Ordering::SeqCst);
+  fixture.clock.0.store(time(120).unix_millis(), Ordering::SeqCst);
   let worker = issue_worker(&fixture, store.clone(), vec![profile]);
   let interrupted = worker.run_once(time(120)).await;
   sqlx::query("ALTER TABLE outbox_entries RENAME COLUMN interrupted_payload TO payload")
@@ -905,7 +924,7 @@ async fn issue_reporter_material_read_outage_keeps_the_claim_recoverable() {
     interrupted.is_err(),
     "a material read outage must not terminally settle an accepted effect"
   );
-  fixture.clock.0.store(10120, Ordering::SeqCst);
+  fixture.clock.0.store(time(10120).unix_millis(), Ordering::SeqCst);
   assert_eq!(worker.run_once(time(10120)).await.unwrap().delivered, 1);
   assert_eq!(
     store
@@ -922,6 +941,7 @@ async fn issue_reporter_material_read_outage_keeps_the_claim_recoverable() {
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn issue_reporter_never_guesses_a_missing_legacy_native_locator() {
   let (fixture, database, store) = standalone("missing-locator-tracker").await;
+  let time = fixture.timeline();
   let (issue, profile, command) = manual_issue(&store, &fixture).await;
   sqlx::query("UPDATE issue_source_links SET document=document-'display_id' WHERE issue_id=$1")
     .bind(issue.id.as_uuid())
@@ -932,7 +952,7 @@ async fn issue_reporter_never_guesses_a_missing_legacy_native_locator() {
     .transition_issue(management_mutation(command.clone()))
     .await
     .unwrap();
-  fixture.clock.0.store(120, Ordering::SeqCst);
+  fixture.clock.0.store(time(120).unix_millis(), Ordering::SeqCst);
   assert_eq!(
     issue_worker(&fixture, store.clone(), vec![profile])
       .run_once(time(120))
@@ -963,6 +983,7 @@ async fn issue_reporter_never_guesses_a_missing_legacy_native_locator() {
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn issue_reporter_restart_cannot_renew_the_original_delivery_window() {
   let (fixture, database, store) = standalone("expiry-tracker").await;
+  let time = fixture.timeline();
   let (_, profile, command) = manual_issue(&store, &fixture).await;
   let accepted = store
     .transition_issue(management_mutation(command.clone()))
@@ -974,7 +995,7 @@ async fn issue_reporter_restart_cannot_renew_the_original_delivery_window() {
     r#"{"failure":{"class":"transient","retry_after_millis":null}}"#,
   )
   .unwrap();
-  fixture.clock.0.store(120, Ordering::SeqCst);
+  fixture.clock.0.store(time(120).unix_millis(), Ordering::SeqCst);
   assert_eq!(
     issue_worker(&fixture, store.clone(), vec![profile.clone()])
       .run_once(time(120))
@@ -984,7 +1005,7 @@ async fn issue_reporter_restart_cannot_renew_the_original_delivery_window() {
     1
   );
   std::fs::write(directory.join("reporter-mode.json"), "{}").unwrap();
-  fixture.clock.0.store(40000, Ordering::SeqCst);
+  fixture.clock.0.store(time(40000).unix_millis(), Ordering::SeqCst);
   let restarted = Arc::new(octacity_server_store_postgres::PostgresStore::new(
     database.pool.clone(),
   ));
@@ -1042,6 +1063,7 @@ async fn backend_is_waiting(pool: &sqlx::PgPool, name: &str) {
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn issue_reporter_takeover_waits_for_the_original_projection_permit_publication() {
   let (fixture, database, store) = standalone("permit-race-tracker").await;
+  let time = fixture.timeline();
   let (issue, _, command) = manual_issue(&store, &fixture).await;
   store.transition_issue(management_mutation(command)).await.unwrap();
   let original = store
@@ -1137,6 +1159,7 @@ async fn issue_reporter_takeover_waits_for_the_original_projection_permit_public
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn issue_reporter_recovery_cannot_order_an_old_revision_after_a_newer_accepted_effect() {
   let (fixture, database, store) = standalone("old-revision-tracker").await;
+  let time = fixture.timeline();
   let (issue, _, command) = manual_issue(&store, &fixture).await;
   let first = store
     .transition_issue(management_mutation(command))
@@ -1163,7 +1186,7 @@ async fn issue_reporter_recovery_cannot_order_an_old_revision_after_a_newer_acce
     .into_iter()
     .find(|e| e.from == first.status_id)
     .unwrap();
-  replace_with_removal(store.as_ref(), &first, edge.to, 150).await;
+  replace_with_removal(store.as_ref(), &first, edge.to, time(150)).await;
   let newest = store
     .transition_issue(management_mutation(TransitionIssue::manual(
       TransitionIssueIntent {
@@ -1183,11 +1206,14 @@ async fn issue_reporter_recovery_cannot_order_an_old_revision_after_a_newer_acce
     .unwrap()
     .issue;
   // Only the older technical publication is missing; both genuine accepted mutation events remain.
-  sqlx::query("DELETE FROM factory_outbox_records WHERE operation_id=$1")
-    .bind(old.operation_id.as_bytes().to_vec())
-    .execute(&database.pool)
-    .await
-    .unwrap();
+  sqlx::query(
+    "WITH unprojected AS (DELETE FROM factory_outbox_current WHERE operation_id=$1) \
+     DELETE FROM factory_outbox_records WHERE operation_id=$1",
+  )
+  .bind(old.operation_id.as_bytes().to_vec())
+  .execute(&database.pool)
+  .await
+  .unwrap();
   sqlx::query("DELETE FROM factory_source_projection_intents WHERE operation_id=$1")
     .bind(old.operation_id.as_bytes().to_vec())
     .execute(&database.pool)

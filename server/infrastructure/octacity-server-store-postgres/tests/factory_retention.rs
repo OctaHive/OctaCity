@@ -7,13 +7,228 @@ use std::time::Duration;
 use octacity_server_domain::Timestamp;
 use octacity_server_factory::{FactoryClaim, FactoryClaimFence, FactoryDigest, FactoryKey, FactoryRunId};
 use octacity_server_store::{
-  AdvanceFactoryRetentionWork, ClaimFactoryRetentionWork, FactoryOutboxRecord, FactoryRetentionStore as _,
-  FailFactoryRetentionWork, RestoreInventoryStore as _, TriggerAcceptanceStore as _, WorkerOwner,
-  testing::authoritative_store_contract_fixture,
+  AdvanceFactoryRetentionWork, ClaimFactoryOutbox, ClaimFactoryRetentionWork, FactoryOutboxFailure,
+  FactoryOutboxRecord, FactoryOutboxSettlement, FactoryRetentionStore as _, FactoryReviewPublicationCheckpoint,
+  FactoryRunStore as _, FailFactoryRetentionWork, RestoreInventoryStore as _, SettleFactoryOutbox, StoreError,
+  TriggerAcceptanceStore as _, WorkerOwner, testing::authoritative_store_contract_fixture,
 };
 use octacity_server_store_postgres::{PostgresAuthoritativeStore, PostgresStore};
 use sqlx::{Executor as _, types::Json};
 use support::TestDatabase;
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn outbox_upgrade_claims_retained_pending_work_without_reopening_a_completed_effect() {
+  let database = TestDatabase::empty().await;
+  let previous = sqlx::migrate::Migrator::with_migrations(
+    octacity_server_store_postgres::MIGRATOR
+      .iter()
+      .filter(|migration| migration.version < 151)
+      .cloned()
+      .collect(),
+  );
+  octacity_server_store_postgres::run_migrator(&database.pool, &previous)
+    .await
+    .unwrap();
+  seed_factory_runs_in_schema(&database.pool, false).await;
+  let now = database.database_time_millis().await + 60_000;
+  let kind = FactoryKey::new("delivery.review-summary.upgrade").unwrap();
+  let pending = |value, run| {
+    FactoryOutboxRecord::pending(
+      FactoryDigest::from_bytes([value; 32]),
+      run,
+      kind.clone(),
+      FactoryDigest::from_bytes([77; 32]),
+      time(now),
+      time(now),
+    )
+  };
+  let original = pending(61, run_id(1));
+  let next = pending(62, run_id(2));
+  let owner = FactoryKey::new("previous-owner").unwrap();
+  let lease = FactoryClaim::new(
+    FactoryClaimFence::new(FactoryDigest::from_bytes([78; 32])),
+    time(now),
+    time(now + 100),
+  )
+  .unwrap();
+  let claimed = FactoryOutboxRecord::claimed(&original, owner.clone(), lease, 0, time(now));
+  let delivered = FactoryOutboxRecord::terminal(
+    &claimed,
+    octacity_server_store::FactoryOutboxState::Delivered,
+    time(now + 1),
+  );
+  let mut tx = database.pool.begin().await.unwrap();
+  for row in [&original, &delivered, &next] {
+    insert_outbox_in_schema(&mut tx, row, false).await;
+  }
+  tx.commit().await.unwrap();
+  octacity_server_store_postgres::migrate(&database.pool).await.unwrap();
+
+  // A delayed claim can arrive after migration. Its later timestamp cannot
+  // replace the terminal outcome at the same attempt.
+  let late_claim = FactoryOutboxRecord::claimed(&original, owner, lease, 0, time(now + 2));
+  let mut tx = database.pool.begin().await.unwrap();
+  insert_outbox(&mut tx, &late_claim).await;
+  tx.commit().await.unwrap();
+
+  let store = PostgresStore::new(database.pool.clone());
+  let claims = store
+    .claim_factory_outbox(
+      ClaimFactoryOutbox::new(
+        FactoryKey::new("next-owner").unwrap(),
+        time(now + 100),
+        time(now + 200),
+        2,
+      )
+      .unwrap()
+      .only_kind(kind),
+    )
+    .await
+    .unwrap();
+  assert_eq!(claims.len(), 1);
+  assert_eq!(claims[0].record.operation_id, next.operation_id);
+  database.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn exhausted_outbox_claim_retires_without_blocking_healthy_work() {
+  for path in ["settlement", "takeover", "restore"] {
+    let database = TestDatabase::migrated().await;
+    seed_factory_runs(&database.pool).await;
+    let now = database.database_time_millis().await + 60_000;
+    let kind = FactoryKey::new("delivery.review-summary.capacity").unwrap();
+    let owner = FactoryKey::new("previous-owner").unwrap();
+    let claim = FactoryClaim::new(
+      FactoryClaimFence::new(FactoryDigest::from_bytes([61; 32])),
+      time(now),
+      time(now + 100),
+    )
+    .unwrap();
+    let original = FactoryOutboxRecord::pending(
+      FactoryDigest::from_bytes([71; 32]),
+      run_id(1),
+      kind.clone(),
+      FactoryDigest::from_bytes([81; 32]),
+      time(now),
+      time(now),
+    );
+    let exhausted = FactoryOutboxRecord::claimed(&original, owner.clone(), claim, u16::MAX, time(now));
+    let healthy = FactoryOutboxRecord::pending(
+      FactoryDigest::from_bytes([72; 32]),
+      run_id(2),
+      kind.clone(),
+      FactoryDigest::from_bytes([82; 32]),
+      time(now),
+      time(now),
+    );
+    let mut tx = database.pool.begin().await.unwrap();
+    for row in [&original, &exhausted, &healthy] {
+      insert_outbox(&mut tx, row).await;
+    }
+    tx.commit().await.unwrap();
+    let store = PostgresStore::new(database.pool.clone());
+    if path == "settlement" {
+      let settlement = SettleFactoryOutbox {
+        operation_id: exhausted.operation_id,
+        owner,
+        fence: claim.fence(),
+        observed_at: time(now + 1),
+        settlement: FactoryOutboxSettlement::RetryAt(time(now + 2)),
+      };
+      let failed = store.settle_factory_outbox(settlement.clone()).await.unwrap();
+      assert_eq!(failed.failure, Some(FactoryOutboxFailure::Exhausted));
+      assert_eq!(store.settle_factory_outbox(settlement).await.unwrap(), failed);
+    } else if path == "restore" {
+      let recovery = store.recover_restored_factory_state(time(now + 1), 2).await.unwrap();
+      assert!(!recovery.has_more);
+      assert_eq!(
+        recovery.requeued_outbox, 1,
+        "restore also requeues the ordinary fixture claim"
+      );
+      assert_eq!(recovery.exhausted_outbox, 1);
+    }
+    let claims = store
+      .claim_factory_outbox(
+        ClaimFactoryOutbox::new(
+          FactoryKey::new("next-owner").unwrap(),
+          time(now + 100),
+          time(now + 200),
+          2,
+        )
+        .unwrap()
+        .only_kind(kind),
+      )
+      .await
+      .unwrap();
+    assert_eq!(claims.len(), 1, "{path}");
+    assert_eq!(claims[0].record.operation_id, healthy.operation_id);
+    let failure: Json<FactoryOutboxFailure> =
+      sqlx::query_scalar("SELECT failure FROM factory_outbox_records WHERE operation_id=$1 AND state='failed'")
+        .bind(exhausted.operation_id.as_bytes().to_vec())
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    assert_eq!(failure.0, FactoryOutboxFailure::Exhausted);
+    database.cleanup().await;
+  }
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn hidden_run_cannot_reserve_or_reclaim_an_outbox_write() {
+  let database = TestDatabase::migrated().await;
+  seed_factory_runs(&database.pool).await;
+  let store = PostgresStore::new(database.pool.clone());
+  let now = database.database_time_millis().await + 60_000;
+  let kind = FactoryKey::new("delivery.review-summary.hidden").unwrap();
+  let pending = FactoryOutboxRecord::pending(
+    FactoryDigest::from_bytes([73; 32]),
+    run_id(3),
+    kind.clone(),
+    FactoryDigest::from_bytes([83; 32]),
+    time(now),
+    time(now),
+  );
+  let mut tx = database.pool.begin().await.unwrap();
+  insert_outbox(&mut tx, &pending).await;
+  tx.commit().await.unwrap();
+  let claim = |at| {
+    ClaimFactoryOutbox::new(FactoryKey::new("summary-worker").unwrap(), time(at), time(at + 100), 1)
+      .unwrap()
+      .only_kind(kind.clone())
+  };
+  let claimed = store
+    .claim_factory_outbox(claim(now))
+    .await
+    .unwrap()
+    .pop()
+    .unwrap()
+    .record;
+  let owner = WorkerOwner::new("hide-run").unwrap();
+  assert_eq!(
+    store
+      .claim_factory_retention_work(
+        ClaimFactoryRetentionWork::new(owner.clone(), time(now + 1), time(now + 90), 1).unwrap()
+      )
+      .await
+      .unwrap()
+      .len(),
+    1
+  );
+  let pass = store
+    .advance_factory_retention_work(AdvanceFactoryRetentionWork::new(run_id(3), owner, time(now + 2), 1).unwrap())
+    .await
+    .unwrap();
+  assert!(!pass.completed);
+  assert!(matches!(
+    store.reserve_factory_outbox_write(&claimed, time(now + 3)).await,
+    Err(StoreError::Conflict { .. } | StoreError::NotFound { .. })
+  ));
+  assert!(store.claim_factory_outbox(claim(now + 100)).await.unwrap().is_empty());
+  database.cleanup().await;
+}
 
 #[tokio::test]
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
@@ -322,6 +537,10 @@ async fn insert_build_hold(
 }
 
 async fn seed_factory_runs(pool: &sqlx::PgPool) {
+  seed_factory_runs_in_schema(pool, true).await;
+}
+
+async fn seed_factory_runs_in_schema(pool: &sqlx::PgPool, project_current: bool) {
   let mut transaction = pool.begin().await.unwrap();
   transaction
     .execute(
@@ -446,11 +665,11 @@ async fn seed_factory_runs(pool: &sqlx::PgPool) {
       .unwrap();
     }
   }
-  seed_ambiguous_ownership(&mut transaction).await;
+  seed_ambiguous_ownership(&mut transaction, project_current).await;
   transaction.commit().await.unwrap();
 }
 
-async fn seed_ambiguous_ownership(transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>) {
+async fn seed_ambiguous_ownership(transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>, project_current: bool) {
   let claim_id = vec![31_u8; 32];
   sqlx::query(
     "INSERT INTO factory_run_claims (id, run_id, owner, fence, claimed_at, expires_at) \
@@ -509,8 +728,8 @@ async fn seed_ambiguous_ownership(transaction: &mut sqlx::Transaction<'_, sqlx::
     0,
     time(2),
   );
-  insert_outbox(transaction, &pending).await;
-  insert_outbox(transaction, &claimed).await;
+  insert_outbox_in_schema(transaction, &pending, project_current).await;
+  insert_outbox_in_schema(transaction, &claimed, project_current).await;
   sqlx::query(
     "UPDATE factory_retention_work SET claim_owner = 'restored-retention-owner', \
        claim_expires_at = to_timestamp(100) WHERE run_id = $1",
@@ -522,35 +741,48 @@ async fn seed_ambiguous_ownership(transaction: &mut sqlx::Transaction<'_, sqlx::
 }
 
 async fn insert_outbox(transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>, record: &FactoryOutboxRecord) {
-  sqlx::query(
-    "INSERT INTO factory_outbox_records \
+  insert_outbox_in_schema(transaction, record, true).await;
+}
+
+async fn insert_outbox_in_schema(
+  transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+  record: &FactoryOutboxRecord,
+  project_current: bool,
+) {
+  let append = "INSERT INTO factory_outbox_records \
        (id, operation_id, run_id, kind, input_digest, state, attempt, available_at, recorded_at, \
         owner, fence, claimed_at, claim_expires_at) \
      VALUES ($1,$2,$3,$4,$5,$6,$7,to_timestamp($8::double precision / 1000.0), \
        to_timestamp($9::double precision / 1000.0),$10,$11, \
        CASE WHEN $12::BIGINT IS NULL THEN NULL ELSE to_timestamp($12::double precision / 1000.0) END, \
-       CASE WHEN $13::BIGINT IS NULL THEN NULL ELSE to_timestamp($13::double precision / 1000.0) END)",
-  )
-  .bind(record.id.as_bytes().as_slice())
-  .bind(record.operation_id.as_bytes().as_slice())
-  .bind(record.subject.run_id().unwrap().as_uuid())
-  .bind(record.kind.as_str())
-  .bind(record.input_digest.as_bytes().as_slice())
-  .bind(match record.state {
-    octacity_server_store::FactoryOutboxState::Pending => "pending",
-    octacity_server_store::FactoryOutboxState::Claimed => "claimed",
-    _ => unreachable!(),
-  })
-  .bind(i32::from(record.attempt))
-  .bind(record.available_at.unix_millis())
-  .bind(record.recorded_at.unix_millis())
-  .bind(record.owner.as_ref().map(FactoryKey::as_str))
-  .bind(record.claim.map(|value| value.fence().digest().as_bytes().to_vec()))
-  .bind(record.claim.map(|value| value.claimed_at().unix_millis()))
-  .bind(record.claim.map(|value| value.expires_at().unix_millis()))
-  .execute(&mut **transaction)
-  .await
-  .unwrap();
+       CASE WHEN $13::BIGINT IS NULL THEN NULL ELSE to_timestamp($13::double precision / 1000.0) END)";
+  let query = if project_current {
+    support::project_outbox_append(append)
+  } else {
+    sqlx::AssertSqlSafe(append.to_owned())
+  };
+  sqlx::query(query)
+    .bind(record.id.as_bytes().as_slice())
+    .bind(record.operation_id.as_bytes().as_slice())
+    .bind(record.subject.run_id().unwrap().as_uuid())
+    .bind(record.kind.as_str())
+    .bind(record.input_digest.as_bytes().as_slice())
+    .bind(match record.state {
+      octacity_server_store::FactoryOutboxState::Pending => "pending",
+      octacity_server_store::FactoryOutboxState::Claimed => "claimed",
+      octacity_server_store::FactoryOutboxState::Delivered => "delivered",
+      octacity_server_store::FactoryOutboxState::Failed => "failed",
+    })
+    .bind(i32::from(record.attempt))
+    .bind(record.available_at.unix_millis())
+    .bind(record.recorded_at.unix_millis())
+    .bind(record.owner.as_ref().map(FactoryKey::as_str))
+    .bind(record.claim.map(|value| value.fence().digest().as_bytes().to_vec()))
+    .bind(record.claim.map(|value| value.claimed_at().unix_millis()))
+    .bind(record.claim.map(|value| value.expires_at().unix_millis()))
+    .execute(&mut **transaction)
+    .await
+    .unwrap();
 }
 
 async fn run_visibility(pool: &sqlx::PgPool, run_id: FactoryRunId) -> (bool, i64) {
@@ -700,6 +932,15 @@ async fn completed_retention_removes_derived_action_bodies_and_checkpoint_in_bou
     .unwrap();
   let store = PostgresStore::new(database.pool.clone());
   let owner = WorkerOwner::new("action-retention").unwrap();
+  let operation = FactoryDigest::from_bytes([61; 32]);
+  let checkpoint = FactoryReviewPublicationCheckpoint {
+    review: octacity_server_factory::FactorySafeText::new("23").unwrap(),
+    retry_at: None,
+  };
+  store
+    .save_factory_review_publication_checkpoint(run_id(3), operation, &checkpoint)
+    .await
+    .unwrap();
   let mut complete = false;
   for now in 20..100 {
     let claims = store
@@ -720,6 +961,19 @@ async fn completed_retention_removes_derived_action_bodies_and_checkpoint_in_bou
     }
   }
   assert!(complete);
+  assert_eq!(
+    store
+      .factory_review_publication_checkpoint(run_id(3), operation)
+      .await
+      .unwrap(),
+    None
+  );
+  assert!(matches!(
+    store
+      .save_factory_review_publication_checkpoint(run_id(3), operation, &checkpoint)
+      .await,
+    Err(StoreError::NotFound { .. } | StoreError::Conflict { .. }),
+  ));
   let retained: i64 = sqlx::query_scalar("SELECT (SELECT count(*) FROM factory_action_items WHERE run_id=$1)+(SELECT count(*) FROM factory_action_projections WHERE run_id=$1)").bind(run_id(3).as_uuid()).fetch_one(&database.pool).await.unwrap();
   assert_eq!(
     retained, 0,

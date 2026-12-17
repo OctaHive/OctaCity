@@ -700,15 +700,14 @@ A continuation with no `rework` policy only observes the PR. Automatic
 admission also requires the ordinary automatic launch policy and the
 published rework input binding.
 
-Publish a new Flow and Configuration from **Ticket delivery · PR rework**
-(`ticket-delivery:v12`) or **Ticket delivery · OctaCity PR rework**
-(`ticket-delivery:v13`) before the original Delivery Run. v12 uses the
-repository-neutral Delivery contract. v13 carries OctaCity's declared
-repository check plan into the trusted verifier. Keep automatic admission
-enabled and set `continuation.rework` explicitly. The monitor uses the
-original publication's pinned Configuration. Previously published Flows
-and Runs keep their contracts, including the v11 entry that ends at
-`pr_rework_pending_execution`. The stand's default presets stay the same.
+Before the original Delivery Run, publish a Flow and Configuration from
+`ticket-delivery:v14` for repository-neutral Delivery or `ticket-delivery:v15`
+for OctaCity's declared repository checks. These presets can append a verified
+commit to the existing PR. Keep automatic admission enabled and set
+`continuation.rework` explicitly. The monitor uses the original publication's
+pinned Configuration. Presets v12 and v13 still finish at `pr_rework_verified`.
+v11 still ends at `pr_rework_pending_execution`. Previously published Flows
+and Runs keep their contracts. The stand's default presets stay the same.
 
 The entry sends ordinary Issue snapshots through the existing Delivery
 route. It recognizes follow-up Work by the exact immutable input schema
@@ -797,8 +796,87 @@ or invalid, the Run names that input in its preparation failure. Temporary
 storage failures continue through the existing retry path. This uses
 `change_set_retained_deliverables`. Previously published Flows retain their
 original capture behavior. A successful rework
-reaches `pr_rework_verified`. Updating the original branch and PR is
-the next stage of the OpenSpec change.
+reaches `pr_rework_verified` on Delivery presets v12 and v13. Preset v14
+adds conditional publication for repository-neutral Delivery, and v15 adds
+it for the OctaCity check plan. They require a trusted publisher supporting
+ordinary publication on v1 and conditional append on v2 or later. A manifest
+without v1 is rejected by the Delivery registry. The original v1 publication
+remains available to ordinary Issue Runs. Earlier Flow versions and their Runs retain their
+published contracts.
+
+The new rework path carries the original publication receipt and native
+repository into the trusted publication step. It appends one verified child
+commit only to the original branch after checking the open PR, its pinned
+target and the current write grant. The Git lease enforces the exact expected
+head at mutation time. Before contacting the provider, Delivery saves the
+verified PR identity for the exact update and pinned publication target.
+Recovery can then confirm the same verified commit even if retention hides
+the original Run before Delivery accepts the push receipt. An older in-flight
+update can save this identity while its original publication is still
+available. A provider throttle on a branch read or write defers the next
+provider call until the saved retry time. The retained branch receipt and
+external review state are available at `pull_request_updated`.
+The checkpoint belongs to the rework Run. Saving it checks that Run's
+visibility under the same lock used by retention, so a delayed worker
+cannot recreate a checkpoint after cleanup.
+
+The update's verified checks go into a managed PR comment. The description,
+title and other comments retain human edits. When confirmation is pending,
+the branch receipt and an outbox operation with the same stable update ID
+are committed together. The Run can finish and release its slot. Subsequent
+polls update the outbox state independently of the immutable Run receipt.
+Delivery protocol v3 reads the original comment separately from the branch
+update. This read can confirm the comment after the branch advances or the PR
+closes. It uses the accepted rework record when the original Run is no longer
+visible. Starting a new comment requires an open PR at the verified SHA,
+a complete lookup, a current grant, and unexpired review, verification and
+attempt deadlines. The adapter checks both the PR metadata and the Git ref
+again after reading the comment pages.
+
+Before sending the comment, the worker permanently reserves the one POST for
+that update under its active outbox lease. After a lost response or worker
+restart, it only reads for the original marker. GitHub does not provide an
+idempotency key for this POST. If the worker stops after reserving and before
+sending, the operation can therefore expire with the summary unconfirmed.
+Each claimed item starts with its own observation time. The read-only recovery
+window ends one original attempt budget after the attempt deadline. The worker
+can determine that cutoff from the accepted attempt even when the full Run
+snapshot is temporarily unavailable. A retry time at or beyond the cutoff
+exhausts the operation. Exhausting the budget for one dispatch allows another
+read while the recovery window is open. The same rule applies if the adapter
+returns a summary receipt after the dispatch runs out of time. If one attempt
+lookup is temporarily unavailable, the worker can still settle the other
+items in the batch.
+PostgreSQL checks the active lease again under the subject lock before
+recording a new settlement. A Run hidden by retention cannot be claimed for
+another delivery or authorize a comment reservation. If retention removes
+an operation or another owner takes it over before settlement, the summary,
+status Reporter and automatic Issue field workers continue with the remaining
+claims. Dispatch counters reflect only settlements accepted by the store.
+A claim at the maximum stored attempt number is settled as exhausted if it
+needs another retry. The same rule applies during takeover and offline restore.
+Exact replay of a recorded terminal settlement returns the retained result.
+
+The PostgreSQL worker queue indexes the due time of the current state of each
+operation. The append-only journal remains the source of replay and diagnostics.
+Migration 0151 initializes the current states from the journal, and subsequent
+appends update the current state in the same transaction. A bulk append
+projects only its last state per operation. Terminal states stay
+out of the due indexes and prevent older observations from reopening completed
+effects. Pending effects and expired leases retain their original ordering.
+The worker checks visibility by looking up the Run ID of each due operation.
+
+The bounded Run snapshot counts operations through a Run-scoped index on the
+current-state table. It reads the latest journal record by its ID and the
+original pending record by its operation and attempt, when present. Diagnostics
+use the same pointer to the latest state. Delivery diagnostics page by operation
+ID within the Run. PostgreSQL uses the cursor as an index range even when it
+reuses a generic prepared plan. For the first page, the range begins before all
+32-byte IDs, including the all-zero ID. Reporter and Source share the journal
+order when selecting the current record from a snapshot. Intermediate retries
+stay in the journal. An exhausted or rejected operation leaves the
+verified branch receipt intact. See the
+[Delivery v2 branch update contract](../../../server/infrastructure/octacity-github/README.md#conditional-review-branch-update).
 
 In the Flow editor, a fallback record can be disabled by an exact incoming
 schema and an optional field path within that incoming payload. An empty

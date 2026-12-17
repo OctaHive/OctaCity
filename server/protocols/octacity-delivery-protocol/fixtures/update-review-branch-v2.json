@@ -1,0 +1,44 @@
+{
+  "protocol_version": 2,
+  "request_id": "request-1",
+  "command": {
+    "operation": "update_review_branch",
+    "payload": {
+      "delivery_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "repository": {
+        "repository_id": "repository-1",
+        "repository_locator": "repository:accepted-project",
+        "credential": {
+          "class": "delivery_write",
+          "handle": "protected-delivery-grant"
+        }
+      },
+      "base_revision": "1111111111111111111111111111111111111111",
+      "candidate_revision": "2222222222222222222222222222222222222222",
+      "decision_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "network_hosts": [
+        "forge.invalid"
+      ],
+      "target": {
+        "base_reference": "refs/heads/main",
+        "candidate_reference": "refs/heads/review/accepted-candidate"
+      },
+      "bundle": {
+        "handle": "protected-bundle",
+        "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "size_bytes": 100
+      },
+      "manifest": {
+        "handle": "protected-manifest",
+        "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "size_bytes": 500
+      },
+      "configuration_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "publication_id": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "native_repository_id": "417",
+      "review_identity": "23",
+      "expected_head": "3333333333333333333333333333333333333333",
+      "verification_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  }
+}

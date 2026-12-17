@@ -34,6 +34,8 @@ pub struct RestoreFactoryRecovery {
   pub expired_retention_claims: u16,
   /// Claimed outbox operations returned to pending work.
   pub requeued_outbox: u16,
+  /// Claimed outbox operations closed after exhausting their durable attempt counters.
+  pub exhausted_outbox: u16,
   /// Whether another bounded recovery pass is required.
   pub has_more: bool,
 }

@@ -260,6 +260,7 @@ impl QualifiedOutputs {
 pub(crate) enum PublicationCase {
   Normal,
   LostResponse,
+  ClosedAfterWrite,
   ChangedAncestry,
   ProviderRejected,
   StaleReview,
@@ -295,13 +296,24 @@ impl FactoryCandidatePublisher for Publisher {
     &self,
     request: &FactoryCandidatePublicationRequest,
   ) -> Result<FactoryCandidatePublication, ApplicationError> {
+    let branch = request.rework.as_ref().map_or_else(
+      || "refs/heads/reviewed-candidate".into(),
+      |update| update.branch.as_str().to_owned(),
+    );
     let mut facts = crate::FactoryPublicationFacts::new(
-      "refs/heads/reviewed-candidate".into(),
+      branch,
       request.candidate.candidate_revision().clone(),
       "23".into(),
-      crate::FactoryReviewState::Open,
+      if self.behavior == PublicationCase::ClosedAfterWrite {
+        crate::FactoryReviewState::Closed
+      } else {
+        crate::FactoryReviewState::Open
+      },
     )
     .unwrap();
+    if request.rework.is_some() {
+      facts = facts.with_summary_observation(crate::FactoryReviewSummaryObservation::Unqualified);
+    }
     if request.require_review_url {
       facts = facts
         .with_review_url("https://forge.example/team/repository/pull/23".parse().unwrap())
@@ -323,6 +335,16 @@ impl FactoryCandidatePublisher for Publisher {
     if self.behavior == PublicationCase::LostResponse && !self.lost.swap(true, Ordering::SeqCst) {
       return Err(ApplicationError::unavailable());
     }
+    Ok(publication)
+  }
+  async fn reconcile_summary(
+    &self,
+    request: &FactoryCandidatePublicationRequest,
+  ) -> Result<FactoryCandidatePublication, ApplicationError> {
+    let mut publication = self.writes.lock().unwrap()[&request.operation_id].clone();
+    publication.facts = publication
+      .facts
+      .with_summary_observation(crate::FactoryReviewSummaryObservation::Confirmed);
     Ok(publication)
   }
   async fn cancel(
@@ -648,6 +670,7 @@ pub(crate) async fn verify_specified_owner<
   let snapshot = restarted.factory_run_snapshot(admission.run.id()).await.unwrap();
   let requests = publisher.requests.lock().unwrap();
   match behavior {
+    PublicationCase::ClosedAfterWrite => unreachable!("only rework supports a closed review receipt"),
     PublicationCase::ChangedAncestry | PublicationCase::StaleReview | PublicationCase::ProviderRejected => {
       assert!(blocked);
       assert!(requests.is_empty());

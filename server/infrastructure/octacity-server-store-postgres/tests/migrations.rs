@@ -286,7 +286,7 @@ async fn completed_issue_publication_recovery_does_not_read_history_on_readiness
 const SNAPSHOT_PROJECT_ID: &str = "0199a6f4-d56c-7440-9aa2-6a320f862795";
 const LEGACY_IDEMPOTENCY_SCOPE: &str = "schema-rehearsal";
 const LEGACY_IDEMPOTENCY_KEY: &str = "legacy-writer";
-const FACTORY_TABLES: [&str; 54] = [
+const FACTORY_TABLES: [&str; 57] = [
   "factory_roles",
   "factory_runtime_settings",
   "factory_project_policies",
@@ -325,11 +325,14 @@ const FACTORY_TABLES: [&str; 54] = [
   "factory_node_attempts",
   "factory_node_attempt_completions",
   "factory_node_stops",
+  "factory_outbox_current",
   "factory_outbox_records",
+  "factory_outbox_write_reservations",
   "factory_phase_pool_policies",
   "factory_phase_pool_entries",
   "factory_phase_pool_passes",
   "factory_phase_pool_selections",
+  "factory_review_publication_checkpoints",
   "factory_run_budgets",
   "factory_run_claims",
   "factory_run_controls",

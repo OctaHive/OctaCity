@@ -160,14 +160,7 @@ pub fn source_projection_candidates(
         .outbox
         .iter()
         .filter(|r| r.operation_id == initial.operation_id)
-        .max_by_key(|r| {
-          let rank = match r.state {
-            FactoryOutboxState::Pending => 0,
-            FactoryOutboxState::Claimed => 1,
-            _ => 2,
-          };
-          (r.attempt, rank, r.recorded_at, r.id)
-        })
+        .max_by_key(|r| r.order_key())
         .ok_or_else(source_conflict)?;
       result.push(SourceProjectionCandidate {
         operation_id: initial.operation_id,

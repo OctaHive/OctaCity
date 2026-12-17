@@ -434,7 +434,8 @@ async fn assert_context_lineage(layout: Producer) {
     consumer.input().sources()[0].digest(),
     returned.as_deref().unwrap_or(&producer).digest().unwrap()
   );
-  let summary = consumer_writer.dispatch_once(at(26)).await.unwrap();
+  let dispatch_time = db.future_times().await;
+  let summary = consumer_writer.dispatch_once(dispatch_time(26)).await.unwrap();
   assert_eq!(
     (summary.delivered, summary.failed),
     (0, if producer_writes { 2 } else { 1 }),
@@ -462,6 +463,9 @@ async fn assert_context_lineage(layout: Producer) {
       .count(),
     if producer_writes { 2 } else { 1 }
   );
-  assert_eq!(consumer_writer.dispatch_once(at(27)).await.unwrap().claimed, 0);
+  assert_eq!(
+    consumer_writer.dispatch_once(dispatch_time(27)).await.unwrap().claimed,
+    0
+  );
   db.cleanup().await;
 }

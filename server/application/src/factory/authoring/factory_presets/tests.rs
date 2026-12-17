@@ -253,6 +253,7 @@ async fn delivery_fixture_for(delivery: release::Release) -> DeliveryFixture {
       ),
       receipt_schema: Some(receipt_schema),
       review_url: true,
+      review_branch_update: true,
       permissions: Default::default(),
     })
     .unwrap();
@@ -1393,6 +1394,8 @@ fn preset_discovery_retains_versions_with_lossless_pagination() {
       ("ticket-delivery", "v11"),
       ("ticket-delivery", "v12"),
       ("ticket-delivery", "v13"),
+      ("ticket-delivery", "v14"),
+      ("ticket-delivery", "v15"),
       ("triage", "v4"),
       ("triage", "v5"),
     ];

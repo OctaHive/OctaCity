@@ -107,7 +107,9 @@ pub fn confirmed_pr_monitor_publication(
   if node
     .outcome(record.outcome())
     .is_none_or(|outcome| outcome.kind() != octacity_server_factory::FlowOutcomeKind::Success)
-    || publication_action(node).is_none()
+    || publication_action(node).is_none_or(|action| {
+      crate::factory::artifacts::factory_candidate_publication::is_rework_result(action, record.outcome())
+    })
   {
     return Ok(None);
   }

@@ -522,7 +522,7 @@ async fn installed_managed_reporter_cannot_borrow_legacy_authority_without_origi
   let run = queue(&fixture, projector.clone()).await;
   let before = fixture.store.factory_run_snapshot(run).await.unwrap();
   let outcome = reporting_worker(&fixture, projector, "managed-no-legacy", 10000)
-    .run_once(time(120))
+    .run_once(fixture.timeline()(120))
     .await
     .unwrap();
   assert_eq!(

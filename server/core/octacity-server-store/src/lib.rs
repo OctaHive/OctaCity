@@ -278,7 +278,7 @@ pub use factory::execution::factory_run_model::{
   MAX_FACTORY_RUN_SNAPSHOT_RECORDS, MAX_FACTORY_TRANSITION_OUTBOX_RECORDS, MAX_FACTORY_TRANSITION_RECORDS,
   SettleFactoryOutbox,
 };
-pub use factory::execution::factory_run_port::FactoryRunStore;
+pub use factory::execution::factory_run_port::{FactoryReviewPublicationCheckpoint, FactoryRunStore};
 pub use factory::execution::factory_run_transition::{
   FactoryTransitionBaseline, factory_profile_selection_roles, validate_factory_transition,
 };

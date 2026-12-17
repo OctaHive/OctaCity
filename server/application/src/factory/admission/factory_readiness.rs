@@ -533,16 +533,17 @@ fn publication_repository(
   choices: Option<&FactoryConfigurationChoices>,
   admitted_repository: octacity_server_domain::RepositoryId,
 ) -> (FactoryReadinessState, &'static str) {
-  use crate::factory::artifacts::factory_candidate_publication::publication_target;
+  use crate::factory::artifacts::factory_candidate_publication::{publication_target, updates_review_branch};
   use FactoryReadinessState::*;
   let Some(choices) = choices else {
     return (Unknown, "unavailable");
   };
   let Some(target) = publication_target(action).ok().and_then(|target| {
-    choices
-      .candidate_publications()
-      .iter()
-      .find(|choice| &choice.plugin == action.plugin() && choice.target == target)
+    choices.candidate_publications().iter().find(|choice| {
+      &choice.plugin == action.plugin()
+        && choice.target == target
+        && (!updates_review_branch(action) || choice.review_branch_update)
+    })
   }) else {
     return (Blocked, "unavailable");
   };

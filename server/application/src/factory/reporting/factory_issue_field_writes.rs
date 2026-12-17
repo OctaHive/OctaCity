@@ -1,5 +1,6 @@
 //! Automatic guarded Issue effects from an ordinary agent's exact accepted form.
 use super::FactoryIssueClassificationAction;
+use crate::factory::reporting::factory_work_status_outbox::settle_outbox_item;
 use crate::*;
 use octacity_server_domain::Timestamp;
 use octacity_server_factory::*;
@@ -204,38 +205,31 @@ impl<S: IssueClassificationStore + 'static, F: FactoryRunStore + FactoryAdmissio
     for claimed in claims {
       let row = claimed.record;
       let settlement = match self.apply(&row, at).await {
-        Ok(()) => {
-          summary.delivered += 1;
-          FactoryOutboxSettlement::Delivered
-        }
+        Ok(()) => FactoryOutboxSettlement::Delivered,
         Err(ManagementHandlerError::Application(error @ ApplicationError::Store(StoreError::Unavailable))) => {
           return Err(error);
         }
         Err(ManagementHandlerError::Forbidden(_))
         | Err(ManagementHandlerError::Application(ApplicationError::CapabilityUnavailable)) => {
-          summary.failed += 1;
           FactoryOutboxSettlement::Rejected(FactoryOutboxFailure::Forbidden)
         }
         Err(ManagementHandlerError::Application(ApplicationError::Store(StoreError::Conflict { .. }))) => {
-          summary.failed += 1;
           FactoryOutboxSettlement::Rejected(FactoryOutboxFailure::Conflict)
         }
-        Err(_) => {
-          summary.failed += 1;
-          FactoryOutboxSettlement::Rejected(FactoryOutboxFailure::Unsupported)
-        }
+        Err(_) => FactoryOutboxSettlement::Rejected(FactoryOutboxFailure::Unsupported),
       };
-      self
-        .action
-        .runs
-        .settle_factory_outbox(SettleFactoryOutbox {
+      settle_outbox_item(
+        self.action.runs.as_ref(),
+        SettleFactoryOutbox {
           operation_id: row.operation_id,
           owner: self.settings.owner.clone(),
           fence: row.claim.ok_or_else(ApplicationError::invalid)?.fence(),
           observed_at: self.action.clock.now()?.max(at),
           settlement,
-        })
-        .await?;
+        },
+        &mut summary,
+      )
+      .await?;
     }
     Ok(summary)
   }

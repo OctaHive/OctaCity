@@ -1,8 +1,7 @@
 //! Bounded provider JSONL serving; protocol families never inherit another role's authority.
 use crate::{GithubPlugin, failure};
 use octacity_delivery_protocol::{
-  Command, DELIVERY_PROTOCOL_VERSION, FailureClass, MAX_DELIVERY_MESSAGE_BYTES, Outcome, Request, Response,
-  decode_request,
+  Command, FailureClass, MAX_DELIVERY_MESSAGE_BYTES, Outcome, Request, Response, decode_request,
 };
 use std::io::{BufRead as _, Read as _, Write as _};
 use tokio_util::sync::CancellationToken;
@@ -73,7 +72,7 @@ pub async fn serve() -> std::io::Result<()> {
     }
   };
   let mut response = Response {
-    protocol_version: DELIVERY_PROTOCOL_VERSION,
+    protocol_version: request.protocol_version,
     request_id: request.request_id.clone(),
     outcome,
   };
@@ -118,11 +117,8 @@ fn write_response(mut bytes: Vec<u8>, maximum: usize) -> std::io::Result<()> {
   output.flush()
 }
 fn same_cancellation(original: &Request, cancel: &Request) -> bool {
-  let id = match &original.command {
-    Command::Observe(intent) | Command::Publish(intent) => &intent.delivery_id,
-    Command::Cancel { target_delivery_id } => target_delivery_id,
-  };
-  matches!(&cancel.command,Command::Cancel {target_delivery_id} if target_delivery_id==id)
+  original.protocol_version == cancel.protocol_version
+    && matches!(&cancel.command, Command::Cancel {target_delivery_id} if target_delivery_id == original.command.delivery_id())
 }
 fn invalid() -> std::io::Error {
   std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid provider frame")

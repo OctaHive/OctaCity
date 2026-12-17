@@ -10,7 +10,7 @@ async fn normal_work_reporter_recovery_preserves_original_deadline_target_and_gr
     let (fixture, database) = ordering::postgres::postgres_fixture(fixture).await;
     let (fixture, _) = managed_fixture_with_native_parent(fixture, profile, Some(exact("native-writer", 71))).await;
     let (deployment, config, sources) = installed_reporter(&fixture, &database.url()).await;
-    let now = SystemFactoryExecutionClock.now().unwrap().unix_millis();
+    let now = database.time_millis().await;
     // The expired case uses the existing trusted fixture clock to accept and attempt
     // an old operation. Normal startup must use its original deadline, not boot time.
     let base = if scenario == "expired" { now - 31000 } else { now };
@@ -30,7 +30,7 @@ async fn normal_work_reporter_recovery_preserves_original_deadline_target_and_gr
     )
     .unwrap();
     fixture.clock.0.store(base + 120, Ordering::SeqCst);
-    let first = reporting_worker(&fixture, projector, "before-normal-restart", 10000);
+    let first = reporting_worker(&fixture, projector, "before-normal-restart", 60_000);
     assert_eq!(
       first.run_once(time(base + 120)).await.unwrap().retrying,
       1,

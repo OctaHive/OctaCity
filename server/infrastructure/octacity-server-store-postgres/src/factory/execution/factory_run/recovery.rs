@@ -1,7 +1,8 @@
 use octacity_server_domain::Timestamp;
 use octacity_server_factory::{FactoryDigest, FactoryKey, FactoryRunId};
 use octacity_server_store::{
-  AuditActorKind, FactoryAuditFact, MAX_RESTORE_RECONCILIATION_BATCH_SIZE, RestoreFactoryRecovery, StoreError,
+  AuditActorKind, FactoryAuditFact, FactoryOutboxState, MAX_RESTORE_RECONCILIATION_BATCH_SIZE, RestoreFactoryRecovery,
+  StoreError,
 };
 use sqlx::PgPool;
 
@@ -45,33 +46,38 @@ pub(crate) async fn recover_restored_ownership(
   }
 
   let claimed = sqlx::query_as::<_, OutboxRow>(
-    "WITH latest AS (\
-       SELECT DISTINCT ON (operation_id) id, operation_id, run_id, issue, kind, input_digest, state, failure, attempt, \
-         available_at, recorded_at, owner, fence, claimed_at, claim_expires_at \
-       FROM factory_outbox_records \
-       ORDER BY operation_id, attempt DESC, \
-         CASE state WHEN 'pending' THEN 0 WHEN 'claimed' THEN 1 ELSE 2 END DESC, recorded_at DESC, id DESC\
+    "WITH claimed AS (\
+       SELECT record_id FROM factory_outbox_current \
+       WHERE due_at IS NOT NULL AND state_rank = factory_outbox_state_rank('claimed') \
+       ORDER BY operation_id LIMIT $1\
      ) SELECT id, operation_id, run_id, issue, kind, input_digest, state, failure, attempt, \
        FLOOR(EXTRACT(EPOCH FROM available_at) * 1000)::BIGINT AS available_at_millis, \
        FLOOR(EXTRACT(EPOCH FROM recorded_at) * 1000)::BIGINT AS recorded_at_millis, \
        owner, fence, FLOOR(EXTRACT(EPOCH FROM claimed_at) * 1000)::BIGINT AS claimed_at_millis, \
        FLOOR(EXTRACT(EPOCH FROM claim_expires_at) * 1000)::BIGINT AS claim_expires_at_millis \
-     FROM latest WHERE state = 'claimed' ORDER BY operation_id LIMIT $1",
+     FROM claimed JOIN factory_outbox_records ON id = record_id ORDER BY operation_id",
   )
   .bind(i64::from(limit))
   .fetch_all(&mut *transaction)
   .await
   .map_err(unavailable)?;
-  let requeued_outbox = u16::try_from(claimed.len()).map_err(|_| StoreError::Unavailable)?;
+  let mut requeued_outbox = 0;
+  let mut exhausted_outbox = 0;
   for row in claimed {
     let current = decode_outbox(row)?;
-    let retry = octacity_server_store::FactoryOutboxRecord::retry(&current, observed_at, observed_at)
-      .ok_or(StoreError::Unavailable)?;
-    insert_outbox(&mut transaction, &retry).await?;
-    if let Some(run) = retry.subject.run_id() {
+    let next = octacity_server_store::FactoryOutboxRecord::retry_or_exhaust(&current, observed_at, observed_at);
+    let audit = if next.state == FactoryOutboxState::Pending {
+      requeued_outbox += 1;
+      "factory.restore.outbox_requeued"
+    } else {
+      exhausted_outbox += 1;
+      "factory.restore.outbox_exhausted"
+    };
+    insert_outbox(&mut transaction, &next).await?;
+    if let Some(run) = next.subject.run_id() {
       insert_audit(
         &mut transaction,
-        &restoration_audit(run.as_uuid(), "factory.restore.outbox_requeued", retry.id, observed_at)?,
+        &restoration_audit(run.as_uuid(), audit, next.id, observed_at)?,
       )
       .await?;
     }
@@ -118,13 +124,8 @@ pub(crate) async fn recover_restored_ownership(
   .await
   .map_err(unavailable)?;
   let has_claimed_outbox: bool = sqlx::query_scalar(
-    "SELECT EXISTS(\
-       SELECT 1 FROM (\
-         SELECT DISTINCT ON (operation_id) state FROM factory_outbox_records \
-         ORDER BY operation_id, attempt DESC, \
-           CASE state WHEN 'pending' THEN 0 WHEN 'claimed' THEN 1 ELSE 2 END DESC, recorded_at DESC, id DESC\
-       ) AS latest WHERE state = 'claimed'\
-     )",
+    "SELECT EXISTS(SELECT 1 FROM factory_outbox_current \
+       WHERE due_at IS NOT NULL AND state_rank = factory_outbox_state_rank('claimed'))",
   )
   .fetch_one(&mut *transaction)
   .await
@@ -139,6 +140,7 @@ pub(crate) async fn recover_restored_ownership(
     expired_claims: u16::try_from(expired_claims.len()).map_err(|_| StoreError::Unavailable)?,
     expired_retention_claims: u16::try_from(expired_retention_claims.len()).map_err(|_| StoreError::Unavailable)?,
     requeued_outbox,
+    exhausted_outbox,
     has_more: has_claims || has_claimed_outbox || has_retention_claims,
   })
 }

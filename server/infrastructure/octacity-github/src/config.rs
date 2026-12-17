@@ -1,6 +1,6 @@
 //! Provider-owned settings and scoped protected credential resolution.
 use crate::GithubConfigError;
-use octacity_delivery_protocol::DeliveryIntent;
+use octacity_delivery_protocol::RepositoryAccess;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -137,13 +137,13 @@ impl Config {
     }
     Ok(repo)
   }
-  pub(crate) fn delivery_credential(&self, intent: &DeliveryIntent) -> Result<Credential, GithubConfigError> {
-    self.delivery_repository(&intent.repository.repository_locator, &intent.repository.repository_id)?;
+  pub(crate) fn delivery_credential(&self, access: &RepositoryAccess) -> Result<Credential, GithubConfigError> {
+    self.delivery_repository(&access.repository_locator, &access.repository_id)?;
     read_credential(
       &self.credential_directory,
       "delivery_write",
-      &intent.repository.credential.handle,
-      &intent.repository.repository_locator,
+      &access.credential.handle,
+      &access.repository_locator,
     )
   }
 }

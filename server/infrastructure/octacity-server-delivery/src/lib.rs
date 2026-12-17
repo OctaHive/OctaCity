@@ -73,33 +73,41 @@ impl InstalledDeliveryAdapter {
   ) -> Result<Outcome, HostError> {
     request.validate().map_err(|_| invalid())?;
     let capabilities = &self.manifest.capabilities;
-    let supported = match &request.command {
-      Command::Observe(intent) => {
-        if intent.configuration_digest != capabilities.configuration_digest {
-          return Err(invalid());
-        }
-        capabilities.observe
+    let version = request.protocol_version;
+    let (configuration, supported) = match &request.command {
+      Command::Observe(intent) => (Some(&intent.configuration_digest), capabilities.observe),
+      Command::Publish(intent) => (Some(&intent.configuration_digest), capabilities.publish),
+      Command::UpdateReviewBranch(intent) => (Some(&intent.configuration_digest), capabilities.publish),
+      Command::ObserveReviewBranch(intent) => (Some(&intent.configuration_digest), capabilities.observe),
+      Command::ObserveReviewBranchUpdate(intent) | Command::ObserveReviewBranchSummary(intent) => {
+        (Some(&intent.update.configuration_digest), capabilities.observe)
       }
-      Command::Publish(intent) => {
-        if intent.configuration_digest != capabilities.configuration_digest {
-          return Err(invalid());
-        }
-        capabilities.publish
+      Command::ReconcileReviewBranchSummary(intent) => {
+        (Some(&intent.update.configuration_digest), capabilities.publish)
       }
-      Command::Cancel { .. } => capabilities.cancel,
+      Command::Cancel { .. } => (None, capabilities.cancel),
     };
-    if !supported {
+    if configuration.is_some_and(|digest| digest != &capabilities.configuration_digest) {
+      return Err(invalid());
+    }
+    if !supported || !(self.manifest.protocol.min..=self.manifest.protocol.max).contains(&version) {
       return Err(HostError::Unsupported {
         adapter: self.manifest.adapter_id.clone(),
         operation: "delivery",
       });
     }
     let cancel = match &request.command {
-      Command::Observe(intent) | Command::Publish(intent) => Some(Request {
-        protocol_version: DELIVERY_PROTOCOL_VERSION,
+      Command::Observe(_)
+      | Command::Publish(_)
+      | Command::UpdateReviewBranch(_)
+      | Command::ObserveReviewBranch(_)
+      | Command::ObserveReviewBranchSummary(_)
+      | Command::ObserveReviewBranchUpdate(_)
+      | Command::ReconcileReviewBranchSummary(_) => Some(Request {
+        protocol_version: request.protocol_version,
         request_id: cancel_request_id(&request.request_id),
         command: Command::Cancel {
-          target_delivery_id: intent.delivery_id.clone(),
+          target_delivery_id: request.command.delivery_id().to_owned(),
         },
       }),
       Command::Cancel { .. } => None,

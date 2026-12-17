@@ -334,7 +334,7 @@ async fn executable_pr_rework_admission_takes_configuration_before_origin_run() 
 async fn pr_rework_admission_with_optional_blocker(block_admission: bool, executable: bool) {
   use octacity_server_store::*;
   let database = TestDatabase::migrated().await;
-  let time = database.future_monitor_times().await;
+  let time = database.future_times().await;
   let mut origin = admission();
   let flow = &origin.flow;
   let root = flow.closure().definition(flow.closure().root()).unwrap();

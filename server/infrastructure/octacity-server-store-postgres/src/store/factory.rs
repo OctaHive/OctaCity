@@ -254,6 +254,38 @@ impl FactoryRunStore for PostgresStore {
     crate::factory::execution::factory_run::claim_outbox(&self.pool, request).await
   }
 
+  async fn factory_outbox_attempt(
+    &self,
+    record: &FactoryOutboxRecord,
+  ) -> Result<Option<octacity_server_factory::NodeAttempt>, StoreError> {
+    crate::factory::execution::factory_run::outbox_attempt(&self.pool, record).await
+  }
+
+  async fn factory_review_publication_checkpoint(
+    &self,
+    run: octacity_server_factory::FactoryRunId,
+    key: octacity_server_factory::FactoryDigest,
+  ) -> Result<Option<FactoryReviewPublicationCheckpoint>, StoreError> {
+    crate::factory::execution::factory_run::publication_checkpoint::read(&self.pool, run, key).await
+  }
+
+  async fn save_factory_review_publication_checkpoint(
+    &self,
+    run: octacity_server_factory::FactoryRunId,
+    key: octacity_server_factory::FactoryDigest,
+    checkpoint: &FactoryReviewPublicationCheckpoint,
+  ) -> Result<(), StoreError> {
+    crate::factory::execution::factory_run::publication_checkpoint::save(&self.pool, run, key, checkpoint).await
+  }
+
+  async fn reserve_factory_outbox_write(
+    &self,
+    claimed: &FactoryOutboxRecord,
+    at: octacity_server_domain::Timestamp,
+  ) -> Result<bool, StoreError> {
+    crate::factory::execution::factory_run::reserve_outbox_write(&self.pool, claimed, at).await
+  }
+
   async fn settle_factory_outbox(&self, request: SettleFactoryOutbox) -> Result<FactoryOutboxRecord, StoreError> {
     crate::factory::execution::factory_run::settle_outbox(&self.pool, request).await
   }

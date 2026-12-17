@@ -21,6 +21,25 @@ use crate::{
 
 use crate::factory::authoring::testing::factory_configuration_testing::InMemoryFactoryConfigurationStore;
 
+impl InMemoryFactoryConfigurationStore {
+  /// Seeds an outbox item whose attempt lookup will be temporarily unavailable.
+  pub fn seed_outbox_with_unavailable_attempt_fixture(&self, record: FactoryOutboxRecord) -> Result<(), StoreError> {
+    let mut state = self.lock()?;
+    let operation = record.operation_id;
+    let run = record.subject.run_id().ok_or(StoreError::Unavailable)?;
+    let stored = state.factory_runs.get_mut(&run).ok_or(StoreError::Unavailable)?;
+    append_unique(&mut stored.outbox, record.id, record)?;
+    state.unavailable_outbox_attempts.insert(operation);
+    Ok(())
+  }
+
+  /// Simulates retention removing an outbox operation before the worker settles it.
+  pub fn remove_outbox_on_settlement_fixture(&self, operation: FactoryDigest) -> Result<(), StoreError> {
+    self.lock()?.removed_outbox_on_settlement.insert(operation);
+    Ok(())
+  }
+}
+
 #[derive(Clone)]
 pub(crate) struct StoredFactoryRunControl {
   request: ApplyFactoryRunControl,
@@ -258,7 +277,7 @@ impl StoredFactoryRun {
       budgets: values(&self.budgets),
       lifecycle_checkpoints: values(&self.lifecycle_checkpoints),
       controls: values(&self.controls),
-      outbox: values(&self.outbox),
+      outbox: self.snapshot_outbox().into_values().cloned().collect(),
       current: self.current.clone(),
     };
     crate::validate_factory_node_control_history(&snapshot)?;
@@ -419,7 +438,20 @@ impl StoredFactoryRun {
       + self.node_records.len()
       + self.incoming_data.len()
       + self.controls.len()
-      + self.outbox.len()
+      + latest_outbox_records(self).len()
+  }
+
+  fn snapshot_outbox(&self) -> BTreeMap<FactoryDigest, &FactoryOutboxRecord> {
+    latest_outbox_records(self)
+      .into_iter()
+      .chain(
+        self
+          .outbox
+          .values()
+          .filter(|row| row.attempt == 0 && row.state == crate::FactoryOutboxState::Pending),
+      )
+      .map(|row| (row.id, row))
+      .collect()
   }
   fn data_history(&self) -> octacity_server_factory::FlowDataHistory {
     octacity_server_factory::FlowDataHistory {
@@ -570,8 +602,11 @@ fn diagnostic_records(
 #[async_trait]
 impl FactoryRunStore for InMemoryFactoryConfigurationStore {
   async fn factory_run_snapshot(&self, run_id: FactoryRunId) -> Result<FactoryRunSnapshot, StoreError> {
-    self
-      .lock()?
+    let state = self.lock()?;
+    if state.unavailable_factory_snapshots.contains(&run_id) {
+      return Err(StoreError::Unavailable);
+    }
+    state
       .factory_runs
       .get(&run_id)
       .ok_or(StoreError::NotFound {
@@ -758,9 +793,11 @@ impl FactoryRunStore for InMemoryFactoryConfigurationStore {
     for (run_id, current) in due {
       let stored = staged_runs.get_mut(&run_id).ok_or(StoreError::Unavailable)?;
       let pending = if current.state == crate::FactoryOutboxState::Claimed {
-        let retry = FactoryOutboxRecord::retry(&current, request.observed_at, request.observed_at)
-          .ok_or_else(|| invalid_transition(StoreOperation::ClaimFactoryOutbox))?;
+        let retry = FactoryOutboxRecord::retry_or_exhaust(&current, request.observed_at, request.observed_at);
         append_unique(&mut stored.outbox, retry.id, retry.clone())?;
+        if retry.state == crate::FactoryOutboxState::Failed {
+          continue;
+        }
         retry
       } else {
         current
@@ -805,8 +842,86 @@ impl FactoryRunStore for InMemoryFactoryConfigurationStore {
     Ok(claimed)
   }
 
+  async fn factory_outbox_attempt(&self, record: &FactoryOutboxRecord) -> Result<Option<NodeAttempt>, StoreError> {
+    let mut state = self.lock()?;
+    if state.unavailable_outbox_attempts.remove(&record.operation_id) {
+      return Err(StoreError::Unavailable);
+    }
+    Ok(
+      record
+        .subject
+        .run_id()
+        .and_then(|run| state.factory_runs.get(&run))
+        .and_then(|run| {
+          run
+            .node_attempt_completions
+            .values()
+            .find(|completion| completion.output_digest() == record.input_digest)
+            .and_then(|completion| run.node_attempts.get(&completion.node_attempt_id()))
+        })
+        .cloned(),
+    )
+  }
+
+  async fn factory_review_publication_checkpoint(
+    &self,
+    run: FactoryRunId,
+    key: FactoryDigest,
+  ) -> Result<Option<crate::FactoryReviewPublicationCheckpoint>, StoreError> {
+    Ok(self.lock()?.review_publication_checkpoints.get(&(run, key)).cloned())
+  }
+
+  async fn save_factory_review_publication_checkpoint(
+    &self,
+    run: FactoryRunId,
+    key: FactoryDigest,
+    checkpoint: &crate::FactoryReviewPublicationCheckpoint,
+  ) -> Result<(), StoreError> {
+    let mut state = self.lock()?;
+    if !state.factory_runs.contains_key(&run) {
+      return Err(conflict());
+    }
+    let retained = state
+      .review_publication_checkpoints
+      .entry((run, key))
+      .or_insert_with(|| checkpoint.clone());
+    if retained.review != checkpoint.review {
+      return Err(conflict());
+    }
+    retained.retry_at = retained.retry_at.max(checkpoint.retry_at);
+    Ok(())
+  }
+
+  async fn reserve_factory_outbox_write(
+    &self,
+    claimed: &FactoryOutboxRecord,
+    at: octacity_server_domain::Timestamp,
+  ) -> Result<bool, StoreError> {
+    let mut state = self.lock()?;
+    let conflict = || StoreError::Conflict {
+      entity: EntityKind::FactoryRun,
+    };
+    let current = claimed
+      .subject
+      .run_id()
+      .and_then(|run| state.factory_runs.get(&run))
+      .and_then(|run| latest_outbox_record(run, claimed.operation_id))
+      .ok_or_else(conflict)?;
+    if current != claimed || current.state != crate::FactoryOutboxState::Claimed {
+      return Err(conflict());
+    }
+    let claim = current.claim.ok_or_else(conflict)?;
+    claim.verify_fence(claim.fence(), at).map_err(|_| conflict())?;
+    Ok(state.outbox_write_reservations.insert(claimed.operation_id))
+  }
+
   async fn settle_factory_outbox(&self, request: SettleFactoryOutbox) -> Result<FactoryOutboxRecord, StoreError> {
     let mut state = self.lock()?;
+    if state.removed_outbox_on_settlement.remove(&request.operation_id) {
+      for run in state.factory_runs.values_mut() {
+        run.outbox.retain(|_, row| row.operation_id != request.operation_id);
+      }
+    }
     let run_id = state
       .factory_runs
       .iter()
@@ -824,11 +939,7 @@ impl FactoryRunStore for InMemoryFactoryConfigurationStore {
     let current = latest_outbox_record(stored, request.operation_id)
       .cloned()
       .ok_or(StoreError::Unavailable)?;
-    if (matches!(
-      (current.state, request.settlement),
-      (crate::FactoryOutboxState::Delivered, FactoryOutboxSettlement::Delivered)
-        | (crate::FactoryOutboxState::Failed, FactoryOutboxSettlement::Failed)
-    ) || matches!(request.settlement, FactoryOutboxSettlement::Rejected(reason) if current.state == crate::FactoryOutboxState::Failed && current.failure == Some(reason)))
+    if request.settlement.matches_terminal(&current, request.observed_at)
       && current.owner.as_ref() == Some(&request.owner)
       && current.claim.is_some_and(|claim| claim.fence() == request.fence)
     {
@@ -851,8 +962,7 @@ impl FactoryRunStore for InMemoryFactoryConfigurationStore {
         FactoryOutboxRecord::terminal(&current, crate::FactoryOutboxState::Failed, request.observed_at)
       }
       FactoryOutboxSettlement::RetryAt(available_at) if available_at >= request.observed_at => {
-        FactoryOutboxRecord::retry(&current, available_at, request.observed_at)
-          .ok_or_else(|| invalid_transition(StoreOperation::SettleFactoryOutbox))?
+        FactoryOutboxRecord::retry_or_exhaust(&current, available_at, request.observed_at)
       }
       FactoryOutboxSettlement::RetryAt(_) => {
         return Err(invalid_transition(StoreOperation::SettleFactoryOutbox));

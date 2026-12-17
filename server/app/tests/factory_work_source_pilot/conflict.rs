@@ -7,10 +7,11 @@ pub(super) async fn qualify(
   connection: &WorkSourceConnectionRef,
   issue: IssueRevision,
   labels: &[&str; 2],
+  database_now: i64,
 ) -> IssueRevision {
   let store = &fixture.store;
   let project = issue.project_id;
-  let mut base = issue.updated_at.unix_millis() + 10;
+  let mut base = issue.updated_at.unix_millis().max(database_now) + 10;
   let scope = octacity_server_store::ManagementSecurityScope::trusted_network();
   let mut mapping = store
     .issue_source_mapping(project, issue.id, &scope, None)
@@ -180,7 +181,13 @@ pub(super) async fn qualify(
     .join("reporter-mode.json");
   std::fs::write(&path, serde_json::to_vec(&serde_json::json!({"source_effects":true,"conflict_on_apply":true,"fieldsets":{"original-effects":["b".repeat(64)]}})).unwrap()).unwrap();
   fixture.clock.0.store(base + 2, Ordering::SeqCst);
-  let worker = reporting_worker(fixture, managed_projector(fixture, profile), "pilot-conflict", 10000);
+  let reporter_lease_millis = 60_000;
+  let worker = reporting_worker(
+    fixture,
+    managed_projector(fixture, profile),
+    "pilot-conflict",
+    reporter_lease_millis,
+  );
   assert_eq!(worker.run_once(time(base + 2)).await.unwrap().failed, 1);
   let projections = store
     .issue_push_projections(project, issue.id, &scope, None, 10)
@@ -223,11 +230,16 @@ pub(super) async fn qualify(
   .unwrap();
   fixture.clock.0.store(base + 4, Ordering::SeqCst);
   assert_eq!(
-    reporting_worker(fixture, managed_projector(fixture, profile), "pilot-resolution", 10000)
-      .run_once(time(base + 4))
-      .await
-      .unwrap()
-      .delivered,
+    reporting_worker(
+      fixture,
+      managed_projector(fixture, profile),
+      "pilot-resolution",
+      reporter_lease_millis
+    )
+    .run_once(time(base + 4))
+    .await
+    .unwrap()
+    .delivered,
     1
   );
   assert_eq!(

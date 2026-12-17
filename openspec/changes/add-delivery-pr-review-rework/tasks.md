@@ -16,8 +16,8 @@
 
 ## 4. Update the original PR
 
-- [ ] 4.1 Add a separately versioned trusted update operation and an adapter contract test for the expected-head fence. Verify that only the original branch advances by one verified commit and that stale heads, retargeting and revoked write authority prevent a new write.
-- [ ] 4.2 Reconcile acknowledged and unacknowledged branch updates and managed summaries under the same retained publication identity. Verify one commit, one PR, safe replay after a lost response and preservation of other PR content.
+- [x] 4.1 Add a separately versioned trusted update operation and an adapter contract test for the expected-head fence. Verify that only the original branch advances by one verified commit and that stale heads, retargeting and revoked write authority prevent a new write.
+- [x] 4.2 Reconcile acknowledged and unacknowledged branch updates and managed summaries under the same retained publication identity. Verify one commit, one PR, safe replay after a lost response and preservation of other PR content.
 
 ## 5. Show and qualify the complete journey
 

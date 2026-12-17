@@ -34,7 +34,26 @@ On Unix, the portable `factory_work_source_pilot` target also checks its control
 operation through `FactoryNodeExecutor::observe`: a generic operation failure
 must not claim a credential refusal or an environment preparation failure.
 This regression needs no PostgreSQL, MinIO, or running stand; the durable pilot
-remains a separate opt-in contract.
+remains a separate opt-in contract. Durable Reporter and automatic Issue
+field tests derive their controlled dispatch timestamps from the disposable
+PostgreSQL clock. This keeps live lease checks on the same timeline as test
+retries, including scenarios that deliberately advance past a lease expiry.
+The outbox plan regressions cover a requested kind with completed effects, a
+nonempty queue alongside many historical Runs, and snapshots and diagnostic
+pages for an operation with a long retry history. The deep-page test uses a
+generic prepared plan and checks that the cursor skips preceding operations.
+It also verifies the first page and an explicit all-zero cursor. The plan tests
+count rows visited in PostgreSQL, including filtered rows. The upgrade test
+checks retained pending and terminal states.
+
+```shell
+cargo test --locked -p octacity-server --lib -- reporting:: --include-ignored --test-threads=4
+cargo test --locked -p octacity-server --test factory_configured_flow -- \
+  issue_outcomes::automatic_fields --ignored --test-threads=4
+cargo test --locked -p octacity-server-store-postgres --lib -- \
+  factory::execution::factory_run::outbox::tests --ignored
+cargo test --locked -p octacity-server-store-postgres --test factory_retention -- --ignored
+```
 
 The shared stopped-without-usage contract runs in both the Application library
 and the server's `factory_configured_flow` target. It drives the in-memory owner

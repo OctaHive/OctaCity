@@ -18,7 +18,7 @@ impl From<FailureClass> for WorkApiFailure {
     }
   }
 }
-fn throttled(headers: &http::HeaderMap) -> WorkApiFailure {
+pub(crate) fn throttled(headers: &http::HeaderMap) -> WorkApiFailure {
   let delay = (|| {
     let retry = match headers.get("retry-after") {
       Some(v) => Some(v.to_str().ok()?.parse::<u64>().ok()?.checked_mul(1000)?),
@@ -46,6 +46,12 @@ fn throttled(headers: &http::HeaderMap) -> WorkApiFailure {
     },
     None => FailureClass::Permanent.into(),
   }
+}
+
+pub(crate) fn is_throttled(status: reqwest::StatusCode, headers: &http::HeaderMap) -> bool {
+  status == reqwest::StatusCode::TOO_MANY_REQUESTS
+    || (status == reqwest::StatusCode::FORBIDDEN
+      && (headers.get("x-ratelimit-remaining").is_some_and(|v| v == "0") || headers.contains_key("retry-after")))
 }
 
 pub(crate) async fn read(
@@ -77,17 +83,10 @@ pub(crate) async fn request(
     .map_err(|_| FailureClass::Permanent)?;
   let request = api::pin_version(request, version).map_err(|_| FailureClass::Permanent)?;
   let response = client.execute(request).await.map_err(|_| FailureClass::Transient)?;
+  if is_throttled(response.status(), response.headers()) {
+    return Err(throttled(response.headers()));
+  }
   match response.status() {
-    reqwest::StatusCode::TOO_MANY_REQUESTS => return Err(throttled(response.headers())),
-    reqwest::StatusCode::FORBIDDEN
-      if response
-        .headers()
-        .get("x-ratelimit-remaining")
-        .is_some_and(|value| value == "0")
-        || response.headers().contains_key("retry-after") =>
-    {
-      return Err(throttled(response.headers()));
-    }
     reqwest::StatusCode::UNAUTHORIZED
     | reqwest::StatusCode::FORBIDDEN
     | reqwest::StatusCode::NOT_FOUND

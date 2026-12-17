@@ -7,6 +7,7 @@ mod diagnostics;
 mod history;
 mod outbox;
 mod phase_pool;
+pub(crate) mod publication_checkpoint;
 mod recovery;
 mod snapshot;
 mod transition;
@@ -36,7 +37,10 @@ pub(crate) use claim::{claim, claim_batch};
 pub(crate) use control::apply_control;
 pub(crate) use diagnostics::list_diagnostics;
 pub(crate) use history::{append_history, history_rows};
-pub(crate) use outbox::{claim_outbox, latest as latest_outbox, lock_subject as lock_outbox_subject, settle_outbox};
+pub(crate) use outbox::{
+  claim_outbox, latest as latest_outbox, lock_subject as lock_outbox_subject, outbox_attempt, reserve_outbox_write,
+  settle_outbox,
+};
 pub(crate) use phase_pool::{
   list_phase_ready_entries, phase_ready_entries, publish_phase_ready, ready_phase_policies, select_phase_ready,
   selection_for_claim,
@@ -424,15 +428,17 @@ pub(crate) async fn insert_outbox(
     )
   });
   let (owner, fence, claimed_at, expires_at) = ownership.unwrap_or((None, None, None, None));
-  sqlx::query(
-    "INSERT INTO factory_outbox_records \
+  sqlx::query(concat!(
+    "WITH appended AS (INSERT INTO factory_outbox_records \
        (id, operation_id, run_id, kind, input_digest, state, attempt, available_at, recorded_at, \
         owner, fence, claimed_at, claim_expires_at, issue, failure) \
      VALUES ($1, $2, $3, $4, $5, $6, $7, to_timestamp($8::double precision / 1000.0), \
              to_timestamp($9::double precision / 1000.0), $10, $11, \
              CASE WHEN $12::BIGINT IS NULL THEN NULL ELSE to_timestamp($12::double precision / 1000.0) END, \
-             CASE WHEN $13::BIGINT IS NULL THEN NULL ELSE to_timestamp($13::double precision / 1000.0) END, $14, $15)",
-  )
+             CASE WHEN $13::BIGINT IS NULL THEN NULL ELSE to_timestamp($13::double precision / 1000.0) END, $14, $15) \
+     RETURNING operation_id, id, run_id, kind, attempt, state, recorded_at, available_at, claim_expires_at) ",
+    include_str!("project_outbox_current.sql")
+  ))
   .bind(record.id.as_bytes().as_slice())
   .bind(record.operation_id.as_bytes().as_slice())
   .bind(record.subject.run_id().map(|r| r.as_uuid()))

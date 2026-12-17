@@ -208,6 +208,9 @@ impl crate::FactoryNodeExecutor for FactoryFlowActionAdapter {
       .ok_or_else(ApplicationError::invalid)?;
     let result = match self.plugin.execute(scoped).await {
       Ok(result) => result,
+      Err(ApplicationError::PublicationDeferred(_)) => {
+        return Ok(crate::FactoryNodeExecutionStep::Waiting { execution: None });
+      }
       Err(error) => {
         if let Some(rejection) = error.rework_verification_rejection() {
           return Ok(crate::FactoryNodeExecutionStep::ExecutionStopped {

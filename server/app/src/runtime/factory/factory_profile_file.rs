@@ -229,9 +229,10 @@ impl crate::runtime::FactoryRuntimeInstaller for FileProfileInstaller {
       command_executors.add(&binding.profiles, executor)?;
     }
     catalog.executors.extend(command_executors.bindings());
+    let mut outbox_dispatchers = Vec::new();
     for binding in &self.bindings.delivery {
-      let (executor, publication_choices) = binding.install(&resources)?;
-      for (project, choice) in publication_choices {
+      let delivery = binding.install(&resources)?;
+      for (project, choice) in delivery.choices {
         let project_choices = catalog.projects.iter_mut().find(|(owner, _)| *owner == project);
         // Publication-only profiles did not require a Console catalog entry.
         // Register their target for validation whenever the plugin is selectable.
@@ -252,11 +253,12 @@ impl crate::runtime::FactoryRuntimeInstaller for FileProfileInstaller {
           .with_candidate_publication(choice)
           .map_err(|_| FactoryRuntimeInstallationError::Invalid)?;
       }
-      catalog.executors.push(executor);
+      catalog.executors.push(delivery.executor);
+      outbox_dispatchers.extend(delivery.summary_worker);
     }
     let issues = resources.runs.clone();
     let settings = resources.local_effects.clone();
-    let mut installed = crate::runtime::FactoryProfileRuntimeInstaller::new(catalog, readiness, vec![])?
+    let mut installed = crate::runtime::FactoryProfileRuntimeInstaller::new(catalog, readiness, outbox_dispatchers)?
       .with_model_discovery(self.model_discovery()?)
       .install(resources)
       .await?;

@@ -136,3 +136,119 @@ fn production_publication_does_not_accept_merge_or_auto_merge() {
   request["command"]["payload"]["review"]["auto_merge"] = serde_json::json!(true);
   assert!(decode_request(&serde_json::to_vec(&request).unwrap()).is_err());
 }
+
+#[test]
+fn the_review_branch_update_has_its_own_version_and_requires_an_expected_head() {
+  let bytes = include_bytes!("../fixtures/update-review-branch-v2.json");
+  assert!(
+    decode_request(bytes).is_ok(),
+    "trusted review branch update must be supported"
+  );
+  let original: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+  for (path, value) in [
+    ("/protocol_version", serde_json::json!(1)),
+    ("/command/payload/expected_head", serde_json::json!("")),
+    (
+      "/command/payload/expected_head",
+      original["command"]["payload"]["candidate_revision"].clone(),
+    ),
+    (
+      "/command/payload/target/candidate_reference",
+      original["command"]["payload"]["target"]["base_reference"].clone(),
+    ),
+    (
+      "/command/payload/repository/credential/class",
+      serde_json::json!("review_reader"),
+    ),
+  ] {
+    let mut invalid = original.clone();
+    *invalid.pointer_mut(path).unwrap() = value;
+    assert!(
+      decode_request(&serde_json::to_vec(&invalid).unwrap()).is_err(),
+      "{path}"
+    );
+  }
+
+  let mut legacy: serde_json::Value = serde_json::from_slice(include_bytes!("../fixtures/publish-v1.json")).unwrap();
+  legacy["protocol_version"] = serde_json::json!(2);
+  assert!(decode_request(&serde_json::to_vec(&legacy).unwrap()).is_err());
+}
+
+#[test]
+fn the_update_receipt_correlates_to_the_exact_original_pr_and_commit() {
+  let bytes = include_bytes!("../fixtures/update-review-branch-v2.json");
+  let request = decode_request(bytes).unwrap();
+  let original: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+  let intent = &original["command"]["payload"];
+  let receipt = serde_json::json!({
+    "protocol_version":2, "request_id":"request-1", "outcome":{"status":"review_branch_updated","payload":{
+      "delivery_id":intent["delivery_id"], "publication_id":intent["publication_id"],
+      "repository_id":intent["repository"]["repository_id"], "native_repository_id":intent["native_repository_id"],
+      "review_identity":intent["review_identity"], "target":intent["target"], "previous_head":intent["expected_head"],
+      "remote_head":intent["candidate_revision"], "decision_digest":intent["decision_digest"],
+      "verification_digest":intent["verification_digest"], "manifest_digest":intent["manifest"]["sha256"],
+      "configuration_digest":intent["configuration_digest"]
+    }}
+  });
+  let decode = |value: &serde_json::Value| {
+    octacity_delivery_protocol::decode_response(&serde_json::to_vec(value).unwrap(), &request)
+  };
+  assert!(decode(&receipt).is_ok());
+  for key in [
+    "publication_id",
+    "native_repository_id",
+    "review_identity",
+    "previous_head",
+    "remote_head",
+    "verification_digest",
+  ] {
+    let mut unmatched = receipt.clone();
+    unmatched["outcome"]["payload"][key] = serde_json::json!("unmatched");
+    assert!(decode(&unmatched).is_err(), "{key}");
+  }
+}
+
+#[test]
+fn summary_replies_require_a_qualified_status_on_v3_and_keep_v2_compatibility() {
+  use octacity_delivery_protocol::{
+    Command, Outcome, Response, ReviewBranchObservation, ReviewBranchReconciliation, ReviewBranchUpdateReceipt,
+    ReviewState, ReviewSummaryStatus,
+  };
+  let mut request =
+    octacity_delivery_protocol::decode_request(include_bytes!("../fixtures/update-review-branch-v2.json")).unwrap();
+  let Command::UpdateReviewBranch(update) = request.command else {
+    panic!("conditional append fixture")
+  };
+  let update = ReviewBranchReconciliation {
+    update,
+    summary: "Protected checks passed".into(),
+  };
+  let mut observation = ReviewBranchObservation {
+    receipt: ReviewBranchUpdateReceipt::acknowledged(&update.update),
+    state: ReviewState::Open,
+    summary_confirmed: false,
+    summary_status: None,
+  };
+  let response = |request: &octacity_delivery_protocol::Request, observation: ReviewBranchObservation| Response {
+    protocol_version: request.protocol_version,
+    request_id: request.request_id.clone(),
+    outcome: Outcome::ReviewBranchObserved(Box::new(observation)),
+  };
+  request.command = Command::ObserveReviewBranchUpdate(update.clone());
+  assert!(response(&request, observation.clone()).validate_for(&request).is_ok());
+
+  request.protocol_version = 3;
+  for command in [
+    Command::ObserveReviewBranchSummary(update.clone()),
+    Command::ReconcileReviewBranchSummary(update),
+  ] {
+    request.command = command;
+    assert!(response(&request, observation.clone()).validate_for(&request).is_err());
+    let mut qualified = observation.clone();
+    qualified.summary_status = Some(ReviewSummaryStatus::Missing);
+    assert!(response(&request, qualified).validate_for(&request).is_ok());
+  }
+  observation.summary_confirmed = true;
+  observation.summary_status = Some(ReviewSummaryStatus::Missing);
+  assert!(response(&request, observation).validate_for(&request).is_err());
+}

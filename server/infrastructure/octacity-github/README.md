@@ -424,6 +424,62 @@ verified remote head, review identity/state and receipt digest. These observatio
 never authorize a transition: configured gates, human responses and promotion
 policies remain authoritative.
 
+## Conditional review branch update
+
+The trusted Delivery host can send `update_review_branch` using protocol v2 or v3
+when the adapter's installed protocol range includes v2 and publication is
+enabled. Initial publication and observation still use v1. The
+[v2 request fixture](../../protocols/octacity-delivery-protocol/fixtures/update-review-branch-v2.json)
+shows the original publication and PR identities, frozen refs, expected head
+and exact candidate. The trusted caller supplies the decision and verification
+digests for that candidate and stages the verified bundle and canonical manifest
+through protected input handles.
+
+The adapter checks that the bundle's exact commit has the expected head as
+its sole parent. Immediately before pushing, it reads the original PR by
+number and checks its open, unmerged state, native repository identity, head
+SHA and both branch refs. The base branch may advance while its identity and
+ref remain the same. The adapter rechecks the installed `delivery_write`
+grant and uses one explicit expected-SHA Git lease for the original head ref.
+GitHub still enforces the credential's remote write permissions and branch
+rules. The lease is atomic for the Git ref. The PR metadata read and the Git
+ref update are separate provider operations.
+
+An acknowledged fast-forward returns `review_branch_updated` for the
+original PR and exact verified commit. A stale lease against a different head
+yields a conflict. An already-current candidate is a retryable observation hint.
+The Server verifies it against the exact PR and candidate before accepting it.
+The operation leaves the PR body, title, merge state and other refs unchanged.
+
+`observe_review_branch_update` checks the same repository, PR, refs and exact
+candidate. For an open PR, GitHub's PR head and current branch ref must agree.
+When the PR and ref endpoints disagree between the expected and candidate
+SHAs, either order is retryable.
+A closed or merged PR can still confirm an append when it retains the exact
+candidate. The receipt identity is the same for an acknowledged write and a
+recovered append. Review state and summary confirmation are separate observations.
+
+`reconcile_review_branch_summary` adds a verification comment to the original
+PR. The comment contains the exact verified commit, public verification
+results and a marker for the retained update identity. Existing comments and
+the whole PR description remain editable by their authors. The adapter searches
+the existing comment pages before posting and rechecks the original PR,
+current Git ref and grant immediately before a new write. If a response is lost, it searches for the same
+comment. It reports the branch receipt with a pending summary if it cannot
+confirm the comment, including when the PR has closed or the bounded scan cannot
+prove absence. New comment writes require fresh review and verification
+authority plus a current grant. The Server commits a single-use outbox
+reservation before calling this command. PostgreSQL checks the active lease
+after waiting for the Run lock. Delivery protocol v3 uses
+`observe_review_branch` for the branch receipt and
+`observe_review_branch_summary` for read-only comment recovery. The summary
+read verifies the original PR and refs and can confirm the marker after its
+head changes or it closes. Version 3 summary replies must name their explicit
+status. The v2 host still accepts legacy replies without that field. Throttled
+branch and summary commands carry a bounded retry delay.
+Pinned v2 adapters keep the original combined observation. This uses the
+[GitHub pull request comment API](https://docs.github.com/en/rest/guides/working-with-comments).
+
 ## Verification boundaries
 
 Protocol tests use canonical fixtures and scope-substitution cases. Provider tests

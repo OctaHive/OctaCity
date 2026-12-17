@@ -196,6 +196,11 @@ pub(super) fn bind_installed_steps(
     .find(|node| &node.key == publication_node)
     .ok_or_else(|| "/publication".to_owned())?;
   let original = node.action.as_ref().ok_or_else(|| "/publication".to_owned())?;
+  if crate::factory::artifacts::factory_candidate_publication::updates_review_branch(original)
+    && !publisher.review_branch_update
+  {
+    return Err("/publication/target".to_owned());
+  }
   let result = node
     .outcomes
     .iter()

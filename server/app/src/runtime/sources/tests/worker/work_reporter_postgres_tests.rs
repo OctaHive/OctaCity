@@ -47,6 +47,9 @@ impl Database {
     url.set_path(&self.name);
     url.to_string()
   }
+  pub(crate) async fn time_millis(&self) -> i64 {
+    crate::runtime::postgres_test_support::database_time_millis(&self.pool).await
+  }
   pub(crate) async fn cleanup(mut self) {
     self.pool.close().await;
     sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -60,7 +63,8 @@ impl Database {
 }
 pub(crate) async fn postgres_fixture(fixture: Fixture) -> (Fixture<PostgresStore>, Database) {
   let database = Database::new().await;
-  let fixture = fixture.into_postgres(database.pool.clone()).await;
+  let mut fixture = fixture.into_postgres(database.pool.clone()).await;
+  fixture.time_origin = crate::runtime::postgres_test_support::future_time_origin(&database.pool).await;
   (fixture, database)
 }
 
@@ -79,6 +83,7 @@ async fn ordered_projection_claims_and_hazards_survive_postgres_restart() {
   controlled_io(async move {
     let (fixture, profile) = fixture("jira").await;
     let (mut fixture, database) = postgres_fixture(fixture).await;
+    let time = fixture.timeline();
     let projector = hosted(&fixture, vec![profile.clone()]);
     let old_run = queue(&fixture, projector.clone()).await;
     let old = fixture.store.factory_run_snapshot(old_run).await.unwrap();
@@ -216,6 +221,7 @@ async fn migration_bootstraps_retained_accepted_history_without_reopening_the_fl
   controlled_io(async move {
     let (fixture, profile) = fixture("jira").await;
     let (mut fixture, database) = postgres_fixture(fixture).await;
+    let time = fixture.timeline();
     let projector = hosted(&fixture, vec![profile.clone()]);
     let run = queue(&fixture, projector.clone()).await;
     let before = fixture.store.factory_run_snapshot(run).await.unwrap();
@@ -265,6 +271,7 @@ async fn migration_ignores_status_actions_for_another_source_reporter_capability
   controlled_io(async move {
     let (fixture, original) = fixture("jira").await;
     let (mut fixture, database) = postgres_fixture(fixture).await;
+    let time = fixture.timeline();
     let other = mapped_installation_profile(
       &fixture,
       "other-reporter",
@@ -329,6 +336,7 @@ async fn postgres_slow_confirmation_does_not_spend_the_projection_budget() {
     for expire in [false, true] {
       let (fixture, profile) = fixture("github").await;
       let (fixture, database) = postgres_fixture(fixture).await;
+      let time = fixture.timeline();
       let projector = hosted(&fixture, vec![profile]);
       let run = queue(&fixture, projector.clone()).await;
       let before = fixture.store.factory_run_snapshot(run).await.unwrap();

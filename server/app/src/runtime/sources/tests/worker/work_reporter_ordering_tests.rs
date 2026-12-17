@@ -601,6 +601,7 @@ async fn late_write_contract<
   lose_fence: bool,
   separate_installation: bool,
 ) {
+  let time = fixture.timeline();
   let newer = if separate_installation {
     mapped_installation_profile(&fixture, "new-effects", exact("another-installation", 99), capability())
   } else {
@@ -623,7 +624,7 @@ async fn late_write_contract<
   // Keep source preparation/admission outside the in-flight Reporter window.
   // Only acceptance of the newer status action must follow the older Begin.
   next_input(&mut fixture, &newer).await;
-  let new_run = admit_at(&fixture, 120).await;
+  let new_run = admit_at(&fixture, time(120).unix_millis()).await;
   let directory = fixture
     .root
     .path()
@@ -644,7 +645,7 @@ async fn late_write_contract<
   let ready = directory.join("reporter-before-apply");
   wait_for_provider(move || ready.exists()).await;
   std::fs::write(directory.join("reporter-mode.json"), b"{}").unwrap();
-  accept_status_at(&fixture, projector.clone(), new_run, 4100).await;
+  accept_status_at(&fixture, projector.clone(), new_run, time(4100).unix_millis()).await;
   let new = fixture.store.factory_run_snapshot(new_run).await.unwrap();
   let new_worker = super::recovery::worker(&fixture, projector, "late-new", 10000);
   let new_task = tokio::spawn(async move { new_worker.run_once(time(4120)).await });
@@ -661,12 +662,11 @@ async fn late_write_contract<
     "a matching read cannot confirm delivery while an older write is still in flight"
   );
   std::fs::write(directory.join("reporter-release-before"), b"apply-old-late").unwrap();
-  let old_result = old_task.await.unwrap();
-  if lose_fence {
-    assert!(old_result.is_err());
-  } else {
-    assert_eq!(old_result.unwrap().failed, 1);
-  }
+  let old_result = old_task.await.unwrap().unwrap();
+  assert_eq!(
+    (old_result.delivered, old_result.retrying, old_result.failed),
+    (0, 0, u16::from(!lose_fence))
+  );
   // The earlier Finish has committed. Wake the newer worker's 10ms hazard
   // poll exactly once; database/process scheduling consumes no virtual budget.
   tokio::time::advance(Duration::from_millis(10)).await;
@@ -848,6 +848,7 @@ async fn acceptance_order_contract<
   mut fixture: Fixture<S>,
   profile: FactoryReporterProfile,
 ) {
+  let time = fixture.timeline();
   let projector = hosted(&fixture, vec![profile.clone()]);
   let old_run = queue_at(&fixture, projector.clone(), 200).await;
   next_input(&mut fixture, &profile).await;

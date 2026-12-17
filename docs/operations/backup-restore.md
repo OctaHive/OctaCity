@@ -90,9 +90,12 @@ not a coordinated backup.
 
 The authoritative lease and worker-claim deadlines remain in PostgreSQL. The
 offline reconciliation command expires restored Factory ownership before it
-verifies objects: current Run and Factory-retention claims are cleared, and
-claimed durable outbox records receive a new pending retry record without
-rewriting their append-only history. Normal fencing and expiry workers perform
+verifies objects. It clears current Run and Factory-retention claims, then
+appends a pending retry for each claimed durable outbox operation with an
+attempt remaining. At the maximum stored attempt number, it appends a terminal
+failure with reason `exhausted`. Both paths preserve the previous journal
+records. The `factory_outbox_requeued` count includes only operations that
+received a pending retry. Normal fencing and expiry workers perform
 the corresponding checks for Build leases and other work after startup;
 expired ownership is never revived by restore.
 

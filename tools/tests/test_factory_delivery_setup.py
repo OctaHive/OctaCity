@@ -4059,6 +4059,9 @@ test ! -e /tmp/shared.env
                 "repository_locator": "https://github.com/Example/Sandbox"}}
             catalog = {}
             adapter = stage_publication(root, catalog, project, repository, "trial", token, b"adapter", "d" * 64, None)
+            import tomllib
+            manifest = tomllib.loads((adapter / "github/adapter.toml").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["protocol"], {"min": 1, "max": 3})
             row, = catalog["delivery"]
             target, = row["policies"]
             self.assertTrue(target["draft"]["review"]["draft"])

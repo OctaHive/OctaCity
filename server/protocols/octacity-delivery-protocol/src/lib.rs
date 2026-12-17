@@ -10,8 +10,12 @@ use octacity_adapter_protocol as common;
 pub use request::*;
 pub use response::*;
 
-/// Independently negotiated Delivery protocol version.
+/// Original Delivery publication protocol version.
 pub const DELIVERY_PROTOCOL_VERSION: u16 = 1;
+/// Delivery protocol version for a conditional update to an existing review branch.
+pub const REVIEW_BRANCH_UPDATE_PROTOCOL_VERSION: u16 = 2;
+/// Delivery protocol version with separate branch and managed-comment observations.
+pub const REVIEW_SUMMARY_PROTOCOL_VERSION: u16 = 3;
 /// Complete JSON frame ceiling; Artifact bytes travel through protected handles.
 pub const MAX_DELIVERY_MESSAGE_BYTES: usize = 64 * 1024;
 /// Maximum size of one logical identifier, revision or protected handle.

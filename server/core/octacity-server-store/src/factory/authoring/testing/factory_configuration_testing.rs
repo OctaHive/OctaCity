@@ -37,6 +37,31 @@ pub struct InMemoryFactoryConfigurationStore {
 }
 
 impl InMemoryFactoryConfigurationStore {
+  /// Makes a terminal Run unavailable to snapshot readers, as retention would.
+  pub fn forget_factory_run_fixture(&self, run: octacity_server_factory::FactoryRunId) -> Result<(), StoreError> {
+    let mut state = self.lock()?;
+    state.factory_runs.remove(&run).ok_or(StoreError::Unavailable)?;
+    state
+      .review_publication_checkpoints
+      .retain(|(owner, _), _| *owner != run);
+    Ok(())
+  }
+
+  /// Simulates unavailable snapshot projection without removing the retained journal.
+  pub fn set_factory_snapshot_unavailable_fixture(
+    &self,
+    run: octacity_server_factory::FactoryRunId,
+    unavailable: bool,
+  ) -> Result<(), StoreError> {
+    let mut state = self.lock()?;
+    if unavailable {
+      state.unavailable_factory_snapshots.insert(run);
+    } else {
+      state.unavailable_factory_snapshots.remove(&run);
+    }
+    Ok(())
+  }
+
   /// Creates an empty adapter with Factory mode disabled for every Project.
   #[must_use]
   pub fn new() -> Self {
@@ -263,6 +288,12 @@ pub(crate) struct FactoryConfigurationMemoryState {
   pub(crate) evidence: BTreeSet<String>,
   pub(crate) audit: BTreeSet<RecordedManagementAuditFact>,
   pub(crate) factory_runs: BTreeMap<octacity_server_factory::FactoryRunId, StoredFactoryRun>,
+  pub(crate) unavailable_factory_snapshots: BTreeSet<octacity_server_factory::FactoryRunId>,
+  pub(crate) unavailable_outbox_attempts: BTreeSet<FactoryDigest>,
+  pub(crate) removed_outbox_on_settlement: BTreeSet<FactoryDigest>,
+  pub(crate) review_publication_checkpoints:
+    BTreeMap<(octacity_server_factory::FactoryRunId, FactoryDigest), crate::FactoryReviewPublicationCheckpoint>,
+  pub(crate) outbox_write_reservations: BTreeSet<FactoryDigest>,
   pub(crate) factory_actions: BTreeMap<octacity_server_factory::FactoryRunId, crate::FactoryActionProjection>,
   pub(crate) phase_pools: crate::factory::execution::testing::factory_phase_pool_testing::PhasePoolMemoryState,
   pub(crate) factory_run_controls: BTreeMap<(&'static str, ManagementIdempotencyKey), StoredFactoryRunControl>,

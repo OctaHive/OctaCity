@@ -5,6 +5,28 @@ use octacity_server_store::*;
 #[path = "../../../../application/tests/support/factory_human_fixture.rs"]
 mod human;
 
+async fn seed_legacy_action_admission(database: &TestDatabase, admission: &PublishedFactoryAdmission) -> PostgresStore {
+  // The current store reads and writes the derived outbox state. Install it
+  // temporarily while constructing the Run and its pending action.
+  let mut transaction = database.pool.begin().await.unwrap();
+  sqlx::raw_sql(include_str!("../../migrations/0151_factory_outbox_current.sql"))
+    .execute(&mut *transaction)
+    .await
+    .unwrap();
+  transaction.commit().await.unwrap();
+  let (store, _) = seed_projection_admission(database, admission).await;
+  store
+}
+
+async fn migrate_legacy_action_fixture(database: &TestDatabase) {
+  // Start the migration from the historical schema and retained journal.
+  sqlx::raw_sql("DROP TABLE factory_outbox_current; DROP FUNCTION factory_outbox_state_rank(text);")
+    .execute(&database.pool)
+    .await
+    .unwrap();
+  octacity_server_store_postgres::migrate(&database.pool).await.unwrap();
+}
+
 async fn pending_gate(store: &PostgresStore, admission: &PublishedFactoryAdmission) -> NodeAttemptId {
   pending_gate_with_value(store, admission, serde_json::json!(true)).await
 }
@@ -198,7 +220,7 @@ async fn human_action_upgrade_rebuilds_old_deadlines_without_changing_run_author
     None,
     false,
   );
-  let (store, _) = seed_projection_admission(&database, &admission).await;
+  let store = seed_legacy_action_admission(&database, &admission).await;
   let attempt = pending_gate(&store, &admission).await;
   let source = store.factory_run_snapshot(admission.run.id()).await.unwrap();
   let run = admission.run.id();
@@ -220,7 +242,7 @@ async fn human_action_upgrade_rebuilds_old_deadlines_without_changing_run_author
   .execute(&database.pool)
   .await
   .unwrap();
-  octacity_server_store_postgres::migrate(&database.pool).await.unwrap();
+  migrate_legacy_action_fixture(&database).await;
   let query = || FactoryActionProjectionQuery::new(admission.run.id(), time(101), None, 1).unwrap();
   assert_eq!(
     store.read_factory_action_projection(query()).await.unwrap().coverage,
@@ -269,7 +291,7 @@ async fn diagnostics_upgrade_rebuilds_the_action_index_for_the_same_waiting_run_
     input.clone(),
     None,
   );
-  let (store, _) = seed_projection_admission(&database, &admission).await;
+  let store = seed_legacy_action_admission(&database, &admission).await;
   let attempt = pending_gate_with_value(&store, &admission, input).await;
   let run = admission.run.id();
   let source = store.factory_run_snapshot(run).await.unwrap();
@@ -296,7 +318,7 @@ async fn diagnostics_upgrade_rebuilds_the_action_index_for_the_same_waiting_run_
   .execute(&database.pool)
   .await
   .unwrap();
-  octacity_server_store_postgres::migrate(&database.pool).await.unwrap();
+  migrate_legacy_action_fixture(&database).await;
   let read_legacy_reader = || async {
     sqlx::query_scalar::<_, serde_json::Value>(
       "SELECT description FROM factory_action_items WHERE run_id=$1 AND node_attempt_id=$2",
@@ -413,7 +435,7 @@ async fn action_diagnostics_upgrade_preserves_valid_rows_and_rebuilds_invalid_ro
     None,
     false,
   );
-  let (store, _) = seed_projection_admission(&database, &admission).await;
+  let store = seed_legacy_action_admission(&database, &admission).await;
   let attempt = pending_gate(&store, &admission).await;
   let run = admission.run.id();
   let snapshot = store.factory_run_snapshot(run).await.unwrap();
@@ -436,7 +458,7 @@ async fn action_diagnostics_upgrade_preserves_valid_rows_and_rebuilds_invalid_ro
     .await
     .unwrap();
   }
-  octacity_server_store_postgres::migrate(&database.pool).await.unwrap();
+  migrate_legacy_action_fixture(&database).await;
   let items: std::collections::BTreeMap<_, _> = sqlx::query_as::<_, (uuid::Uuid, Option<serde_json::Value>)>(
     "SELECT node_attempt_id,context_diagnostics FROM factory_action_items WHERE run_id=$1",
   )

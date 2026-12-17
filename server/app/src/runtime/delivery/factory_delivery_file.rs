@@ -4,8 +4,8 @@ use crate::runtime::{
   HostedFactoryCandidatePublisher,
 };
 use octacity_server_application::{
-  FactoryCandidatePublicationAction, FactoryFlowActionAdapter, FactoryNodeExecutorBinding,
-  MAX_FACTORY_EXECUTOR_BINDINGS, SystemFactoryExecutionClock,
+  FactoryCandidatePublicationAction, FactoryFlowActionAdapter, FactoryNodeExecutorBinding, FactoryOutboxDispatcher,
+  FactoryReviewSummaryWorker, MAX_FACTORY_EXECUTOR_BINDINGS, SystemFactoryExecutionClock,
 };
 use octacity_server_delivery::{DeliveryAdapterRegistry, InstalledDeliveryAdapter};
 use octacity_server_domain::ProjectId;
@@ -71,17 +71,17 @@ pub(super) fn install_github_review_links(
   Ok(())
 }
 
+pub(in crate::runtime) struct InstalledFileDelivery {
+  pub executor: FactoryNodeExecutorBinding,
+  pub choices: Vec<(ProjectId, FactoryCandidatePublicationChoice)>,
+  pub summary_worker: Option<Arc<dyn FactoryOutboxDispatcher>>,
+}
+
 impl FactoryFileDeliveryProfile {
   pub(in crate::runtime) fn install(
     &self,
     resources: &FactoryRuntimeResources,
-  ) -> Result<
-    (
-      FactoryNodeExecutorBinding,
-      Vec<(ProjectId, FactoryCandidatePublicationChoice)>,
-    ),
-    FactoryRuntimeInstallationError,
-  > {
+  ) -> Result<InstalledFileDelivery, FactoryRuntimeInstallationError> {
     use FactoryRuntimeInstallationError::Invalid;
     if self.policies.is_empty()
       || self.policies.len() > MAX_FACTORY_EXECUTOR_BINDINGS
@@ -140,6 +140,8 @@ impl FactoryFileDeliveryProfile {
           outcome: self.outcome.clone(),
           receipt_schema: self.receipt_schema.clone(),
           review_url: policy.review_links.is_some(),
+          review_branch_update: (adapter.manifest.protocol.min..=adapter.manifest.protocol.max)
+            .contains(&octacity_delivery_protocol::REVIEW_BRANCH_UPDATE_PROTOCOL_VERSION),
           permissions: policy.required_permissions(Some(&self.identity)).map_err(|_| Invalid)?,
         },
       ));
@@ -155,17 +157,26 @@ impl FactoryFileDeliveryProfile {
       tokio_util::sync::CancellationToken::new(),
     )
     .map_err(|_| Invalid)?;
-    Ok((
-      (
+    let action = Arc::new(
+      FactoryCandidatePublicationAction::new(self.identity.clone(), Arc::new(publisher), self.outcome.clone())
+        .with_run_store(resources.runs.clone()),
+    );
+    let summary_worker = choices.iter().any(|(_, choice)| choice.review_branch_update).then(|| {
+      Arc::new(FactoryReviewSummaryWorker::new(
+        action.clone(),
+        resources.local_effects.clone(),
+        Arc::new(SystemFactoryExecutionClock),
+      )) as Arc<dyn FactoryOutboxDispatcher>
+    });
+    Ok(InstalledFileDelivery {
+      executor: (
         FlowNodeKind::TrustedAction,
         NodeExecutionIdentity::External(self.identity.clone()),
-        Arc::new(FactoryFlowActionAdapter::new(Arc::new(
-          FactoryCandidatePublicationAction::new(self.identity.clone(), Arc::new(publisher), self.outcome.clone())
-            .with_run_store(resources.runs.clone()),
-        ))),
+        Arc::new(FactoryFlowActionAdapter::new(action)),
       ),
       choices,
-    ))
+      summary_worker,
+    })
   }
 }
 
@@ -309,32 +320,34 @@ mod tests {
       "loading the native deployment does not execute an adapter"
     );
     let profile: FactoryFileDeliveryProfile = serde_json::from_value(document.clone()).unwrap();
-    let (installed, _) = profile
+    let installed = profile
       .install(&crate::runtime::factory::factory_tests::resources())
       .unwrap();
-    assert_eq!(installed.0, FlowNodeKind::TrustedAction);
-    assert_eq!(installed.1, NodeExecutionIdentity::External(identity));
+    assert_eq!(installed.executor.0, FlowNodeKind::TrustedAction);
+    assert_eq!(installed.executor.1, NodeExecutionIdentity::External(identity));
+    assert!(installed.summary_worker.is_none());
     assert!(!marker.exists(), "installing authority must not execute the adapter");
     let mut legacy = document.clone();
     legacy.as_object_mut().unwrap().remove("receipt_schema");
     let legacy: FactoryFileDeliveryProfile = serde_json::from_value(legacy).unwrap();
-    let (_, installed_targets) = legacy
+    let installed_targets = legacy
       .install(&crate::runtime::factory::factory_tests::resources())
       .unwrap();
     assert_eq!(
-      installed_targets.len(),
+      installed_targets.choices.len(),
       1,
       "publication-only installations still own an exact target"
     );
-    assert_eq!(&installed_targets[0].1.target, target.reference());
-    assert_eq!(installed_targets[0].1.outcome, outcome);
-    assert!(installed_targets[0].1.receipt_schema.is_none());
+    assert_eq!(&installed_targets.choices[0].1.target, target.reference());
+    assert_eq!(installed_targets.choices[0].1.outcome, outcome);
+    assert!(installed_targets.choices[0].1.receipt_schema.is_none());
     let mut same_adapter_and_action = document.clone();
     same_adapter_and_action["identity"] = serde_json::to_value(&draft.plugin).unwrap();
     let profile: FactoryFileDeliveryProfile = serde_json::from_value(same_adapter_and_action).unwrap();
-    let (_, targets) = profile
+    let targets = profile
       .install(&crate::runtime::factory::factory_tests::resources())
-      .expect("one installed capability can serve as both action and adapter");
+      .expect("one installed capability can serve as both action and adapter")
+      .choices;
     assert_eq!(
       serde_json::to_value(&targets[0].1.permissions).unwrap()["plugins"],
       serde_json::json!([draft.plugin])

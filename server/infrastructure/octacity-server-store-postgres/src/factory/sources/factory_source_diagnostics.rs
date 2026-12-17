@@ -27,7 +27,8 @@ impl FactorySourceDiagnosticsStore for PostgresStore {
       Json<WorkSourceReportingOrigin>,
     );
     let rows: Vec<ReportingRow> = sqlx::query_as(
-      "SELECT initial.operation_id, latest.state, to_jsonb(latest.failure), latest.attempt, latest.available_at, \
+      "SELECT current.operation_id, latest.state, to_jsonb(latest.failure), latest.attempt, \
+       FLOOR(EXTRACT(EPOCH FROM latest.available_at)*1000)::BIGINT, \
        jsonb_build_object('action', jsonb_build_object('definition', action.doc#>'{input,definition}', 'flow_run_id', action.doc#>'{input,flow_run_id}', 'cycle_id', action.doc#>'{input,cycle_id}', 'node', action.doc#>'{input,node}', 'outcome', action.doc->'outcome', 'node_attempt_id', action.doc->'node_attempt_id'), \
          'stages', COALESCE((SELECT jsonb_agg(jsonb_build_object('definition', stage.doc#>'{input,definition}', 'flow_run_id', stage.doc#>'{input,flow_run_id}', 'cycle_id', stage.doc#>'{input,cycle_id}', 'node', stage.doc#>'{input,node}', 'outcome', stage.doc->'outcome', 'node_attempt_id', stage.doc->'node_attempt_id') ORDER BY selected.position) \
          FROM jsonb_array_elements(action.doc#>'{input,sources}') WITH ORDINALITY selected(ref, position) \
@@ -35,16 +36,17 @@ impl FactorySourceDiagnosticsStore for PostgresStore {
          CROSS JOIN LATERAL (SELECT convert_from(source_record.document, 'UTF8')::jsonb AS doc) stage), '[]'::jsonb)) \
        FROM factory_source_preparations p \
        JOIN factory_runs run ON run.id=p.run_id AND run.visible \
-       JOIN factory_outbox_records initial ON initial.run_id=p.run_id \
-         AND initial.kind='work.status.projection' AND initial.attempt=0 AND initial.state='pending' \
-       JOIN factory_source_projection_intents accepted ON accepted.operation_id=initial.operation_id AND accepted.project_id=p.project_id \
+       JOIN factory_outbox_current current ON current.run_id=p.run_id \
+       JOIN factory_source_projection_intents accepted ON accepted.operation_id=current.operation_id AND accepted.project_id=p.project_id \
+       CROSS JOIN LATERAL (SELECT input_digest FROM factory_outbox_records \
+         WHERE operation_id=current.operation_id AND run_id=p.run_id AND attempt=0 AND state='pending' \
+           AND kind='work.status.projection' LIMIT 1) initial \
+       CROSS JOIN LATERAL (SELECT state, failure, attempt, available_at FROM factory_outbox_records \
+         WHERE id=current.record_id LIMIT 1) latest \
        JOIN factory_flow_records action_record ON action_record.run_id=p.run_id AND action_record.id=initial.input_digest \
        CROSS JOIN LATERAL (SELECT convert_from(action_record.document, 'UTF8')::jsonb AS doc) action \
-       CROSS JOIN LATERAL (SELECT state, failure, attempt, FLOOR(EXTRACT(EPOCH FROM available_at)*1000)::BIGINT AS available_at \
-         FROM factory_outbox_records history WHERE history.operation_id=initial.operation_id AND history.run_id=p.run_id \
-         ORDER BY attempt DESC, CASE state WHEN 'pending' THEN 0 WHEN 'claimed' THEN 1 ELSE 2 END DESC, recorded_at DESC, id DESC LIMIT 1) latest \
        WHERE p.id=$1 AND p.project_id=$2 AND p.input_id=$3 AND p.input_version=$4 AND p.work_id=$5 AND p.run_id=$6 AND p.settled \
-       ORDER BY initial.operation_id LIMIT $7")
+       ORDER BY current.operation_id LIMIT $7")
       .bind(association.id.as_bytes().as_slice()).bind(project.as_uuid()).bind(association.input_id.as_uuid())
       .bind(i64::try_from(association.input_version.get()).map_err(|_| source_conflict())?)
       .bind(association.work_id.as_uuid()).bind(association.run_id.as_uuid()).bind(i64::from(limit)+1)

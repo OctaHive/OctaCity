@@ -217,6 +217,9 @@ pub struct FactoryCandidatePublicationChoice {
   pub receipt_schema: Option<crate::FlowDataSchema>,
   /// Whether the trusted target can return a verified review URL.
   pub review_url: bool,
+  /// The installed adapter can conditionally update the original PR.
+  #[serde(skip)]
+  pub review_branch_update: bool,
   /// Minimum logical permissions requested by this target. Contains no credential values.
   pub permissions: crate::FactoryPermissionSet,
 }

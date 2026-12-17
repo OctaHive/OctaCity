@@ -67,3 +67,55 @@ async fn verifies_the_profile_before_starting_the_process_and_correlates_observa
     HostFailureClass::InvalidRequest
   );
 }
+
+#[tokio::test]
+async fn the_update_requires_an_adapter_that_advertises_its_wire_version() {
+  let (root, digest) = installed(
+    "#!/bin/sh\nIFS= read -r frame || exit 91\nprintf '%s\\n' '{\"protocol_version\":2,\"request_id\":\"request-1\",\"outcome\":{\"status\":\"failure\",\"payload\":{\"class\":\"conflict\",\"retry_after_millis\":null}}}'\n",
+  );
+  let request = decode_request(include_bytes!(
+    "../../../protocols/octacity-delivery-protocol/fixtures/update-review-branch-v2.json"
+  ))
+  .unwrap();
+  let registry = DeliveryAdapterRegistry::discover(root.path()).unwrap();
+  let adapter = registry.resolve("provider-plugin", &digest).unwrap();
+  let execute = |adapter: octacity_server_delivery::InstalledDeliveryAdapter| {
+    let request = request.clone();
+    async move {
+      adapter
+        .execute(
+          request,
+          Duration::from_secs(1),
+          Duration::from_millis(50),
+          CancellationToken::new(),
+        )
+        .await
+    }
+  };
+  assert!(matches!(
+    execute((*adapter).clone()).await,
+    Err(octacity_server_delivery::HostError::Unsupported { .. })
+  ));
+
+  let manifest = root.path().join("provider-plugin/adapter.toml");
+  let installed = fs::read_to_string(&manifest).unwrap();
+  fs::write(manifest, installed.replace("max = 1", "max = 2")).unwrap();
+  let registry = DeliveryAdapterRegistry::discover(root.path()).unwrap();
+  let adapter = registry.resolve("provider-plugin", &digest).unwrap();
+  assert!(matches!(execute((*adapter).clone()).await.unwrap(),
+    Outcome::Failure(failure) if failure.class == octacity_delivery_protocol::FailureClass::Conflict));
+}
+
+#[test]
+fn the_delivery_registry_requires_v1_for_ordinary_flow_publication() {
+  let (root, digest) = installed("#!/bin/sh\nexit 91\n");
+  let manifest = root.path().join("provider-plugin/adapter.toml");
+  let original = fs::read_to_string(&manifest).unwrap();
+  for protocol in ["min = 2\nmax = 2", "min = 3\nmax = 3"] {
+    fs::write(&manifest, original.replace("min = 1\nmax = 1", protocol)).unwrap();
+    assert!(DeliveryAdapterRegistry::discover(root.path()).is_err());
+  }
+  fs::write(manifest, original.replace("max = 1", "max = 3")).unwrap();
+  let registry = DeliveryAdapterRegistry::discover(root.path()).unwrap();
+  assert!(registry.resolve("provider-plugin", &digest).is_ok());
+}

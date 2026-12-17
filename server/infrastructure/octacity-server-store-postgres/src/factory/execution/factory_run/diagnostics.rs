@@ -11,6 +11,17 @@ use sqlx::{PgPool, types::Json};
 
 use crate::database::unavailable;
 
+// Every operation ID is 32 bytes. An empty bytea sorts before the first ID and
+// keeps the cursor an index range even in a generic prepared plan.
+pub(super) const EFFECT_DELIVERY: &str = "SELECT (SELECT jsonb_build_object('id',encode(operation_id,'hex'),'record_id',encode(id,'hex'),'kind',kind, \
+      'input_digest',encode(input_digest,'hex'),'state',state,'failure',to_jsonb(failure),'attempt',attempt, \
+      'available_at',FLOOR(EXTRACT(EPOCH FROM available_at)*1000)::bigint, \
+      'recorded_at',FLOOR(EXTRACT(EPOCH FROM recorded_at)*1000)::bigint) \
+    FROM factory_outbox_records WHERE id=current.record_id) \
+   FROM factory_outbox_current AS current \
+   WHERE current.run_id=$1 AND current.operation_id > COALESCE($2::bytea, ''::bytea) \
+   ORDER BY current.operation_id LIMIT $3";
+
 pub(crate) async fn list_diagnostics(
   pool: &PgPool,
   request: ListFactoryRunDiagnostics,
@@ -29,13 +40,7 @@ pub(crate) async fn list_diagnostics(
   let limit = i64::from(request.limit.get()) + 1;
   let records = match request.kind {
     FactoryRunDiagnosticKind::EffectDelivery => digest_rows(pool,
-      "WITH latest AS (SELECT DISTINCT ON (operation_id) * FROM factory_outbox_records WHERE run_id=$1 \
-       ORDER BY operation_id, attempt DESC, CASE state WHEN 'pending' THEN 0 WHEN 'claimed' THEN 1 ELSE 2 END DESC, recorded_at DESC, id DESC) \
-       SELECT jsonb_build_object('id',encode(operation_id,'hex'),'record_id',encode(id,'hex'),'kind',kind, \
-         'input_digest',encode(input_digest,'hex'),'state',state,'failure',to_jsonb(failure),'attempt',attempt, \
-         'available_at',FLOOR(EXTRACT(EPOCH FROM available_at)*1000)::bigint, \
-         'recorded_at',FLOOR(EXTRACT(EPOCH FROM recorded_at)*1000)::bigint) FROM latest \
-       WHERE ($2::bytea IS NULL OR operation_id>$2) ORDER BY operation_id LIMIT $3",
+      EFFECT_DELIVERY,
       &request, limit, |value| FactoryRunDiagnosticRecord::EffectDelivery(Box::new(value)),
     ).await?,
     FactoryRunDiagnosticKind::ProfileSelection => digest_rows(pool,
@@ -207,7 +212,7 @@ where
 
 async fn digest_rows<T>(
   pool: &PgPool,
-  query: &'static str,
+  query: impl sqlx::SqlSafeStr,
   request: &ListFactoryRunDiagnostics,
   limit: i64,
   wrap: fn(T) -> FactoryRunDiagnosticRecord,

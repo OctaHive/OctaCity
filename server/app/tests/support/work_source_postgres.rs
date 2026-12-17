@@ -86,6 +86,7 @@ impl Fixture {
       store,
       bytes: fixture.bytes,
       clock: fixture.clock,
+      time_origin: fixture.time_origin,
       input: fixture.input,
       profile: fixture.profile,
     }

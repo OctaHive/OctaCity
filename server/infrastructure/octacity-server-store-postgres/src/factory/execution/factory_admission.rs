@@ -455,7 +455,7 @@ async fn admit_once(
   );
   insert_initial_projection(&mut transaction, &request, &budget, &lifecycle).await?;
   let outbox = admission_outbox(&request);
-  insert_factory_outbox(&mut transaction, &outbox).await?;
+  super::factory_run::insert_outbox(&mut transaction, &outbox).await?;
   insert_audit_link(&mut transaction, &request, &audit, &identity).await?;
 
   if let Some(guard) = pr_rework {
@@ -855,30 +855,6 @@ fn admission_outbox(request: &AdmitFactoryWork) -> FactoryOutboxRecord {
     request.admitted_at,
     request.admitted_at,
   )
-}
-
-async fn insert_factory_outbox(
-  transaction: &mut Transaction<'_, Postgres>,
-  record: &FactoryOutboxRecord,
-) -> Result<(), StoreError> {
-  sqlx::query(
-    "INSERT INTO factory_outbox_records \
-       (id, operation_id, run_id, kind, input_digest, state, attempt, available_at, recorded_at) \
-     VALUES ($1, $2, $3, $4, $5, 'pending', $6, \
-             to_timestamp($7::double precision / 1000.0), to_timestamp($8::double precision / 1000.0))",
-  )
-  .bind(record.id.as_bytes().as_slice())
-  .bind(record.operation_id.as_bytes().as_slice())
-  .bind(record.subject.run_id().ok_or(StoreError::Unavailable)?.as_uuid())
-  .bind(record.kind.as_str())
-  .bind(record.input_digest.as_bytes().as_slice())
-  .bind(i32::from(record.attempt))
-  .bind(record.available_at.unix_millis())
-  .bind(record.recorded_at.unix_millis())
-  .execute(&mut **transaction)
-  .await
-  .map_err(unavailable)?;
-  Ok(())
 }
 
 async fn insert_audit_link(

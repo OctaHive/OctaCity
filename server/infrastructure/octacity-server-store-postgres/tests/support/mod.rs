@@ -6,6 +6,26 @@ use sqlx::{Connection as _, PgConnection, PgPool, postgres::PgConnectOptions};
 
 const DATABASE_URL_ENV: &str = "OCTACITY_POSTGRES_URL";
 
+pub async fn database_time_millis(pool: &PgPool) -> i64 {
+  sqlx::query_scalar("SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT")
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+pub async fn future_time_origin(pool: &PgPool) -> i64 {
+  // Give a controlled timeline room to run while the database uses its live clock.
+  database_time_millis(pool).await + 60_000
+}
+
+#[allow(dead_code)]
+pub fn project_outbox_append(append: &'static str) -> sqlx::AssertSqlSafe<String> {
+  sqlx::AssertSqlSafe(format!(
+    "WITH appended AS ({append} RETURNING *) {}",
+    include_str!("../../src/factory/execution/factory_run/project_outbox_current.sql")
+  ))
+}
+
 #[allow(dead_code)]
 pub fn test_signer() -> Arc<JobSpecSigner> {
   Arc::new(JobSpecSigner::new("postgres-contract-key", [7; 32]).expect("static signing fixture is valid"))
@@ -30,19 +50,15 @@ impl TestDatabase {
     database
   }
 
-  #[allow(dead_code)] // Only PR monitor tests need this relative timeline.
-  pub async fn future_monitor_times(&self) -> impl Fn(i64) -> octacity_server_domain::Timestamp + use<> {
-    let now = self.database_time_millis().await;
-    // Keep the relative timeline deterministic and ahead of the live lease check.
-    move |millis| octacity_server_domain::Timestamp::from_unix_millis(now + 60_000 + millis).unwrap()
+  #[allow(dead_code)]
+  pub async fn future_times(&self) -> impl Fn(i64) -> octacity_server_domain::Timestamp + use<> {
+    let origin = future_time_origin(&self.pool).await;
+    move |millis| octacity_server_domain::Timestamp::from_unix_millis(origin + millis).unwrap()
   }
 
   #[allow(dead_code)]
   pub async fn database_time_millis(&self) -> i64 {
-    sqlx::query_scalar("SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT")
-      .fetch_one(&self.pool)
-      .await
-      .unwrap()
+    database_time_millis(&self.pool).await
   }
 
   #[allow(dead_code)]

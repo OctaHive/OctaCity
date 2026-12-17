@@ -58,8 +58,15 @@ pub(super) struct Fixture<S = InMemoryFactoryConfigurationStore> {
   pub(super) store: Arc<S>,
   pub(super) bytes: Arc<Bytes>,
   pub(super) clock: Arc<Clock>,
+  pub(super) time_origin: i64,
   pub(super) input: WorkSourceInput,
   pub(super) profile: FactorySourceProfile,
+}
+impl<S> Fixture<S> {
+  pub(super) fn timeline(&self) -> impl Fn(i64) -> Timestamp + Copy + use<S> {
+    let origin = self.time_origin;
+    move |millis| time(origin + millis)
+  }
 }
 impl Fixture {
   pub(super) async fn wait_for_provider_file(&self, name: &str) {
@@ -238,6 +245,7 @@ impl Fixture {
       store,
       bytes: Arc::new(Bytes::default()),
       clock: Arc::new(Clock(AtomicI64::new(100))),
+      time_origin: 0,
       input,
       profile,
     }

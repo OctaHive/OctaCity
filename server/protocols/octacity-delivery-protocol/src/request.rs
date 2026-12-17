@@ -25,6 +25,16 @@ pub enum Command {
   Observe(DeliveryIntent),
   /// Observe before publishing the accepted candidate for review, without merge.
   Publish(DeliveryIntent),
+  /// Append one verified commit to the original review branch under an exact head fence.
+  UpdateReviewBranch(ReviewBranchUpdateIntent),
+  /// Recovers the exact branch and summary facts without writing.
+  ObserveReviewBranchUpdate(ReviewBranchReconciliation),
+  /// Observes an append without consulting the comment listing.
+  ObserveReviewBranch(ReviewBranchUpdateIntent),
+  /// Looks up a managed comment for an already accepted append, independently of the current head.
+  ObserveReviewBranchSummary(ReviewBranchReconciliation),
+  /// Publishes an absent managed summary on a confirmed original PR update.
+  ReconcileReviewBranchSummary(ReviewBranchReconciliation),
   /// Stop only the original operation; never create a missing publication.
   Cancel {
     /// Stable logical delivery identity.
@@ -90,9 +100,9 @@ pub struct ArtifactInput {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TargetPolicy {
-  /// Target base reference whose current revision must still equal the accepted base.
+  /// Target base reference. Initial publication also pins its current revision.
   pub base_reference: String,
-  /// One candidate reference tied to the stable delivery identity.
+  /// One candidate reference tied to the delivery, or the original review's head branch.
   pub candidate_reference: String,
 }
 /// Bounded public review metadata; no prompt, transcript or credential fields exist.
@@ -153,17 +163,134 @@ pub struct DeliveryIntent {
   /// Bounded review projection selected by the operator.
   pub review: ReviewMetadata,
 }
+/// Exact conditional update authorized by the trusted Delivery owner after independent verification.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewBranchUpdateIntent {
+  /// Stable identity of this update.
+  pub delivery_id: String,
+  /// Stable identity of the original publication.
+  pub publication_id: String,
+  /// Protected repository and write credential selection.
+  pub repository: RepositoryAccess,
+  /// Forge-native repository identity frozen for the original review.
+  pub native_repository_id: String,
+  /// Original forge review identity.
+  pub review_identity: String,
+  /// Cumulative base of the captured bundle, independent of the current target branch tip.
+  pub base_revision: String,
+  /// Exact original branch head and sole parent of the accepted new commit.
+  pub expected_head: String,
+  /// Exact reviewed and verified candidate commit.
+  pub candidate_revision: String,
+  /// Fresh independent review decision for this candidate.
+  pub decision_digest: String,
+  /// Fresh required verification record for this candidate.
+  pub verification_digest: String,
+  /// Immutable installed provider configuration identity.
+  pub configuration_digest: String,
+  /// Frozen API and Git network authority.
+  pub network_hosts: Vec<String>,
+  /// Original base and head branches of the review.
+  pub target: TargetPolicy,
+  /// Trusted captured bundle.
+  pub bundle: ArtifactInput,
+  /// Trusted canonical capture manifest.
+  pub manifest: ArtifactInput,
+}
+/// Retained identity and bounded public summary used for observation and reconciliation.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewBranchReconciliation {
+  /// Exact original authorized append intent.
+  pub update: ReviewBranchUpdateIntent,
+  /// Public verification results for the new commit.
+  pub summary: String,
+}
+
+impl Command {
+  /// Stable identity used for the operation and its cooperative cancellation.
+  pub fn delivery_id(&self) -> &str {
+    match self {
+      Self::Observe(intent) | Self::Publish(intent) => &intent.delivery_id,
+      Self::UpdateReviewBranch(intent) | Self::ObserveReviewBranch(intent) => &intent.delivery_id,
+      Self::ObserveReviewBranchUpdate(intent)
+      | Self::ObserveReviewBranchSummary(intent)
+      | Self::ReconcileReviewBranchSummary(intent) => &intent.update.delivery_id,
+      Self::Cancel { target_delivery_id } => target_delivery_id,
+    }
+  }
+}
 impl Request {
   /// Validates strict scope, version and bounds before starting a provider process.
   pub fn validate(&self) -> Result<(), ProtocolError> {
-    if self.protocol_version != DELIVERY_PROTOCOL_VERSION {
+    let version_supported = match self.command {
+      Command::Observe(_) | Command::Publish(_) => self.protocol_version == DELIVERY_PROTOCOL_VERSION,
+      Command::ObserveReviewBranchUpdate(_) => self.protocol_version == REVIEW_BRANCH_UPDATE_PROTOCOL_VERSION,
+      Command::ObserveReviewBranch(_) | Command::ObserveReviewBranchSummary(_) => {
+        self.protocol_version == REVIEW_SUMMARY_PROTOCOL_VERSION
+      }
+      Command::UpdateReviewBranch(_) | Command::ReconcileReviewBranchSummary(_) => matches!(
+        self.protocol_version,
+        REVIEW_BRANCH_UPDATE_PROTOCOL_VERSION | REVIEW_SUMMARY_PROTOCOL_VERSION
+      ),
+      Command::Cancel { .. } => matches!(
+        self.protocol_version,
+        DELIVERY_PROTOCOL_VERSION | REVIEW_BRANCH_UPDATE_PROTOCOL_VERSION | REVIEW_SUMMARY_PROTOCOL_VERSION
+      ),
+    };
+    if !version_supported {
       return Err(ProtocolError::IncompatibleVersion);
     }
     field(&self.request_id)?;
     match &self.command {
       Command::Observe(intent) | Command::Publish(intent) => intent.validate(),
+      Command::UpdateReviewBranch(intent) | Command::ObserveReviewBranch(intent) => intent.validate(),
+      Command::ObserveReviewBranchUpdate(intent)
+      | Command::ObserveReviewBranchSummary(intent)
+      | Command::ReconcileReviewBranchSummary(intent) => {
+        intent.update.validate()?;
+        if intent.summary.trim().is_empty()
+          || intent.summary.len() > ReviewMetadata::MAX_SUMMARY_BYTES
+          || intent.summary.chars().any(|c| c.is_control() && c != '\n' && c != '\t')
+        {
+          return Err(ProtocolError::Invalid);
+        }
+        Ok(())
+      }
       Command::Cancel { target_delivery_id } => digest(target_delivery_id),
     }
+  }
+}
+impl ReviewBranchUpdateIntent {
+  /// Validates identities and artifact bounds before exposing write authority.
+  pub fn validate(&self) -> Result<(), ProtocolError> {
+    for value in [
+      &self.delivery_id,
+      &self.publication_id,
+      &self.configuration_digest,
+      &self.decision_digest,
+      &self.verification_digest,
+    ] {
+      digest(value)?;
+    }
+    for value in [
+      &self.native_repository_id,
+      &self.review_identity,
+      &self.base_revision,
+      &self.expected_head,
+      &self.candidate_revision,
+    ] {
+      field(value)?;
+    }
+    self.repository.validate()?;
+    self.target.validate()?;
+    validate_inputs(&self.bundle, &self.manifest)?;
+    common::require_network_hosts(&self.network_hosts).map_err(|_| ProtocolError::Invalid)?;
+    if self.expected_head == self.candidate_revision || self.base_revision == self.candidate_revision {
+      return Err(ProtocolError::Invalid);
+    }
+    Ok(())
   }
 }
 impl DeliveryIntent {
@@ -174,36 +301,52 @@ impl DeliveryIntent {
       &self.configuration_digest,
       &self.changeset_digest,
       &self.decision_digest,
-      &self.bundle.sha256,
-      &self.manifest.sha256,
     ] {
       digest(value)?;
     }
-    for value in [
-      &self.repository.repository_id,
-      &self.repository.repository_locator,
-      &self.repository.credential.handle,
-      &self.base_revision,
-      &self.candidate_revision,
-      &self.target.base_reference,
-      &self.target.candidate_reference,
-      &self.bundle.handle,
-      &self.manifest.handle,
-    ] {
+    for value in [&self.base_revision, &self.candidate_revision] {
       field(value)?;
     }
+    self.repository.validate()?;
+    self.target.validate()?;
+    validate_inputs(&self.bundle, &self.manifest)?;
     common::require_network_hosts(&self.network_hosts).map_err(|_| ProtocolError::Invalid)?;
-    if self.base_revision == self.candidate_revision
-      || self.target.base_reference == self.target.candidate_reference
-      || self.manifest.sha256 != self.changeset_digest
-      || self.bundle.handle == self.manifest.handle
-      || self.bundle.size_bytes == 0
-      || self.bundle.size_bytes > MAX_DELIVERY_BUNDLE_BYTES
-      || self.manifest.size_bytes == 0
-      || self.manifest.size_bytes > MAX_DELIVERY_MANIFEST_BYTES
-    {
+    if self.base_revision == self.candidate_revision || self.manifest.sha256 != self.changeset_digest {
       return Err(ProtocolError::Invalid);
     }
     self.review.validate()
   }
+}
+impl RepositoryAccess {
+  fn validate(&self) -> Result<(), ProtocolError> {
+    field(&self.repository_id)?;
+    field(&self.repository_locator)?;
+    field(&self.credential.handle)
+  }
+}
+impl TargetPolicy {
+  fn validate(&self) -> Result<(), ProtocolError> {
+    field(&self.base_reference)?;
+    field(&self.candidate_reference)?;
+    if self.base_reference == self.candidate_reference {
+      return Err(ProtocolError::Invalid);
+    }
+    Ok(())
+  }
+}
+fn validate_inputs(bundle: &ArtifactInput, manifest: &ArtifactInput) -> Result<(), ProtocolError> {
+  for (input, maximum) in [
+    (bundle, MAX_DELIVERY_BUNDLE_BYTES),
+    (manifest, MAX_DELIVERY_MANIFEST_BYTES),
+  ] {
+    field(&input.handle)?;
+    digest(&input.sha256)?;
+    if input.size_bytes == 0 || input.size_bytes > maximum {
+      return Err(ProtocolError::Invalid);
+    }
+  }
+  if bundle.handle == manifest.handle {
+    return Err(ProtocolError::Invalid);
+  }
+  Ok(())
 }

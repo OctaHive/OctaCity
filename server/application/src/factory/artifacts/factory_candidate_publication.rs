@@ -4,12 +4,17 @@ use crate::factory::validation::factory_protected_validation::{
 };
 use crate::*;
 use async_trait::async_trait;
-use octacity_server_domain::Timestamp;
+use octacity_server_domain::{ImmutableRevision, Timestamp};
 pub(crate) use octacity_server_factory::PUBLISH_CANDIDATE_ACTION;
 use octacity_server_factory::*;
-use octacity_server_store::{FactoryRunSnapshot, FactoryRunStore, SelectedFlowRecordSource};
+use octacity_server_store::{
+  FactoryOutboxFailure, FactoryRunSnapshot, FactoryRunStore, PrReworkIntent, SelectedFlowRecordSource,
+};
 use serde::Deserialize;
 use std::sync::Arc;
+
+mod review_summary;
+pub use review_summary::FactoryReviewSummaryWorker;
 
 /// Frozen publication intent; the connector receives no reasoning session.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -33,6 +38,8 @@ pub struct FactoryCandidatePublicationRequest {
   pub target: ImmutableReference,
   /// Optional public title and summary from a reviewed Flow projection.
   pub review_metadata: Option<FactoryPublicationReview>,
+  /// Exact original PR update selected from the admitted rework and trusted proofs.
+  pub rework: Option<FactoryReviewBranchUpdate>,
   /// Whether the configured outcome requires a verified review URL.
   pub require_review_url: bool,
   /// Hard authority ceiling to enforce before credential resolution or effects.
@@ -47,6 +54,26 @@ pub struct FactoryCandidatePublicationRequest {
   pub started_at: Timestamp,
   /// Current observer authority; a replacement observer cannot extend the hard deadline.
   pub authority_expires_at: Timestamp,
+}
+/// Trusted destination and proof for an append to an already published review.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FactoryReviewBranchUpdate {
+  /// Stable effect identity across replacement attempts for this Work and proof.
+  pub update_id: FactoryDigest,
+  /// Receipt of the original Delivery publication.
+  pub publication: FactoryDigest,
+  /// Native repository selected by the admitted monitor.
+  pub repository: ExternalWorkIdentity,
+  /// Exact original PR, from the trusted publication record.
+  pub review: FactorySafeText,
+  /// Original published branch.
+  pub branch: FactorySafeText,
+  /// Exact admitted PR head.
+  pub head: ImmutableRevision,
+  /// Exact independent review decision record.
+  pub decision: FactoryDigest,
+  /// Exact required verification record.
+  pub verification: FactoryDigest,
 }
 /// Public metadata for review. The target and draft mode belong to the installed policy.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize)]
@@ -153,6 +180,26 @@ pub struct FactoryPublicationFacts {
   review_state: FactoryReviewState,
   #[serde(skip_serializing_if = "Option::is_none")]
   review_url: Option<String>,
+  #[serde(
+    rename = "summary_pending",
+    skip_serializing_if = "Option::is_none",
+    serialize_with = "serialize_summary_pending"
+  )]
+  summary_observation: Option<FactoryReviewSummaryObservation>,
+}
+/// The publisher's observation of the managed comment, independently of branch acceptance.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FactoryReviewSummaryObservation {
+  /// The exact verification comment exists.
+  Confirmed,
+  /// A complete lookup found no comment for this update.
+  Missing,
+  /// Reading did not confirm the comment or establish that a write is safe.
+  Pending,
+  /// An older v2 adapter reported only the confirmation flag.
+  Unqualified,
+  /// The summary cannot be safely reconciled through the current provider.
+  Rejected(FactoryOutboxFailure),
 }
 impl FactoryPublicationFacts {
   /// Accepts only bounded non-URL external identities and an exact immutable head.
@@ -180,7 +227,19 @@ impl FactoryPublicationFacts {
       review_identity: FactorySafeText::new(review).map_err(|_| ApplicationError::invalid())?,
       review_state: state,
       review_url: None,
+      summary_observation: None,
     })
+  }
+
+  /// Records a qualified comment observation without changing the branch receipt schema.
+  pub fn with_summary_observation(mut self, observation: FactoryReviewSummaryObservation) -> Self {
+    self.summary_observation = Some(observation);
+    self
+  }
+  fn summary_pending(&self) -> Option<bool> {
+    self
+      .summary_observation
+      .map(|status| status != FactoryReviewSummaryObservation::Confirmed)
   }
   /// Adds a credential-free HTTPS URL resolved by the trusted publisher.
   pub fn with_review_url(mut self, url: url::Url) -> Result<Self, ApplicationError> {
@@ -201,6 +260,13 @@ impl FactoryPublicationFacts {
       && url.as_str().len() <= 2048
   }
 }
+fn serialize_summary_pending<S: serde::Serializer>(
+  status: &Option<FactoryReviewSummaryObservation>,
+  serializer: S,
+) -> Result<S::Ok, S::Error> {
+  serializer.serialize_bool(*status != Some(FactoryReviewSummaryObservation::Confirmed))
+}
+
 const PUBLICATION_REJECTIONS: [FactoryPublicationRejection; 3] = [
   FactoryPublicationRejection::ProviderRejected,
   FactoryPublicationRejection::InvalidReviewMetadata,
@@ -225,6 +291,21 @@ pub trait FactoryCandidatePublisher: Send + Sync {
     &self,
     request: &FactoryCandidatePublicationRequest,
   ) -> Result<FactoryCandidatePublication, ApplicationError>;
+  /// Recovers a managed comment for an accepted branch receipt.
+  /// Legacy publishers may use their combined observation.
+  async fn observe_summary(
+    &self,
+    request: &FactoryCandidatePublicationRequest,
+  ) -> Result<Option<FactoryCandidatePublication>, ApplicationError> {
+    self.observe(request).await
+  }
+  /// Retries only the managed summary of an independently confirmed rework append.
+  async fn reconcile_summary(
+    &self,
+    _request: &FactoryCandidatePublicationRequest,
+  ) -> Result<FactoryCandidatePublication, ApplicationError> {
+    Err(ApplicationError::invalid())
+  }
   /// Stops or observes only the original operation, without creating a new write.
   async fn cancel(
     &self,
@@ -258,8 +339,25 @@ struct Parameters {
   include_verified_checks: bool,
   #[serde(default)]
   require_review_url: bool,
+  #[serde(default)]
+  rework_outcome: Option<FactoryKey>,
   conflict_outcome: Option<FactoryKey>,
   rejected_outcome: Option<FactoryKey>,
+}
+struct PublicationProofs {
+  review_valid_until: Option<Timestamp>,
+  verification: VerifiedFactoryValidation,
+  review_digest: FactoryDigest,
+  verification_digest: FactoryDigest,
+}
+
+#[derive(Deserialize)]
+struct AdmittedReviewBranch {
+  origin_run: FactoryRunId,
+  publication: FactoryDigest,
+  native_repository: ExternalWorkIdentity,
+  branch: FactorySafeText,
+  head: ImmutableRevision,
 }
 impl Parameters {
   fn parse(binding: &FlowActionBinding) -> Result<Self, ApplicationError> {
@@ -279,6 +377,13 @@ impl Parameters {
 /// Resolves the same typed frozen policy used by publication, without dispatching the publisher.
 pub(crate) fn publication_target(binding: &FlowActionBinding) -> Result<ImmutableReference, ApplicationError> {
   Ok(Parameters::parse(binding)?.target)
+}
+
+pub(crate) fn is_rework_result(binding: &FlowActionBinding, outcome: &FactoryKey) -> bool {
+  Parameters::parse(binding).is_ok_and(|parameters| parameters.rework_outcome.as_ref() == Some(outcome))
+}
+pub(crate) fn updates_review_branch(binding: &FlowActionBinding) -> bool {
+  Parameters::parse(binding).is_ok_and(|parameters| parameters.rework_outcome.is_some())
 }
 
 fn parse_expiry(value: &serde_json::Value) -> Result<Timestamp, ApplicationError> {
@@ -549,6 +654,7 @@ pub(crate) fn validate_publication_selection(
       &choice.plugin == binding.plugin()
         && choice.target == parameters.target
         && (!parameters.require_review_url || choice.review_url)
+        && (parameters.rework_outcome.is_none() || choice.review_branch_update)
     })
     .ok_or("/action/target")?;
   if !choice.permissions.is_no_broader_than(node.permissions()) {
@@ -561,6 +667,15 @@ pub(crate) fn validate_publication_selection(
     .ok_or("/outcomes")?;
   if !publication_receipt_is_compatible(receipt, parameters.require_review_url) {
     return Err("/outcomes");
+  }
+  if let Some(outcome) = &parameters.rework_outcome {
+    let receipt = node
+      .outcome(outcome)
+      .and_then(|output| schemas.iter().find(|schema| schema.reference() == output.schema()))
+      .ok_or("/outcomes")?;
+    if !publication_receipt_matches(receipt, parameters.require_review_url, true) {
+      return Err("/outcomes");
+    }
   }
   let text = FlowValueSchema::String {
     min_bytes: 0,
@@ -700,6 +815,15 @@ fn validate_publication_outcomes(
 ) -> Result<(), ApplicationError> {
   if !outcomes.iter().any(|outcome| outcome.matches_contract(receipt))
     || parameters.bundle == parameters.manifest
+    || parameters.rework_outcome.as_ref().is_some_and(|key| {
+      parameters.valid_until.is_none()
+        || parameters.review_record.is_none()
+        || parameters.review_metadata.is_none()
+        || key == receipt.key()
+        || !outcomes
+          .iter()
+          .any(|outcome| outcome.key() == key && outcome.kind() == FlowOutcomeKind::Success)
+    })
     || [
       parameters.conflict_outcome.as_ref(),
       parameters.rejected_outcome.as_ref(),
@@ -801,21 +925,15 @@ impl<P> FactoryCandidatePublicationAction<P> {
     Err(mismatch())
   }
 
-  async fn check_candidate_proofs(
-    &self,
+  fn check_candidate_proofs(
+    snapshot: &FactoryRunSnapshot,
     input: &FlowNodeInput,
     candidate: &CandidateSubject,
     validation: Option<&FlowDataMapping>,
     review: &FlowDataMapping,
     review_proof: PublicationProof,
-  ) -> Result<(Option<Timestamp>, VerifiedFactoryValidation), ApplicationError> {
+  ) -> Result<PublicationProofs, ApplicationError> {
     let mismatch = || ApplicationError::PublicationRejected(FactoryPublicationRejection::CandidateProofMismatch);
-    let snapshot = self
-      .runs
-      .as_ref()
-      .ok_or_else(mismatch)?
-      .factory_run_snapshot(input.factory_run_id())
-      .await?;
     let definition = snapshot
       .admitted_flow
       .closure()
@@ -834,14 +952,204 @@ impl<P> FactoryCandidatePublicationAction<P> {
     }
     let verification = verify_factory_validation(verifier.record, output, candidate).ok_or_else(mismatch)?;
     let review = selected(review)?;
+    let review_digest = review.record.digest().map_err(|_| mismatch())?;
     let cutoff = match review_proof {
-      PublicationProof::ReviewRecord => Self::check_review_record(&snapshot, definition, review, candidate)?,
+      PublicationProof::ReviewRecord => Self::check_review_record(snapshot, definition, review, candidate)?,
       PublicationProof::Review if review.path == REVIEW_EXPIRY_PATH => {
         Some(selected_review_expiry(&review, schemas, candidate).ok_or_else(mismatch)?)
       }
       _ => return Err(mismatch()),
     };
-    Ok((cutoff, verification))
+    Ok(PublicationProofs {
+      review_valid_until: cutoff,
+      verification,
+      review_digest,
+      verification_digest: verifier.record.digest().map_err(|_| mismatch())?,
+    })
+  }
+
+  async fn rework_intent(
+    &self,
+    current: &FactoryRunSnapshot,
+    input: &FlowNodeInput,
+    intent: &mut FactoryCandidatePublicationRequest,
+    proofs: &PublicationProofs,
+    accepted_review: Option<FactorySafeText>,
+  ) -> Result<Option<Timestamp>, ApplicationError> {
+    let mismatch = || ApplicationError::PublicationRejected(FactoryPublicationRejection::CandidateProofMismatch);
+    let schema = PrReworkIntent::execution_input(&current.admitted_flow)
+      .filter(|schema| PrReworkIntent::publishes_branch(schema))
+      .ok_or_else(mismatch)?;
+    let Some(incoming) = current
+      .flow
+      .data
+      .incoming
+      .iter()
+      .find(|row| row.payload().schema() == schema.reference())
+    else {
+      return if input.payload().value().get("pr_publication").is_none() {
+        Ok(None)
+      } else {
+        Err(mismatch())
+      };
+    };
+    incoming
+      .verify(&current.work, &current.admitted_flow)
+      .map_err(|_| mismatch())?;
+    let admitted: AdmittedReviewBranch =
+      serde_json::from_value(incoming.payload().value().clone()).map_err(|_| mismatch())?;
+    if input.incoming_digest() != Some(incoming.digest().map_err(|_| mismatch())?)
+      || input.payload().value().get("pr_publication") != Some(&serde_json::json!(admitted.publication))
+      || current.work.id() != input.work_id()
+      || intent.candidate.exact().base_revision() != &admitted.head
+    {
+      return Err(mismatch());
+    }
+    let update_id = FactoryDigest::sha256(
+      "octacity.delivery-pr-update.v1",
+      &[
+        &admitted.publication.as_bytes(),
+        current.work.id().as_uuid().as_bytes(),
+        admitted.head.as_str().as_bytes(),
+        intent.candidate.candidate_revision().as_str().as_bytes(),
+        &proofs.review_digest.as_bytes(),
+        &proofs.verification_digest.as_bytes(),
+      ],
+    );
+    let (review, retry_at) = if let Some(review) = accepted_review {
+      (review, None)
+    } else {
+      let runs = self.runs.as_ref().ok_or_else(mismatch)?;
+      let run = current.run.id();
+      let key = publication_checkpoint_key(update_id, &intent.target);
+      let cached = runs.factory_review_publication_checkpoint(run, key).await?;
+      let checkpoint = if let Some(cached) = cached {
+        cached
+      } else {
+        let checkpoint = octacity_server_store::FactoryReviewPublicationCheckpoint {
+          review: self.authorize_original_review(current, intent, &admitted).await?,
+          retry_at: None,
+        };
+        // This commits before even observing the provider. A successor can
+        // replay the exact authorization after the original Run is hidden.
+        runs
+          .save_factory_review_publication_checkpoint(run, key, &checkpoint)
+          .await?;
+        checkpoint
+      };
+      (checkpoint.review, checkpoint.retry_at)
+    };
+    intent.rework = Some(FactoryReviewBranchUpdate {
+      update_id,
+      publication: admitted.publication,
+      repository: admitted.native_repository,
+      review,
+      branch: admitted.branch,
+      head: admitted.head,
+      decision: proofs.review_digest,
+      verification: proofs.verification_digest,
+    });
+    let metadata = intent.review_metadata.as_mut().ok_or_else(mismatch)?;
+    metadata.summary.clear();
+    metadata.verification = Some(proofs.verification.public_checks());
+    Ok(retry_at)
+  }
+
+  async fn authorize_original_review(
+    &self,
+    current: &FactoryRunSnapshot,
+    intent: &FactoryCandidatePublicationRequest,
+    admitted: &AdmittedReviewBranch,
+  ) -> Result<FactorySafeText, ApplicationError> {
+    let mismatch = || ApplicationError::PublicationRejected(FactoryPublicationRejection::CandidateProofMismatch);
+    let runs = self.runs.as_ref().ok_or_else(mismatch)?;
+    let origin = runs.factory_run_snapshot(admitted.origin_run).await?;
+    let (_, original) = origin.resolved_terminal_result()?.ok_or_else(mismatch)?;
+    let binding = origin
+      .admitted_flow
+      .closure()
+      .definition(original.input().definition())
+      .and_then(|definition| definition.node(original.input().node()))
+      .and_then(FlowNodeDefinition::action)
+      .filter(|binding| {
+        binding.action().as_str() == PUBLISH_CANDIDATE_ACTION && !is_rework_result(binding, original.outcome())
+      })
+      .ok_or_else(mismatch)?;
+    let original_candidate = original
+      .discovery()
+      .and_then(|facts| facts.published_candidate())
+      .ok_or_else(mismatch)?;
+    let data = original.payload().value();
+    if origin.work.id() == current.work.id()
+      || origin.work.configuration() != current.work.configuration()
+      || origin.work.artifacts() != current.work.artifacts()
+      || original_candidate.exact().project_id() != intent.candidate.exact().project_id()
+      || original_candidate.exact().repository_id() != intent.candidate.exact().repository_id()
+      || publication_target(binding)? != intent.target
+      || data.get("receipt") != Some(&serde_json::json!(admitted.publication))
+      || data.pointer("/external/branch_reference") != Some(&serde_json::json!(admitted.branch))
+    {
+      return Err(mismatch());
+    }
+    serde_json::from_value(data["external"]["review_identity"].clone()).map_err(|_| mismatch())
+  }
+
+  async fn prepare_review_record(
+    &self,
+    request: &FactoryFlowActionRequest<'_>,
+    parameters: &Parameters,
+    intent: &mut FactoryCandidatePublicationRequest,
+    accepted: Option<(&FactoryRunSnapshot, &FlowNodeRecord)>,
+  ) -> Result<Option<Timestamp>, ApplicationError> {
+    let Some(review) = &parameters.review_record else {
+      return Ok(None);
+    };
+    let loaded;
+    let snapshot = if let Some((snapshot, _)) = accepted {
+      snapshot
+    } else {
+      loaded = self
+        .runs
+        .as_ref()
+        .ok_or(ApplicationError::PublicationRejected(
+          FactoryPublicationRejection::CandidateProofMismatch,
+        ))?
+        .factory_run_snapshot(request.input.factory_run_id())
+        .await?;
+      &loaded
+    };
+    let proofs = Self::check_candidate_proofs(
+      snapshot,
+      request.input,
+      &intent.candidate,
+      parameters.valid_until.as_ref(),
+      review,
+      PublicationProof::ReviewRecord,
+    )?;
+    intent.publish_until = intent.publish_until.into_iter().chain(proofs.review_valid_until).min();
+    let retry_at = if parameters.rework_outcome.is_some() {
+      // The persisted output digest binds the review identity already checked
+      // before publication. Retry needs only the accepted rework and its inputs.
+      let accepted_review = accepted
+        .map(|(_, record)| {
+          serde_json::from_value(record.payload().value()["external"]["review_identity"].clone())
+            .map_err(|_| ApplicationError::invalid())
+        })
+        .transpose()?;
+      self
+        .rework_intent(snapshot, request.input, intent, &proofs, accepted_review)
+        .await?
+    } else {
+      None
+    };
+    if parameters.include_verified_checks && intent.rework.is_none() {
+      intent
+        .review_metadata
+        .as_mut()
+        .ok_or_else(ApplicationError::invalid)?
+        .verification = Some(proofs.verification.public_checks());
+    }
+    Ok(retry_at)
   }
 
   fn request(
@@ -906,6 +1214,7 @@ impl<P> FactoryCandidatePublicationAction<P> {
         .map(|mapping| FactoryPublicationReview::project(mapping, request.input.payload()))
         .transpose()?,
       require_review_url: parameters.require_review_url,
+      rework: None,
       permissions: request.permissions.clone(),
       budget: request.budget,
       deadline: request.deadline,
@@ -913,6 +1222,33 @@ impl<P> FactoryCandidatePublicationAction<P> {
       started_at: request.started_at,
       authority_expires_at: request.authority_expires_at,
     })
+  }
+
+  fn selected_receipt<'a>(
+    &self,
+    request: &FactoryFlowActionRequest<'a>,
+    parameters: &Parameters,
+    rework: bool,
+  ) -> Result<(&'a FactoryKey, &'a FlowDataSchema), ApplicationError> {
+    let selected = if rework {
+      parameters
+        .rework_outcome
+        .as_ref()
+        .ok_or_else(ApplicationError::invalid)?
+    } else {
+      self.outcome.key()
+    };
+    let outcome = request
+      .outcomes
+      .iter()
+      .find(|outcome| outcome.key() == selected)
+      .ok_or_else(ApplicationError::invalid)?;
+    let schema = request
+      .schemas
+      .iter()
+      .find(|schema| schema.reference() == outcome.schema())
+      .ok_or_else(ApplicationError::invalid)?;
+    Ok((outcome.key(), schema))
   }
 }
 #[async_trait]
@@ -934,29 +1270,15 @@ impl<P: FactoryCandidatePublisher> FactoryFlowActionPlugin for FactoryCandidateP
   ) -> Result<Option<BudgetUsage>, ApplicationError> {
     let parameters = Parameters::parse(request.binding)?;
     let mut intent = self.request(&request, &parameters)?;
-    if let Some(review) = &parameters.review_record {
-      let (cutoff, _) = self
-        .check_candidate_proofs(
-          request.input,
-          &intent.candidate,
-          parameters.valid_until.as_ref(),
-          review,
-          PublicationProof::ReviewRecord,
-        )
-        .await?;
-      intent.publish_until = intent.publish_until.into_iter().chain(cutoff).min();
-    }
+    self
+      .prepare_review_record(&request, &parameters, &mut intent, None)
+      .await?;
     self.publisher.cancel(&intent, requested_at).await
   }
   async fn execute(
     &self,
     request: FactoryFlowActionRequest<'_>,
   ) -> Result<FactoryFlowActionObservation, ApplicationError> {
-    let schema = request
-      .schemas
-      .iter()
-      .find(|schema| schema.reference() == self.outcome.schema())
-      .ok_or_else(ApplicationError::invalid)?;
     let parameters = Parameters::parse(request.binding)?;
     let conflict = parameters
       .conflict_outcome
@@ -978,37 +1300,29 @@ impl<P: FactoryCandidatePublisher> FactoryFlowActionPlugin for FactoryCandidateP
     if observed_at >= intent.deadline {
       return Err(ApplicationError::invalid());
     }
-    // Establish compatibility with the entire producer contract before effects.
-    if !schema.accepts_all(&publication_shape(
-      FlowValueSchema::Enum {
-        values: vec![serde_json::json!(intent.candidate.candidate_revision())],
-      },
-      FlowValueSchema::Enum {
-        values: vec![serde_json::json!(intent.candidate.changeset_digest())],
-      },
-      intent.require_review_url,
-    )?) {
-      return Err(ApplicationError::invalid());
+    let prepared = self
+      .prepare_review_record(&request, &parameters, &mut intent, None)
+      .await;
+    if let Ok(Some(retry_at)) = &prepared
+      && observed_at < *retry_at
+    {
+      return Err(ApplicationError::PublicationDeferred(*retry_at));
     }
     let published = async {
-      if let Some(review) = &parameters.review_record {
-        let (cutoff, verification) = self
-          .check_candidate_proofs(
-            request.input,
-            &intent.candidate,
-            parameters.valid_until.as_ref(),
-            review,
-            PublicationProof::ReviewRecord,
-          )
-          .await?;
-        intent.publish_until = intent.publish_until.into_iter().chain(cutoff).min();
-        if parameters.include_verified_checks {
-          intent
-            .review_metadata
-            .as_mut()
-            .ok_or_else(ApplicationError::invalid)?
-            .verification = Some(verification.public_checks());
-        }
+      prepared?;
+      let (_, schema) = self.selected_receipt(&request, &parameters, intent.rework.is_some())?;
+      // Establish compatibility with the entire producer contract before effects.
+      if !schema.accepts_all(&publication_shape(
+        FlowValueSchema::Enum {
+          values: vec![serde_json::json!(intent.candidate.candidate_revision())],
+        },
+        FlowValueSchema::Enum {
+          values: vec![serde_json::json!(intent.candidate.changeset_digest())],
+        },
+        intent.require_review_url,
+        intent.rework.is_some(),
+      )?) {
+        return Err(ApplicationError::invalid());
       }
       match self.publisher.observe(&intent).await {
         Ok(Some(publication)) => Ok(publication),
@@ -1017,15 +1331,22 @@ impl<P: FactoryCandidatePublisher> FactoryFlowActionPlugin for FactoryCandidateP
         ),
         Ok(None) => match async {
           if let Some(review) = &parameters.review_valid_until {
-            self
-              .check_candidate_proofs(
-                request.input,
-                &intent.candidate,
-                parameters.valid_until.as_ref(),
-                review,
-                PublicationProof::Review,
-              )
+            let snapshot = self
+              .runs
+              .as_ref()
+              .ok_or(ApplicationError::PublicationRejected(
+                FactoryPublicationRejection::CandidateProofMismatch,
+              ))?
+              .factory_run_snapshot(request.input.factory_run_id())
               .await?;
+            Self::check_candidate_proofs(
+              &snapshot,
+              request.input,
+              &intent.candidate,
+              parameters.valid_until.as_ref(),
+              review,
+              PublicationProof::Review,
+            )?;
           }
           self.publisher.publish(&intent).await
         }
@@ -1042,7 +1363,8 @@ impl<P: FactoryCandidatePublisher> FactoryFlowActionPlugin for FactoryCandidateP
               Err(
                 error @ (ApplicationError::PreconditionFailed
                 | ApplicationError::PublicationRejected(_)
-                | ApplicationError::Store(StoreError::Unavailable)),
+                | ApplicationError::Store(StoreError::Unavailable)
+                | ApplicationError::PublicationDeferred(_)),
               ) => Err(error),
               _ => Err(error),
             }
@@ -1053,6 +1375,23 @@ impl<P: FactoryCandidatePublisher> FactoryFlowActionPlugin for FactoryCandidateP
       }
     }
     .await;
+    if let Err(ApplicationError::PublicationDeferred(retry_at)) = &published
+      && let Some(update) = &intent.rework
+    {
+      self
+        .runs
+        .as_ref()
+        .ok_or_else(ApplicationError::invalid)?
+        .save_factory_review_publication_checkpoint(
+          request.input.factory_run_id(),
+          publication_checkpoint_key(update.update_id, &intent.target),
+          &octacity_server_store::FactoryReviewPublicationCheckpoint {
+            review: update.review.clone(),
+            retry_at: Some(*retry_at),
+          },
+        )
+        .await?;
+    }
     let mut publication = match (published, conflict) {
       (Err(ApplicationError::PreconditionFailed), Some(conflict)) => return Ok(conflict),
       (Err(ApplicationError::PublicationRejected(reason)), _) => {
@@ -1071,7 +1410,17 @@ impl<P: FactoryCandidatePublisher> FactoryFlowActionPlugin for FactoryCandidateP
       || publication.candidate != intent.candidate
       || publication.facts.remote_head != *intent.candidate.candidate_revision()
       || (intent.require_review_url && publication.facts.review_url.is_none())
-      || publication.facts.review_state == FactoryReviewState::Closed
+      || intent.rework.as_ref().map_or_else(
+        || {
+          publication.facts.review_state == FactoryReviewState::Closed
+            || publication.facts.summary_observation.is_some()
+        },
+        |update| {
+          publication.facts.branch_reference != update.branch
+            || publication.facts.review_identity != update.review
+            || publication.facts.summary_observation.is_none()
+        },
+      )
       || publication.usage.attempts != 0
       || publication.usage.validate(intent.budget).is_err()
     {
@@ -1081,19 +1430,41 @@ impl<P: FactoryCandidatePublisher> FactoryFlowActionPlugin for FactoryCandidateP
       Some(url) => FlowDiscoveryFacts::candidate_with_review(publication.candidate.clone(), url.clone()),
       None => FlowDiscoveryFacts::candidate(publication.candidate.clone()),
     };
+    let (outcome, schema) = self.selected_receipt(&request, &parameters, intent.rework.is_some())?;
+    let outbox = match &intent.rework {
+      Some(update) if publication.facts.summary_pending() == Some(true) => {
+        vec![FactoryNodeOutboxEffect {
+          operation_id: update.update_id,
+          kind: review_summary::effect_kind(&self.identity)?,
+        }]
+      }
+      _ => vec![],
+    };
     Ok(FactoryFlowActionObservation {
       discovery: Some(discovery),
-      outcome: self.outcome.key().clone(),
+      outcome: outcome.clone(),
       payload: FlowPayload::new(
         schema,
         publication_payload(publication.receipt, &publication.candidate, &publication.facts),
       )
       .map_err(|_| ApplicationError::invalid())?,
       usage: publication.usage,
-      outbox: vec![],
+      outbox,
     })
   }
 }
+fn publication_checkpoint_key(update: FactoryDigest, target: &ImmutableReference) -> FactoryDigest {
+  FactoryDigest::sha256(
+    "octacity.delivery.review-publication-checkpoint.v1",
+    &[
+      &update.as_bytes(),
+      target.identity().as_str().as_bytes(),
+      target.version().as_str().as_bytes(),
+      &target.digest().as_bytes(),
+    ],
+  )
+}
+
 fn publication_failure(
   request: &FactoryFlowActionRequest<'_>,
   key: &FactoryKey,
@@ -1135,6 +1506,10 @@ fn publication_payload(
 
 /// Checks the invariant receipt shape before offering or saving a publisher.
 pub(crate) fn publication_receipt_is_compatible(schema: &FlowDataSchema, require_review_url: bool) -> bool {
+  publication_receipt_matches(schema, require_review_url, false)
+}
+
+fn publication_receipt_matches(schema: &FlowDataSchema, require_review_url: bool, rework: bool) -> bool {
   let FlowValueSchema::Object { fields } = schema.shape() else {
     return false;
   };
@@ -1171,7 +1546,7 @@ pub(crate) fn publication_receipt_is_compatible(schema: &FlowDataSchema, require
   // Context supplies the revision and changeset. Legacy receipts may pin an
   // exact digest; the executor still validates the actual candidate value.
   valid
-    && publication_shape(revision.clone(), changeset, require_review_url)
+    && publication_shape(revision.clone(), changeset, require_review_url, rework)
       .is_ok_and(|producer| schema.accepts_all(&producer))
 }
 
@@ -1195,6 +1570,7 @@ fn publication_shape(
   revision: FlowValueSchema,
   changeset_digest: FlowValueSchema,
   require_review_url: bool,
+  rework: bool,
 ) -> Result<FlowValueSchema, ApplicationError> {
   let text = |min_bytes, max_bytes| FlowValueSchema::String { min_bytes, max_bytes };
   let mut external = vec![
@@ -1211,10 +1587,47 @@ fn publication_shape(
   if require_review_url {
     external.push(("review_url", text(1, 2048)));
   }
-  object([
+  let receipt = object([
     ("receipt", text(64, 64)),
     ("candidate_revision", revision),
     ("changeset_digest", changeset_digest),
     ("external", object(external)?),
-  ])
+  ])?;
+  if rework {
+    review_branch_receipt_shape(receipt).map_err(|_| ApplicationError::invalid())
+  } else {
+    Ok(receipt)
+  }
+}
+
+/// Extends the ordinary publication receipt for a verified append to an existing review.
+pub(crate) fn review_branch_receipt_shape(mut receipt: FlowValueSchema) -> Result<FlowValueSchema, FactoryError> {
+  let invalid = || FactoryError::InvalidConfiguration {
+    field: "review branch receipt",
+  };
+  let external_key = FactoryKey::new("external")?;
+  let FlowValueSchema::Object { fields } = &mut receipt else {
+    return Err(invalid());
+  };
+  let FlowValueSchema::Object { fields: mut external } = fields.get(&external_key).ok_or_else(invalid)?.value().clone()
+  else {
+    return Err(invalid());
+  };
+  external.insert(
+    FactoryKey::new("summary_pending")?,
+    FlowFieldSchema::required(FlowValueSchema::Boolean),
+  );
+  external.insert(
+    FactoryKey::new("review_state")?,
+    FlowFieldSchema::required(FlowValueSchema::Enum {
+      values: ["open", "closed", "merged_externally"]
+        .map(|state| serde_json::json!(state))
+        .to_vec(),
+    }),
+  );
+  fields.insert(
+    external_key,
+    FlowFieldSchema::required(FlowValueSchema::Object { fields: external }),
+  );
+  Ok(receipt)
 }

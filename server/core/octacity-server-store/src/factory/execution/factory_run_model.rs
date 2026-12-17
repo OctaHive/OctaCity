@@ -13,7 +13,8 @@ use crate::{AuditActorKind, MutationDisposition, StoreError, StoreInputError, St
 pub const MAX_FACTORY_TRANSITION_RECORDS: usize = 256;
 /// Maximum outbox state rows appended by one Factory transition.
 pub const MAX_FACTORY_TRANSITION_OUTBOX_RECORDS: usize = 32;
-/// Maximum immutable rows loaded in one complete Factory Run snapshot.
+/// Maximum logical records in one Factory Run snapshot. One outbox effect
+/// counts once and can include its original row and current state.
 pub const MAX_FACTORY_RUN_SNAPSHOT_RECORDS: usize = 32_768;
 /// Maximum immutable diagnostic rows returned by one paged read.
 pub const MAX_FACTORY_RUN_DIAGNOSTIC_PAGE_SIZE: u16 = 100;
@@ -528,6 +529,13 @@ impl FactoryOutboxRecord {
     ))
   }
 
+  /// Recovers a claimed operation without wrapping its durable attempt counter.
+  #[must_use]
+  pub fn retry_or_exhaust(previous: &Self, available_at: Timestamp, recorded_at: Timestamp) -> Self {
+    Self::retry(previous, available_at, recorded_at)
+      .unwrap_or_else(|| Self::rejected(previous, FactoryOutboxFailure::Exhausted, recorded_at))
+  }
+
   #[allow(clippy::too_many_arguments)]
   fn new_state(
     operation_id: FactoryDigest,
@@ -719,6 +727,23 @@ pub enum FactoryOutboxSettlement {
   Failed,
 }
 
+impl FactoryOutboxSettlement {
+  /// Matches an already accepted terminal result, including a retry that exhausted the counter.
+  #[must_use]
+  pub fn matches_terminal(self, record: &FactoryOutboxRecord, observed_at: Timestamp) -> bool {
+    match (self, record.state) {
+      (Self::Delivered, FactoryOutboxState::Delivered) | (Self::Failed, FactoryOutboxState::Failed) => true,
+      (Self::Rejected(reason), FactoryOutboxState::Failed) => record.failure == Some(reason),
+      (Self::RetryAt(available_at), FactoryOutboxState::Failed) => {
+        available_at >= observed_at
+          && record.attempt == u16::MAX
+          && record.failure == Some(FactoryOutboxFailure::Exhausted)
+      }
+      _ => false,
+    }
+  }
+}
+
 /// Fenced settlement request for one claimed Factory outbox operation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SettleFactoryOutbox {
@@ -818,7 +843,8 @@ pub struct FactoryRunSnapshot {
   pub lifecycle_checkpoints: Vec<FactoryLifecycleCheckpoint>,
   /// Append-only accepted operator control intents.
   pub controls: Vec<crate::FactoryRunControlRecord>,
-  /// Append-only outbox state rows.
+  /// Initial and current outbox rows for each logical effect. The journal
+  /// keeps intermediate attempts outside the bounded execution snapshot.
   pub outbox: Vec<FactoryOutboxRecord>,
   /// Current indexed pointers validated against the immutable collections above.
   pub current: FactoryRunCurrentProjection,

@@ -483,6 +483,17 @@ contains the classifier's remediation based on public class outcomes.
 Each replacement repeats review and
 validation with the original protected inventory.
 
+Delivery v14 enables conditional PR updates for repository-neutral Flows.
+Delivery v15 enables them with OctaCity's repository check plan. Select an
+installed publisher supporting conditional branch updates and enable the PR continuation policy
+when publishing the new Flow. Ordinary Delivery and prior Run contracts
+remain pinned to their published versions. The verified follow-up appends one
+commit to the original branch. If the verification comment is pending, the Run
+finishes with its branch receipt and the Server reconciles the comment
+separately. An adapter with Delivery protocol v3 can recover the original comment
+after the PR closes or receives another commit. See the
+[trusted GitHub publisher contract](../../../../server/infrastructure/octacity-github/README.md#conditional-review-branch-update).
+
 The repeat bound belongs to the Flow transition, not to the installed runtime.
 In the editor open **Flow settings → Control transitions**, find
 `implementation_rework_entry → implementation`, and set **Maximum repeats**.

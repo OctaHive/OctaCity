@@ -38,7 +38,9 @@ async fn accepted_reporting_fixture(
     reporter_draft(&memory, Some(policy.clone()), None),
   )
   .unwrap();
-  let fixture = memory.into_postgres(database.pool.clone()).await;
+  let mut fixture = memory.into_postgres(database.pool.clone()).await;
+  fixture.time_origin = crate::runtime::postgres_test_support::future_time_origin(&database.pool).await;
+  let time = fixture.timeline();
   let (mut fixture, profile) = managed_fixture_with_native_parent(fixture, profile, None).await;
   let original = fixture.input.definition().clone();
   let base = flow("triage-delivery");
@@ -270,6 +272,8 @@ async fn accepted_reporting_fixture(
 async fn reviewed_result_delivery_keeps_original_decision_and_operation_through_recovery() {
   for ending in ["confirmed", "forbidden", "exhausted", "unconfigured"] {
     let (mut fixture, profile, database, summary) = accepted_reporting_fixture(ending != "unconfigured").await;
+    let time = fixture.timeline();
+    fixture.clock.0.store(time(100).unix_millis(), Ordering::SeqCst);
     let projector = Arc::new(
       Arc::try_unwrap(hosted(&fixture, vec![profile.clone()]))
         .ok()
@@ -322,7 +326,7 @@ async fn reviewed_result_delivery_keeps_original_decision_and_operation_through_
     let mut finished = false;
     let mut intermediate = false;
     for tick in 111..190 {
-      fixture.clock.0.store(tick, Ordering::SeqCst);
+      fixture.clock.0.store(time(tick).unix_millis(), Ordering::SeqCst);
       let step = runner.reconcile_flow(run, claim.id, time(tick)).await.unwrap();
       let snapshot = fixture.store.factory_run_snapshot(run).await.unwrap();
       if !intermediate
@@ -423,7 +427,7 @@ async fn reviewed_result_delivery_keeps_original_decision_and_operation_through_
       br#"{"lose_project_response":true,"source_effects":true}"#,
     )
     .unwrap();
-    fixture.clock.0.store(300, Ordering::SeqCst);
+    fixture.clock.0.store(time(300).unix_millis(), Ordering::SeqCst);
     let first = reporting_worker(&fixture, projector, "triage-before-restart", 10000);
     assert_eq!(first.run_once(time(300)).await.unwrap().retrying, 1);
     assert!(directory.join("reporter-applied").exists());
@@ -475,7 +479,7 @@ async fn reviewed_result_delivery_keeps_original_decision_and_operation_through_
         .with_managed_connections(ManagedIntegrationConnections::new(fixture.store.clone())),
     );
     let restarted = reporting_worker(&fixture, projector, "triage-after-restart", 10000);
-    fixture.clock.0.store(400, Ordering::SeqCst);
+    fixture.clock.0.store(time(400).unix_millis(), Ordering::SeqCst);
     let result = restarted.run_once(time(400)).await.unwrap();
     assert_eq!(result.delivered, u16::from(ending == "confirmed"), "{ending}");
     assert_eq!(result.failed, u16::from(ending != "confirmed"), "{ending}");
@@ -543,7 +547,7 @@ async fn reviewed_result_delivery_keeps_original_decision_and_operation_through_
       );
       let source_requests = directory.join("requests.jsonl");
       let before_repoll = std::fs::read_to_string(&source_requests).unwrap();
-      fixture.clock.0.store(500, Ordering::SeqCst);
+      fixture.clock.0.store(time(500).unix_millis(), Ordering::SeqCst);
       assert_eq!(admit_managed(&fixture).await, run);
       let repoll = std::fs::read_to_string(source_requests).unwrap();
       assert!(repoll.strip_prefix(&before_repoll).unwrap().lines().any(|line| {

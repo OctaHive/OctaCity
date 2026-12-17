@@ -277,6 +277,7 @@ pub(super) async fn queue_at<
   projector: Arc<HostedFactoryWorkStatusProjector<S>>,
   base: i64,
 ) -> FactoryRunId {
+  let base = fixture.timeline()(base).unix_millis();
   let run = admit_at(fixture, base).await;
   accept_status_at(fixture, projector, run, base).await;
   run

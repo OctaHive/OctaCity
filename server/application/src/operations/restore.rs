@@ -81,7 +81,11 @@ where
       if !recovery.has_more {
         break;
       }
-      if recovery.expired_claims == 0 && recovery.expired_retention_claims == 0 && recovery.requeued_outbox == 0 {
+      if recovery.expired_claims == 0
+        && recovery.expired_retention_claims == 0
+        && recovery.requeued_outbox == 0
+        && recovery.exhausted_outbox == 0
+      {
         return Err(RestoreReconciliationError::InvalidInventory);
       }
     }

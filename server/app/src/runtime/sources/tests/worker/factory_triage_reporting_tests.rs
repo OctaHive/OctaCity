@@ -7,7 +7,9 @@ async fn work_reporting_rejects_overlapping_canonical_issue_push_without_local_t
   for finite in [true, false] {
     let database = TestDatabase::migrated().await;
     let (fixture, profile) = fixture_with_reporting("triage-producer", None, finite).await;
-    let fixture = fixture.into_postgres(database.pool.clone()).await;
+    let mut fixture = fixture.into_postgres(database.pool.clone()).await;
+    fixture.time_origin = crate::runtime::postgres_test_support::future_time_origin(&database.pool).await;
+    let time = fixture.timeline();
     let (issue, _, _) = manual_issue(&fixture.store, &fixture).await;
     let projector = hosted(&fixture, vec![profile]);
     let run = queue(&fixture, projector.clone()).await;
@@ -36,16 +38,22 @@ async fn work_reporting_rejects_overlapping_canonical_issue_push_without_local_t
   }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn work_reporting_preserves_source_target_without_adopting_issue_authority() {
+  controlled_io(assert_work_reporting_preserves_source_target()).await;
+}
+
+async fn assert_work_reporting_preserves_source_target() {
   for condition in ["disabled", "disjoint", "same_group", "foreign_partition"] {
     let database = TestDatabase::migrated().await;
     let policy = serde_json::from_value(serde_json::json!({"labels":["custom-ready"],"states":[],
       "ownership":{"labels":{"custom-ready":["work-group"]},"state":[]}}))
     .unwrap();
     let (fixture, profile) = fixture_with_reporting_policy("triage-isolation", None, Some(policy)).await;
-    let fixture = fixture.into_postgres(database.pool.clone()).await;
+    let mut fixture = fixture.into_postgres(database.pool.clone()).await;
+    fixture.time_origin = crate::runtime::postgres_test_support::future_time_origin(&database.pool).await;
+    let time = fixture.timeline();
     let projector = hosted(&fixture, vec![profile]);
     let run = queue(&fixture, projector.clone()).await;
     let before = fixture.store.factory_run_snapshot(run).await.unwrap();
@@ -57,7 +65,7 @@ async fn work_reporting_preserves_source_target_without_adopting_issue_authority
     };
     let (issue, _, _) = manual_issue_in_scope(&fixture.store, &fixture, &scope).await;
     if condition == "disabled" {
-      disable_issue_push(&fixture.store, &issue).await;
+      disable_issue_push(&fixture.store, &issue, time(116)).await;
     } else if condition == "disjoint" || condition == "same_group" {
       let previous = fixture
         .store
@@ -108,7 +116,11 @@ async fn work_reporting_preserves_source_target_without_adopting_issue_authority
       .run_once(time(120))
       .await
       .unwrap();
-    assert_eq!(delivery.delivered, u16::from(condition != "same_group"), "{condition}");
+    assert_eq!(
+      delivery.delivered,
+      u16::from(condition != "same_group"),
+      "{condition}: {delivery:?}"
+    );
     let calls = captured_requests(&fixture.root.path().join("triage-isolation"));
     if condition == "same_group" {
       assert_eq!(delivery.failed, 1);

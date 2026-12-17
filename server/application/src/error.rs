@@ -64,6 +64,9 @@ pub enum ApplicationError {
   /// Safe terminal Delivery failure. The publisher exposes no provider diagnostics.
   #[error("candidate publication was rejected: {0:?}")]
   PublicationRejected(crate::FactoryPublicationRejection),
+  /// Absolute time before which the Delivery provider has asked callers to wait.
+  #[error("candidate publication retry deferred")]
+  PublicationDeferred(octacity_server_domain::Timestamp),
   /// Safe source dependency facts, preserving an original provider retry lower bound.
   #[error("source dependency failed: {class:?}")]
   SourceDependency {
@@ -160,9 +163,10 @@ impl ApplicationError {
       Self::ReporterRejected(octacity_server_store::FactoryOutboxFailure::Conflict) => ApplicationFailure::Conflict,
       Self::ReporterRejected(_) => ApplicationFailure::Unavailable,
       Self::PublicationRejected(_) => ApplicationFailure::Invalid,
-      Self::SourceDependency { .. } | Self::SourcePredecessorSearchPending(_) | Self::RetainedExecutionUnavailable => {
-        ApplicationFailure::Unavailable
-      }
+      Self::PublicationDeferred(_)
+      | Self::SourceDependency { .. }
+      | Self::SourcePredecessorSearchPending(_)
+      | Self::RetainedExecutionUnavailable => ApplicationFailure::Unavailable,
       Self::FactoryBuildLimitConflict(_)
       | Self::FactoryPreparationRejected(_)
       | Self::FactoryExecutionTraceInvalid(_)
