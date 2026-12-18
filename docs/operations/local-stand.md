@@ -203,6 +203,15 @@ The command returns only after Compose health checks pass, bootstrap converges,
 the native `msb doctor` preflight succeeds, and the expected Agent registers as
 online. Repeating `up` is supported and must not create another Pool or Agent.
 
+Before starting containers, both the launcher and Factory bootstrap prepare
+images from the same Compose files used for startup. This phase allows up to
+15 minutes for registry downloads. It reuses the pinned PostgreSQL image when
+it is already present and skips images supplied by the local build. Container
+startup then runs with pulls disabled, so the `--compose-wait-seconds` budget
+is available for service readiness. A `Compose image preparation failed` error
+identifies a failure before container startup. After a successful download,
+rerun the same stand command to reuse the image.
+
 Inspect the combined container and native state:
 
 ```shell

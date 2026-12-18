@@ -50,7 +50,7 @@ def _prepare_bootstrap_services(root: Path, native: launcher.NativeInstallation)
         compose_root = launcher._compose_inputs(root, native.snapshot, https_port)
         compose_files = launcher._configured_compose_files(root, compose_root or launcher.REPOSITORY)
         launcher._prepare_compose_attempt(root, https_port, compose_files)
-        launcher._run_compose(root, https_port, ("up", "--detach", "--wait", "postgres", "minio"),
+        launcher._run_compose(root, https_port, ("up", "--detach", "--wait", "--pull", "never", "postgres", "minio"),
                               compose_files=compose_files, timeout_seconds=180)
         launcher._run_compose(root, https_port, ("run", "--rm", "--no-deps", "minio-init"),
                               compose_files=compose_files, timeout_seconds=60)

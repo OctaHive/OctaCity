@@ -3,6 +3,7 @@ name: octacity-local
 services:
   postgres:
     image: docker.io/library/postgres:18.6-bookworm@sha256:4c6516b5d6dfd96a6888541396f76545a63290be0aec2542547d7bcdd7515e28
+    pull_policy: missing
     platform: linux/arm64
     environment:
       POSTGRES_DB: octacity

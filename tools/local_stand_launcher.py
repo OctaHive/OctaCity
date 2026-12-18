@@ -72,6 +72,7 @@ RESET_CONFIRMATION = "DELETE-OCTACITY-LOCAL-STAND"
 DEFAULT_HTTPS_PORT = initializer.GATEWAY_HTTPS_PORT
 DEFAULT_COMPOSE_WAIT_SECONDS = 180
 DEFAULT_COMMAND_TIMEOUT_SECONDS = 300
+COMPOSE_IMAGE_PULL_TIMEOUT_SECONDS = 900
 MAX_LOG_LINES = 10_000
 MAX_LOG_TAIL_BYTES = 1024 * 1024
 MAX_COMPOSE_OUTPUT_BYTES = 8 * 1024 * 1024
@@ -221,6 +222,12 @@ def _validate_compose(root: Path, https_port: int, compose_files: tuple[Path, ..
 
 def _prepare_compose_attempt(root: Path, https_port: int, files: tuple[Path, ...]) -> None:
     _validate_compose(root, https_port, files)
+    # Registry latency must not consume the time reserved for container startup.
+    try:
+        _run_compose(root, https_port, ("pull", "--ignore-buildable"), compose_files=files,
+                     timeout_seconds=COMPOSE_IMAGE_PULL_TIMEOUT_SECONDS)
+    except (LocalStandError, subprocess.CalledProcessError) as error:
+        raise LocalStandError(f"Compose image preparation failed: {error}") from error
     _remember_compose_attempt(root, files)
 
 
@@ -1023,6 +1030,8 @@ def up(arguments: argparse.Namespace, *, before_agent: Callable[[], None] | None
                     (
                         "up",
                         "--build",
+                        "--pull",
+                        "never",
                         "--detach",
                         "--wait",
                         "--wait-timeout",

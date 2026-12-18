@@ -274,10 +274,12 @@ class LocalStandLauncherTests(unittest.TestCase):
         self.assertFalse(list(self.root.glob(".factory-preflight-*")))
 
     @requires_private_compose_state
-    def test_up_orders_complete_convergence_and_validates_compose(self):
+    def test_up_gives_a_slow_image_pull_and_service_start_separate_budgets(self):
         events: list[object] = []
         native = launcher.NativeInstallation(Path("/verified/native"), {"sources": {}})
         owner = FakeOwner(self.root)
+        image_pull_seconds = 237
+        service_start_seconds = 15
 
         def initialized(*args, **kwargs):  # type: ignore[no-untyped-def]
             events.append("initialize")
@@ -294,9 +296,20 @@ class LocalStandLauncherTests(unittest.TestCase):
         def build(*args, **kwargs):  # type: ignore[no-untyped-def]
             events.append("build-images")
 
-        def compose(root, port, arguments, **kwargs):  # type: ignore[no-untyped-def]
-            events.append(("compose", tuple(arguments)))
-            return subprocess.CompletedProcess([], 0, "", "")
+        def docker(command, *, timeout, **kwargs):
+            nonlocal image_pull_seconds
+            arguments = tuple(command[command.index(str(REPOSITORY / "compose.yaml")) + 1:])
+            events.append(("compose", arguments))
+            if arguments[0] == "pull":
+                elapsed = image_pull_seconds
+                image_pull_seconds = 0
+            elif arguments[0] == "up":
+                elapsed = image_pull_seconds + service_start_seconds
+            else:
+                elapsed = 0
+            if elapsed > timeout:
+                raise subprocess.TimeoutExpired(command, timeout)
+            return subprocess.CompletedProcess(command, 0)
 
         def bootstrap(*args, **kwargs):  # type: ignore[no-untyped-def]
             events.append("bootstrap")
@@ -316,7 +329,9 @@ class LocalStandLauncherTests(unittest.TestCase):
                 side_effect=configure,
             ),
             mock.patch.object(launcher, "_build_images", side_effect=build),
-            mock.patch.object(launcher, "_run_compose", side_effect=compose),
+            mock.patch.object(launcher.subprocess, "run", side_effect=docker),
+            mock.patch.object(launcher, "_save_startup_logs"),
+            mock.patch.object(launcher, "_stop_halves"),
             mock.patch.object(launcher.bootstrapper, "bootstrap", side_effect=bootstrap),
             mock.patch.object(launcher.agent_starter, "start_agent", side_effect=start),
         ):
@@ -330,11 +345,14 @@ class LocalStandLauncherTests(unittest.TestCase):
                 "configure-server",
                 "build-images",
                 ("compose", ("config", "--quiet")),
+                ("compose", ("pull", "--ignore-buildable")),
                 (
                     "compose",
                     (
                         "up",
                         "--build",
+                        "--pull",
+                        "never",
                         "--detach",
                         "--wait",
                         "--wait-timeout",
@@ -373,13 +391,13 @@ class LocalStandLauncherTests(unittest.TestCase):
             mock.patch.object(launcher, "_build_images", side_effect=lambda *a: events.append("build")),
             mock.patch.object(factory_integrations, "install_repository",
                               side_effect=lambda *a: events.append("install-source")) as install,
-            mock.patch.object(launcher, "_run_compose", side_effect=lambda *a, **kw: events.append("compose")),
+            mock.patch.object(launcher, "_run_compose", side_effect=lambda root, port, args, **kw: events.append(args[0])),
             mock.patch.object(launcher.bootstrapper, "bootstrap", return_value=types.SimpleNamespace(state="enrolled")),
             mock.patch.object(launcher.agent_starter, "start_agent", return_value=types.SimpleNamespace(state="registered", pid=42)),
         ):
             receipt = launcher.run(self.arguments("up", "--github-repository", "Other/Issues"))
         self.assertEqual(receipt["state"], "running")
-        self.assertEqual(events, ["configure", "build", "install-source", "compose", "compose"])
+        self.assertEqual(events, ["configure", "build", "install-source", "config", "pull", "up"])
         install.assert_called_once_with(self.root, "Other/Issues")
         self.assertIsNone(configure.call_args.kwargs["factory_profiles"])
         self.assertIsNone(configure.call_args.kwargs["factory_runtime_bundle"])
@@ -658,7 +676,7 @@ class LocalStandLauncherTests(unittest.TestCase):
             launcher.run(self.arguments("reset", "--confirm", launcher.RESET_CONFIRMATION))
             self.assertFalse(self.root.exists())
 
-        self.assertEqual(len(invocations), 10)
+        self.assertEqual(len(invocations), 12)
         for _, compose_files, mcp_contents in invocations:
             self.assertEqual(compose_files, [pinned[compose], pinned[overlay], pinned[integration]])
             self.assertEqual(mcp_contents, pinned[mcp])
@@ -1458,7 +1476,11 @@ class LocalStandLauncherTests(unittest.TestCase):
             mock.patch.object(launcher, "_run_compose") as compose,
         ):
             factory._prepare_bootstrap_services(self.root, launcher.NativeInstallation(self.root / "native", {}))
-        self.assertEqual([call.args[1] for call in compose.call_args_list], [9443] * 4)
+        self.assertEqual([call.args[1] for call in compose.call_args_list], [9443] * 5)
+        prepare, start = compose.call_args_list[1:3]
+        self.assertEqual(prepare.args[2], ("pull", "--ignore-buildable"))
+        self.assertEqual(start.args[2], ("up", "--detach", "--wait", "--pull", "never", "postgres", "minio"))
+        self.assertEqual(prepare.kwargs["compose_files"], start.kwargs["compose_files"])
 
     def test_image_build_stages_each_shared_context_once(self):
         document = json.loads(launcher.MANIFEST.read_text(encoding="utf-8"))
