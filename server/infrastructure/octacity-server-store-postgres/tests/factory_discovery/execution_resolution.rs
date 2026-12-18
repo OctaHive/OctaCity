@@ -3,6 +3,82 @@ use super::*;
 use octacity_server_factory::*;
 use octacity_server_store::FactoryRunStore as _;
 
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn issue_stop_seeks_current_nested_failures_without_reading_other_runs() {
+  let database = TestDatabase::empty().await;
+  let mut tx = database.pool.begin().await.unwrap();
+  sqlx::raw_sql(
+    "CREATE TABLE factory_runs (id bigint PRIMARY KEY, state text);
+     CREATE TABLE factory_flow_runs (id bigint PRIMARY KEY, factory_run_id bigint,
+       parent_flow_run_id bigint, parent_node_attempt_id bigint);
+     CREATE INDEX factory_flow_runs_diagnostics_idx ON factory_flow_runs (factory_run_id, id);
+     CREATE TABLE factory_workflow_cycles (id bigint, flow_run_id bigint, cycle_number bigint);
+     CREATE UNIQUE INDEX ON factory_workflow_cycles (flow_run_id, cycle_number);
+     CREATE TABLE factory_node_attempts (id bigint PRIMARY KEY, run_id bigint, flow_run_id bigint,
+       workflow_cycle_id bigint, node_key text, node_attempt jsonb);
+     CREATE TABLE factory_node_stops (run_id bigint, node_attempt_id bigint, execution_id bigint, document bytea);
+     INSERT INTO factory_runs VALUES (1,'stopped');
+     INSERT INTO factory_flow_runs VALUES (10,1,NULL,NULL), (11,1,10,100), (12,1,10,90);
+     INSERT INTO factory_flow_runs SELECT n,n,NULL,NULL FROM generate_series(1000,13000) n;
+     INSERT INTO factory_workflow_cycles VALUES (1,10,1),(2,10,2),(3,11,1),(4,11,2),(5,12,1);
+     INSERT INTO factory_node_attempts VALUES
+       (90,1,10,1,'call','{}'), (100,1,10,2,'call','{}'),
+       (101,1,11,4,'retryable','{}'), (102,1,11,4,'retryable','{\"retry_of\":\"101\"}'),
+       (103,1,11,4,'verifier','{}'), (104,1,11,3,'old_cycle','{}'), (105,1,12,5,'old_call','{}');
+     INSERT INTO factory_node_stops
+       SELECT 1,id,NULL,convert_to(jsonb_build_object('reason',jsonb_build_object('kind','execution_failed'),
+         'observed_at', observed)::text,'UTF8')
+       FROM (VALUES (101,200),(103,100),(104,300),(105,400)) stop(id,observed);
+     ANALYZE; SET LOCAL plan_cache_mode=force_generic_plan;",
+  )
+  .execute(&mut *tx)
+  .await
+  .unwrap();
+  const QUERY: &str = concat!(
+    "SELECT stop.failure ->> 'observed_at' \
+     FROM factory_runs run LEFT JOIN LATERAL (",
+    include_str!("../../src/factory/authoring/issue_pr_current_stop.sql"),
+    ") stop ON TRUE WHERE run.id=$1"
+  );
+  let selected: String = sqlx::query_scalar(QUERY).bind(1_i64).fetch_one(&mut *tx).await.unwrap();
+  assert_eq!(
+    selected, "100",
+    "old cycles, old calls and retried attempts are superseded"
+  );
+  let prepare = format!("PREPARE issue_stop_plan(bigint) AS {QUERY}");
+  sqlx::raw_sql(sqlx::AssertSqlSafe(prepare.as_str()))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+  let plan: Json<serde_json::Value> =
+    sqlx::query_scalar("EXPLAIN (ANALYZE,FORMAT JSON,TIMING OFF) EXECUTE issue_stop_plan(1)")
+      .fetch_one(&mut *tx)
+      .await
+      .unwrap();
+  let visited = visited_flow_runs(&plan[0]["Plan"]);
+  assert!(visited <= 12.0, "stopped Run lookup inspected {visited} Flow Runs");
+  tx.rollback().await.unwrap();
+  database.cleanup().await;
+}
+
+fn visited_flow_runs(plan: &serde_json::Value) -> f64 {
+  let rows = |key| plan[key].as_f64().unwrap_or_default();
+  let visited = if plan["Relation Name"] == "factory_flow_runs" {
+    (rows("Actual Rows") + rows("Rows Removed by Filter") + rows("Rows Removed by Index Recheck"))
+      * rows("Actual Loops")
+  } else {
+    0.0
+  };
+  visited
+    + plan["Plans"]
+      .as_array()
+      .into_iter()
+      .flatten()
+      .map(visited_flow_runs)
+      .sum::<f64>()
+}
+
 fn admission() -> octacity_server_store::PublishedFactoryAdmission {
   let fixture = octacity_server_store::testing::factory_node_journal_contract_fixture();
   let mut admission = fixture.admission;
@@ -575,6 +651,26 @@ async fn pr_rework_admission_with_optional_blocker(block_admission: bool, execut
   else {
     panic!("both triggers should yield one admission intent")
   };
+  let review_page = octacity_server_store::ReadIssueCodeReviews {
+    run_id: None,
+    project_id: project,
+    issue_id: issue.id,
+    scope: scope.clone(),
+    visibility: octacity_server_store::IssueCodeReviewRepositoryVisibility::all(),
+    run_visibility: octacity_server_store::FactoryRunListVisibility::all(),
+    boundary: None,
+    after: None,
+    limit: 1,
+  };
+  let page = store.issue_code_reviews(review_page.clone()).await.unwrap();
+  let monitor = serde_json::to_value(page.items[0].monitor.as_ref().unwrap()).unwrap();
+  assert_eq!(monitor["pending"]["reason"], "ready");
+  assert_eq!(
+    monitor["pending"]["reasons"],
+    serde_json::json!(["human_review", "required_check"])
+  );
+  assert!(monitor["pending"].get("intent").is_none());
+  assert!(monitor["runs"].as_array().unwrap().is_empty());
   let wire = serde_json::to_value(&intent).unwrap();
   if executable {
     assert_eq!(
@@ -909,6 +1005,32 @@ async fn pr_rework_admission_with_optional_blocker(block_admission: bool, execut
     (link.issue_id, link.requirements_version),
     (issue.id, Some(issue.version))
   );
+  let page = restarted.issue_code_reviews(review_page.clone()).await.unwrap();
+  let monitor = serde_json::to_value(page.items[0].monitor.as_ref().unwrap()).unwrap();
+  assert_eq!(monitor["runs"][0]["association"]["run_id"], serde_json::json!(winner));
+  assert_eq!(monitor["runs"][0]["head"], "reviewed-head");
+  assert_eq!(
+    monitor["runs"][0]["reasons"],
+    serde_json::json!(["human_review", "required_check"])
+  );
+  assert!(monitor["runs"][0].get("intent").is_none());
+  let exact = |run_id| ReadIssueCodeReviews {
+    run_id: Some(run_id),
+    ..review_page.clone()
+  };
+  assert!(
+    restarted
+      .issue_code_reviews(exact(loser))
+      .await
+      .unwrap()
+      .items
+      .is_empty()
+  );
+  let history = restarted.issue_code_reviews(exact(winner)).await.unwrap();
+  assert_eq!(
+    history.items[0].monitor.as_ref().unwrap().runs[0].head.as_str(),
+    "reviewed-head"
+  );
 
   sqlx::query("UPDATE factory_runs SET state='cancelled' WHERE id=$1")
     .bind(winner.as_uuid())
@@ -1055,6 +1177,20 @@ async fn pr_rework_admission_with_optional_blocker(block_admission: bool, execut
     .run
     .id();
   assert_ne!(next_run, winner);
+  let latest_reviews = restarted.issue_code_reviews(review_page.clone()).await.unwrap();
+  let runs = &latest_reviews.items[0].monitor.as_ref().unwrap().runs;
+  assert_eq!(runs[0].association.run_id, next_run);
+  let historical = restarted.issue_code_reviews(exact(winner)).await.unwrap();
+  let historical_monitor = historical.items[0].monitor.as_ref().unwrap();
+  assert_eq!(
+    serde_json::to_value(historical_monitor).unwrap()["current_run"]["association"]["run_id"],
+    serde_json::json!(next_run),
+    "an exact historical request must retain the current Run independently of the selected result"
+  );
+  let runs = &historical_monitor.runs;
+  assert_eq!(runs.len(), 1);
+  assert_eq!(runs[0].association.run_id, winner);
+  assert_eq!(runs[0].head.as_str(), "reviewed-head");
   let second_snapshot = restarted.factory_run_snapshot(next_run).await.unwrap();
   let selected = if executable {
     MAX_REWORK_FINDINGS

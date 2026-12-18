@@ -14,6 +14,7 @@ import {
 import { SelectMenu } from '../../shared/SelectMenu';
 import { FlowGraphOverview } from './FlowGraphOverview';
 import { FactoryRunSummary } from '../../shared/FactoryRunSummary';
+import { IssuePrContinuationForRun } from '../../shared/IssuePrContinuationForRun';
 import { FactoryCompletionCheckDiagnostics } from '../../shared/FactoryPublicCheckDiagnostics';
 import { FactoryFlowRunGraph } from './FactoryFlowRunGraph';
 import { FactoryPools } from './FactoryPools';
@@ -184,6 +185,7 @@ export function FactoryRunDiagnostics({
   return (
     <section className={styles.runSections}>
       <FactoryRunSummary run={run} />
+      <IssuePrContinuationForRun run={run} />
       <section className={styles.panel} aria-label={t('agentActivity.title')}>
         <h2>{t('agentActivity.title')}</h2>
         <p>{t('agentActivity.coverage')}</p>

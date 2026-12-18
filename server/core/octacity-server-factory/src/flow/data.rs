@@ -14,6 +14,9 @@ pub const MAX_FLOW_SCHEMA_ENTRIES: usize = 64;
 /// Hard configured array-length ceiling.
 pub const MAX_FLOW_SCHEMA_ITEMS: u16 = 128;
 
+/// Field carrying bounded PR findings in a compatible Delivery Coder input.
+pub const PR_REWORK_CODER_FEEDBACK: &str = "pr_remediation";
+
 /// Configured shape of a node value; field names carry no runtime stage semantics.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "type", deny_unknown_fields)]
@@ -153,6 +156,14 @@ impl TryFrom<DataSchemaWire> for FlowDataSchema {
   }
 }
 impl FlowDataSchema {
+  /// Recognizes the Coder role across compatible versions of the closed input schema.
+  pub fn is_pr_rework_coder_input(&self) -> bool {
+    self.reference().identity().as_str() == "factory.base.implementation_input"
+      && matches!(self.shape(), FlowValueSchema::Object { fields } if fields.iter().any(|(key, field)|
+        key.as_str() == PR_REWORK_CODER_FEEDBACK
+          && matches!(field.value(), FlowValueSchema::Array { item, .. } if matches!(item.as_ref(), FlowValueSchema::String { .. }))))
+  }
+
   /// Content-addresses the complete configured shape under an operator-owned name/version.
   pub fn new(identity: FactoryKey, version: FactoryKey, shape: FlowValueSchema) -> Result<Self, FactoryError> {
     shape.validate(0)?;

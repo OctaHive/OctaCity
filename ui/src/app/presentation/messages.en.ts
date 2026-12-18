@@ -1300,6 +1300,62 @@ export const enMessages = {
 
   'issueReviews.blocked': 'Read capability blocked; retained facts may be stale.',
   'issueReviews.summary': 'PR/MR summary',
+  'prContinuation.title': 'Delivery continuation',
+  'prContinuation.state.waiting_observation': 'Waiting for the first PR observation',
+  'prContinuation.state.waiting_checks': 'Waiting for required checks',
+  'prContinuation.state.waiting_review': 'Waiting for human review',
+  'prContinuation.state.waiting_merge': 'Waiting for manual merge',
+  'prContinuation.state.queued': 'Rework queued',
+  'prContinuation.state.active': 'Rework active',
+  'prContinuation.state.blocked': 'Rework blocked',
+  'prContinuation.state.closed': 'PR closed',
+  'prContinuation.state.merged': 'PR merged',
+  'prContinuation.state.finished': 'PR monitoring ended. Open the PR for its final status.',
+  'prContinuation.reason.observation_unavailable':
+    'The last PR poll was unavailable. The last retained observation is shown.',
+  'prContinuation.reason.read_blocked':
+    'The continuation policy or repository read grant blocks observation.',
+  'prContinuation.reason.round_limit': 'The automatic rework limit has been reached.',
+  'prContinuation.reason.launch_policy_denied': 'The launch policy blocks automatic rework.',
+  'prContinuation.reason.checkout_mismatch': 'The Coder checkout must match the PR head.',
+  'prContinuation.reason.admission_unavailable':
+    'The configuration for automatic rework is unavailable.',
+  'prContinuation.reason.verification_unavailable': 'Required verifier inputs are unavailable.',
+  'prContinuation.reason.verification_mismatch':
+    'The verifier proof differs from the original publication.',
+  'prContinuation.reason.verification_expired': 'The verifier result has expired.',
+  'prContinuation.reason.checks_unavailable':
+    'Required checks could not complete in their environment.',
+  'prContinuation.reason.credentials_unavailable':
+    'The Agent could not access the required credentials.',
+  'prContinuation.reason.execution_environment_unavailable':
+    'The Agent could not prepare the execution environment.',
+  'prContinuation.reason.execution_not_started': 'The Agent did not start the task.',
+  'prContinuation.reason.execution_timed_out': 'The execution reached its time limit.',
+  'prContinuation.reason.input_preparation_failed': 'Required inputs could not be prepared.',
+  'prContinuation.reason.run_stopped':
+    'The rework Run stopped. Its diagnostics show the recorded failure.',
+  'prContinuation.reason.run_failed':
+    'The rework Run ended with a failure. Its diagnostics show the recorded reason.',
+  'prContinuation.trigger.human_review': 'Human reviewer requested changes',
+  'prContinuation.trigger.required_check': 'Required check failed',
+  'prContinuation.originalRun': 'Original Delivery Run',
+  'prContinuation.reworkRun': 'Rework Run',
+  'prContinuation.requiredChecks': 'Required external checks on this head',
+  'prContinuation.inputHead': 'Head used by this Run',
+  'prContinuation.verifiedCommit': 'Verified commit published by this Run',
+  'prContinuation.protectedChecksPassed': 'Protected checks passed',
+  'prContinuation.run.admitted': 'Queued',
+  'prContinuation.run.running': 'Running',
+  'prContinuation.run.waiting': 'Waiting',
+  'prContinuation.run.stopped': 'Stopped',
+  'prContinuation.run.completed': 'Completed',
+  'prContinuation.run.cancelled': 'Cancelled',
+  'prContinuation.summary.confirmed': 'Verification summary confirmed on the PR.',
+  'prContinuation.summary.pending': 'Verification summary is awaiting confirmation on the PR.',
+  'prContinuation.summary.failed': 'The verification summary could not be confirmed on the PR.',
+  'prContinuation.resultPending':
+    'The publication result is temporarily unavailable. This view will retry.',
   'issueReviews.title': 'Pull and merge requests',
   'issueReviews.empty': 'No attached PR/MR. Manual tasks need no code provider.',
   'issueReviews.open': 'Open review',

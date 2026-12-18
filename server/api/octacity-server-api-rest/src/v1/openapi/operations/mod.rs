@@ -100,6 +100,7 @@ pub(crate) enum ParameterProfile {
   IssueArtifacts,
   IssueArtifactContent,
   IssueObservations,
+  IssueCodeReviews,
   IssueTimeline,
   IssueResults,
   IssueJournal,

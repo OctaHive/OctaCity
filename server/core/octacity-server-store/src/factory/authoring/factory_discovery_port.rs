@@ -1,10 +1,10 @@
 use async_trait::async_trait;
-use octacity_server_domain::{AttemptId, JobId};
+use octacity_server_domain::{AttemptId, JobId, ProjectId};
 use octacity_server_factory::FactoryRunId;
 
 use crate::{
   CurrentFactoryConfigurationPage, FactoryRunListVisibility, FactoryRunPage, FactoryRunSummary, FactoryRunnerFailure,
-  JobEventReadVisibility, ListFactoryRuns, ListProjectFactoryConfigurations, StoreError,
+  IssuePrRunStatus, JobEventReadVisibility, ListFactoryRuns, ListProjectFactoryConfigurations, StoreError,
 };
 
 /// Backend-neutral authorization-safe Factory management discovery.
@@ -31,6 +31,35 @@ pub trait FactoryDiscoveryStore: Send + Sync {
     run_id: FactoryRunId,
     visibility: FactoryRunListVisibility,
   ) -> Result<FactoryRunSummary, StoreError>;
+
+  /// Reads compact outcomes for the exact authorized IDs on one Issue page.
+  async fn issue_pr_run_statuses(
+    &self,
+    project: ProjectId,
+    runs: &[FactoryRunId],
+  ) -> Result<Vec<IssuePrRunStatus>, StoreError> {
+    let mut statuses = Vec::new();
+    for &run in runs {
+      let summary = match self.factory_run_summary(run, FactoryRunListVisibility::all()).await {
+        Ok(summary) => summary,
+        Err(StoreError::NotFound { .. }) => continue,
+        Err(error) => return Err(error),
+      };
+      if summary.project_id == project && summary.id == run {
+        statuses.push(IssuePrRunStatus {
+          run_id: summary.id,
+          work_id: summary.work_id,
+          state: summary.state,
+          version: summary.version,
+          completion: summary.diagnostics.completion,
+          failure: summary.diagnostics.execution_failure.map(Into::into),
+          flow_failure: summary.diagnostics.flow_failure.and_then(|failure| failure.reason),
+          input_rejected: summary.diagnostics.input_rejection.is_some(),
+        });
+      }
+    }
+    Ok(statuses)
+  }
 }
 
 /// Safe runner evidence used by the Factory Run details projection.

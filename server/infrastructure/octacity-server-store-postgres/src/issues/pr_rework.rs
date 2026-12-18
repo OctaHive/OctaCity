@@ -130,13 +130,20 @@ impl PostgresStore {
     }
     let association = &claim.association;
     super::issue::lock(&mut tx, association.project_id, association.issue_id).await?;
-    super::issue_code_review::append_observation(&mut tx, scope, association, observation.clone()).await?;
-    sqlx::query("UPDATE delivery_pr_monitors SET pending_rework=$2 WHERE id=$1")
-      .bind(claim.id)
-      .bind(pending.map(Json))
-      .execute(&mut *tx)
-      .await
-      .map_err(unavailable)?;
+    let retained =
+      super::issue_code_review::append_observation(&mut tx, scope, association, observation.clone()).await?;
+    sqlx::query(
+      "UPDATE delivery_pr_monitors SET pending_rework=CASE \
+      WHEN pending_rework ? 'admission_blocker' AND pending_rework->'digest'=$2::jsonb->'digest' \
+        AND $2->>'reason'='ready' THEN jsonb_set($2,'{admission_blocker}',pending_rework->'admission_blocker') \
+      ELSE $2 END,last_observation_id=$3 WHERE id=$1",
+    )
+    .bind(claim.id)
+    .bind(pending.map(Json))
+    .bind(retained.observation.id.as_bytes().as_slice())
+    .execute(&mut *tx)
+    .await
+    .map_err(unavailable)?;
     if monitor.checked_at(&mut tx, at).await?.is_none() {
       return Err(conflict());
     }

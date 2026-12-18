@@ -110,11 +110,18 @@ pub(super) struct PageParameters {
   after: Option<String>,
   limit: Option<u16>,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ReviewPageParameters {
+  after: Option<String>,
+  limit: Option<u16>,
+  run_id: Option<String>,
+}
 pub(super) async fn list(
   State(app): State<Arc<ManagementApplication>>,
   Extension(crate::ManagementRequest(id, context)): Extension<crate::ManagementRequest>,
   Path((project, issue)): Path<(String, String)>,
-  parameters: Result<Query<PageParameters>, QueryRejection>,
+  parameters: Result<Query<ReviewPageParameters>, QueryRejection>,
 ) -> Result<axum::response::Response, ApiError> {
   let invalid = || application_error(ApplicationFailure::Invalid, &id);
   let Query(p) = parameters.map_err(|_| invalid())?;
@@ -124,7 +131,8 @@ pub(super) async fn list(
     p.after,
     p.limit.unwrap_or(DEFAULT_PAGE_LIMIT),
   )
-  .map_err(|e| application_error(e.classification(), &id))?;
+  .map_err(|e| application_error(e.classification(), &id))?
+  .for_run(p.run_id.map(|run| run.parse().map_err(|_| invalid())).transpose()?);
   let page = endpoints(&app, &id)?
     .list
     .handle_authorized_query(&context, query)

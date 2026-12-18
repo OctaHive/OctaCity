@@ -6,8 +6,9 @@ use octacity_server_factory::{
   FactoryRunVersion, FlowGateBinding, ImmutableReference, WorkEnvelopeId,
 };
 use octacity_server_store::{
-  CurrentFactoryConfigurationPage, CurrentFactoryConfigurationSummary, FactoryRunListVisibility, FactoryRunPage,
-  FactoryRunSummary, ListFactoryRuns, ListProjectFactoryConfigurations, ReadVisibilityKind, StoreError,
+  CurrentFactoryConfigurationPage, CurrentFactoryConfigurationSummary, FactoryFlowFailureReason,
+  FactoryRunListVisibility, FactoryRunPage, FactoryRunSummary, IssuePrExecutionStop, IssuePrRunStatus, ListFactoryRuns,
+  ListProjectFactoryConfigurations, ReadVisibilityKind, StoreError,
 };
 use sqlx::{FromRow, PgPool, Postgres, Transaction, types::Json};
 
@@ -38,6 +39,29 @@ struct CompletionProjection {
   public_result: bool,
   observation: serde_json::Value,
   eligibility: Option<octacity_server_store::FactoryEligibilityObservation>,
+}
+
+impl CompletionProjection {
+  fn into_summary(self) -> octacity_server_store::FactoryRunCompletionSummary {
+    self.summary.with_observation(
+      &self.schema,
+      &self.observation,
+      self.public_result,
+      self.eligibility.as_ref(),
+    )
+  }
+}
+
+#[derive(FromRow)]
+struct IssuePrRunRow {
+  id: uuid::Uuid,
+  work_id: uuid::Uuid,
+  state: String,
+  version: i64,
+  completion: Option<Json<CompletionProjection>>,
+  failure: Option<Json<IssuePrExecutionStop>>,
+  flow_failure: Option<Json<FactoryFlowFailureReason>>,
+  input_rejected: bool,
 }
 
 #[derive(FromRow)]
@@ -278,6 +302,46 @@ pub(crate) async fn read_run(
   .ok_or_else(|| not_found(EntityKind::FactoryRun))
 }
 
+pub(crate) async fn read_issue_pr_run_statuses(
+  pool: &PgPool,
+  project: ProjectId,
+  runs: &[FactoryRunId],
+) -> Result<Vec<IssuePrRunStatus>, StoreError> {
+  if runs.is_empty() {
+    return Ok(Vec::new());
+  }
+  let rows = sqlx::query_as::<_, IssuePrRunRow>(concat!(
+    "SELECT run.id, run.work_envelope_id AS work_id, run.state, run.version, completion.source AS completion, stop.failure, \
+       NULLIF(lifecycle.lifecycle #> '{flow_failure,reason}', 'null'::jsonb) AS flow_failure, \
+       COALESCE(jsonb_typeof(lifecycle.lifecycle -> 'input_rejection') = 'object', false) AS input_rejected \
+     FROM factory_runs run LEFT JOIN factory_run_completion_discovery completion ON completion.id=run.id \
+     LEFT JOIN factory_run_current current ON current.run_id=run.id AND run.state='stopped' \
+     LEFT JOIN factory_lifecycle_checkpoints lifecycle ON lifecycle.id=current.lifecycle_checkpoint_id \
+     LEFT JOIN LATERAL (", include_str!("issue_pr_current_stop.sql"), ") stop ON TRUE \
+     WHERE run.project_id=$1 AND run.id=ANY($2) AND run.visible"
+  ))
+  .bind(project.as_uuid())
+  .bind(runs.iter().map(|run| run.as_uuid()).collect::<Vec<_>>())
+  .fetch_all(pool)
+  .await
+  .map_err(unavailable)?;
+  rows
+    .into_iter()
+    .map(|row| {
+      Ok(IssuePrRunStatus {
+        run_id: FactoryRunId::from_uuid(row.id).map_err(|_| StoreError::Unavailable)?,
+        work_id: WorkEnvelopeId::from_uuid(row.work_id).map_err(|_| StoreError::Unavailable)?,
+        state: FactoryRunState::from_str(&row.state).map_err(|_| StoreError::Unavailable)?,
+        version: FactoryRunVersion::new(positive(row.version)?).map_err(|_| StoreError::Unavailable)?,
+        completion: row.completion.map(|Json(row)| row.into_summary()),
+        failure: row.failure.map(|Json(row)| row),
+        flow_failure: row.flow_failure.map(|Json(row)| row),
+        input_rejected: row.input_rejected,
+      })
+    })
+    .collect()
+}
+
 fn decode_run_details(mut row: RunDetailsRow) -> Result<FactoryRunSummary, StoreError> {
   if let (Some(Json(completion)), Some(Json(gate)), Some(document)) =
     (&mut row.summary.completion, row.legacy_gate, row.legacy_record)
@@ -311,15 +375,7 @@ fn decode_configuration(row: ConfigurationSummaryRow) -> Result<CurrentFactoryCo
 
 fn decode_run(row: RunSummaryRow) -> Result<FactoryRunSummary, StoreError> {
   let mut diagnostics = row.diagnostics.0;
-  diagnostics.completion = row.completion.map(|row| {
-    let source = row.0;
-    source.summary.with_observation(
-      &source.schema,
-      &source.observation,
-      source.public_result,
-      source.eligibility.as_ref(),
-    )
-  });
+  diagnostics.completion = row.completion.map(|Json(row)| row.into_summary());
   Ok(FactoryRunSummary {
     issue_association: None,
     diagnostics,

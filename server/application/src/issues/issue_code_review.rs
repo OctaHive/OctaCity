@@ -2,7 +2,7 @@
 use crate::*;
 pub use octacity_server_domain::MAX_IMMUTABLE_REVISION_BYTES;
 use octacity_server_domain::{IssueId, ProjectId};
-use octacity_server_factory::FactoryDigest;
+use octacity_server_factory::{FactoryDigest, FactoryRunId};
 use octacity_server_store::{
   AttachIssueCodeReview, IdempotencyKey, IssueCodeReviewProvenance, IssueCodeReviewStore, ReadIssueCodeReviews,
 };
@@ -12,11 +12,20 @@ pub use octacity_server_store::{
   IssueExternalCheck, IssueExternalCheckSource, IssueExternalChecks,
 };
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::{
+  collections::{BTreeMap, BTreeSet},
+  sync::Arc,
+};
 #[path = "issue_external_checks.rs"]
 mod checks;
+#[path = "issue_pr_continuation.rs"]
+mod continuation;
 #[path = "issue_code_review_observation.rs"]
 mod observation;
+pub use continuation::*;
+#[cfg(test)]
+#[path = "tests/issue_pr_continuation_tests.rs"]
+mod pr_continuation_tests;
 pub use checks::*;
 pub use observation::*;
 /// Narrow normalized review read. Implementations use installed code-repository grants,
@@ -89,6 +98,49 @@ pub trait IssueCodeReviewExecutionReader: Send + Sync {
     selection: &IssueCodeReviewSelection,
     delivery: bool,
   ) -> Result<Option<IssueCodeReviewPublication>, ApplicationError>;
+
+  /// Authorizes exact local Run navigation without any provider request.
+  async fn visible_run(&self, _: &ManagementRequestContext, _: octacity_server_factory::FactoryRunId) -> bool {
+    false
+  }
+
+  /// Reads compact states for the already authorized follow-up Runs in one page.
+  async fn continuation_statuses(
+    &self,
+    _: ProjectId,
+    _: BTreeSet<FactoryRunId>,
+  ) -> Result<BTreeMap<FactoryRunId, octacity_server_store::IssuePrRunStatus>, ApplicationError> {
+    Ok(BTreeMap::new())
+  }
+
+  /// Reads an authorized Run summary and its retained publication when supplied with the exact PR selection.
+  async fn continuation_run(
+    &self,
+    _: &octacity_server_store::IssuePrReworkRun,
+    _: &octacity_server_store::IssuePrRunStatus,
+    _: Option<&IssueCodeReviewSelection>,
+  ) -> Option<IssuePrContinuationRun> {
+    None
+  }
+}
+
+const PR_HISTORY_BATCH_SIZE: u16 = 32;
+
+struct PrRunAccess<'a> {
+  reader: &'a dyn IssueCodeReviewExecutionReader,
+  context: &'a ManagementRequestContext,
+  permissions: BTreeMap<FactoryRunId, bool>,
+}
+
+impl PrRunAccess<'_> {
+  async fn allows(&mut self, run: FactoryRunId) -> bool {
+    if let Some(&allowed) = self.permissions.get(&run) {
+      return allowed;
+    }
+    let allowed = self.reader.visible_run(self.context, run).await;
+    self.permissions.insert(run, allowed);
+    allowed
+  }
 }
 /// Trusted Delivery association derives provenance from an existing publication record.
 #[derive(Clone, Debug)]
@@ -137,6 +189,7 @@ pub struct ListIssueCodeReviewsQuery {
   issue_id: IssueId,
   after: Option<Cursor>,
   limit: u16,
+  run_id: Option<octacity_server_factory::FactoryRunId>,
 }
 impl ListIssueCodeReviewsQuery {
   /// Shared Issue page bounds and canonical cursor grammar, before any protected read.
@@ -159,7 +212,14 @@ impl ListIssueCodeReviewsQuery {
         })
         .transpose()?,
       limit,
+      run_id: None,
     })
+  }
+
+  /// Selects the enrolled PR associated with an exact historical Run.
+  pub fn for_run(mut self, run_id: Option<octacity_server_factory::FactoryRunId>) -> Self {
+    self.run_id = run_id;
+    self
   }
 }
 impl Query for ListIssueCodeReviewsQuery {
@@ -189,6 +249,9 @@ pub struct IssueCodeReviewProjection {
   pub observation: Option<IssueCodeReviewObservation>,
   /// Independently current protected-read availability.
   pub availability: IssueCodeReviewAvailability,
+  /// Enrolled Delivery PR lifecycle, absent for ordinary or legacy review attachments.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub continuation: Option<IssuePrContinuation>,
 }
 /// Partial retained membership, with no overall success or acceptance inference.
 #[derive(Clone, Debug, Serialize)]
@@ -452,33 +515,90 @@ impl<S: IssueCodeReviewStore> ManagementQueryUseCase<ListIssueCodeReviewsQuery> 
     query: ListIssueCodeReviewsQuery,
   ) -> Result<IssueCodeReviewPage, ApplicationError> {
     crate::issues::issue::visible_issue(grant, query.issue_id)?;
-    let (scope, visibility) = self
+    let (mut scope, visibility) = self
       .read_scope(context, grant, query.project_id, query.issue_id, None)
       .await?;
+    if let Some(run) = query.run_id {
+      let run = run.to_string();
+      scope = FactoryDigest::sha256(
+        "octacity.issue-pr-continuation.v1",
+        &[scope.as_bytes().as_slice(), run.as_bytes()],
+      );
+    }
     if query.after.as_ref().is_some_and(|c| c.scope != scope) {
       return Err(ApplicationError::invalid());
     }
-    let page = self
-      .store
-      .issue_code_reviews(ReadIssueCodeReviews {
-        project_id: query.project_id,
-        issue_id: query.issue_id,
-        scope: context.security_scope().to_store(),
-        boundary: query.after.as_ref().map(|c| c.boundary),
-        after: query.after.map(|c| c.after),
-        limit: query.limit,
-        visibility,
-      })
-      .await?;
+    let runs = crate::management_security::owned_collection_resource(
+      ManagementResourceKind::FactoryRun,
+      ManagementResourceKind::Project,
+      query.project_id,
+    )
+    .map_err(|_| ApplicationError::invalid())?;
+    let run_visibility = match self.policy.authorize(context, ManagementAction::View, &runs).await {
+      Ok(grant) => grant
+        .visibility_for::<ListFactoryRunsQuery>()
+        .map_err(|_| ApplicationError::InvalidAuthorizationVisibility)?,
+      Err(_) => octacity_server_store::FactoryRunListVisibility::none(),
+    };
+    let request = ReadIssueCodeReviews {
+      run_id: query.run_id,
+      project_id: query.project_id,
+      issue_id: query.issue_id,
+      scope: context.security_scope().to_store(),
+      boundary: query.after.as_ref().map(|c| c.boundary),
+      after: query.after.map(|c| c.after),
+      limit: query.limit,
+      visibility,
+      run_visibility,
+    };
+    let mut page = self.store.issue_code_reviews(request.clone()).await?;
+    let project_visible = crate::factory::authoring::factory_configuration_choices::require_visible_reference(
+      self.policy.as_ref(),
+      context,
+      ManagementResourceKind::Project,
+      query.project_id,
+    )
+    .await
+    .is_ok();
+    let executions = self.executions.as_deref().filter(|_| project_visible);
+    let statuses = if let Some(reader) = executions {
+      for row in &mut page.items {
+        if let Some(monitor) = &mut row.monitor {
+          let mut access = PrRunAccess {
+            reader,
+            context,
+            permissions: BTreeMap::new(),
+          };
+          self
+            .select_visible_pr_history(&request, row.association.id, monitor, &mut access)
+            .await?;
+        }
+      }
+      let ids = page
+        .items
+        .iter()
+        .filter_map(|row| row.monitor.as_ref())
+        .flat_map(|monitor| monitor.runs.iter().chain(&monitor.current_run))
+        .map(|run| run.association.run_id)
+        .collect();
+      reader.continuation_statuses(query.project_id, ids).await?
+    } else {
+      BTreeMap::new()
+    };
     let mut items = Vec::with_capacity(page.items.len());
     for row in page.items {
       let availability = self
         .availability(context, query.project_id, &row.association.selection)
         .await;
+      let continuation = continuation::project(executions, context, &row, availability, query.run_id, &statuses).await;
+      if query.run_id.is_some() && continuation.is_none() {
+        continue;
+      }
       items.push(IssueCodeReviewProjection {
         association: row.association,
         observation: row.observation.map(metadata_only),
         availability,
+        continuation,
       });
     }
     Ok(IssueCodeReviewPage {
@@ -501,6 +621,80 @@ fn metadata_only(mut observation: IssueCodeReviewObservation) -> IssueCodeReview
 }
 
 impl<S: IssueCodeReviewStore> IssueCodeReviewHandlers<S> {
+  async fn select_visible_pr_history(
+    &self,
+    request: &ReadIssueCodeReviews,
+    association: FactoryDigest,
+    monitor: &mut octacity_server_store::IssuePrMonitor,
+    access: &mut PrRunAccess<'_>,
+  ) -> Result<(), ApplicationError> {
+    let collection = request.run_id.is_none_or(|id| id == monitor.origin_run_id);
+    let limit = usize::from(MAX_RECENT_PR_REWORK_RUNS);
+    let mut window = limit;
+    let mut candidates = std::mem::take(&mut monitor.runs);
+    loop {
+      let count = candidates.len();
+      let before = candidates.last().map(|run| run.association.run_id);
+      for run in candidates {
+        if access.allows(run.association.run_id).await {
+          monitor.runs.push(run);
+          if monitor.runs.len() == limit {
+            break;
+          }
+        }
+      }
+      let Some(before) = before else { break };
+      if !collection || count < window || monitor.runs.len() == limit {
+        break;
+      }
+      candidates = self
+        .store
+        .issue_pr_recent_runs_before(request, association, before, PR_HISTORY_BATCH_SIZE)
+        .await?;
+      window = usize::from(PR_HISTORY_BATCH_SIZE);
+    }
+    if let Some(run) = &monitor.current_run
+      && !access.allows(run.association.run_id).await
+    {
+      monitor.current_run = None;
+    }
+    if collection
+      && let Some(receipt) = &monitor.publication
+      && !access.allows(receipt.association.run_id).await
+    {
+      monitor.publication = self
+        .previous_visible_publication(request, association, receipt.association.run_id, access)
+        .await?;
+    }
+    Ok(())
+  }
+
+  async fn previous_visible_publication(
+    &self,
+    request: &ReadIssueCodeReviews,
+    association: FactoryDigest,
+    mut before: FactoryRunId,
+    access: &mut PrRunAccess<'_>,
+  ) -> Result<Option<octacity_server_store::IssuePrPublishedRun>, ApplicationError> {
+    loop {
+      let candidates = self
+        .store
+        .issue_pr_publication_candidates(request, association, before, PR_HISTORY_BATCH_SIZE)
+        .await?;
+      for &id in &candidates {
+        if access.allows(id).await
+          && let Some(receipt) = self.store.issue_pr_publication(request, association, id).await?
+        {
+          return Ok(Some(receipt));
+        }
+      }
+      if candidates.len() < usize::from(PR_HISTORY_BATCH_SIZE) {
+        return Ok(None);
+      }
+      before = *candidates.last().expect("full publication batch");
+    }
+  }
+
   // Card links have a stricter read contract than the retained review history:
   // revoking the installed reader removes the link and its retained title.
   pub(crate) async fn outcome_link(

@@ -492,6 +492,7 @@ pub(super) fn insert_factory_schemas(schemas: &mut Map<String, Value>) {
               ("public_check_failures", public_check_failures()),
               ("triage_review_reason", json!({"type":"string","enum":["search_failed","issue_read_failed","lookup_failed","coverage_unverified","search_skipped","assessment_uncertain","evidence_expired","needs_input"]})),
               ("publication_failure", json!({"type":"string","enum":octacity_server_application::FactoryPublicationRejection::ALL})),
+              ("published_pr", boolean()),
               ("preparation_failure", nullable(command_preparation_failure())),
             ],
             &[

@@ -1,5 +1,6 @@
 //! Composes the executable continuation with the existing Delivery stages.
 use super::*;
+use octacity_server_factory::PR_REWORK_CODER_FEEDBACK;
 use octacity_server_store::PrReworkIntent;
 use std::collections::BTreeMap;
 
@@ -392,7 +393,7 @@ fn bind_coder_corrections(
     return Err(invalid());
   };
   fields.insert(
-    key("pr_remediation"),
+    key(PR_REWORK_CODER_FEEDBACK),
     FlowFieldSchema::optional(shape_from(incoming, "remediation")?),
   );
   let FlowValueSchema::Object { fields } = shape_from(incoming, "material")? else {
@@ -408,27 +409,28 @@ fn bind_coder_corrections(
   };
   fields.insert(key(RETAINED_MANIFEST), FlowFieldSchema::optional(manifest));
   schema.version = key("pr-rework-v1");
+  let feedback_path = format!("/{PR_REWORK_CODER_FEEDBACK}");
   let coder = node(template, "implementation")?;
   coder.context_binding = Some(
     coder
       .context_binding
       .take()
       .ok_or_else(invalid)?
-      .with_capture_on_work_base("/pr_remediation".into())?
+      .with_capture_on_work_base(feedback_path.clone())?
       .with_retained_deliverable_manifest(RETAINED_POINTER.into())?,
   );
   let correction = node(template, "implementation_rework_entry")?;
   let mut sources = correction.input_binding.sources().clone();
   let mut with_pr_remediation = object_fields(correction.input_binding.mapping().value())?;
-  with_pr_remediation.insert(key("pr_remediation"), pointer("/pr_remediation"));
+  with_pr_remediation.insert(key(PR_REWORK_CODER_FEEDBACK), pointer(&feedback_path));
   sources.insert(
-    key("pr_remediation"),
+    key(PR_REWORK_CODER_FEEDBACK),
     incoming_source(incoming.reference(), "/remediation"),
   );
   correction.input_binding = FlowInputBinding::new(
     sources,
     mapping(when_present(
-      "/pr_remediation",
+      &feedback_path,
       with_retained_manifest(
         FlowValueMapping::Object {
           fields: with_pr_remediation,

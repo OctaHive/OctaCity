@@ -10,6 +10,7 @@ import { SelectMenu } from '../../shared/SelectMenu';
 import type { IssueResultCollection } from './activityApi';
 import type { IssueRunReader } from './activityApi';
 import { FactoryRunSummary } from '../../shared/FactoryRunSummary';
+import { IssuePrContinuationForRun } from '../../shared/IssuePrContinuationForRun';
 import { IssueObservation } from './IssueActivity';
 import type { Issue } from './api';
 import type { IssueActivityApi } from './activityApi';
@@ -48,7 +49,10 @@ export function IssueRunDetails({
             data.project_id !== issue.project_id ? (
               <p>{t('issues.resultCoverage.unavailable')}</p>
             ) : (
-              <FactoryRunSummary run={data} />
+              <>
+                <FactoryRunSummary run={data} />
+                <IssuePrContinuationForRun run={data} />
+              </>
             )
           }
         </QueryContent>

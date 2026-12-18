@@ -61,7 +61,8 @@ function packTranslations(values) {
   const first = new Map();
   const unique = [...new Set(values)];
   const words = new Map();
-  const wordPattern = /[\p{L}]{4,}/gu;
+  // Store the preceding space with a word when that combined token saves bytes.
+  const wordPattern = / ?\p{L}{3,}/gu;
   for (const value of unique) {
     for (const [word] of value.matchAll(wordPattern)) words.set(word, (words.get(word) ?? 0) + 1);
   }

@@ -200,8 +200,23 @@ impl FlowContextBinding {
       .capture_on_work_base_when_present
       .as_deref()
       .is_some_and(|path| input.value().pointer(path).is_some())
-      && self.candidate_revision.is_some()
-      && applies(self.candidate_when_present.as_deref(), input)
+      && self.selects_candidate_for(input)
+  }
+
+  /// A compatible Delivery Coder input can restore a PR correction on its Work base.
+  pub fn captures_pr_correction(&self, input: &FlowPayload, schemas: &[super::FlowDataSchema]) -> bool {
+    self.selects_candidate_for(input)
+      && input
+        .value()
+        .get(super::PR_REWORK_CODER_FEEDBACK)
+        .is_some_and(serde_json::Value::is_array)
+      && schemas
+        .iter()
+        .any(|schema| schema.reference() == input.schema() && schema.is_pr_rework_coder_input())
+  }
+
+  fn selects_candidate_for(&self, input: &FlowPayload) -> bool {
+    self.candidate_revision.is_some() && applies(self.candidate_when_present.as_deref(), input)
   }
 
   /// Selects a previous trusted capture manifest for public deliverable qualification.
@@ -421,7 +436,7 @@ impl FlowContextBinding {
       })
       .transpose()
   }
-  pub(super) fn verify(&self, input: &FlowNodeInput) -> Result<(), FactoryError> {
+  pub(super) fn verify(&self, input: &FlowNodeInput, schemas: &[super::FlowDataSchema]) -> Result<(), FactoryError> {
     let context = input.context().ok_or_else(invalid)?;
     let requested = self.candidate_revision(input.payload())?;
     let actual = context
@@ -434,8 +449,13 @@ impl FlowContextBinding {
     } else {
       requested.as_ref() == actual
     };
+    let configured_capture = self.capture_on_work_base(input.payload());
+    // Frozen inputs from older Runs still verify under their published binding.
+    // A verified PR correction may additionally keep the original Work parent.
+    let allowed_capture = context.capture_on_work_base() == configured_capture
+      || (context.capture_on_work_base() && self.captures_pr_correction(input.payload(), schemas));
     if !matches
-      || context.capture_on_work_base() != self.capture_on_work_base(input.payload())
+      || !allowed_capture
       || context.retained_deliverable_manifest() != self.retained_deliverable_manifest(input.payload())?.as_ref()
     {
       return Err(invalid());

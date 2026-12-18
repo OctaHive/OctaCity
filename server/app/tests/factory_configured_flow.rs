@@ -29,6 +29,8 @@ mod human_contract;
 #[allow(dead_code)]
 #[path = "../../infrastructure/octacity-server-store-postgres/tests/support/mod.rs"]
 mod postgres_support;
+#[path = "factory_configured_flow/pr_rework.rs"]
+mod pr_rework;
 #[path = "support/protected_input_transfer.rs"]
 mod protected_input_transfer;
 #[allow(dead_code)]
@@ -50,14 +52,14 @@ impl flow_contract::FactoryTestBuildSeeder for Seeder {
   async fn seed(&self, request: &CreateFactoryBuild, accepted: &FactoryBuildAcceptance) {
     let insert = self.seeded.lock().unwrap().insert(accepted.build_id);
     if insert {
-      postgres_support::factory_build::seed_factory_build(
+      postgres_support::factory_build::seed_factory_build_with_source(
         &self.pool,
-        &ExactSubject::new(
-          request.project_id,
-          request.subject.exact().unwrap().repository_id(),
-          request.subject.exact().unwrap().base_revision().clone(),
-        ),
-        RepositoryVersion::INITIAL,
+        request.project_id,
+        request
+          .subject
+          .exact()
+          .ok()
+          .map(|subject| (subject, RepositoryVersion::INITIAL)),
         request.build_configuration.id(),
         accepted.build_id,
         accepted.attempt_id,
@@ -179,6 +181,16 @@ async fn admission_request(
   pool: &sqlx::PgPool,
   admission: &PublishedFactoryAdmission,
 ) -> (Arc<PostgresStore>, AdmitFactoryWork) {
+  admission_request_with(pool, admission, None, None, |choices| choices).await
+}
+
+async fn admission_request_with(
+  pool: &sqlx::PgPool,
+  admission: &PublishedFactoryAdmission,
+  repository_definition: Option<RepositoryDefinition>,
+  policies: Option<&FactoryResolvedConfigurationPolicies>,
+  choices: impl FnOnce(FactoryConfigurationChoices) -> FactoryConfigurationChoices,
+) -> (Arc<PostgresStore>, AdmitFactoryWork) {
   let work = &admission.work;
   let project = work.subject().project_id();
   let repository = work.subject().repository().unwrap().repository_id();
@@ -189,9 +201,29 @@ async fn admission_request(
     .execute(pool)
     .await
     .unwrap();
-  sqlx::query("INSERT INTO repository_versions (repository_id,version,vcs_integration_id,repository_locator,selection_policy,published_at) VALUES ($1,1,$2,'https://example.test/source.git',$3,to_timestamp(0))").bind(repository.as_uuid()).bind(uuid::Uuid::new_v4()).bind(sqlx::types::Json(RepositorySelectionPolicy { allowed_references:Default::default(),default_reference:None,allow_exact_revision:true })).execute(pool).await.unwrap();
+  let definition = repository_definition.unwrap_or_else(|| RepositoryDefinition {
+    vcs_integration_id: uuid::Uuid::new_v4().to_string().parse().unwrap(),
+    repository_locator: "https://example.test/source.git".parse().unwrap(),
+    selection: RepositorySelectionPolicy {
+      allowed_references: Default::default(),
+      default_reference: None,
+      allow_exact_revision: true,
+    },
+  });
+  sqlx::query("INSERT INTO repository_versions (repository_id,version,vcs_integration_id,repository_locator,selection_policy,published_at) VALUES ($1,1,$2,$3,$4,to_timestamp(0))")
+    .bind(repository.as_uuid()).bind(definition.vcs_integration_id.as_uuid()).bind(definition.repository_locator.as_str())
+    .bind(sqlx::types::Json(definition.selection)).execute(pool).await.unwrap();
   let store = Arc::new(PostgresStore::new(pool.clone()));
   let mut fixture = postgres_support::factory_configuration::fixture(project);
+  if let Some(policies) = policies {
+    octacity_server_store::testing::publish_factory_project_policies_fixture(store.as_ref(), policies).await;
+    fixture.draft.admission_policy = FactoryPolicySelection::Project {
+      project_policy: policies.launch_policy.reference().clone(),
+    };
+    fixture.draft.permission_ceiling = FactoryPolicySelection::Project {
+      project_policy: policies.access_profile.reference().clone(),
+    };
+  }
   fixture.draft.hard_budget = admission.flow.limits().budget();
   fixture.draft.wip_limits = admission.flow.wip_limits();
   fixture.draft.flow = Some(
@@ -209,7 +241,7 @@ async fn admission_request(
     project,
     work.configuration().definition_digest(),
     fixture.draft.clone(),
-    &fixture.choices,
+    &choices(fixture.choices),
   )
   .unwrap();
   store
@@ -223,7 +255,7 @@ async fn admission_request(
           definition_digest: configuration.reference().definition_digest(),
           draft: fixture.draft,
         },
-        configuration,
+        configuration: configuration.clone(),
       },
       "configured-template",
     ))
@@ -244,7 +276,14 @@ async fn admission_request(
 
     work: work.clone(),
     run: admission.run.clone(),
-    flow: admission.flow.clone(),
+    flow: match policies {
+      Some(policies) => admission
+        .flow
+        .clone()
+        .with_access_profile(&configuration, policies.access_profile.clone())
+        .unwrap(),
+      None => admission.flow.clone(),
+    },
     admitted_at: at(1),
   };
   (store, request)
@@ -548,6 +587,16 @@ async fn configured_execution_failure_restores_the_exact_stop_and_usage_in_postg
   let after = store.factory_run_snapshot(run).await.unwrap();
   assert_eq!(serde_json::to_value(after.run.state()).unwrap(), "stopped");
   assert_eq!(after.flow, before.flow);
+  let issue_status = store
+    .issue_pr_run_statuses(after.work.subject().project_id(), &[run])
+    .await
+    .unwrap();
+  let retained_failure = FactoryRunSummaryDiagnostics::from_snapshot(&after)
+    .unwrap()
+    .execution_failure
+    .map(IssuePrExecutionStop::from);
+  assert!(retained_failure.is_some());
+  assert_eq!(issue_status[0].failure, retained_failure);
   assert_eq!(
     after
       .budgets

@@ -80,16 +80,8 @@ pub(super) fn insert(schemas: &mut Map<String, Value>) {
       &["disposition", "association"],
     ),
   );
-  let text = || {
-    nullable(
-      json!({"type":"string","minLength":1,"maxLength":octacity_server_application::MAX_FACTORY_SAFE_TEXT_BYTES,"x-max-utf8-bytes":octacity_server_application::MAX_FACTORY_SAFE_TEXT_BYTES}),
-    )
-  };
-  let revision = || {
-    nullable(
-      json!({"type":"string","minLength":1,"maxLength":octacity_server_application::MAX_IMMUTABLE_REVISION_BYTES,"x-max-utf8-bytes":octacity_server_application::MAX_IMMUTABLE_REVISION_BYTES}),
-    )
-  };
+  let text = || json!({"type":"string","minLength":1,"maxLength":octacity_server_application::MAX_FACTORY_SAFE_TEXT_BYTES,"x-max-utf8-bytes":octacity_server_application::MAX_FACTORY_SAFE_TEXT_BYTES});
+  let revision = || json!({"type":"string","minLength":1,"maxLength":octacity_server_application::MAX_IMMUTABLE_REVISION_BYTES,"x-max-utf8-bytes":octacity_server_application::MAX_IMMUTABLE_REVISION_BYTES});
   schemas.insert("IssueCodeReviewAvailability".into(),json!({"type":"string","enum":["available","blocked"],"description":"Current protected read authority only. Retained observations can be stale even when available; GET never contacts the provider."}));
   schemas.insert(
     "IssueCodeReviewObservation".into(),
@@ -97,19 +89,19 @@ pub(super) fn insert(schemas: &mut Map<String, Value>) {
       [
         ("selection", schema_ref("IssueCodeReviewSelection")),
         ("observed_at", non_negative_integer()),
-        ("title", text()),
-        ("number", text()),
-        ("url", text()),
-        ("author", text()),
+        ("title", nullable(text())),
+        ("number", nullable(text())),
+        ("url", nullable(text())),
+        ("author", nullable(text())),
         ("state", nullable(string_enum(&["open", "closed", "merged"]))),
         ("draft", nullable(boolean())),
-        ("head", revision()),
-        ("base", revision()),
+        ("head", nullable(revision())),
+        ("base", nullable(revision())),
         ("changed_files", nullable(non_negative_integer())),
         ("additions", nullable(non_negative_integer())),
         ("deletions", nullable(non_negative_integer())),
-        ("review", text()),
-        ("checks", text()),
+        ("review", nullable(text())),
+        ("checks", nullable(text())),
       ],
       &[
         "selection",
@@ -137,10 +129,98 @@ pub(super) fn insert(schemas: &mut Map<String, Value>) {
         ("association", schema_ref("IssueCodeReviewAssociation")),
         ("observation", nullable(schema_ref("IssueCodeReviewObservation"))),
         ("availability", schema_ref("IssueCodeReviewAvailability")),
+        ("continuation", schema_ref("IssuePrContinuation")),
       ],
       &["association", "observation", "availability"],
     ),
   );
+  let reasons = || {
+    json!({"type":"array","maxItems":2,"uniqueItems":true,
+    "items":string_enum(&["human_review","required_check"])})
+  };
+  let block = || {
+    string_enum(&[
+      "observation_unavailable",
+      "read_blocked",
+      "round_limit",
+      "launch_policy_denied",
+      "checkout_mismatch",
+      "admission_unavailable",
+      "checks_unavailable",
+      "credentials_unavailable",
+      "execution_environment_unavailable",
+      "execution_not_started",
+      "execution_timed_out",
+      "profile_selection_timed_out",
+      "execution_trace_invalid",
+      "input_preparation_failed",
+      "verification_unavailable",
+      "verification_mismatch",
+      "verification_expired",
+      "run_stopped",
+      "run_failed",
+    ])
+  };
+  let summary_state = || string_enum(&["confirmed", "pending", "failed"]);
+  schemas.insert(
+    "IssuePrVerification".into(),
+    object(
+      [
+        ("protected_checks_passed", boolean()),
+        (
+          "passed_public_targets",
+          json!({"type":"array","items":{"type":"string"}}),
+        ),
+      ],
+      &["protected_checks_passed", "passed_public_targets"],
+    ),
+  );
+  schemas.insert(
+    "IssuePrPublication".into(),
+    object(
+      [
+        ("run_id", id()),
+        ("verified_commit", revision()),
+        ("verification", schema_ref("IssuePrVerification")),
+        ("summary", summary_state()),
+      ],
+      &["run_id", "verified_commit", "summary"],
+    ),
+  );
+  schemas.insert(
+    "IssuePrContinuationRun".into(),
+    object(
+      [
+        ("run_id", id()),
+        ("state", schema_ref("FactoryRunState")),
+        ("head", revision()),
+        ("reasons", reasons()),
+        ("verified_commit", revision()),
+        ("result_pending", boolean()),
+        ("verification", schema_ref("IssuePrVerification")),
+        (
+          "publication_failure",
+          json!({"type":"string","enum":octacity_server_application::FactoryPublicationRejection::ALL}),
+        ),
+        ("failure", block()),
+        ("failure_input", text()),
+        ("summary", summary_state()),
+      ],
+      &["run_id", "state", "head", "reasons"],
+    ),
+  );
+  schemas.insert("IssuePrContinuation".into(),object([
+    ("state",string_enum(&["waiting_observation","waiting_checks","waiting_review","waiting_merge","queued","active","blocked","closed","merged","finished"])),
+    ("reason",block()),
+    ("reasons",reasons()),
+    ("observed_at",non_negative_integer()),
+    ("head",revision()),
+    ("review",text()),
+    ("checks",schema_ref("IssueExternalChecks")),
+    ("origin_run_id",id()),
+    ("latest_publication",schema_ref("IssuePrPublication")),
+    ("runs",json!({"type":"array","maxItems":octacity_server_application::MAX_RECENT_PR_REWORK_RUNS,"items":schema_ref("IssuePrContinuationRun")})),
+  ], &["state","reasons","runs"]));
   schemas.insert("IssueCodeReviewPage".into(),object([
     ("items",json!({"type":"array","maxItems":octacity_server_application::MAX_ISSUE_HISTORY_PAGE_SIZE,"items":schema_ref("IssueCodeReviewProjection")})),
     ("next_cursor",nullable(json!({"type":"string","minLength":1,"maxLength":octacity_server_application::MAX_ISSUE_OBSERVATION_CURSOR_BYTES}))),

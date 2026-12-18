@@ -31,15 +31,14 @@ impl FactoryFlowInputPreparer for Inputs {
     let input = FactoryNodeRunner::<store_testing::InMemoryFactoryConfigurationStore, FakePending>::prepare_input(
       snapshot, target,
     )?;
-    let binding = snapshot
+    let node = snapshot
       .admitted_flow
       .closure()
       .definition(input.definition())
       .unwrap()
       .node(input.node())
-      .unwrap()
-      .context_binding();
-    if let Some(binding) = binding {
+      .unwrap();
+    if let Some(binding) = node.context_binding() {
       let selected = binding.selected_sources_for_input(&input).unwrap();
       let explicit_subject = input.code().map(|_| input.context_subject()).transpose().unwrap();
       let subject = match (explicit_subject, binding.candidate_revision(input.payload()).unwrap()) {
@@ -85,6 +84,7 @@ impl FactoryFlowInputPreparer for Inputs {
           .unwrap()
         })
         .collect();
+      let recapture = crate::prepared_capture_on_work_base(snapshot, binding, &input)?;
       let mut context = ContextManifest::new(
         ContextManifestId::generate(),
         subject,
@@ -92,7 +92,7 @@ impl FactoryFlowInputPreparer for Inputs {
         entries,
       )
       .unwrap()
-      .with_capture_on_work_base(binding.capture_on_work_base(input.payload()))
+      .with_capture_on_work_base(recapture)
       .unwrap();
       if let Some(manifest) = binding.retained_deliverable_manifest(input.payload()).unwrap() {
         context = context.with_retained_deliverables(manifest, vec![]).unwrap();

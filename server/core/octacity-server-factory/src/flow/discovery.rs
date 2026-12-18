@@ -51,6 +51,19 @@ impl FlowDiscoveryKind {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
 pub struct FlowDiscoveryFacts(DiscoveryFact);
+
+/// Public verifier facts sealed by the trusted PR update owner.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FactoryPrUpdateVerification {
+  /// Exact operation used to correlate the managed summary.
+  pub operation_id: FactoryDigest,
+  /// Accepted protected verification for the published candidate.
+  pub protected_checks_passed: bool,
+  /// Passed targets from the reviewed public plan, in plan order.
+  pub passed_public_targets: Vec<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum DiscoveryFact {
@@ -134,6 +147,8 @@ enum DiscoveryFact {
     subject: CandidateSubject,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     review_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pr_update: Option<FactoryPrUpdateVerification>,
   },
   Decision {
     subject: CandidateSubject,
@@ -320,6 +335,7 @@ impl FlowDiscoveryFacts {
     Self(DiscoveryFact::Candidate {
       subject,
       review_url: None,
+      pr_update: None,
     })
   }
   /// Projects the review URL verified by the trusted publication owner, separate from result data.
@@ -328,7 +344,27 @@ impl FlowDiscoveryFacts {
     Self(DiscoveryFact::Candidate {
       subject,
       review_url: Some(review_url),
+      pr_update: None,
     })
+  }
+  /// Seals a PR update's public verification without expanding its frozen receipt schema.
+  pub fn review_update(
+    subject: CandidateSubject,
+    review_url: Option<String>,
+    verification: FactoryPrUpdateVerification,
+  ) -> Self {
+    Self(DiscoveryFact::Candidate {
+      subject,
+      review_url,
+      pr_update: Some(verification),
+    })
+  }
+  /// Returns public proof captured by the trusted PR update owner.
+  pub fn pr_update(&self) -> Option<&FactoryPrUpdateVerification> {
+    match &self.0 {
+      DiscoveryFact::Candidate { pr_update, .. } => pr_update.as_ref(),
+      _ => None,
+    }
   }
   /// Reads a confirmed review location with its exact repository subject.
   #[must_use]
@@ -337,6 +373,7 @@ impl FlowDiscoveryFacts {
       DiscoveryFact::Candidate {
         subject,
         review_url: Some(url),
+        ..
       } => Some((subject.exact(), url)),
       _ => None,
     }
@@ -344,8 +381,12 @@ impl FlowDiscoveryFacts {
   /// Removes the repository-authorized link from the general Run diagnostic projection.
   #[must_use]
   pub fn into_run_diagnostics(mut self) -> Self {
-    if let DiscoveryFact::Candidate { review_url, .. } = &mut self.0 {
+    if let DiscoveryFact::Candidate {
+      review_url, pr_update, ..
+    } = &mut self.0
+    {
       *review_url = None;
+      *pr_update = None;
     }
     self
   }

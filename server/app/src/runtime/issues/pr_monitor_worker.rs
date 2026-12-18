@@ -1,9 +1,9 @@
 //! Polls confirmed Delivery publications outside the Factory execution scheduler.
 use super::issue_code_review_reader::{DeliveryPrPoll, HostedIssueCodeReviewObservations, PrCheckReadError};
 use octacity_server_application::{
-  ApplicationError, CheckFailureMeaning, FactoryAdmissionDeadline, FactoryAdmissionHandlers, FactoryExecutionClock,
-  IssueCodeReviewObservations, MAX_FACTORY_DIAGNOSTIC_PAGE_SIZE, ManagementRequestContext, PrCheckIdentity,
-  RequiredPrChecks, SystemFactoryExecutionClock, confirmed_pr_monitor_publication,
+  ApplicationError, ApplicationFailure, CheckFailureMeaning, FactoryAdmissionDeadline, FactoryAdmissionHandlers,
+  FactoryExecutionClock, IssueCodeReviewObservations, MAX_FACTORY_DIAGNOSTIC_PAGE_SIZE, ManagementRequestContext,
+  PrCheckIdentity, RequiredPrChecks, SystemFactoryExecutionClock, confirmed_pr_monitor_publication,
 };
 use octacity_server_domain::{IntegrationId, IntegrationVersion, RepositoryId, Timestamp};
 use octacity_server_factory::{
@@ -14,7 +14,7 @@ use octacity_server_store::{
   AttachIssueCodeReview, AttachIssueCodeReviewIntent, FactoryRunStore, IssueCodeReviewAssociation,
   IssueCodeReviewObservation, IssueCodeReviewProvenance, IssueCodeReviewSelection, IssueCodeReviewState,
   IssueCodeReviewStore, IssueStore, IssueWorkAssociation, ManagementMutation, MutationAuditContext, PrMonitorClaim,
-  PrMonitorPoll, PrReworkDecision, PrReworkIntent, StoreError, WorkSourceFailure,
+  PrMonitorPoll, PrReworkAdmissionBlocker, PrReworkDecision, PrReworkIntent, StoreError, WorkSourceFailure,
 };
 use octacity_server_store_postgres::PostgresStore;
 use serde::{Deserialize, Serialize};
@@ -147,7 +147,13 @@ impl PrMonitorSettings {
   fn settle_rework(self, failures: u16, result: Result<PrMonitorPoll, ReworkError>) -> (PrMonitorPoll, u64) {
     let poll = match result {
       Ok(poll) => poll,
-      Err(ReworkError::Admission(ApplicationError::CapabilityUnavailable)) => PrMonitorPoll::Retained,
+      Err(ReworkError::Admission(error)) => match admission_blocker(&error) {
+        Some(blocker) => PrMonitorPoll::AdmissionBlocked(blocker),
+        None => {
+          tracing::warn!("Delivery PR rework admission deferred");
+          PrMonitorPoll::Retained
+        }
+      },
       Err(ReworkError::Provider(error)) => return self.defer(failures, &error),
       Err(_) => {
         tracing::warn!("Delivery PR rework admission deferred");
@@ -176,6 +182,25 @@ impl PrMonitorSettings {
       }
       _ => (PrMonitorPoll::Unavailable, delay),
     }
+  }
+}
+
+fn admission_blocker(error: &ApplicationError) -> Option<PrReworkAdmissionBlocker> {
+  use PrReworkAdmissionBlocker as Block;
+  if let ApplicationError::FactoryValidation(report) = error {
+    for issue in &report.errors {
+      match issue.code {
+        "launch_policy_denied" => return Some(Block::LaunchPolicyDenied),
+        "pr_rework_checkout_mismatch" => return Some(Block::CheckoutMismatch),
+        _ => (),
+      }
+    }
+  }
+  match error.classification() {
+    ApplicationFailure::Invalid | ApplicationFailure::NotFound | ApplicationFailure::CapabilityUnavailable => {
+      Some(Block::AdmissionUnavailable)
+    }
+    _ => None,
   }
 }
 
@@ -1306,8 +1331,9 @@ mod tests {
   }
 
   async fn seed_waiting_pr(worker: &PrMonitorWorker, name: &str) -> IssueCodeReviewAssociation {
+    use crate::runtime::postgres_test_support::factory_configuration::admit_repository_work;
     use octacity_server_domain::{IssueId, ProjectId, ProjectName};
-    use octacity_server_factory::{CandidateSubject, ExactSubject, WorkEnvelopeId};
+    use octacity_server_factory::CandidateSubject;
     use octacity_server_store::{
       CreateIssue, CreateIssueIntent, CreateProject, IssueCodeReviewBinding, IssueContent, ProjectStore as _,
     };
@@ -1353,6 +1379,7 @@ mod tests {
       .await
       .unwrap()
       .issue;
+    let origin = admit_repository_work(&worker.store, project, &audit, at).await;
     let mut observation = publication_observation_fixture();
     observation.observed_at = at;
     observation.selection.item.resource = name.parse().unwrap();
@@ -1362,12 +1389,12 @@ mod tests {
         issue_id: issue.id,
         request_id: None,
         requirements_version: Some(issue.version),
-        work_id: WorkEnvelopeId::generate(),
-        run_id: FactoryRunId::generate(),
+        work_id: origin.work.id(),
+        run_id: origin.run.id(),
       },
       record: FactoryDigest::from_bytes([61; 32]),
       candidate: CandidateSubject::new(
-        ExactSubject::new(project, RepositoryId::generate(), "base".parse().unwrap()),
+        origin.work.subject().repository().unwrap().clone(),
         "old-head".parse().unwrap(),
         FactoryDigest::from_bytes([62; 32]),
       ),
@@ -1408,6 +1435,75 @@ mod tests {
       .await
       .unwrap();
     association
+  }
+
+  #[tokio::test]
+  #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+  async fn a_permanent_admission_refusal_replaces_queued_with_a_retained_blocker() {
+    let database = crate::runtime::postgres_test_support::TestDatabase::migrated().await;
+    let worker = test_worker(&database.pool, Duration::from_secs(2), CancellationToken::new());
+    let audit = MutationAuditContext::try_from(&worker.context).unwrap();
+    let scope = audit.security_scope();
+    let association = seed_waiting_pr(&worker, "admission-blocked").await;
+    let at = SystemFactoryExecutionClock.now().unwrap();
+    let until = monitor_deadline(at, Duration::from_secs(30)).unwrap();
+    let claim = worker
+      .store
+      .claim_pr_monitors(scope, at, until, 1)
+      .await
+      .unwrap()
+      .pop()
+      .unwrap();
+    let mut observation = worker
+      .store
+      .latest_issue_code_review_observation(&association, scope)
+      .await
+      .unwrap()
+      .unwrap();
+    observation.observed_at = at;
+    observation.draft = Some(false);
+    let PrReworkDecision::Ready(intent) = worker
+      .store
+      .reconcile_pr_rework(
+        scope,
+        &claim,
+        &observation,
+        &[octacity_server_store::PrReworkTrigger::HumanReview { id: 1 }],
+        at,
+      )
+      .await
+      .unwrap()
+    else {
+      panic!("expected eligible feedback");
+    };
+    assert!(
+      worker
+        .run_rework(claim, audit.clone(), &worker.policies[0], intent)
+        .await
+        .unwrap()
+    );
+    use octacity_server_store::IssueCodeReviewStore as _;
+    let page = worker
+      .store
+      .issue_code_reviews(octacity_server_store::ReadIssueCodeReviews {
+        project_id: association.project_id,
+        issue_id: association.issue_id,
+        scope: audit.security_scope().clone(),
+        boundary: None,
+        after: None,
+        limit: 1,
+        run_id: None,
+        visibility: octacity_server_store::IssueCodeReviewRepositoryVisibility::all(),
+        run_visibility: octacity_server_store::FactoryRunListVisibility::all(),
+      })
+      .await
+      .unwrap();
+    let monitor = page.items[0].monitor.as_ref().unwrap();
+    let pending = serde_json::to_value(monitor.pending.as_ref().unwrap()).unwrap();
+    assert_eq!(pending["admission_blocker"], "admission_unavailable");
+    assert_eq!(pending["reasons"], serde_json::json!(["human_review"]));
+    assert_eq!(monitor.observation.as_ref(), Some(&observation));
+    database.cleanup().await;
   }
 
   #[tokio::test]

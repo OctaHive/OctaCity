@@ -525,10 +525,25 @@ impl<S: FactoryAdmissionStore + 'static> FactoryAdmissionHandlers<S> {
         .await?
         .into()
     };
+    let rework_code_base = if rework.is_some() {
+      Some((
+        admission_context
+          .repository
+          .as_ref()
+          .ok_or_else(ApplicationError::invalid)?,
+        subject
+          .repository()
+          .map_err(|_| ApplicationError::invalid())?
+          .base_revision(),
+      ))
+    } else {
+      None
+    };
     let pins = crate::factory::execution::factory_code_sources::resolve_used_sources(
       configuration.flow(),
       self.repositories.as_deref(),
       self.revisions.as_ref(),
+      rework_code_base,
       deadline,
     )
     .await?;

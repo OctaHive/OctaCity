@@ -271,6 +271,7 @@ impl<S: ProjectTextInputStore + 'static, B: ArtifactBytePublisher + ArtifactByte
         selected.configuration.configuration.flow(),
         self.repositories.as_deref(),
         self.revisions.as_ref(),
+        None,
         Default::default(),
       )
       .await?;

@@ -335,7 +335,8 @@ impl IssueCodeReviewStore for crate::testing::InMemoryProjectStore {
       .rows
       .iter()
       .filter(|((scope, issue, _), row)| {
-        scope == &request.scope
+        request.run_id.is_none()
+          && scope == &request.scope
           && *issue == request.issue_id
           && row.project_id == request.project_id
           && request.visibility.allows(&row.selection.repository_identity())
@@ -359,6 +360,7 @@ impl IssueCodeReviewStore for crate::testing::InMemoryProjectStore {
         IssueCodeReviewRow {
           association,
           observation,
+          monitor: None,
         }
       })
       .collect();

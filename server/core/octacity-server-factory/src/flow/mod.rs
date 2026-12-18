@@ -1,7 +1,7 @@
 mod issue_fields;
 pub use issue_fields::{FlowIssueFieldBaseline, FlowIssueFieldWrite, IssueFieldForm, IssueFieldTarget, IssueFormField};
 mod discovery;
-pub use discovery::{FlowDiscoveryFacts, FlowDiscoveryKind};
+pub use discovery::{FactoryPrUpdateVerification, FlowDiscoveryFacts, FlowDiscoveryKind};
 mod rejection;
 mod stop;
 pub use rejection::FlowResultRejection;
@@ -76,6 +76,7 @@ pub use build::{
 pub use data::{
   FlowDataSchema, FlowFieldSchema, FlowPayload, FlowValueSchema, MAX_FLOW_DATA_BYTES, MAX_FLOW_SCHEMA_BYTES,
   MAX_FLOW_SCHEMA_DEPTH, MAX_FLOW_SCHEMA_ENTRIES, MAX_FLOW_SCHEMA_ITEMS, MAX_FLOW_VARIANT_NAME_BYTES,
+  PR_REWORK_CODER_FEEDBACK,
 };
 pub use gate::{FlowGateBinding, MAX_FLOW_GATE_PARAMETER_BYTES};
 pub use input::{FlowInputPreparation, FlowNodeCode, FlowNodeInput, FlowRecordReference};

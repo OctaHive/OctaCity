@@ -260,7 +260,7 @@ pub(super) const OPERATIONS: &[ManagementOperation] = &[
     "/api/v1/projects/{project_id}/issues/{issue_id}/code-reviews",
     "listIssueCodeReviews",
     "Issues",
-    "Read retained review metadata and independent capability availability without provider dispatch",
+    "Read retained review metadata and scoped Delivery continuation without provider dispatch",
     None,
     "IssueCodeReviewPage",
     "200",
@@ -268,7 +268,7 @@ pub(super) const OPERATIONS: &[ManagementOperation] = &[
     false
   )
   .with_visibility::<octacity_server_application::ListIssueCodeReviewsQuery>()
-  .with_parameters(ParameterProfile::IssueObservations)
+  .with_parameters(ParameterProfile::IssueCodeReviews)
   .with_no_store_response(),
   operation!(
     octacity_server_application::AttachIssueCodeReviewCommand,

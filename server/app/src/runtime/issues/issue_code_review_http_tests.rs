@@ -173,6 +173,18 @@ async fn runtime_installs_review_http_independently_and_preserves_retained_data_
   assert_eq!(retained["items"][0]["association"], attached["association"]);
   assert_eq!(retained["items"][0]["observation"]["head"], "original-head");
   assert_eq!(retained["items"][0]["availability"], "blocked");
+  assert!(retained["items"][0].get("continuation").is_none());
+  let unrelated_run = uuid::Uuid::new_v4();
+  let scoped = accepted(
+    client
+      .get(format!("{origin}{path}?run_id={unrelated_run}"))
+      .send()
+      .await
+      .unwrap(),
+    reqwest::StatusCode::OK,
+  )
+  .await;
+  assert_eq!(scoped["items"], json!([]));
   let checks = accepted(
     client
       .get(format!(

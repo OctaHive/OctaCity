@@ -560,12 +560,14 @@ To enable polling, add `review_polling` to the private integration catalog and
 `continuation` to the matching `review_readers` entry. The installed read-only
 adapter must support v2 with `workflow_checks = true`. The monitor uses v2
 for metadata, reviews and checks. Existing Issue inspection still uses v1.
-`review_polling` defines `poll_milliseconds`, `maximum_backoff_milliseconds`,
-`batch_size` and `check_pages`. The page limit applies to review decisions
-and checks.
-`store_timeout_milliseconds` optionally sets the PostgreSQL deadline per
-monitor operation. It defaults to 5000 and accepts 1–60000 milliseconds
-independently of the integration and VCS timeouts.
+
+| `review_polling` field | Accepted values |
+| --- | --- |
+| `poll_milliseconds` | Positive polling interval up to `maximum_backoff_milliseconds` |
+| `maximum_backoff_milliseconds` | Configured backoff ceiling from `poll_milliseconds` through 3,600,000. A longer validated provider `Retry-After` takes precedence. |
+| `batch_size` | 1–32 |
+| `check_pages` | 1–200. The page budget applies to review decisions and check reconciliation. |
+| `store_timeout_milliseconds` | Optional per-operation PostgreSQL timeout of 1–60,000. Defaults to 5,000, independently of integration and VCS timeouts. |
 
 `batch_size` bounds each polling batch and, separately, concurrent rework
 preparations. Polling continues while a rework slot is occupied. A ready
@@ -592,7 +594,8 @@ A timeout in that read uses the provider backoff.
 | `flow` | Exact published root Flow reference with `id`, `version` and `digest` |
 | `repository` | Local code Repository UUID mapped to this installed reader |
 | `publication_target` | Admission's frozen publication policy reference with `identity`, `version` and `digest` |
-| `required_checks` | Optional list of `{ "identity": { "name", "producer_id", "workflow_id", "event" }, "failure": "test_defect" }` records. Other failure meanings are `infrastructure` and `unclassified`. |
+| `required_checks` | Optional list of up to 100 unique `{ "identity": { "name", "producer_id", "workflow_id", "event" }, "failure": "test_defect" }` records. Other failure meanings are `infrastructure` and `unclassified`. |
+| `rework` | Optional `{ "max_rounds": 3, "reviewer_ids": [12345] }` object. `max_rounds` accepts 1–65,535 and counts accepted rounds per PR. `reviewer_ids` defaults to an empty list and accepts nonzero numeric user IDs. With `rework`, the combined number of distinct reviewer IDs and required checks is limited to 64. |
 
 The worker recovers registration from the exact successful publication terminal
 of a completed Issue Run. It verifies the original PR, candidate and frozen
@@ -645,7 +648,12 @@ native IDs for eligible human reviews or required check attempts. It binds
 the observation to its monitor lease and freezes the head, branch, original
 publication, accepted Issue revision and policy fingerprint. The new Work
 uses the observed head as its repository revision and retains the original
-repository definition version, task and acceptance artifacts. Both pending
+repository definition version, task and acceptance artifacts. A capture step
+that uses the Work revision as its rework parent must check out that exact
+Repository version and observed PR head. Its admitted-base source uses the
+observed SHA. An explicit SHA on the capture step or its admitted-base source
+must match the head. Independent source aliases keep their configured revision
+selection, including aliases for the same Repository. Both pending
 and accepted intents use a 64 KiB JSON storage ceiling. The Flow must consume
 the exact `delivery-pr-rework` input schema.
 
@@ -695,6 +703,12 @@ replayable.
 The allowance counts accepted rounds across all heads, including cancelled
 rounds. Exhaustion retains the pending reasons and keeps polling for PR
 closure or merge.
+
+When admission refuses the current intent because of the launch policy, an
+incompatible Coder checkout or an unavailable admission configuration, the
+monitor retains that cause alongside the pending feedback. It rechecks
+eligibility on a later poll. A superseding observation clears the refusal.
+Transient failures remain retryable and do not become policy refusals.
 
 A continuation with no `rework` policy only observes the PR. Automatic
 admission also requires the ordinary automatic launch policy and the
@@ -781,11 +795,20 @@ A conflicting selection fails in context preparation before reading the
 selected artifact. The original inventory, acceptance and verifier identities remain part of
 both comparisons.
 
-The existing Coder checks, independent Reviewer and required verifier
-gates qualify each new candidate. On correction, the Agent restores the
-previously verified candidate tree and uses the admitted PR head as the
-sole parent of the replacement commit. Coder receives the original PR
-notes alongside the latest Delivery findings. Agents must advertise
+Before admitting executable rework, the Server resolves the Coder by its
+versioned implementation input contract in the pinned Flow. Renaming a
+route outcome or inserting a routing gate preserves the checkout rule.
+An explicit checkout must use the pinned Repository and exact PR head. A
+moving source used by Coder is frozen at that head, and an implicit checkout
+uses the Work's exact subject. PR rework keeps that parent through internal
+corrections. The Agent
+restores the previous candidate tree while capturing the result on the
+admitted PR head, even when the ordinary recapture toggle is off.
+Independent source aliases retain their own selection rules.
+
+The existing Coder checks, independent Reviewer and required verifier gates
+qualify each new candidate. Coder receives the original PR notes alongside
+the latest Delivery findings. Agents must advertise
 `change_set_capture_on_work_base` for this recapture mode. For public deliverables,
 the Agent rechecks the previous publication's file paths in the new candidate
 tree. A source-only correction can keep an earlier required document, test, or

@@ -137,7 +137,7 @@ impl<A: ArtifactRecordStore, S: BuildQueryStore, B: ArtifactByteReader> FactoryF
         .map_err(|_| ApplicationError::invalid())?,
       );
     }
-    let capture_on_work_base = binding.capture_on_work_base(input.payload());
+    let capture_on_work_base = capture_on_work_base(snapshot, binding, &input, rework.is_some());
     let retained_deliverables = if let Some(artifact) = retained {
       let manifest = self
         .reader
@@ -216,6 +216,32 @@ fn frozen_rework_material(snapshot: &FactoryRunSnapshot) -> Result<Option<PrRewo
     .get("material")
     .map(|material| serde_json::from_value(material.clone()).map_err(|_| invalid()))
     .transpose()
+}
+
+/// PR corrections restore the previous tree while keeping the admitted PR head as the capture parent.
+fn capture_on_work_base(
+  snapshot: &FactoryRunSnapshot,
+  binding: &octacity_server_factory::FlowContextBinding,
+  input: &FlowNodeInput,
+  verified_rework: bool,
+) -> bool {
+  binding.capture_on_work_base(input.payload())
+    || (verified_rework && binding.captures_pr_correction(input.payload(), snapshot.admitted_flow.data_schemas()))
+}
+
+/// Exposes the production capture policy to configured scenarios using fixture Artifact bytes.
+#[cfg(any(test, feature = "test-support"))]
+pub fn prepared_capture_on_work_base(
+  snapshot: &FactoryRunSnapshot,
+  binding: &FlowContextBinding,
+  input: &FlowNodeInput,
+) -> Result<bool, ApplicationError> {
+  Ok(capture_on_work_base(
+    snapshot,
+    binding,
+    input,
+    frozen_rework_material(snapshot)?.is_some(),
+  ))
 }
 
 fn freeze_context(

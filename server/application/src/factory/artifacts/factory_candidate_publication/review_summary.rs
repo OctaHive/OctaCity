@@ -3,7 +3,7 @@ use super::*;
 use crate::factory::reporting::factory_work_status_outbox::settle_outbox_item;
 use octacity_server_store::{ClaimFactoryOutbox, FactoryOutboxRecord, FactoryOutboxSettlement, SettleFactoryOutbox};
 
-pub(super) fn effect_kind(plugin: &ImmutableReference) -> Result<FactoryKey, ApplicationError> {
+pub(crate) fn effect_kind(plugin: &ImmutableReference) -> Result<FactoryKey, ApplicationError> {
   let pin = serde_json::to_vec(plugin).map_err(|_| ApplicationError::invalid())?;
   FactoryKey::new(format!(
     "delivery.review-summary.{}",

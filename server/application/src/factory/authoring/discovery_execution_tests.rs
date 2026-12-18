@@ -171,6 +171,143 @@ impl FactoryRunnerFailureReadStore for RetainedRunnerFailure {
 }
 
 #[test]
+fn stopped_rework_exposes_the_retained_verifier_refusal_to_the_pr_projection() {
+  assert_pr_run_projection(
+    Some((
+      serde_json::json!({"node":"protected_tests","rejection":{"kind":"pr_rework_verification_unavailable"}}),
+      "verification_unavailable",
+    )),
+    false,
+    false,
+  );
+}
+
+#[test]
+fn recent_pr_run_projection_uses_the_summary_without_reading_the_execution_journal() {
+  assert_pr_run_projection(None, false, false);
+}
+
+#[test]
+fn stopped_rework_distinguishes_coder_credentials_from_failed_checks() {
+  assert_pr_run_projection(
+    Some((
+      serde_json::json!({"node":"implementation","credential_check_failed":true,"execution_not_started":true}),
+      "credentials_unavailable",
+    )),
+    false,
+    false,
+  );
+}
+
+#[test]
+fn rework_publication_projection_marks_a_temporarily_unavailable_journal() {
+  assert_pr_run_projection(None, true, false);
+}
+
+#[test]
+fn completed_rework_distinguishes_reviewer_environment_from_failed_checks() {
+  assert_pr_run_projection(None, false, true);
+}
+
+#[cfg(test)]
+fn assert_pr_run_projection(stopped: Option<(serde_json::Value, &str)>, published: bool, review_environment: bool) {
+  crate::factory::execution::tests::factory_reconciliation_tests::run_to_completion(async {
+    let fixture = octacity_server_store::testing::factory_node_journal_contract_fixture();
+    let memory = octacity_server_store::testing::InMemoryFactoryConfigurationStore::new();
+    memory
+      .seed_factory_admission(
+        fixture.admission.clone(),
+        FactoryWorkSourceScope {
+          source: "delivery-pr-rework".parse().unwrap(),
+          security_scope: ManagementSecurityScope::trusted_network(),
+        },
+        FactoryDigest::from_bytes([1; 32]),
+        octacity_server_store::testing::management_mutation(()).audit(),
+      )
+      .unwrap();
+    let mut summary = memory
+      .factory_run_summary(fixture.admission.run.id(), FactoryRunListVisibility::all())
+      .await
+      .unwrap();
+    let snapshot = memory.factory_run_snapshot(summary.id).await.unwrap();
+    if let Some((mut failure, _)) = stopped.clone() {
+      summary.state = FactoryRunState::Stopped;
+      failure["node_attempt_id"] = serde_json::json!(fixture.attempt.id());
+      summary.diagnostics.execution_failure = Some(serde_json::from_value(failure).unwrap());
+    } else {
+      summary.state = FactoryRunState::Completed;
+      summary.diagnostics.completion = Some(
+        serde_json::from_value(serde_json::json!({
+          "terminal":"pull_request_updated","node_attempt_id":fixture.attempt.id(),
+          "node":if review_environment {"review_environment_gate"} else {"publish_pull_request"},
+          "outcome":if review_environment {"blocked"} else {"reworked"},
+          "kind":if review_environment {"failure"} else {"success"},
+          "command_status":if review_environment {Some("environment_unavailable")} else {None},
+        }))
+        .unwrap(),
+      );
+    }
+    let association = octacity_server_store::IssueWorkAssociation {
+      project_id: summary.project_id,
+      issue_id: octacity_server_domain::IssueId::generate(),
+      work_id: summary.work_id,
+      run_id: summary.id,
+      request_id: None,
+      requirements_version: None,
+    };
+    let issues = crate::issue_test_support::manual_issue_store(summary.project_id).await;
+    let store = Arc::new(LegacyDiscovery {
+      summary,
+      snapshot,
+      reads: AtomicUsize::new(0),
+      journal_unavailable: true,
+    });
+    let reader =
+      crate::IssueExecutionHandlers::new(issues, store.clone(), Arc::new(crate::TrustedNetworkManagementPolicy));
+    let selection = serde_json::from_value(serde_json::json!({
+      "source": {"installation":pin("forge"),"capability":pin("reviews"),"configuration":pin("config"),"resource":pin("repo")},
+      "item":{"resource":"native","item":"42"}
+    })).unwrap();
+    use crate::IssueCodeReviewExecutionReader as _;
+    let retained = octacity_server_store::IssuePrReworkRun {
+      association,
+      head: "old-head".parse().unwrap(),
+      reasons: vec![],
+    };
+    let statuses = reader
+      .continuation_statuses(retained.association.project_id, [retained.association.run_id].into())
+      .await
+      .unwrap();
+    let status = &statuses[&retained.association.run_id];
+    let result = reader.continuation_run(&retained, status, None).await.unwrap();
+    assert_eq!(store.reads.load(Ordering::SeqCst), 0);
+    if let Some((_, expected)) = stopped {
+      assert_eq!(serde_json::to_value(result).unwrap()["failure"], expected);
+    } else if review_environment {
+      assert_eq!(
+        serde_json::to_value(result).unwrap()["failure"],
+        "execution_environment_unavailable"
+      );
+    } else {
+      assert_eq!(result.state, FactoryRunState::Completed);
+      let exact = reader
+        .continuation_run(&retained, status, Some(&selection))
+        .await
+        .unwrap();
+      assert_eq!(store.reads.load(Ordering::SeqCst), 1);
+      if published {
+        assert_eq!(serde_json::to_value(exact).unwrap()["result_pending"], true);
+      }
+    }
+  });
+}
+
+#[cfg(test)]
+fn pin(key: &str) -> serde_json::Value {
+  serde_json::json!({"identity":key,"version":"v1","digest":"01".repeat(32)})
+}
+
+#[test]
 fn run_details_recover_stopped_execution_evidence_from_the_journal_behind_a_legacy_summary() {
   crate::factory::execution::tests::factory_reconciliation_tests::run_to_completion(async {
     let fixture = octacity_server_store::testing::factory_node_journal_contract_fixture();

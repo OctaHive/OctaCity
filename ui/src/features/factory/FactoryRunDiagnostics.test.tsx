@@ -1,17 +1,229 @@
 // @vitest-environment jsdom
 import { triageCompletion } from '../../../tests/fixtures/factoryTriage';
 import { QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
-import { createConsoleQueryClient } from '../../app/query';
+import { createConsoleQueryClient, queryKeys } from '../../app/query';
 import { readyRunRead, configurationFixture, runFixture } from '../../../tests/fixtures/factory';
 import { factoryApi, type FactoryApi } from './api';
 import { ManagementApiError } from '../../api/client';
 import { FactoryRunDiagnostics } from './FactoryRunDiagnostics';
+import { issueCodeReviewList } from '../../api/issueCodeReviewList';
+import { reviewFixture } from '../../../tests/fixtures/issueCodeReviews';
 
 afterEach(cleanup);
+
+it.each(['original', 'rework', 'legacy'] as const)(
+  'discovers continuation only while useful for a %s Run',
+  async (kind) => {
+    vi.useFakeTimers();
+    const run = runFixture();
+    run.state = 'completed';
+    if (kind === 'rework') run.source = 'delivery-pr-rework';
+    run.issue_association = {
+      issue_id: 'issue-42',
+      project_id: run.project_id,
+      run_id: run.id,
+      work_id: run.work_id,
+      request_id: null,
+      requirements_version: 1,
+    };
+    run.diagnostics.completion = {
+      terminal: 'sent_for_review',
+      node: 'publish_pull_request',
+      node_attempt_id: 'publication-attempt',
+      outcome: 'published',
+      kind: 'success',
+      command_status: null,
+      published_pr: kind !== 'rework',
+    };
+    let registered = false;
+    const list = vi.spyOn(issueCodeReviewList, 'list').mockImplementation(async () => ({
+      observation: 'issue-code-review-membership-v1',
+      next_cursor: null,
+      items: !registered
+        ? []
+        : [
+            {
+              ...reviewFixture(),
+              continuation: {
+                state: 'waiting_review',
+                origin_run_id: kind === 'original' ? run.id : 'original',
+                reasons: [],
+                runs:
+                  kind === 'original'
+                    ? []
+                    : [{ run_id: run.id, state: 'completed', head: 'base', reasons: [] }],
+              },
+            },
+          ],
+    }));
+    const api = {
+      ...factoryApi,
+      getConfiguration: vi.fn(async () => configurationFixture()),
+      listDiagnostics: vi.fn(async () => ({ next_cursor: null, items: [] })),
+    };
+    const router = createMemoryRouter([
+      { path: '*', element: <FactoryRunDiagnostics runRead={readyRunRead} api={api} run={run} /> },
+    ]);
+    try {
+      render(
+        <QueryClientProvider client={createConsoleQueryClient()}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>,
+      );
+      await act(() => vi.advanceTimersByTimeAsync(10));
+      expect(list).toHaveBeenCalledTimes(1);
+      await act(() => vi.advanceTimersByTimeAsync(75_000));
+      expect(screen.queryByRole('region', { name: 'Delivery continuation' })).toBeNull();
+      if (kind === 'legacy') {
+        await act(() => vi.advanceTimersByTimeAsync(60_010));
+        const reads = list.mock.calls.length;
+        await act(() => vi.advanceTimersByTimeAsync(600_000));
+        expect(list).toHaveBeenCalledTimes(reads);
+        return;
+      }
+      registered = true;
+      await act(() => vi.advanceTimersByTimeAsync(60_010));
+      expect(screen.getByRole('region', { name: 'Delivery continuation' })).toBeTruthy();
+    } finally {
+      list.mockRestore();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each(['without outage', 'cached pending result', 'cached commit without proof'] as const)(
+  'opens an old rework Run with its own verification while the PR is on a newer head (%s)',
+  async (scenario) => {
+    vi.useFakeTimers();
+    const run = runFixture();
+    const verified = 'a'.repeat(40);
+    run.source = 'delivery-pr-rework';
+    run.issue_association = {
+      issue_id: 'issue-42',
+      project_id: run.project_id,
+      run_id: run.id,
+      work_id: run.work_id,
+      request_id: null,
+      requirements_version: 1,
+    };
+    const review = reviewFixture();
+    review.observation!.url = 'https://github.com/team/repo/pull/42';
+    const pending = {
+      ...(scenario !== 'without outage' && { verified_commit: verified }),
+      ...(scenario !== 'cached commit without proof' && { result_pending: true }),
+    };
+    let unavailable = false;
+    let resultAvailable = false;
+    const list = vi.spyOn(issueCodeReviewList, 'list').mockImplementation(async () => {
+      if (unavailable)
+        throw new ManagementApiError({
+          status: 503,
+          code: 'unavailable',
+          message: 'A required server dependency is unavailable',
+          requestId: null,
+          retryAfterMilliseconds: null,
+        });
+      return {
+        observation: 'issue-code-review-membership-v1',
+        next_cursor: null,
+        items: [
+          {
+            ...review,
+            continuation: {
+              state: 'merged',
+              head: 'b'.repeat(40),
+              reasons: [],
+              runs: [
+                {
+                  run_id: run.id,
+                  state: 'completed',
+                  head: 'c'.repeat(40),
+                  reasons: [],
+                  ...(resultAvailable
+                    ? {
+                        verified_commit: verified,
+                        summary: 'failed' as const,
+                        verification: {
+                          protected_checks_passed: true,
+                          passed_public_targets: ['ui:unit'],
+                        },
+                      }
+                    : pending),
+                },
+              ],
+            },
+          },
+        ],
+      };
+    });
+    const client = createConsoleQueryClient();
+    const api = {
+      ...factoryApi,
+      getConfiguration: vi.fn(async () => configurationFixture()),
+      listDiagnostics: vi.fn(async () => ({ next_cursor: null, items: [] })),
+    };
+    const router = createMemoryRouter([
+      { path: '*', element: <FactoryRunDiagnostics runRead={readyRunRead} api={api} run={run} /> },
+    ]);
+    try {
+      render(
+        <QueryClientProvider client={client}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>,
+      );
+      await act(() => vi.advanceTimersByTimeAsync(10));
+      const panel = screen.getByRole('region', { name: 'Delivery continuation' });
+      expect(list).toHaveBeenCalledWith(
+        run.project_id,
+        'issue-42',
+        null,
+        expect.any(AbortSignal),
+        run.id,
+      );
+      const pendingMessage =
+        'The publication result is temporarily unavailable. This view will retry.';
+      if (scenario === 'without outage') {
+        expect(within(panel).queryByRole('link', { name: verified })).toBeNull();
+        expect(within(panel).getByText(pendingMessage)).toBeTruthy();
+        resultAvailable = true;
+        await act(() => vi.advanceTimersByTimeAsync(15_010));
+      } else {
+        unavailable = true;
+        await act(async () => {
+          await client.invalidateQueries({
+            queryKey: queryKeys.issuePrContinuation(run.project_id, 'issue-42', run.id),
+          });
+        });
+        await act(() => vi.advanceTimersByTimeAsync(46_000));
+        expect(list).toHaveBeenCalledTimes(5);
+        expect(within(panel).getByRole('link', { name: verified })).toBeTruthy();
+        expect(within(panel).getByText(pendingMessage)).toBeTruthy();
+        await act(() => vi.advanceTimersByTimeAsync(58_000));
+        expect(list).toHaveBeenCalledTimes(5);
+        unavailable = false;
+        resultAvailable = true;
+        await act(() => vi.advanceTimersByTimeAsync(2_000));
+        expect(list).toHaveBeenCalledTimes(6);
+      }
+      expect(within(panel).queryByText(pendingMessage)).toBeNull();
+      expect(within(panel).getByRole('link', { name: verified }).getAttribute('href')).toBe(
+        `https://github.com/team/repo/commit/${verified}`,
+      );
+      expect(
+        within(panel).getByText('The verification summary could not be confirmed on the PR.'),
+      ).toBeTruthy();
+      expect(within(panel).getByText('Protected checks passed')).toBeTruthy();
+      expect(within(panel).getByText('ui:unit')).toBeTruthy();
+    } finally {
+      list.mockRestore();
+      vi.useRealTimers();
+    }
+  },
+);
 
 const deniedReviewerCheck =
   'The sandbox denied starting a subprocess (EPERM/EACCES). Check the executor policy.';

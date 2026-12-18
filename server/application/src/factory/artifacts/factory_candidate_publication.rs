@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 mod review_summary;
 pub use review_summary::FactoryReviewSummaryWorker;
+pub(crate) use review_summary::effect_kind as review_summary_effect_kind;
 
 /// Frozen publication intent; the connector receives no reasoning session.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -382,6 +383,37 @@ pub(crate) fn publication_target(binding: &FlowActionBinding) -> Result<Immutabl
 pub(crate) fn is_rework_result(binding: &FlowActionBinding, outcome: &FactoryKey) -> bool {
   Parameters::parse(binding).is_ok_and(|parameters| parameters.rework_outcome.as_ref() == Some(outcome))
 }
+
+/// Projects the same pinned verifier evidence used by publication, without checking its current freshness.
+pub(crate) fn retained_verifier_checks(
+  snapshot: &FactoryRunSnapshot,
+  record: &FlowNodeRecord,
+  binding: &FlowActionBinding,
+  candidate: &CandidateSubject,
+) -> Option<VerifiedFactoryChecks> {
+  let parameters = Parameters::parse(binding).ok()?;
+  let definition = snapshot
+    .admitted_flow
+    .closure()
+    .definition(record.input().definition())?;
+  let source =
+    snapshot.selected_record_source_for_mapping(definition, record.input(), parameters.valid_until.as_ref()?)?;
+  verify_candidate_checks(snapshot.admitted_flow.data_schemas(), &source, candidate)
+    .map(|verification| verification.public_checks())
+}
+
+fn verify_candidate_checks(
+  schemas: &[FlowDataSchema],
+  source: &SelectedFlowRecordSource<'_>,
+  candidate: &CandidateSubject,
+) -> Option<VerifiedFactoryValidation> {
+  let output = verifier_output(schemas, source.producer, source.result, &source.path)?;
+  if !record_matches_candidate(source.record, candidate) {
+    return None;
+  }
+  verify_factory_validation(source.record, output, candidate)
+}
+
 pub(crate) fn updates_review_branch(binding: &FlowActionBinding) -> bool {
   Parameters::parse(binding).is_ok_and(|parameters| parameters.rework_outcome.is_some())
 }
@@ -946,11 +978,7 @@ impl<P> FactoryCandidatePublicationAction<P> {
     };
     let schemas = snapshot.admitted_flow.data_schemas();
     let verifier = selected(validation.ok_or_else(mismatch)?)?;
-    let output = verifier_output(schemas, verifier.producer, verifier.result, &verifier.path).ok_or_else(mismatch)?;
-    if !record_matches_candidate(verifier.record, candidate) {
-      return Err(mismatch());
-    }
-    let verification = verify_factory_validation(verifier.record, output, candidate).ok_or_else(mismatch)?;
+    let verification = verify_candidate_checks(schemas, &verifier, candidate).ok_or_else(mismatch)?;
     let review = selected(review)?;
     let review_digest = review.record.digest().map_err(|_| mismatch())?;
     let cutoff = match review_proof {
@@ -1426,9 +1454,26 @@ impl<P: FactoryCandidatePublisher> FactoryFlowActionPlugin for FactoryCandidateP
     {
       return Err(ApplicationError::invalid());
     }
-    let discovery = match &publication.facts.review_url {
-      Some(url) => FlowDiscoveryFacts::candidate_with_review(publication.candidate.clone(), url.clone()),
-      None => FlowDiscoveryFacts::candidate(publication.candidate.clone()),
+    let discovery = if let Some(update) = &intent.rework {
+      let verified = intent
+        .review_metadata
+        .as_ref()
+        .and_then(|metadata| metadata.verification.as_ref())
+        .ok_or_else(ApplicationError::invalid)?;
+      FlowDiscoveryFacts::review_update(
+        publication.candidate.clone(),
+        publication.facts.review_url.clone(),
+        octacity_server_factory::FactoryPrUpdateVerification {
+          operation_id: update.update_id,
+          protected_checks_passed: verified.protected_checks_passed,
+          passed_public_targets: verified.passed_public_targets.clone(),
+        },
+      )
+    } else {
+      match &publication.facts.review_url {
+        Some(url) => FlowDiscoveryFacts::candidate_with_review(publication.candidate.clone(), url.clone()),
+        None => FlowDiscoveryFacts::candidate(publication.candidate.clone()),
+      }
     };
     let (outcome, schema) = self.selected_receipt(&request, &parameters, intent.rework.is_some())?;
     let outbox = match &intent.rework {

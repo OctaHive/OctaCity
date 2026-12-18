@@ -1313,6 +1313,63 @@ export const ruMessages = {
 
   'issueReviews.blocked': 'Чтение заблокировано; сохранённые данные могут быть устаревшими.',
   'issueReviews.summary': 'Сводка PR/MR',
+  'prContinuation.title': 'Продолжение Delivery',
+  'prContinuation.state.waiting_observation': 'Ожидание первого наблюдения PR',
+  'prContinuation.state.waiting_checks': 'Ожидаются обязательные проверки',
+  'prContinuation.state.waiting_review': 'Ожидается ревью человека',
+  'prContinuation.state.waiting_merge': 'Ожидается ручное слияние',
+  'prContinuation.state.queued': 'Доработка в очереди',
+  'prContinuation.state.active': 'Доработка выполняется',
+  'prContinuation.state.blocked': 'Доработка заблокирована',
+  'prContinuation.state.closed': 'PR закрыт',
+  'prContinuation.state.merged': 'PR слит',
+  'prContinuation.state.finished': 'Наблюдение завершено. Итоговый статус доступен в PR.',
+  'prContinuation.reason.observation_unavailable':
+    'Последний опрос PR завершился сбоем. Показано последнее сохранённое наблюдение.',
+  'prContinuation.reason.read_blocked':
+    'Политика продолжения или права чтения репозитория блокируют опрос.',
+  'prContinuation.reason.round_limit': 'Исчерпан лимит автоматических доработок.',
+  'prContinuation.reason.launch_policy_denied':
+    'Политика запуска запрещает автоматическую доработку.',
+  'prContinuation.reason.checkout_mismatch': 'Ревизия Coder должна совпадать с HEAD pull request.',
+  'prContinuation.reason.admission_unavailable':
+    'Конфигурация автоматической доработки недоступна.',
+  'prContinuation.reason.verification_unavailable': 'Обязательные входы проверки недоступны.',
+  'prContinuation.reason.verification_mismatch':
+    'Доказательство проверки расходится с исходной публикацией.',
+  'prContinuation.reason.verification_expired': 'Срок действия результата проверки истёк.',
+  'prContinuation.reason.checks_unavailable':
+    'Обязательные проверки не смогли завершиться в своём окружении.',
+  'prContinuation.reason.credentials_unavailable':
+    'Агент не получил доступ к необходимым учётным данным.',
+  'prContinuation.reason.execution_environment_unavailable':
+    'Агент не смог подготовить окружение выполнения.',
+  'prContinuation.reason.execution_not_started': 'Агент не запустил задание.',
+  'prContinuation.reason.execution_timed_out': 'Истёк лимит времени выполнения.',
+  'prContinuation.reason.input_preparation_failed': 'Не удалось подготовить обязательные входы.',
+  'prContinuation.reason.run_stopped':
+    'Run доработки остановлен. Сохранённая причина доступна в его диагностике.',
+  'prContinuation.reason.run_failed':
+    'Run доработки завершился с ошибкой. Сохранённая причина доступна в его диагностике.',
+  'prContinuation.trigger.human_review': 'Ревьюер запросил изменения',
+  'prContinuation.trigger.required_check': 'Обязательная проверка завершилась с ошибкой',
+  'prContinuation.originalRun': 'Исходный Run Delivery',
+  'prContinuation.reworkRun': 'Run доработки',
+  'prContinuation.requiredChecks': 'Обязательные внешние проверки этой ревизии',
+  'prContinuation.inputHead': 'Исходная ревизия этого Run',
+  'prContinuation.verifiedCommit': 'Проверенный коммит, опубликованный этим Run',
+  'prContinuation.protectedChecksPassed': 'Защищённые проверки пройдены',
+  'prContinuation.run.admitted': 'В очереди',
+  'prContinuation.run.running': 'Выполняется',
+  'prContinuation.run.waiting': 'Ожидает',
+  'prContinuation.run.stopped': 'Остановлен',
+  'prContinuation.run.completed': 'Завершён',
+  'prContinuation.run.cancelled': 'Отменён',
+  'prContinuation.summary.confirmed': 'Сводка проверок подтверждена в PR.',
+  'prContinuation.summary.pending': 'Сводка проверок ожидает подтверждения в PR.',
+  'prContinuation.summary.failed': 'Не удалось подтвердить сводку проверок в PR.',
+  'prContinuation.resultPending':
+    'Результат публикации временно недоступен. Страница повторит запрос.',
   'issueReviews.title': 'Запросы на слияние',
   'issueReviews.empty': 'Нет привязанных PR/MR. Ручные задачи не требуют провайдера кода.',
   'issueReviews.open': 'Открыть запрос',

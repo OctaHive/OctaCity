@@ -1,4 +1,4 @@
-use octacity_server_domain::{AttemptId, BuildConfigurationId, BuildId, JobId, RepositoryVersion};
+use octacity_server_domain::{AttemptId, BuildConfigurationId, BuildId, JobId, ProjectId, RepositoryVersion};
 pub async fn seed_factory_build(
   pool: &sqlx::PgPool,
   subject: &octacity_server_factory::ExactSubject,
@@ -8,6 +8,35 @@ pub async fn seed_factory_build(
   attempt_id: AttemptId,
   job_id: JobId,
 ) {
+  seed_factory_build_with_source(
+    pool,
+    subject.project_id(),
+    Some((subject, repository_version)),
+    build_configuration_id,
+    build_id,
+    attempt_id,
+    job_id,
+  )
+  .await;
+}
+
+pub async fn seed_factory_build_with_source(
+  pool: &sqlx::PgPool,
+  project_id: ProjectId,
+  source: Option<(&octacity_server_factory::ExactSubject, RepositoryVersion)>,
+  build_configuration_id: BuildConfigurationId,
+  build_id: BuildId,
+  attempt_id: AttemptId,
+  job_id: JobId,
+) {
+  let repository_id = source.map(|(subject, _)| subject.repository_id().as_uuid());
+  let repository_version = source.map(|(_, version)| i64::try_from(version.get()).unwrap());
+  let revision = source.map(|(subject, _)| subject.base_revision().as_str());
+  let source_snapshot = if source.is_some() {
+    serde_json::json!({})
+  } else {
+    serde_json::json!({"source":{"kind":"source_free_v1"}})
+  };
   let pipeline_id = uuid::Uuid::new_v4();
   let trigger_id = uuid::Uuid::new_v4();
   let occurrence_id = uuid::Uuid::new_v4();
@@ -16,7 +45,7 @@ pub async fn seed_factory_build(
 
   sqlx::query("INSERT INTO pipelines (id, project_id, name, created_at) VALUES ($1, $2, $3, now())")
     .bind(pipeline_id)
-    .bind(subject.project_id().as_uuid())
+    .bind(project_id.as_uuid())
     .bind(format!("factory-linked-{build_id}"))
     .execute(&mut *transaction)
     .await
@@ -31,7 +60,7 @@ pub async fn seed_factory_build(
   .unwrap();
   sqlx::query("INSERT INTO build_configurations (id, project_id, name, created_at) VALUES ($1, $2, $3, now()) ON CONFLICT (id) DO NOTHING")
     .bind(build_configuration_id.as_uuid())
-    .bind(subject.project_id().as_uuid())
+    .bind(project_id.as_uuid())
     .bind(format!("factory-linked-{build_id}"))
     .execute(&mut *transaction)
     .await
@@ -41,13 +70,14 @@ pub async fn seed_factory_build(
            (build_configuration_id, version, enabled, repository_id, repository_version, pipeline_id, \
             pipeline_version, configuration_snapshot, job_concurrency_limit, allowed_pool_ids, retry_max_attempts, \
             retries_infrastructure, published_at) \
-         VALUES ($1, 1, true, $2, $3, $4, 1, '{}', 1, ARRAY[$5::uuid], 1, false, now()) ON CONFLICT (build_configuration_id, version) DO NOTHING",
+         VALUES ($1, 1, true, $2, $3, $4, 1, $6, 1, ARRAY[$5::uuid], 1, false, now()) ON CONFLICT (build_configuration_id, version) DO NOTHING",
   )
   .bind(build_configuration_id.as_uuid())
-  .bind(subject.repository_id().as_uuid())
-  .bind(i64::try_from(repository_version.get()).unwrap())
+  .bind(repository_id)
+  .bind(repository_version)
   .bind(pipeline_id)
   .bind(pool_id)
+  .bind(sqlx::types::Json(&source_snapshot))
   .execute(&mut *transaction)
   .await
   .unwrap();
@@ -83,18 +113,19 @@ pub async fn seed_factory_build(
             repository_id, repository_version, trigger_occurrence_id, immutable_revision, input_snapshot, \
             effective_policy_snapshot, project_job_concurrency_limit, priority, state, version, created_at, updated_at, \
             metadata_retention_until, log_retention_until, artifact_retention_until, report_retention_until) \
-         VALUES ($1, $2, $3, 1, $4, 1, $5, $6, $7, $8, '{}', '{}', 1, 0, 'running', 1, now(), now(), \
+         VALUES ($1, $2, $3, 1, $4, 1, $5, $6, $7, $8, $9, '{}', 1, 0, 'running', 1, now(), now(), \
                  now() + interval '100 years', now() + interval '100 years', now() + interval '100 years', \
                  now() + interval '100 years')",
       )
       .bind(build_id.as_uuid())
-      .bind(subject.project_id().as_uuid())
+      .bind(project_id.as_uuid())
       .bind(build_configuration_id.as_uuid())
       .bind(pipeline_id)
-      .bind(subject.repository_id().as_uuid())
-      .bind(i64::try_from(repository_version.get()).unwrap())
+      .bind(repository_id)
+      .bind(repository_version)
       .bind(occurrence_id)
-      .bind(subject.base_revision().as_str())
+      .bind(revision)
+      .bind(sqlx::types::Json(&source_snapshot))
       .execute(&mut *transaction)
       .await
       .unwrap();

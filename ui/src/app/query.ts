@@ -95,6 +95,8 @@ export const queryKeys = {
     ['issues', project, issue, 'code-reviews', 'history', review, after] as const,
   issueCodeReviews: (project: string, issue: string, after: string | null) =>
     ['issues', project, issue, 'code-reviews', after] as const,
+  issuePrContinuation: (project: string, issue: string, run: string) =>
+    ['issues', project, issue, 'code-reviews', 'continuation', run] as const,
   issueJournal: (
     project: string,
     issue: string,

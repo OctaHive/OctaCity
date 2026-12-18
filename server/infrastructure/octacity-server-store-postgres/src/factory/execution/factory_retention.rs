@@ -147,16 +147,12 @@ async fn advance(
   .map_err(unavailable)?;
   lock_eligible_work(&mut transaction, &request).await?;
 
-  sqlx::query(
-    "UPDATE factory_runs SET visible = false, \
-       hidden_at = COALESCE(hidden_at, to_timestamp($1::double precision / 1000.0)) \
-     WHERE id = $2 AND visible",
-  )
-  .bind(request.observed_at.unix_millis())
-  .bind(request.run_id.as_uuid())
-  .execute(&mut *transaction)
-  .await
-  .map_err(unavailable)?;
+  sqlx::query(include_str!("factory_hide_run.sql"))
+    .bind(request.observed_at.unix_millis())
+    .bind([request.run_id.as_uuid()])
+    .execute(&mut *transaction)
+    .await
+    .map_err(unavailable)?;
   sqlx::query("UPDATE factory_retention_work SET phase = 'hidden' WHERE run_id = $1 AND phase = 'pending'")
     .bind(request.run_id.as_uuid())
     .execute(&mut *transaction)

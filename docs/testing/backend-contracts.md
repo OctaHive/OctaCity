@@ -2643,6 +2643,111 @@ OCTACITY_POSTGRES_URL=postgres://octacity:contract-fixture@127.0.0.1:15433/postg
 docker stop octacity-postgres-fallback-test
 ```
 
+#### Delivery PR continuation reads
+
+Use the configured disposable `OCTACITY_POSTGRES_URL` for the PostgreSQL tests.
+The monitor test covers the exact accepted observation across manual refresh
+and restart. The discovery tests cover pending categories, scoped Run links
+and direct reads of a previous round after a new admission. The application
+tests cover the waiting, queued, active, blocked and terminal projections
+and reconstruct verification from the exact published Run after an unknown
+push response.
+
+```sh
+cargo test --locked -p octacity-server-store-postgres --test issues code_review:: -- --ignored
+cargo test --locked -p octacity-server-store-postgres --test factory_discovery pr_rework -- --ignored
+cargo test --locked -p octacity-server-application --lib issue_code_review
+cargo test --locked -p octacity-server-application --lib ticket_delivery_v15_
+```
+
+#### Released Delivery v15 pull request rework
+
+The configured-Flow qualification uses `OCTACITY_POSTGRES_URL` for disposable
+PostgreSQL and creates a temporary local Git repository. It loads the released
+v15 preset and uses qualified Build responses for Coder, Reviewer and verifier
+stages. The review provider fixture supplies an authorized change request on the
+original head and a failed required check on the next head. The real admission
+owner and trusted publication action process both rounds.
+
+The test leaves `main` on the original base to catch an incorrect Coder
+checkout. It verifies one commit per update on the original PR branch, the
+sole parent and the verifier evidence for each commit. It also checks
+admission replay with a fresh store, publication recovery after losing the
+push response, and an external branch update that prevents another write.
+The qualification starts at schema 0156 and writes a verified branch receipt
+in its historical form. It runs migration 0157 with a newer admitted Run
+still queued. The Issue list selects the restored receipt, and an exact read
+of its Run returns the public verifier proof from the journal.
+After newer failed or cancelled Runs fill the recent list, the Issue still
+shows the last verified publication. With a restricted Run grant, it chooses
+the newest authorized receipt, fills the recent Run list past denied instances
+and rejects an exact read of a denied Run. A follow-up stopped before Coder
+starts returns the retained input preparation or credential refusal through
+Issue details. A timed-out execution returns its own cause. A temporary failure
+of the batch status query returns an unavailable response, and the same exact
+Run read recovers its verified commit and proof after the query becomes available.
+The Issue projection test covers saved profile-selection timeouts and trace
+rejections, including a historical trace checkpoint without detail and an older
+Run without a saved cause. The UI tests cover minute backoff in the Issue card
+and on the historical Run page during HTTP 503, including a cached pending
+result and a cached commit without proof. They also verify that a successful
+response with pending proof resets the delay for a later outage.
+Another UI regression covers an exact Run that disappears after successful
+reads, reappears, and disappears again. Each series of empty responses starts
+with a fresh discovery budget.
+The first Results page regression mixes a closed monitor with PRs awaiting
+registration. It checks the shared limit of three discovery retries and early
+completion when all monitors appear. Reads in the Issue summary, focus
+refreshes on Results and regular monitor polling leave that budget available.
+A discovery timer request counts even when it finds a monitor with ongoing
+progress. When new PRs appear after the previous series is exhausted, they
+share a fresh limit of three retries. Further arrivals during that series
+share its remaining allowance. A PR first seen in the third timer response
+does not renew the series, including when a later focus read returns the same
+PR. Navigating away from and back to the first Results page preserves both a
+partially spent allowance and an exhausted allowance for the same Issue view.
+With Checks open, the regression also defers the third response until after
+leaving the first page. Checks receives the newly attached PR, and returning
+to the first page keeps the exhausted allowance for that PR.
+The closed-PR regression checks that a stopped follow-up can become cancelled on
+the open page and that automatic refresh ends once it settles.
+The list remains readable while the generic Factory budget and Build diagnostic
+tables are locked. The PostgreSQL plan regression selects the current nested
+stop after excluding retried steps and superseded cycles, with a large unrelated
+Flow history to detect a table scan.
+The admission regression rejects a stale explicit checkout, accepts a renamed
+rework outcome or a compatible revision of the Coder schema and preserves an
+independent pin in the same Repository. The configured correction regression
+restores the previous candidate tree with the PR head as parent even with
+ordinary recapture disabled.
+The PostgreSQL regression uses the actual history query with a populated
+index and checks active-first order, a full history of hidden Runs, old inserts
+and an indexed read under a generic plan. A prepared publication query against
+4096 intents verifies both a grant for one old Run and a deep cursor without
+walking the skipped prefix. The projection and UI tests cover delayed registration,
+an active Run settling after PR closure, and the difference between a missing
+Run and a temporarily unavailable verifier proof.
+
+```sh
+cargo test --locked -p octacity-server --test factory_configured_flow \
+  pr_rework -- --ignored
+cargo test --locked -p octacity-server-store-postgres --test issues \
+  recent_pr_runs_seek_history -- --ignored
+cargo test --locked -p octacity-server-store-postgres --test issues \
+  publication_history_seeks_by_run_grant_and_cursor -- --ignored
+cargo test --locked -p octacity-server --lib pr_monitor_worker
+cargo test --locked -p octacity-server --lib pr_monitor_worker -- --ignored
+cargo test --locked -p octacity-server --lib runtime::sources::tests::worker::review_reader
+cargo test --locked -p octacity-server-application --features test-support --lib \
+  review_branch_publication_is_opt_in_for_new_presets
+cargo test --locked -p octacity-server-application --features test-support --lib pr_projection
+cargo test --locked -p octacity-server-application --features test-support --lib pr_run_projection
+cargo test --locked -p octacity-server-application --features test-support --lib stopped_rework_
+cargo test --locked -p octacity-server-application --features test-support --lib \
+  rework_publication_projection
+cargo test --locked -p octacity-github --lib review_branch_update
+```
+
 #### Red/Green evidence for agent history (2026-11-23)
 
 Run UI commands from `ui/` and Octa commands from the sibling Octa workspace.

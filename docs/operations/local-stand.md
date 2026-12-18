@@ -761,6 +761,12 @@ candidate. DevOps prepares the PR text when the Flow includes publication.
 Tester writes acceptance checks in a separate AI step with read-only access to
 the selected source. Factory keeps the test files and the author's trace private.
 
+Automatic rework of an existing PR is an opt-in Delivery configuration. Choose
+the continuation-capable preset explicitly and configure its exact reader and
+publisher before the first Delivery Run. Rebuilding the default stand preserves
+the earlier Flow and Run contracts.
+[Delivery continuation setup](factory.md#enable-continuation-for-new-delivery-runs)
+
 The initial Coder profile reads source code. To prepare a change, install the
 writable profile with `tools/factory-stand --delivery-write-directory tools`.
 Replace `tools` with a directory in your repository. Repeat the flag for

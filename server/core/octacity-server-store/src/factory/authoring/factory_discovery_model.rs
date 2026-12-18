@@ -297,6 +297,9 @@ pub struct FactoryRunCompletionSummary {
   /// Closed reason from the retained pull request publication result.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub publication_failure: Option<FactoryPublicationRejection>,
+  /// Successful Delivery receipt. Used for PR discovery, without granting monitor authority.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub published_pr: bool,
   /// Public, producer-redacted check failures preserved by the observation contract.
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub public_check_failures: Vec<crate::FactoryPublicCheckDiagnostic>,
@@ -405,6 +408,9 @@ impl FactoryRunCompletionSummary {
     public_result: bool,
     eligibility: Option<&FactoryEligibilityObservation>,
   ) -> Self {
+    self.published_pr = self.kind == octacity_server_factory::FlowOutcomeKind::Success
+      && schema.identity().as_str() == "factory.ticket-delivery.pull-request-receipt"
+      && schema.version().as_str() == "v1";
     if self.kind == octacity_server_factory::FlowOutcomeKind::Failure
       && schema.identity().as_str() == "factory.ticket-delivery.pull-request-blocked"
       && schema.version().as_str() == "v1"
@@ -790,6 +796,7 @@ impl FactoryRunSummaryDiagnostics {
           preparation_failure: None,
           triage_review_reason: None,
           publication_failure: None,
+          published_pr: false,
           public_check_failures: vec![],
         }
         .with_observation(

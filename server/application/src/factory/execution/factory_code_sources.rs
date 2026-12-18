@@ -3,12 +3,12 @@ use crate::{
   ApplicationError, FactoryAdmissionDeadline, FactoryValidationDiagnostics, ManagementAuthorizationPolicy,
   ManagementRequestContext,
 };
-use octacity_server_domain::ProjectId;
+use octacity_server_domain::{ImmutableRevision, ProjectId, RepositorySourceSelection};
 use octacity_server_factory::{
   FactoryDigest, FactoryFlowConfiguration, FactoryKey, FactoryRepositoryRef, FlowCodeBinding, FlowCodeRevision,
   FlowCodeScope, FlowDefinition, FlowInputBinding, FlowNodeKind, FlowValueMapping, ImmutableReference, MountMode,
 };
-use octacity_server_store::{ConfigurationStore, PublishedRepository};
+use octacity_server_store::{ConfigurationStore, PrReworkIntent, PublishedRepository};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -270,9 +270,15 @@ pub(crate) async fn resolve_used_sources(
   flow: &FactoryFlowConfiguration,
   repositories: Option<&dyn ConfigurationStore>,
   revisions: &dyn crate::RevisionResolver,
+  rework_code_base: Option<(&PublishedRepository, &ImmutableRevision)>,
   deadline: FactoryAdmissionDeadline<'_>,
 ) -> Result<Vec<octacity_server_factory::FlowCodePin>, ApplicationError> {
   use octacity_server_factory::{ExactSubject, FlowCodePin};
+  let rework_pin = if let Some((repository, head)) = rework_code_base {
+    rework_checkout_source(flow, &repository_reference(repository)?, head)?.map(|source| (source, head))
+  } else {
+    None
+  };
   let mut pins = vec![];
   for definition in flow.closure.definitions() {
     for alias in admitted_base_sources(definition) {
@@ -280,16 +286,24 @@ pub(crate) async fn resolve_used_sources(
         .code_sources()
         .and_then(|sources| sources.get(alias))
         .ok_or_else(ApplicationError::invalid)?;
-      let repositories = repositories.ok_or_else(ApplicationError::invalid)?;
-      let repository = deadline
-        .run(repositories.repository_version(source.repository.id, source.repository.version))
-        .await?;
-      let selection = crate::triggers::manual_trigger::select_source(&source.selection, &repository)
-        .map_err(|_| ApplicationError::invalid())?;
-      let revision = revisions
-        .resolve(crate::RevisionResolutionRequest { repository, selection })
-        .await
-        .map_err(crate::factory::admission::factory_admission::map_revision_error)?;
+      // Rework has already verified the PR's exact revision under this immutable Repository version.
+      let revision = if let Some((pinned_source, head)) = rework_pin
+        && definition.reference() == flow.closure.root()
+        && pinned_source == alias
+      {
+        head.clone()
+      } else {
+        let repositories = repositories.ok_or_else(ApplicationError::invalid)?;
+        let repository = deadline
+          .run(repositories.repository_version(source.repository.id, source.repository.version))
+          .await?;
+        let selection = crate::triggers::manual_trigger::select_source(&source.selection, &repository)
+          .map_err(|_| ApplicationError::invalid())?;
+        revisions
+          .resolve(crate::RevisionResolutionRequest { repository, selection })
+          .await
+          .map_err(crate::factory::admission::factory_admission::map_revision_error)?
+      };
       pins.push(FlowCodePin {
         definition: definition.reference(),
         source: alias.clone(),
@@ -298,6 +312,56 @@ pub(crate) async fn resolve_used_sources(
     }
   }
   Ok(pins)
+}
+
+fn rework_checkout_source<'a>(
+  flow: &'a FactoryFlowConfiguration,
+  repository: &FactoryRepositoryRef,
+  head: &ImmutableRevision,
+) -> Result<Option<&'a FactoryKey>, ApplicationError> {
+  // The legacy handoff terminates at the entry gate and has no Coder to pin.
+  if PrReworkIntent::input_contract(&flow.closure, &flow.data_schemas)
+    .is_none_or(|schema| schema.reference().version().as_str() != octacity_server_store::PR_REWORK_EXECUTION_VERSION)
+  {
+    return Ok(None);
+  }
+  let definition = flow
+    .closure
+    .definition(flow.closure.root())
+    .ok_or_else(ApplicationError::invalid)?;
+  let mismatch = |node: &FactoryKey, field| {
+    let mut diagnostics = FactoryValidationDiagnostics::single_issue(field, "pr_rework_checkout_mismatch", None);
+    diagnostics.errors[0].node = Some(node.clone());
+    ApplicationError::FactoryValidation(Box::new(diagnostics))
+  };
+  let mut coders = definition
+    .nodes()
+    .iter()
+    .filter(|node| PrReworkIntent::is_execution_coder(node, &flow.data_schemas));
+  let coder = coders.next().ok_or_else(|| mismatch(definition.entry(), "/nodes"))?;
+  if coders.next().is_some() {
+    return Err(mismatch(definition.entry(), "/nodes"));
+  }
+  // An implicit checkout already uses the exact Work subject.
+  let Some(code) = coder.code() else { return Ok(None) };
+  let mismatch = || mismatch(coder.key(), "/code/revision");
+  let FlowCodeBinding::Source { source, revision, .. } = code else {
+    return Err(mismatch());
+  };
+  let declared = definition
+    .code_sources()
+    .and_then(|sources| sources.get(source))
+    .ok_or_else(mismatch)?;
+  if &declared.repository != repository {
+    return Err(mismatch());
+  }
+  match revision {
+    FlowCodeRevision::AdmittedBase if !matches!(&declared.selection, RepositorySourceSelection::ExactRevision(pinned) if pinned != head) => {
+      Ok(Some(source))
+    }
+    FlowCodeRevision::ExactRevision { revision } if revision == head => Ok(None),
+    _ => Err(mismatch()),
+  }
 }
 
 fn admitted_base_sources(definition: &FlowDefinition) -> BTreeSet<&FactoryKey> {

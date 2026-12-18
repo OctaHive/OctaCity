@@ -94,6 +94,7 @@ pub(super) async fn append(
     .map_err(unavailable)?;
   }
   for record in &data.records {
+    let digest = record.digest().map_err(invalid)?;
     let node = admitted_flow
       .closure()
       .definition(record.input().definition())
@@ -103,11 +104,23 @@ pub(super) async fn append(
     sqlx::query("INSERT INTO factory_flow_records (run_id,node_attempt_id,id,input_digest,schema_reference,document,discovery_facts,observed_at_millis,review_observation) \
       SELECT $1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN pg_column_size(observation) <= $11 THEN observation END \
       FROM (SELECT CASE WHEN $9::boolean IS NOT NULL THEN factory_completion_observation($10, true, true, $9) END AS observation) projection")
-      .bind(run.as_uuid()).bind(record.node_attempt_id().as_uuid()).bind(record.digest().map_err(invalid)?.as_bytes().as_slice())
+      .bind(run.as_uuid()).bind(record.node_attempt_id().as_uuid()).bind(digest.as_bytes().as_slice())
       .bind(record.input().digest().map_err(invalid)?.as_bytes().as_slice()).bind(Json(record.payload().schema())).bind(bytes(record)?).bind(record.discovery().map(Json)).bind(record.observed_at().unix_millis())
       .bind(deadline_expired).bind(deadline_expired.map(|_| Json(record.payload().value())))
       .bind(i64::try_from(MAX_FLOW_DATA_BYTES).map_err(|_| StoreError::Unavailable)?)
       .execute(&mut **tx).await.map_err(unavailable)?;
+    if record.discovery().and_then(FlowDiscoveryFacts::pr_update).is_some() {
+      sqlx::query(
+        "UPDATE delivery_pr_rework_intents SET publication_attempt_id=$2,published_at_millis=$3 \
+         WHERE run_id=$1 AND publication_attempt_id IS DISTINCT FROM $2",
+      )
+      .bind(run.as_uuid())
+      .bind(record.node_attempt_id().as_uuid())
+      .bind(record.observed_at().unix_millis())
+      .execute(&mut **tx)
+      .await
+      .map_err(unavailable)?;
+    }
     if let Some(provenance) = record.build_provenance() {
       for output in provenance.outputs() {
         super::history::insert_shared_artifact_reference(

@@ -11,7 +11,7 @@ use octacity_server_store::*;
 use sqlx::{PgConnection, types::Json};
 // Shared ordering for the list and exact metadata reads. History uses append order.
 macro_rules! review_rows_sql {
-  ($selection:literal, $filter:literal) => {
+  ($selection:expr, $filter:expr) => {
     concat!(
       "SELECT ",
       $selection,
@@ -20,6 +20,33 @@ macro_rules! review_rows_sql {
        WHERE project_id=a.project_id AND issue_id=a.issue_id AND security_scope=a.security_scope \
          AND association_id=a.id ORDER BY observed_at DESC,preflight_feedback,sequence DESC LIMIT 1) o ON TRUE ",
       $filter
+    )
+  };
+}
+
+// Project only trigger categories, even when an admitted input retains remediation text.
+macro_rules! rework_reasons_sql {
+  ($intent:literal) => {
+    concat!(
+      "array_remove(ARRAY[CASE WHEN (",
+      $intent,
+      ")->'triggers' @> '[{\"kind\":\"human_review\"}]' THEN 'human_review' END, ",
+      "CASE WHEN (",
+      $intent,
+      ")->'triggers' @> '[{\"kind\":\"required_check\"}]' THEN 'required_check' END],NULL)"
+    )
+  };
+}
+
+macro_rules! scoped_pr_history_sql {
+  ($selected:expr, $joins:expr) => {
+    concat!(
+      "SELECT ",
+      $selected,
+      " FROM delivery_pr_monitors m ",
+      $joins,
+      " WHERE m.project_id=$1 AND m.issue_id=$2 AND m.security_scope=$3 AND m.association_id=$4 \
+        AND ($5::bytea[] IS NULL OR m.repository_identity=ANY($5)) "
     )
   };
 }
@@ -228,16 +255,63 @@ impl IssueCodeReviewStore for PostgresStore {
     request.validate()?;
     self.issue(request.project_id, request.issue_id, None).await?;
     let repositories = repository_visibility(&request.visibility);
+    let runs = run_visibility(&request.run_visibility);
     let maximum = sqlx::query_scalar::<_,i64>("SELECT COALESCE(MAX(sequence),0) FROM issue_code_review_associations WHERE project_id=$1 AND issue_id=$2 AND security_scope=$3 AND ($4::bytea[] IS NULL OR repository_identity=ANY($4))").bind(request.project_id.as_uuid()).bind(request.issue_id.as_uuid()).bind(request.scope.as_str()).bind(&repositories).fetch_one(self.pool()).await.map_err(unavailable)? as u64;
     let boundary = request.retained_boundary(maximum)?;
     let rows: Vec<(
       Json<IssueCodeReviewAssociation>,
       Option<Json<IssueCodeReviewObservationRecord>>,
+      Option<Json<IssuePrMonitor>>,
     )> = sqlx::query_as(review_rows_sql!(
-      "a.document,o.document",
-      "WHERE a.project_id=$1 AND a.issue_id=$2 AND a.security_scope=$3 \
+      concat!(
+        "a.document,o.document, CASE WHEN m.id IS NOT NULL THEN jsonb_build_object(\
+         'status',m.status,'origin_run_id',m.origin_run_id,'observation',mo.document->'observation', \
+         'origin',origin.document,'current_run',rework.runs->0,'publication',receipt.document, \
+         'runs', CASE WHEN selected_work.run_id IS NOT NULL THEN jsonb_build_array(jsonb_build_object(\
+           'association',selected_work.document,'head',selected.intent->'head','reasons',",
+        rework_reasons_sql!("selected.intent"),
+        ")) ELSE COALESCE(rework.runs,'[]'::jsonb) END, \
+         'pending',CASE WHEN m.pending_rework IS NOT NULL THEN jsonb_build_object(\
+           'reason',m.pending_rework->'reason','admission_blocker',m.pending_rework->'admission_blocker','reasons',",
+        rework_reasons_sql!("m.pending_rework->'intent'"),
+        ") END) END"
+      ),
+      concat!(
+        "LEFT JOIN delivery_pr_monitors m ON m.project_id=a.project_id AND m.issue_id=a.issue_id \
+         AND m.security_scope=a.security_scope AND m.association_id=a.id \
+         AND m.repository_identity=a.repository_identity AND m.native_pr=a.document#>>'{selection,item,item}' \
+       LEFT JOIN issue_code_review_observations mo ON mo.project_id=m.project_id AND mo.issue_id=m.issue_id \
+         AND mo.security_scope=m.security_scope AND mo.association_id=m.association_id AND mo.id=m.last_observation_id \
+       LEFT JOIN factory_runs origin_run ON origin_run.id=m.origin_run_id AND origin_run.visible \
+         AND (m.origin_run_id=$8 OR $10::uuid[] IS NULL OR m.origin_run_id=ANY($10)) \
+       LEFT JOIN issue_work_associations origin ON origin.run_id=origin_run.id \
+         AND origin.project_id=m.project_id AND origin.issue_id=m.issue_id \
+       LEFT JOIN delivery_pr_rework_intents selected ON selected.run_id=$8 AND selected.monitor_id=m.id \
+       LEFT JOIN factory_runs selected_run ON selected_run.id=selected.run_id AND selected_run.visible \
+       LEFT JOIN issue_work_associations selected_work ON selected_work.run_id=selected_run.id \
+         AND selected_work.project_id=m.project_id AND selected_work.issue_id=m.issue_id \
+       CROSS JOIN LATERAL (SELECT CASE WHEN selected_work.run_id IS NULL THEN $9::bigint ELSE 1 END AS history_limit, \
+         $10::uuid[] AS visible_run_ids, NULL::uuid AS before_history, NULL::uuid AS before_publication, \
+         CASE WHEN selected_work.run_id IS NULL THEN 1 ELSE 0 END AS publication_limit) bounds \
+       LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object(\
+           'association',recent.document,'head',recent.intent->'head','reasons',",
+        rework_reasons_sql!("recent.intent"),
+        ") \
+           ORDER BY recent.active DESC,recent.admitted_at DESC,recent.run_id DESC) AS runs \
+         FROM (",
+        include_str!("issue_pr_recent_runs.sql"),
+        ") recent) rework ON TRUE LEFT JOIN LATERAL (\
+         SELECT selected_work.run_id,selected.publication_attempt_id WHERE selected_work.run_id IS NOT NULL \
+         UNION ALL SELECT candidate.run_id,candidate.publication_attempt_id FROM LATERAL (",
+        include_str!("issue_pr_publication_candidates.sql"),
+        ") candidate) publication ON TRUE LEFT JOIN LATERAL (",
+        include_str!("issue_pr_publication.sql"),
+        ") receipt ON TRUE \
+       WHERE a.project_id=$1 AND a.issue_id=$2 AND a.security_scope=$3 \
          AND ($7::bytea[] IS NULL OR a.repository_identity=ANY($7)) \
+         AND ($8::uuid IS NULL OR m.origin_run_id=$8 OR selected_work.run_id IS NOT NULL) \
          AND a.sequence<=$4 AND ($5::bigint IS NULL OR a.sequence>$5) ORDER BY a.sequence LIMIT $6"
+      )
     ))
     .bind(request.project_id.as_uuid())
     .bind(request.issue_id.as_uuid())
@@ -246,14 +320,18 @@ impl IssueCodeReviewStore for PostgresStore {
     .bind(request.after.map(page_number).transpose()?)
     .bind(i64::from(request.limit) + 1)
     .bind(&repositories)
+    .bind(request.run_id.map(|id| id.as_uuid()))
+    .bind(i64::from(MAX_RECENT_PR_REWORK_RUNS))
+    .bind(runs)
     .fetch_all(self.pool())
     .await
     .map_err(unavailable)?;
     let items = rows
       .into_iter()
-      .map(|(Json(association), observation)| IssueCodeReviewRow {
+      .map(|(Json(association), observation, monitor)| IssueCodeReviewRow {
         association,
         observation: observation.map(|Json(o)| o.observation),
+        monitor: monitor.map(|Json(monitor)| monitor),
       })
       .collect();
     Ok(finish_page(
@@ -262,6 +340,84 @@ impl IssueCodeReviewStore for PostgresStore {
       request.limit,
       |row: &IssueCodeReviewRow| row.association.sequence,
     ))
+  }
+  async fn issue_pr_publication_candidates(
+    &self,
+    request: &ReadIssueCodeReviews,
+    association: FactoryDigest,
+    before: octacity_server_factory::FactoryRunId,
+    limit: u16,
+  ) -> Result<Vec<octacity_server_factory::FactoryRunId>, StoreError> {
+    let rows: Vec<uuid::Uuid> = sqlx::query_scalar(concat!(scoped_pr_history_sql!("candidate.run_id", concat!(
+      "CROSS JOIN (SELECT $6::uuid[] AS visible_run_ids,$7::uuid AS before_publication,$8::bigint AS publication_limit) bounds \
+       CROSS JOIN LATERAL (", include_str!("issue_pr_publication_candidates.sql"), ") candidate"
+    )), "ORDER BY candidate.published_at_millis DESC,candidate.admitted_at DESC,candidate.run_id DESC"))
+    .bind(request.project_id.as_uuid())
+    .bind(request.issue_id.as_uuid())
+    .bind(request.scope.as_str())
+    .bind(association.as_bytes().as_slice())
+    .bind(repository_visibility(&request.visibility))
+    .bind(run_visibility(&request.run_visibility))
+    .bind(before.as_uuid())
+    .bind(i64::from(limit))
+    .fetch_all(self.pool()).await.map_err(unavailable)?;
+    rows
+      .into_iter()
+      .map(|id| octacity_server_factory::FactoryRunId::from_uuid(id).map_err(|_| StoreError::Unavailable))
+      .collect()
+  }
+  async fn issue_pr_publication(
+    &self,
+    request: &ReadIssueCodeReviews,
+    association: FactoryDigest,
+    selected: octacity_server_factory::FactoryRunId,
+  ) -> Result<Option<octacity_server_store::IssuePrPublishedRun>, StoreError> {
+    let row: Option<Json<octacity_server_store::IssuePrPublishedRun>> = sqlx::query_scalar(scoped_pr_history_sql!(
+      "receipt.document",
+      concat!(
+        "JOIN delivery_pr_rework_intents publication ON publication.monitor_id=m.id AND publication.run_id=$7 \
+       AND publication.run_visible AND ($6::uuid[] IS NULL OR publication.run_id=ANY($6)) \
+       CROSS JOIN LATERAL (",
+        include_str!("issue_pr_publication.sql"),
+        ") receipt"
+      )
+    ))
+    .bind(request.project_id.as_uuid())
+    .bind(request.issue_id.as_uuid())
+    .bind(request.scope.as_str())
+    .bind(association.as_bytes().as_slice())
+    .bind(repository_visibility(&request.visibility))
+    .bind(run_visibility(&request.run_visibility))
+    .bind(selected.as_uuid())
+    .fetch_optional(self.pool())
+    .await
+    .map_err(unavailable)?;
+    Ok(row.map(|Json(row)| row))
+  }
+  async fn issue_pr_recent_runs_before(
+    &self,
+    request: &ReadIssueCodeReviews,
+    association: FactoryDigest,
+    before: octacity_server_factory::FactoryRunId,
+    limit: u16,
+  ) -> Result<Vec<octacity_server_store::IssuePrReworkRun>, StoreError> {
+    let rows: Vec<Json<octacity_server_store::IssuePrReworkRun>> = sqlx::query_scalar(concat!(
+      scoped_pr_history_sql!(concat!("jsonb_build_object('association', recent.document, 'head',recent.intent->'head', 'reasons',",
+        rework_reasons_sql!("recent.intent"), ")"),
+        concat!("CROSS JOIN (SELECT $6::uuid[] AS visible_run_ids,$7::uuid AS before_history,$8::bigint AS history_limit) bounds \
+          CROSS JOIN LATERAL (", include_str!("issue_pr_recent_runs.sql"), ") recent")),
+      "ORDER BY recent.admitted_at DESC,recent.run_id DESC"
+    ))
+    .bind(request.project_id.as_uuid())
+    .bind(request.issue_id.as_uuid())
+    .bind(request.scope.as_str())
+    .bind(association.as_bytes().as_slice())
+    .bind(repository_visibility(&request.visibility))
+    .bind(run_visibility(&request.run_visibility))
+    .bind(before.as_uuid())
+    .bind(i64::from(limit))
+    .fetch_all(self.pool()).await.map_err(unavailable)?;
+    Ok(rows.into_iter().map(|Json(row)| row).collect())
   }
   async fn issue_code_review_observations(
     &self,
@@ -286,6 +442,14 @@ impl IssueCodeReviewStore for PostgresStore {
       request.limit,
       |row: &IssueCodeReviewObservationRecord| row.sequence,
     ))
+  }
+}
+
+fn run_visibility(visibility: &octacity_server_store::FactoryRunListVisibility) -> Option<Vec<uuid::Uuid>> {
+  match visibility.view() {
+    ReadVisibilityView::All => None,
+    ReadVisibilityView::None => Some(Vec::new()),
+    ReadVisibilityView::Restricted(ids) => Some(ids.iter().map(|id| id.as_uuid()).collect()),
   }
 }
 async fn association(

@@ -2763,7 +2763,47 @@ Normalized observations contain only optional safe title/number/navigation/visib
 
 Migration `0090_issue_code_reviews.sql` adds independent scoped associations and append-only observations. PostgreSQL and memory use the ordinary Issue lock, scoped original receipts and shared atomic mutation publication. Association and observation continuations reuse the Issue history page ceiling and are bound to original membership, security partition and current metadata visibility; future positions/watermarks are invalid. Generic audit/outbox facts contain reference digests, without provider title/author/link bodies. Existing tasks, requirements, workflows, primary links and execution records are unaffected by migration or reads.
 
-The 6.11 installed reader now implements this observation port through the existing verified Work adapter host and managed `RepositoryRead` grants. GitHub supplies bounded PR metadata and original-head check pages; a second fake MR vocabulary qualifies the same normalized contract. Current grants are rechecked after reads, without replacing original observation time. Native approval aggregation and complete check summaries remain unavailable. The [review reader protocol](protocols/work-source-reporter-v1.md#independently-installed-review-reader-v1) documents exact bounds, configuration and qualification limits. Review HTTP contracts are described below. Console review cards use the same retained contracts described below; no automatic review provider poller is installed.
+The installed reader implements this observation port through the verified Work adapter host and managed `RepositoryRead` grants. GitHub supplies bounded PR metadata and original-head check pages. A second fake MR vocabulary qualifies the same normalized contract. Current grants are rechecked after reads, without replacing original observation time. Only enrolled Delivery PRs receive automatic monitoring. See the [review reader protocol](protocols/work-source-reporter-v1.md#independently-installed-review-reader-v1) for bounds and configuration.
+
+Enrolled Delivery PRs add the optional `continuation` projection. Migration
+`0154_delivery_pr_monitor_observation.sql` relates each monitor to the exact
+accepted observation in the same Issue, repository association and security
+partition. Poll settlement and rework reconciliation advance that pointer with
+their other state. Preflight feedback remains in history at its original head,
+and explicit refresh never advances the monitor pointer. Previously installed
+monitors have no pointer until the next accepted poll. Older finished monitors
+can report that monitoring ended without inferring the final PR disposition.
+
+Follow-up links and verification require independent visibility of the exact
+Run. The retained trigger categories omit native feedback IDs and text. The
+collection shows up to three authorized recent follow-ups with active work first
+and uses one batched read of their lifecycle and outcomes. A stopped Run derives
+its public cause from the current lifecycle checkpoint or the latest stop in
+the current Flow cycles with no successor retry. The response distinguishes
+`input_preparation_failed`, `execution_timed_out`, `profile_selection_timed_out`
+and `execution_trace_invalid`. When a checkpoint names an invalid context input,
+`failure_input` gives its logical alias. Navigation links use the retained
+Issue–Work association and the current Run grant. Migrations `0155` and `0156` index visible
+follow-ups by monitor, original admission time and Run ID. Hiding a Run takes
+it out of the index while retaining its admission receipt. An exact
+`run_id` selects a historical result without changing
+the current continuation state.
+
+The collection's `latest_publication` points to the newest visible accepted
+branch receipt independently of the recent Run list. The Run collection grant
+filters candidates before selection. If individual Run grants exclude newer
+results, the Server reads further history in indexed batches. It reads a
+replacement publication receipt only after authorizing its Run ID. The trusted publisher
+seals the public verifier proof with new receipts. Migration `0157` indexes
+the accepted receipt and backfills the pointer for historical v14 and v15.
+Collection reads use the receipt and the matching current outbox row. New
+receipts identify the summary operation explicitly. A
+focused historical read can reconstruct verifier proof for a receipt
+recorded before the compact proof was added. If that journal is temporarily
+unavailable, the response exposes `result_pending` so clients can retry. If the
+batch status read fails, the request returns HTTP 503. An empty successful
+exact read means there is no visible matching Run in the response.
+Older follow-ups without a branch update continue to show their Run state.
 
 ### Review attachment and retained HTTP observations
 
@@ -2774,7 +2814,7 @@ and ordinary manual task creation.
 | Method | Path below `/api/v1/projects/{project_id}/issues/{issue_id}` | Behavior |
 | --- | --- | --- |
 | `POST` | `/code-reviews` | Explicit reviewed attachment; requires `Idempotency-Key`, strong Issue `If-Match` and a closed `{selection, binding?}` body. |
-| `GET` | `/code-reviews` | Bounded retained associations, last known facts and current protected-read availability. |
+| `GET` | `/code-reviews` | Bounded retained associations, last known facts, current protected-read availability and optional Delivery continuation. An optional UUID `run_id` selects the exact authorized original or follow-up Run, even if it is older than the recent follow-up list. Cursors are also bound to that filter. |
 | `POST` | `/code-reviews/{review_id}/observations` | Explicit refresh of that original association; requires `Idempotency-Key` and an empty `{}` body. |
 | `GET` | `/code-reviews/{review_id}/observations` | Bounded original per-head observation history. |
 
@@ -2809,8 +2849,9 @@ Neither clears retained observations. Viewing metadata needs Issue view permissi
 a read does not reserve
 an execution, perform a refresh or call a provider.
 
-Successful responses use `Cache-Control: no-store`. Both GETs accept only `after`
-and `limit`, with the shared Issue history ceiling of 200 and common bounded
+Successful responses use `Cache-Control: no-store`. Both GETs accept `after`
+and `limit`. Only the association collection also accepts `run_id`. They use
+the shared Issue history ceiling of 200 and common bounded
 opaque observation cursors. Metadata visibility is applied before membership,
 watermarks and paging. Continuation cannot cross Issues, associations, security
 partitions or changed metadata visibility. Hidden references do not become counts
@@ -2857,8 +2898,9 @@ operation; manual tasks and an empty review collection remain usable. An install
 reader separately controls retained metadata visibility and current read grants,
 so revocation can report `blocked` without hiding already authorized history.
 Console review controls use these routes. Typed server-side Checks/Artifacts
-inspection and its Console panes are described below. These routes
-add no new credentials, schema migration or provider poller.
+inspection and its Console panes are described below. Explicit attachment and
+refresh still use the existing reader and credentials. Migration 0154 supports
+the continuation projection of the separately configured Delivery monitor.
 
 
 ### Console review cards and explicit attachment

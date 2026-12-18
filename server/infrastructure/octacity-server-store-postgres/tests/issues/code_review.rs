@@ -1,6 +1,209 @@
 use super::*;
 use octacity_server_store::*;
 
+fn visited_rework_intents(plan: &serde_json::Value) -> f64 {
+  let rows = |key| plan[key].as_f64().unwrap_or_default();
+  let visited = if plan["Relation Name"] == "delivery_pr_rework_intents" {
+    (rows("Actual Rows") + rows("Rows Removed by Filter") + rows("Rows Removed by Index Recheck"))
+      * rows("Actual Loops")
+  } else {
+    0.0
+  };
+  visited
+    + plan["Plans"]
+      .as_array()
+      .into_iter()
+      .flatten()
+      .map(visited_rework_intents)
+      .sum::<f64>()
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn publication_history_seeks_by_run_grant_and_cursor() {
+  let database = TestDatabase::empty().await;
+  let mut tx = database.pool.begin().await.unwrap();
+  sqlx::raw_sql("CREATE TABLE delivery_pr_rework_intents (monitor_id bigint, run_id uuid PRIMARY KEY,
+      publication_attempt_id uuid, published_at_millis bigint, admitted_at timestamptz, run_visible bool);
+    CREATE INDEX delivery_pr_rework_publication ON delivery_pr_rework_intents
+      (monitor_id, published_at_millis DESC, admitted_at DESC, run_id DESC)
+      WHERE run_visible AND publication_attempt_id IS NOT NULL;
+    CREATE TABLE factory_runs (id uuid PRIMARY KEY, visible bool);
+    INSERT INTO factory_runs SELECT lpad(n::text,32,'0')::uuid,true FROM generate_series(1,4096) n;
+    INSERT INTO delivery_pr_rework_intents SELECT 1,lpad(n::text,32,'0')::uuid,lpad(n::text,32,'0')::uuid,n,to_timestamp(n),true FROM generate_series(1,4096) n;
+    ANALYZE; SET LOCAL plan_cache_mode=force_generic_plan;")
+    .execute(&mut *tx).await.unwrap();
+  const PAGE: &str = concat!(
+    "SELECT candidate.run_id FROM (VALUES (1::bigint)) m(id)
+     CROSS JOIN (SELECT $1::uuid[] AS visible_run_ids,$2::uuid AS before_publication,$3::bigint AS publication_limit) bounds
+     CROSS JOIN LATERAL (", include_str!("../../src/issues/issue_pr_publication_candidates.sql"), ") candidate
+     ORDER BY candidate.published_at_millis DESC,candidate.admitted_at DESC,candidate.run_id DESC"
+  );
+  let uuid = |n| format!("{n:032}").parse::<uuid::Uuid>().unwrap();
+  let prepare = format!("PREPARE issue_pr_plan(uuid[],uuid,bigint) AS {PAGE}");
+  sqlx::raw_sql(sqlx::AssertSqlSafe(prepare.as_str()))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+  for (grant, before, expected, limit, arguments) in [
+    (
+      Some(vec![uuid(1)]),
+      None,
+      vec![uuid(1)],
+      1_i64,
+      "ARRAY['00000000-0000-0000-0000-000000000001']::uuid[],NULL,1",
+    ),
+    (
+      None,
+      Some(uuid(2048)),
+      (2016..2048).rev().map(uuid).collect(),
+      32_i64,
+      "NULL,'00000000-0000-0000-0000-000000002048',32",
+    ),
+  ] {
+    let rows: Vec<uuid::Uuid> = sqlx::query_scalar(PAGE)
+      .bind(&grant)
+      .bind(before)
+      .bind(limit)
+      .fetch_all(&mut *tx)
+      .await
+      .unwrap();
+    assert_eq!(rows, expected);
+    let explain = format!("EXPLAIN (ANALYZE,FORMAT JSON,TIMING OFF) EXECUTE issue_pr_plan({arguments})");
+    let plan: sqlx::types::Json<serde_json::Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(explain.as_str()))
+      .fetch_one(&mut *tx)
+      .await
+      .unwrap();
+    let visited = visited_rework_intents(&plan[0]["Plan"]);
+    assert!(
+      visited <= limit as f64 + 4.0,
+      "publication lookup inspected {visited} intents for a window of {limit}"
+    );
+  }
+  tx.rollback().await.unwrap();
+  database.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn recent_pr_runs_seek_history_and_keep_the_active_run_first() {
+  let database = TestDatabase::empty().await;
+  let mut tx = database.pool.begin().await.unwrap();
+  sqlx::raw_sql(
+    "CREATE TABLE delivery_pr_monitors (id bigint PRIMARY KEY, project_id bigint, issue_id bigint);
+     CREATE TABLE factory_runs (id uuid PRIMARY KEY, state text, visible boolean, admitted_at timestamptz NOT NULL, hidden_at timestamptz);
+     CREATE TABLE issue_work_associations (run_id uuid PRIMARY KEY, project_id bigint, issue_id bigint, document jsonb);
+     INSERT INTO delivery_pr_monitors VALUES (1, 21, 42), (2, 22, 43);
+     INSERT INTO factory_runs
+       SELECT lpad(n::text, 32, '0')::uuid, CASE WHEN n = 1 THEN 'stopped' ELSE 'completed' END,
+         n <> 4096, to_timestamp(LEAST(n, 4094))
+       FROM generate_series(1, 8192) n;
+     INSERT INTO issue_work_associations
+       SELECT id, CASE WHEN ord > 4096 THEN 22 ELSE 21 END, CASE WHEN ord > 4096 THEN 43 ELSE 42 END, to_jsonb(ord)
+       FROM (SELECT id, row_number() OVER (ORDER BY id) AS ord FROM factory_runs) runs;",
+  )
+  .execute(&mut *tx)
+  .await
+  .unwrap();
+  sqlx::raw_sql(include_str!("../../migrations/0143_delivery_pr_rework_admissions.sql"))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+  sqlx::raw_sql(
+    "INSERT INTO delivery_pr_rework_intents
+       SELECT CASE WHEN ord > 4096 THEN 2 ELSE 1 END, sha256(int8send(ord)), id, '{}'::jsonb, ord = 1
+       FROM (SELECT id, row_number() OVER (ORDER BY id) AS ord FROM factory_runs) runs;
+     ANALYZE delivery_pr_monitors; ANALYZE delivery_pr_rework_intents;
+     ANALYZE factory_runs; ANALYZE issue_work_associations;",
+  )
+  .execute(&mut *tx)
+  .await
+  .unwrap();
+  sqlx::raw_sql(include_str!("../../migrations/0155_delivery_pr_rework_history.sql"))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+  sqlx::raw_sql(include_str!(
+    "../../migrations/0156_delivery_pr_rework_visible_history.sql"
+  ))
+  .execute(&mut *tx)
+  .await
+  .unwrap();
+  // An old writer still omits admitted_at, including when completing a rolling update.
+  sqlx::raw_sql(
+    "DELETE FROM delivery_pr_rework_intents WHERE run_id=lpad('4095', 32, '0')::uuid;
+     INSERT INTO delivery_pr_rework_intents (monitor_id, digest, run_id, intent, active)
+     VALUES (1, sha256(int8send(4095)), lpad('4095', 32, '0')::uuid, '{}'::jsonb, false);
+     ANALYZE delivery_pr_rework_intents;",
+  )
+  .execute(&mut *tx)
+  .await
+  .unwrap();
+  const PAGE: &str = concat!(
+    "SELECT recent.document FROM delivery_pr_monitors m
+     CROSS JOIN (VALUES ($2::bigint, NULL::uuid[],NULL::uuid)) bounds(history_limit, visible_run_ids, before_history)
+     CROSS JOIN LATERAL (",
+    include_str!("../../src/issues/issue_pr_recent_runs.sql"),
+    ") recent WHERE m.id = $1
+    ORDER BY recent.active DESC, recent.admitted_at DESC, recent.run_id DESC"
+  );
+  let page_plan = format!("EXPLAIN (ANALYZE, FORMAT JSON, TIMING OFF) {PAGE}");
+  sqlx::query("SET LOCAL plan_cache_mode = force_generic_plan")
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+  for (change, expected) in [
+    (None, &[1, 4095, 4094][..]),
+    (
+      Some("UPDATE factory_runs SET state='completed' WHERE id=lpad('1', 32, '0')::uuid"),
+      &[4095, 4094, 4093],
+    ),
+    (None, &[]),
+  ] {
+    if expected.is_empty() {
+      let runs: Vec<uuid::Uuid> =
+        sqlx::query_scalar("SELECT id FROM factory_runs WHERE id <= lpad('4096', 32, '0')::uuid")
+          .fetch_all(&mut *tx)
+          .await
+          .unwrap();
+      sqlx::query(include_str!("../../src/factory/execution/factory_hide_run.sql"))
+        .bind(10_i64)
+        .bind(runs)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+    if let Some(change) = change {
+      sqlx::query(change).execute(&mut *tx).await.unwrap();
+    }
+    for limit in [1_i64, 3] {
+      let plan: sqlx::types::Json<serde_json::Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(page_plan.as_str()))
+        .bind(1_i64)
+        .bind(limit)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+      let visited = visited_rework_intents(&plan[0]["Plan"]);
+      assert!(
+        visited <= 12.0,
+        "recent Run read inspected {visited} intents for {limit} results"
+      );
+      let rows: Vec<sqlx::types::Json<i64>> = sqlx::query_scalar(PAGE)
+        .bind(1_i64)
+        .bind(limit)
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+      assert_eq!(
+        rows.into_iter().map(|row| row.0).collect::<Vec<_>>(),
+        expected[..expected.len().min(limit as usize)]
+      );
+    }
+  }
+  tx.rollback().await.unwrap();
+  database.cleanup().await;
+}
+
 #[tokio::test]
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn delivery_pr_monitor_enrollment_and_poll_lease_survive_restart() {
@@ -80,6 +283,26 @@ async fn delivery_pr_monitor_enrollment_and_poll_lease_survive_restart() {
       .await
       .unwrap();
   }
+  let review_page = async |owner: &PostgresStore| {
+    let rows = owner.issue_code_reviews(read(&issue, 10)).await.unwrap().items;
+    let row = rows
+      .iter()
+      .find(|row| row.association.id == confirmed.association.id)
+      .unwrap();
+    let manual_row = rows
+      .iter()
+      .find(|row| row.association.id == manual.association.id)
+      .unwrap();
+    assert!(serde_json::to_value(manual_row).unwrap()["monitor"].is_null());
+    serde_json::to_value(row).unwrap()
+  };
+  let waiting = review_page(&store).await;
+  assert_eq!(waiting["monitor"]["status"], "waiting");
+  assert!(waiting["monitor"]["observation"].is_null());
+  assert_eq!(
+    waiting["observation"]["observed_at"],
+    request.observation.observed_at.unix_millis()
+  );
   let first = store.claim_pr_monitors(&scope, at(10), at(20), 5).await.unwrap();
   assert_eq!(first.len(), 1);
   assert!(
@@ -123,6 +346,12 @@ async fn delivery_pr_monitor_enrollment_and_poll_lease_survive_restart() {
       .finish_pr_monitor(&scope, &recovered[0], at(21), at(50), PrMonitorPoll::Unavailable)
       .await
       .unwrap()
+  );
+  let unavailable = review_page(&restarted).await;
+  assert_eq!(unavailable["monitor"]["status"], "unavailable");
+  assert_eq!(
+    unavailable["observation"]["observed_at"],
+    waiting["observation"]["observed_at"]
   );
   assert!(
     store
@@ -218,9 +447,13 @@ async fn delivery_pr_monitor_enrollment_and_poll_lease_survive_restart() {
   assert_eq!(retained_checks.items, checks[..retained_checks.items.len()]);
   observed.check_details = None;
   assert_eq!(retained, observed);
+  assert_eq!(
+    review_page(&store).await["monitor"]["observation"]["observed_at"],
+    at(65).unix_millis()
+  );
   let next = store.claim_pr_monitors(&scope, at(70), at(80), 5).await.unwrap();
   assert_eq!(next.len(), 1);
-  let mut closed = request.observation;
+  let mut closed = request.observation.clone();
   closed.state = Some(IssueCodeReviewState::Merged);
   closed.observed_at = at(71);
   let explicit = store
@@ -237,6 +470,12 @@ async fn delivery_pr_monitor_enrollment_and_poll_lease_survive_restart() {
     .await
     .unwrap();
   assert_eq!(explicit.disposition, MutationDisposition::Applied);
+  let after_manual = review_page(&store).await;
+  assert_eq!(after_manual["observation"]["state"], "merged");
+  assert_eq!(
+    after_manual["monitor"]["observation"]["observed_at"],
+    at(65).unix_millis()
+  );
   let mut earlier = closed.clone();
   earlier.state = Some(IssueCodeReviewState::Open);
   earlier.review = Some("changes_requested".parse().unwrap());
@@ -271,8 +510,11 @@ async fn delivery_pr_monitor_enrollment_and_poll_lease_survive_restart() {
       .latest_issue_code_review_observation(&confirmed.association, &scope)
       .await
       .unwrap(),
-    Some(closed)
+    Some(closed.clone())
   );
+  let finished = review_page(&restarted).await;
+  assert_eq!(finished["monitor"]["status"], "finished");
+  assert_eq!(finished["monitor"]["observation"]["state"], "merged");
   let history = store
     .issue_code_review_observations(read(&issue, 10), confirmed.association.id)
     .await
@@ -331,97 +573,6 @@ enum WaitingPrOperation {
   Reconcile,
 }
 
-async fn admit_monitor_origin(store: &PostgresStore, project_id: ProjectId) -> PublishedFactoryAdmission {
-  use octacity_server_domain::{ArtifactId, IntegrationId, RepositoryId, RepositoryVersion};
-  use octacity_server_factory::*;
-
-  let repository_id = RepositoryId::generate();
-  store
-    .create_repository(management_mutation(CreateRepository {
-      id: repository_id,
-      project_id,
-      name: "delivery".parse().unwrap(),
-      definition: RepositoryDefinition {
-        vcs_integration_id: IntegrationId::generate(),
-        repository_locator: "https://example.test/team/delivery.git".parse().unwrap(),
-        selection: RepositorySelectionPolicy {
-          allowed_references: Default::default(),
-          default_reference: None,
-          allow_exact_revision: true,
-        },
-      },
-      idempotency_key: key("monitor-origin-repository"),
-      published_at: at(1),
-    }))
-    .await
-    .unwrap();
-  let configured = support::factory_configuration::fixture(project_id);
-  let config_id = FactoryConfigurationId::generate();
-  let definition_digest = FactoryDigest::from_bytes([32; 32]);
-  let configuration = FactoryConfiguration::publish(
-    config_id,
-    FactoryConfigurationVersion::INITIAL,
-    project_id,
-    definition_digest,
-    configured.draft.clone(),
-    &configured.choices,
-  )
-  .unwrap();
-  store
-    .create_factory_configuration(management_mutation(CreateFactoryConfiguration {
-      intent: FactoryConfigurationMutationIntent::Create {
-        id: config_id,
-        project_id,
-        definition_digest,
-        draft: configured.draft,
-      },
-      configuration: configuration.clone(),
-      idempotency_key: key("monitor-origin-configuration"),
-      published_at: at(2),
-    }))
-    .await
-    .unwrap();
-  let artifact = |bytes: &[u8]| {
-    FactoryArtifactReference::new(
-      ArtifactId::generate(),
-      FactoryDigest::content_sha256(bytes),
-      bytes.len() as u64,
-    )
-    .unwrap()
-  };
-  let work = WorkEnvelope::new(
-    WorkEnvelopeId::generate(),
-    configuration.reference().clone(),
-    "monitor-origin-work".parse().unwrap(),
-    ExactSubject::new(project_id, repository_id, "base".parse().unwrap()),
-    WorkArtifacts::new(artifact(b"task"), artifact(b"acceptance"), vec![]).unwrap(),
-    WorkClassification::new(WorkPriority::new(1).unwrap(), RiskClass::Low, Default::default()),
-  )
-  .unwrap();
-  let run = FactoryRun::admitted(FactoryRunId::generate(), &work);
-  store
-    .admit_factory_work(management_mutation(AdmitFactoryWork {
-      probe: FactoryAdmissionProbe {
-        source_scope: FactoryWorkSourceScope {
-          source: "manual".parse().unwrap(),
-          security_scope: ManagementSecurityScope::trusted_network(),
-        },
-        external_identity: work.external_identity().clone(),
-        intent_digest: FactoryDigest::content_sha256(b"monitor-origin-work"),
-        idempotency_key: key("monitor-origin-work"),
-      },
-      repository_version: Some(RepositoryVersion::INITIAL),
-      flow: AdmittedFlow::from_configuration(&configuration, &run).unwrap(),
-      work,
-      run,
-      incoming: None,
-      admitted_at: at(3),
-    }))
-    .await
-    .unwrap()
-    .admission
-}
-
 async fn reject_pr_operation_after_lease_expiry(operation: WaitingPrOperation) {
   use octacity_server_factory::{CandidateSubject, FactoryDigest};
   use std::num::NonZeroU16;
@@ -434,8 +585,9 @@ async fn reject_pr_operation_after_lease_expiry(operation: WaitingPrOperation) {
     .await
     .unwrap()
     .issue;
-  let scope = management_mutation(()).audit().security_scope().clone();
-  let origin = admit_monitor_origin(&store, project.id).await;
+  let audit = management_mutation(()).audit().clone();
+  let scope = audit.security_scope().clone();
+  let origin = support::factory_configuration::admit_repository_work(&store, project.id, &audit, at(3)).await;
   let mut request = attach(&issue, "lease-expiry-pr", "42");
   request.observation.draft = Some(false);
   request.provenance = IssueCodeReviewProvenance::Delivery {
@@ -774,6 +926,7 @@ fn attach(issue: &IssueRevision, replay: &str, review: &str) -> AttachIssueCodeR
 }
 fn read(issue: &IssueRevision, limit: u16) -> ReadIssueCodeReviews {
   ReadIssueCodeReviews {
+    run_id: None,
     project_id: issue.project_id,
     issue_id: issue.id,
     scope: management_mutation(()).audit().security_scope().clone(),
@@ -781,6 +934,7 @@ fn read(issue: &IssueRevision, limit: u16) -> ReadIssueCodeReviews {
     after: None,
     limit,
     visibility: IssueCodeReviewRepositoryVisibility::all(),
+    run_visibility: octacity_server_store::FactoryRunListVisibility::all(),
   }
 }
 #[tokio::test]

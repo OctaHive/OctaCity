@@ -687,7 +687,7 @@ impl FlowNodeInput {
       .and_then(|definition| definition.node(&self.node))
       .and_then(crate::FlowNodeDefinition::context_binding)
     {
-      binding.verify(self)?;
+      binding.verify(self, admitted.data_schemas())?;
     }
     Ok(())
   }

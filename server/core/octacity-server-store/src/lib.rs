@@ -68,7 +68,7 @@ pub use factory::execution::factory_build_acceptance::{
   FactoryBuildCancellationStore, FactoryScopedBuildCaller, MAX_FACTORY_BUILD_JOBS,
 };
 pub use factory::execution::factory_public_check_diagnostic::{
-  FactoryPublicCheckDiagnostic, FactoryTerminalCheckDiagnostics,
+  FactoryPublicCheckDiagnostic, FactoryTerminalCheckDiagnostics, PublicCheckBlockerReason,
 };
 pub use factory::sources::RefreshSourceIssueInput;
 pub use factory::sources::factory_source::*;

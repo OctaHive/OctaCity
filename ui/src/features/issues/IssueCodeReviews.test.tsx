@@ -1,12 +1,713 @@
 import { fakeIssueReviewConnections } from '../../../tests/fixtures/issueTestSupport';
 // @vitest-environment jsdom
-import { cleanup, screen, within, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
 import { setup, issue, fakeIssueCodeReviewsApi } from '../../../tests/fixtures/issueTestSupport';
-import { reviewFixture, reviewPage } from '../../../tests/fixtures/issueCodeReviews';
+import {
+  reviewConnectionFixture,
+  reviewFixture,
+  reviewPage,
+  reviewResourcesFixture,
+} from '../../../tests/fixtures/issueCodeReviews';
+import { fakeResultPanels } from '../../../tests/fixtures/issueResultPanels';
+import { focusManager, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter } from 'react-router-dom';
+import { createConsoleQueryClient, queryKeys } from '../../app/query';
+import { ManagementApiError } from '../../api/client';
+import { IssueCodeReviews } from './IssueCodeReviews';
 
 afterEach(cleanup);
+
+it.each([
+  { previousReads: 'none', stillMissing: false },
+  { previousReads: 'none', stillMissing: true },
+  { previousReads: 'monitor polling', stillMissing: true },
+  { previousReads: 'compact summary', stillMissing: true },
+  { previousReads: 'Results focus', stillMissing: true },
+])(
+  'shares one discovery budget across PRs after $previousReads ($stillMissing still missing)',
+  async ({ previousReads, stillMissing }) => {
+    vi.useFakeTimers();
+    const closed = reviewFixture();
+    closed.observation!.state = 'closed';
+    closed.continuation = { state: 'closed', reasons: [], runs: [] };
+    const recent = reviewFixture();
+    recent.association.id = 'cd'.repeat(32);
+    recent.association.sequence = 2;
+    recent.association.selection.item.item = 'native-mr-43';
+    recent.association.provenance = { kind: 'delivery', receipt: 'ef'.repeat(32) };
+    recent.observation!.number = 'PR-43';
+    const manualAttachment = reviewFixture();
+    manualAttachment.association.id = 'bc'.repeat(32);
+    manualAttachment.association.sequence = 3;
+    manualAttachment.association.selection.item.item = 'native-mr-44';
+    manualAttachment.observation!.number = 'PR-44';
+    const newReviews = [recent, manualAttachment];
+    const rows = previousReads === 'monitor polling' ? [closed] : [closed, ...newReviews];
+    if (previousReads === 'monitor polling') {
+      closed.observation!.state = 'open';
+      closed.continuation.state = 'waiting_review';
+    }
+    const list = vi.fn(async () => reviewPage(structuredClone(rows)));
+    const client = createConsoleQueryClient();
+    const api = { ...fakeIssueCodeReviewsApi(), list };
+    const view = (compact: boolean) => (
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <IssueCodeReviews issue={issue} api={api} compact={compact} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    try {
+      const { rerender } = render(view(previousReads === 'compact summary'));
+      await act(() => vi.advanceTimersByTimeAsync(10));
+      expect(list).toHaveBeenCalledTimes(1);
+      if (previousReads === 'monitor polling') {
+        await act(() => vi.advanceTimersByTimeAsync(45_000));
+        expect(list).toHaveBeenCalledTimes(4);
+        closed.observation!.state = 'closed';
+        closed.continuation.state = 'closed';
+        rows.push(...newReviews);
+        await act(() => vi.advanceTimersByTimeAsync(15_000));
+        expect(list).toHaveBeenCalledTimes(5);
+      }
+      if (previousReads === 'compact summary' || previousReads === 'Results focus') {
+        for (let change = 0; change < 3; change += 1) {
+          focusManager.setFocused(false);
+          await act(async () => {
+            focusManager.setFocused(true);
+            await vi.advanceTimersByTimeAsync(10);
+          });
+        }
+        expect(list).toHaveBeenCalledTimes(4);
+        if (previousReads === 'compact summary') {
+          rerender(view(false));
+          await act(() => vi.advanceTimersByTimeAsync(10));
+        }
+      }
+      expect(screen.getByText('PR closed')).toBeTruthy();
+      let normalReads = list.mock.calls.length;
+
+      if (previousReads === 'monitor polling') {
+        recent.continuation = { state: 'waiting_review', reasons: [], runs: [] };
+        await act(() => vi.advanceTimersByTimeAsync(15_000));
+        expect(list).toHaveBeenCalledTimes(normalReads + 1);
+        expect(screen.getByText('Waiting for human review')).toBeTruthy();
+        normalReads += 1;
+      }
+      recent.observation!.state = 'merged';
+      recent.continuation = { state: 'merged', reasons: [], runs: [] };
+      if (!stillMissing) {
+        manualAttachment.observation!.state = 'closed';
+        manualAttachment.continuation = { state: 'closed', reasons: [], runs: [] };
+      }
+      await act(() => vi.advanceTimersByTimeAsync(15_000));
+      expect(list).toHaveBeenCalledTimes(normalReads + 1);
+      expect(screen.getByText('PR merged')).toBeTruthy();
+
+      await act(() => vi.advanceTimersByTimeAsync(30_000));
+      expect(list).toHaveBeenCalledTimes(normalReads + (stillMissing ? 3 : 1));
+      await act(() => vi.advanceTimersByTimeAsync(120_000));
+      expect(list).toHaveBeenCalledTimes(normalReads + (stillMissing ? 3 : 1));
+    } finally {
+      focusManager.setFocused(undefined);
+      vi.useRealTimers();
+    }
+  },
+);
+
+function publishedReview(sequence: number) {
+  const review = reviewFixture();
+  review.association.sequence = sequence;
+  review.association.id = String(sequence).padStart(64, '0');
+  review.association.selection.item.item = `native-mr-${sequence}`;
+  review.association.provenance = {
+    kind: 'delivery',
+    receipt: String(sequence + 5).padStart(64, '0'),
+  };
+  review.observation!.number = `PR-${sequence}`;
+  return review;
+}
+
+it('keeps new PRs from the third discovery response in the same series', async () => {
+  vi.useFakeTimers();
+  const rows = [reviewFixture()];
+  const list = vi.fn(async () => reviewPage(structuredClone(rows)));
+  try {
+    render(
+      <QueryClientProvider client={createConsoleQueryClient()}>
+        <MemoryRouter>
+          <IssueCodeReviews issue={issue} api={{ ...fakeIssueCodeReviewsApi(), list }} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await act(() => vi.advanceTimersByTimeAsync(31_000));
+    expect(list).toHaveBeenCalledTimes(3);
+
+    rows.push(publishedReview(2));
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    expect(screen.getByRole('heading', { name: /PR-2/ })).toBeTruthy();
+    expect(list).toHaveBeenCalledTimes(4);
+    await act(() => vi.advanceTimersByTimeAsync(90_000));
+    expect(list).toHaveBeenCalledTimes(4);
+
+    focusManager.setFocused(false);
+    await act(async () => {
+      focusManager.setFocused(true);
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(list).toHaveBeenCalledTimes(5);
+  } finally {
+    cleanup();
+    focusManager.setFocused(undefined);
+    vi.useRealTimers();
+  }
+});
+
+it('restarts one discovery series when new PRs appear after the previous budget is spent', async () => {
+  vi.useFakeTimers();
+  const rows = [reviewFixture()];
+  const list = vi.fn(async () => reviewPage(structuredClone(rows)));
+  try {
+    render(
+      <QueryClientProvider client={createConsoleQueryClient()}>
+        <MemoryRouter>
+          <IssueCodeReviews issue={issue} api={{ ...fakeIssueCodeReviewsApi(), list }} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await act(() => vi.advanceTimersByTimeAsync(46_000));
+    expect(list).toHaveBeenCalledTimes(4);
+
+    const recent = publishedReview(2);
+    rows.push(recent, publishedReview(3));
+    focusManager.setFocused(false);
+    await act(async () => {
+      focusManager.setFocused(true);
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(list).toHaveBeenCalledTimes(5);
+    expect(screen.getByRole('heading', { name: /PR-2/ })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: /PR-3/ })).toBeTruthy();
+
+    recent.observation!.state = 'merged';
+    recent.continuation = { state: 'merged', reasons: [], runs: [] };
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    expect(screen.getByText('PR merged')).toBeTruthy();
+    rows.push(publishedReview(4));
+    await act(() => vi.advanceTimersByTimeAsync(90_000));
+    expect(screen.getByRole('heading', { name: /PR-4/ })).toBeTruthy();
+    expect(list).toHaveBeenCalledTimes(8);
+  } finally {
+    cleanup();
+    focusManager.setFocused(undefined);
+    vi.useRealTimers();
+  }
+});
+
+it.each([1, 3])(
+  'keeps %i spent discovery retries when returning to the first page',
+  async (spent) => {
+    vi.useFakeTimers();
+    const firstPage = Array.from({ length: 20 }, (_, index) => publishedReview(index + 1));
+    const list = vi.fn(async (_project: string, _issue: string, after: string | null) =>
+      after
+        ? reviewPage([publishedReview(21)])
+        : { ...reviewPage(firstPage), next_cursor: 'page-2' },
+    );
+    try {
+      render(
+        <QueryClientProvider client={createConsoleQueryClient()}>
+          <MemoryRouter>
+            <IssueCodeReviews issue={issue} api={{ ...fakeIssueCodeReviewsApi(), list }} />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      await act(() => vi.advanceTimersByTimeAsync(spent * 15_000 + 10));
+      expect(list).toHaveBeenCalledTimes(1 + spent);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(screen.getByRole('heading', { name: /PR-21/ })).toBeTruthy();
+      expect(list).toHaveBeenCalledTimes(2 + spent);
+      fireEvent.click(screen.getByRole('button', { name: 'First page' }));
+      await act(() => vi.advanceTimersByTimeAsync(10));
+      expect(screen.getByRole('heading', { name: /^PR-1 ·/ })).toBeTruthy();
+      expect(list).toHaveBeenCalledTimes(3 + spent);
+
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(list).toHaveBeenCalledTimes(6);
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it('keeps the third discovery response in its series when Checks receives it on another page', async () => {
+  vi.useFakeTimers();
+  const rows = [reviewFixture()];
+  let firstPageReads = 0;
+  let thirdRetrySignal: AbortSignal | undefined;
+  let finishThirdRetry!: (page: ReturnType<typeof reviewPage>) => void;
+  const thirdRetry = new Promise<ReturnType<typeof reviewPage>>((resolve) => {
+    finishThirdRetry = resolve;
+  });
+  const list = vi.fn(
+    async (_project: string, _issue: string, after: string | null, signal?: AbortSignal) => {
+      if (after) {
+        throw new ManagementApiError({
+          code: 'invalid_request',
+          status: 400,
+          message: 'Review cursor expired',
+          requestId: null,
+          retryAfterMilliseconds: null,
+        });
+      }
+      firstPageReads += 1;
+      if (firstPageReads === 5) {
+        thirdRetrySignal = signal;
+        return thirdRetry;
+      }
+      return reviewPage(structuredClone(rows));
+    },
+  );
+  const results = () => within(screen.getByRole('region', { name: 'Pull and merge requests' }));
+  const advance = (milliseconds: number) => act(() => vi.advanceTimersByTimeAsync(milliseconds));
+  const panels = fakeResultPanels(vi);
+  panels.externalChecks.mockImplementation(async (_project, _issue, association) => ({
+    association: rows.find((row) => row.association.id === association)!.association,
+    availability: 'available',
+    coverage: 'partial',
+    source: 'external_ci',
+    items: [],
+    next_cursor: null,
+  }));
+  try {
+    const { router } = setup(
+      `/projects/delivery/issues/${issue.id}?section=results&result_pane=checks&review_after=stale`,
+      undefined,
+      { issueCodeReviewsApi: { ...fakeIssueCodeReviewsApi(), list }, issueResultPanelsApi: panels },
+    );
+    await act(() => vi.dynamicImportSettled());
+    await advance(100);
+    expect(firstPageReads).toBe(1);
+    fireEvent.click(results().getByRole('button', { name: 'First page' }));
+    await advance(46_000);
+    expect(firstPageReads).toBe(5);
+    expect(thirdRetrySignal?.aborted).toBe(false);
+
+    await act(async () => {
+      await router.navigate(-1);
+    });
+    await advance(10);
+    expect(results().getByRole('button', { name: 'First page' })).toBeTruthy();
+    expect(thirdRetrySignal?.aborted).toBe(false);
+
+    rows.push(publishedReview(2));
+    await act(async () => {
+      finishThirdRetry(reviewPage(structuredClone(rows)));
+    });
+    await advance(10);
+    expect(screen.getByRole('region', { name: 'External CI · PR-2' })).toBeTruthy();
+
+    fireEvent.click(results().getByRole('button', { name: 'First page' }));
+    await advance(10);
+    expect(results().getByRole('heading', { name: /^PR-2 ·/ })).toBeTruthy();
+    expect(firstPageReads).toBe(6);
+    await advance(60_000);
+    expect(firstPageReads).toBe(6);
+  } finally {
+    cleanup();
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  ['profile_selection_timed_out', /The configured profile-selection deadline expired/],
+  ['execution_trace_invalid', /The execution journal failed verification/],
+] as const)('shows the saved %s on the Issue and its stopped Run', async (reason, message) => {
+  const row = reviewFixture();
+  row.continuation = {
+    state: 'blocked',
+    reason,
+    reasons: [],
+    runs: [{ run_id: 'rework-run', state: 'stopped', head: 'base', reasons: [], failure: reason }],
+  };
+  const list = vi.fn(async () => reviewPage([row]));
+  render(
+    <QueryClientProvider client={createConsoleQueryClient()}>
+      <MemoryRouter>
+        <IssueCodeReviews issue={issue} api={{ ...fakeIssueCodeReviewsApi(), list }} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  const panel = await screen.findByRole('region', { name: 'Delivery continuation' });
+  expect(within(panel).getAllByText(message)).toHaveLength(2);
+});
+
+it.each(['empty', 'pending', 'unverified'] as const)(
+  'backs off legacy proof reads and resets after recovery (%s cache)',
+  async (cached) => {
+    vi.useFakeTimers();
+    const row = reviewFixture();
+    const run = 'previous-publication';
+    const commit = 'a'.repeat(40);
+    row.continuation = {
+      state: 'closed',
+      reasons: [],
+      runs: [],
+      latest_publication: { run_id: run, verified_commit: commit, summary: 'confirmed' },
+    };
+    const client = createConsoleQueryClient();
+    if (cached !== 'empty') {
+      client.setQueryData(
+        queryKeys.issuePrContinuation(row.association.project_id, row.association.issue_id, run),
+        reviewPage([
+          {
+            ...row,
+            continuation: {
+              state: 'closed',
+              reasons: [],
+              runs: [
+                {
+                  run_id: run,
+                  state: 'completed',
+                  head: 'base',
+                  reasons: [],
+                  verified_commit: commit,
+                  summary: 'confirmed',
+                  ...(cached === 'pending' && { result_pending: true }),
+                },
+              ],
+            },
+          },
+        ]),
+      );
+    }
+    let response: 'unavailable' | 'pending' | 'verified' = 'unavailable';
+    const list = vi.fn(
+      async (
+        _project: string,
+        _issue: string,
+        _after: string | null,
+        _signal?: AbortSignal,
+        id?: string,
+      ) => {
+        if (!id) return reviewPage([row]);
+        if (response === 'unavailable')
+          throw new ManagementApiError({
+            status: 503,
+            code: 'unavailable',
+            message: 'A required server dependency is unavailable',
+            requestId: null,
+            retryAfterMilliseconds: null,
+          });
+        return reviewPage([
+          {
+            ...row,
+            continuation: {
+              state: 'closed',
+              reasons: [],
+              runs: [
+                {
+                  run_id: run,
+                  state: 'completed',
+                  head: 'base',
+                  reasons: [],
+                  verified_commit: commit,
+                  ...(response === 'pending'
+                    ? { result_pending: true }
+                    : {
+                        verification: { protected_checks_passed: true, passed_public_targets: [] },
+                      }),
+                },
+              ],
+            },
+          },
+        ]);
+      },
+    );
+    try {
+      render(
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <IssueCodeReviews issue={issue} api={{ ...fakeIssueCodeReviewsApi(), list }} />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      const proofReads = () => list.mock.calls.filter((args) => args[4] === run).length;
+      await act(() => vi.advanceTimersByTimeAsync(46_000));
+      const panel = within(screen.getByRole('region', { name: 'Delivery continuation' }));
+      expect(panel.getByText(commit)).toBeTruthy();
+      expect(
+        panel.getByText('The publication result is temporarily unavailable. This view will retry.'),
+      ).toBeTruthy();
+      expect(proofReads()).toBe(4);
+      await act(() => vi.advanceTimersByTimeAsync(58_000));
+      expect(proofReads()).toBe(4);
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
+      expect(proofReads()).toBe(5);
+      response = 'pending';
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(proofReads()).toBe(6);
+      expect(panel.getByText(commit)).toBeTruthy();
+      response = 'unavailable';
+      await act(() => vi.advanceTimersByTimeAsync(15_000));
+      expect(proofReads()).toBe(7);
+      await act(() => vi.advanceTimersByTimeAsync(15_000));
+      expect(proofReads()).toBe(8);
+      response = 'verified';
+      await act(() => vi.advanceTimersByTimeAsync(15_000));
+      expect(proofReads()).toBe(9);
+      expect(panel.getByText('Protected checks passed')).toBeTruthy();
+      expect(panel.queryByText(/The publication result is temporarily unavailable/)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each(['running', 'stopped'] as const)(
+  'keeps refreshing a closed PR until its %s rework is cancelled',
+  async (stateBeforeCancellation) => {
+    vi.useFakeTimers();
+    const row: ReturnType<typeof reviewFixture> = {
+      ...reviewFixture(),
+      continuation: {
+        state: 'closed',
+        reasons: [],
+        runs: [{ run_id: 'rework-run', state: 'running', head: 'base', reasons: [] }],
+      },
+    };
+    const list = vi.fn(async () => reviewPage([structuredClone(row)]));
+    try {
+      render(
+        <QueryClientProvider client={createConsoleQueryClient()}>
+          <MemoryRouter>
+            <IssueCodeReviews issue={issue} api={{ ...fakeIssueCodeReviewsApi(), list }} />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      await act(() => vi.advanceTimersByTimeAsync(10));
+      const panel = screen.getByRole('region', { name: 'Delivery continuation' });
+      expect(within(panel).getByText('PR closed')).toBeTruthy();
+      if (stateBeforeCancellation === 'stopped') {
+        row.continuation!.runs[0] = { ...row.continuation!.runs[0]!, state: 'stopped' };
+        await act(() => vi.advanceTimersByTimeAsync(15_010));
+        expect(within(panel).getByText('Stopped')).toBeTruthy();
+      }
+      row.continuation!.runs[0] = { ...row.continuation!.runs[0]!, state: 'cancelled' };
+      await act(() => vi.advanceTimersByTimeAsync(15_010));
+      expect(within(panel).getByText('Cancelled')).toBeTruthy();
+      const count = list.mock.calls.length;
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(list).toHaveBeenCalledTimes(count);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each([false, true])(
+  'restarts bounded discovery when a legacy Run disappears after pending proof (%s)',
+  async (initiallyPending) => {
+    vi.useFakeTimers();
+    let pending = initiallyPending;
+    const row = reviewFixture();
+    const run = 'previous-publication';
+    const commit = 'a'.repeat(40);
+    row.continuation = {
+      state: 'closed',
+      reasons: [],
+      runs: [],
+      latest_publication: { run_id: run, verified_commit: commit, summary: 'confirmed' },
+    };
+    const list = vi.fn(
+      async (
+        _project: string,
+        _issue: string,
+        _after: string | null,
+        _signal?: AbortSignal,
+        id?: string,
+      ) => {
+        if (!id) return reviewPage([row]);
+        return reviewPage(
+          pending
+            ? [
+                {
+                  ...row,
+                  continuation: {
+                    state: 'closed',
+                    reasons: [],
+                    runs: [
+                      {
+                        run_id: run,
+                        state: 'completed',
+                        head: 'base',
+                        reasons: [],
+                        verified_commit: commit,
+                        result_pending: true,
+                      },
+                    ],
+                  },
+                },
+              ]
+            : [],
+        );
+      },
+    );
+    try {
+      render(
+        <QueryClientProvider client={createConsoleQueryClient()}>
+          <MemoryRouter>
+            <IssueCodeReviews issue={issue} api={{ ...fakeIssueCodeReviewsApi(), list }} />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      const proofReads = () => list.mock.calls.filter((args) => args[4] === run).length;
+      await act(() => vi.advanceTimersByTimeAsync(46_000));
+      expect(proofReads()).toBe(4);
+      await act(() => vi.advanceTimersByTimeAsync(120_000));
+      expect(proofReads()).toBe(initiallyPending ? 12 : 4);
+      if (!initiallyPending) return;
+
+      pending = false;
+      await act(() => vi.advanceTimersByTimeAsync(30_000));
+      expect(proofReads()).toBe(14);
+      pending = true;
+      await act(() => vi.advanceTimersByTimeAsync(15_000));
+      expect(proofReads()).toBe(15);
+      expect(
+        screen.getByText(
+          'The publication result is temporarily unavailable. This view will retry.',
+        ),
+      ).toBeTruthy();
+
+      pending = false;
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(proofReads()).toBe(19);
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(proofReads()).toBe(19);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it('shows queued PR rework and keeps the previous verified commit separate from the observed head', async () => {
+  const review = reviewFixture();
+  const head = 'a'.repeat(40);
+  const verified = 'b'.repeat(40);
+  const row: ReturnType<typeof reviewFixture> = {
+    ...review,
+    observation: { ...review.observation!, head, url: 'https://github.example/team/code/pull/42' },
+    continuation: {
+      state: 'queued',
+      observed_at: 1700000000000,
+      head,
+      reasons: ['required_check'],
+      origin_run_id: 'original-delivery',
+      runs: [
+        {
+          run_id: 'rework-run',
+          state: 'completed',
+          head: 'c'.repeat(40),
+          reasons: ['human_review'],
+          verified_commit: verified,
+        },
+      ],
+    },
+  };
+  const reviews = {
+    ...fakeIssueCodeReviewsApi(),
+    list: vi.fn().mockResolvedValue(reviewPage([row])),
+  };
+  setup(`/projects/delivery/issues/${issue.id}?section=results`, undefined, {
+    issueCodeReviewsApi: reviews,
+  });
+  const panel = await screen.findByRole('region', { name: 'Delivery continuation' });
+  expect(within(panel).getByText('Rework queued')).toBeTruthy();
+  expect(within(panel).getByText('Required check failed')).toBeTruthy();
+  expect(within(panel).getByRole('link', { name: head }).getAttribute('href')).toBe(
+    `https://github.example/team/code/commit/${head}`,
+  );
+  expect(within(panel).getByRole('link', { name: verified }).getAttribute('href')).toBe(
+    `https://github.example/team/code/commit/${verified}`,
+  );
+  expect(
+    within(panel).getByRole('link', { name: 'Original Delivery Run' }).getAttribute('href'),
+  ).toBe('/factory/original-delivery');
+  expect(within(panel).getByRole('link', { name: 'Rework Run' }).getAttribute('href')).toBe(
+    '/factory/rework-run',
+  );
+});
+
+it.each([false, true])(
+  'shows the latest publication outside recent Runs (legacy receipt: %s)',
+  async (legacy) => {
+    const review = reviewFixture();
+    const commit = 'd'.repeat(40);
+    const verification = { protected_checks_passed: true, passed_public_targets: ['ui:unit'] };
+    review.observation!.url = 'https://github.example/team/code/pull/42';
+    review.continuation = {
+      state: 'merged',
+      reasons: [],
+      runs: [{ run_id: 'recent-run', state: 'cancelled', head: 'base', reasons: [] }],
+      latest_publication: {
+        run_id: 'published-run',
+        verified_commit: commit,
+        summary: 'confirmed',
+        ...(legacy ? {} : { verification }),
+      },
+    };
+    const list = vi.fn(
+      async (
+        _project: string,
+        _issue: string,
+        _after: string | null,
+        _signal?: AbortSignal,
+        run?: string,
+      ) =>
+        reviewPage(
+          run === 'published-run'
+            ? [
+                {
+                  ...review,
+                  continuation: {
+                    state: 'merged',
+                    reasons: [],
+                    runs: [
+                      {
+                        run_id: run,
+                        state: 'completed',
+                        head: 'base',
+                        reasons: [],
+                        verified_commit: commit,
+                        verification,
+                      },
+                    ],
+                  },
+                },
+              ]
+            : [review],
+        ),
+    );
+    setup(`/projects/delivery/issues/${issue.id}?section=results`, undefined, {
+      issueCodeReviewsApi: { ...fakeIssueCodeReviewsApi(), list },
+    });
+    const panel = await screen.findByRole('region', { name: 'Delivery continuation' });
+    expect(within(panel).getByRole('link', { name: commit }).getAttribute('href')).toBe(
+      `https://github.example/team/code/commit/${commit}`,
+    );
+    expect(await within(panel).findByText('ui:unit')).toBeTruthy();
+    expect(list.mock.calls.filter((args) => args[4] === 'published-run')).toHaveLength(
+      legacy ? 1 : 0,
+    );
+  },
+);
+
 it('opens retained PR/MR facts from the compact summary in Results without selecting or starting a Run', async () => {
   const reviews = {
     ...fakeIssueCodeReviewsApi(),
@@ -161,12 +862,6 @@ it('attaches only a selected authorized code repository after a frozen current-v
     expect.any(AbortSignal),
   );
 });
-import {
-  reviewConnectionFixture,
-  reviewResourcesFixture,
-} from '../../../tests/fixtures/issueCodeReviews';
-import { ManagementApiError } from '../../api/client';
-
 it('keeps the original execution head historical after the review advances and pages its retained observations on demand', async () => {
   const review = reviewFixture();
   review.association.binding = {
@@ -334,7 +1029,6 @@ it('pages one bounded review collection without losing selected execution and re
     within(section).getByRole('heading', { name: 'PR-99 · Preserve manual tasks <script>' }),
   ).toBeTruthy();
 });
-import { queryKeys } from '../../app/query';
 
 it('preserves manual creation when review reads are unavailable and needs no connection for the task', async () => {
   const reviews = {

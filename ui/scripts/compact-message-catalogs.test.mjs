@@ -115,3 +115,21 @@ test('preserves words and literal reference markers beyond the compact dictionar
   );
   assert.deepEqual(enMessages, messages);
 });
+
+test('packs recurring short words together with their preceding space', async () => {
+  const messages = Object.fromEntries(
+    Array.from({ length: 64 }, (_, index) => [
+      `example.action${index}`,
+      `Rule ${index}${index % 2 ? ' ' : '  '}the input`,
+    ]),
+  );
+  const { code } = await compactMessageCatalogs().transform(
+    `export const enMessages = ${JSON.stringify(messages)};`,
+    '/src/app/presentation/messages.en.ts',
+  );
+  assert.equal(code.split(' the').length - 1, 1);
+  const { enMessages } = await import(
+    `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`
+  );
+  assert.deepEqual(enMessages, messages);
+});

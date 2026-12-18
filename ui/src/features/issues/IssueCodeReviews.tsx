@@ -1,13 +1,19 @@
 import { IssueCodeReviewRefresh } from './IssueCodeReviewRefresh';
 import { IssueCodeReviewHistory } from './IssueCodeReviewHistory';
 import { ReviewObservation } from './IssueCodeReviewObservation';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { IssueCodeReviewAttachment } from './IssueCodeReviewAttachment';
-import { useQuery } from '@tanstack/react-query';
+import { hashKey, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
 import { queryKeys } from '../../app/query';
 import { usePresentation } from '../../app/presentation/PresentationProvider';
 import { QueryContent, QueryEmptyNotice } from '../../shared/QueryStateNotice';
+import { PrContinuation } from '../../shared/PrContinuation';
+import {
+  issuePrListRefresh,
+  watchIssuePrDiscovery,
+  type IssuePrDiscovery,
+} from '../../api/issueCodeReviewList';
 import type { Issue } from './api';
 import type { IssueCodeReview, IssueCodeReviewsApi, IssueReviewConnections } from './codeReviewApi';
 import styles from './Issues.module.css';
@@ -32,11 +38,35 @@ export function IssueCodeReviews({
   const [attaching, setAttaching] = useState(false);
   const [params, setParams] = useSearchParams();
   const after = compact ? null : params.get('review_after');
+  const client = useQueryClient();
+  const queryKey = useMemo(
+    () => queryKeys.issueCodeReviews(issue.project_id, issue.id, after),
+    [issue.project_id, issue.id, after],
+  );
+  const discoveryRef = useRef<{
+    client: QueryClient;
+    scope: string;
+    budget: IssuePrDiscovery;
+  } | null>(null);
   const query = useQuery({
-    queryKey: queryKeys.issueCodeReviews(issue.project_id, issue.id, after),
+    queryKey,
     gcTime: 0,
+    refetchOnWindowFocus: !after,
     queryFn: ({ signal }) => api.list(issue.project_id, issue.id, after, signal),
+    refetchInterval: issuePrListRefresh,
   });
+  useEffect(() => {
+    if (after || compact) return;
+    // Keep the budget in the view while pagination evicts individual cached pages.
+    const scope = hashKey(queryKey);
+    const previous = discoveryRef.current;
+    const budget =
+      previous?.client === client && previous.scope === scope
+        ? previous.budget
+        : { retries: 0, lastSeenSequence: 0 };
+    discoveryRef.current = { client, scope, budget };
+    return watchIssuePrDiscovery(client, queryKey, budget);
+  }, [after, client, compact, queryKey]);
   const title = t(compact ? 'issueReviews.summary' : 'issueReviews.title');
   function location(id: string) {
     const next = new URLSearchParams(params);
@@ -79,7 +109,12 @@ export function IssueCodeReviews({
                 {data.items.map((review) => (
                   <li key={review.association.id}>
                     {compact ? (
-                      <Link to={location(review.association.id)}>{reviewLabel(review)}</Link>
+                      <>
+                        <Link to={location(review.association.id)}>{reviewLabel(review)}</Link>
+                        {review.continuation && (
+                          <p>{t(`prContinuation.state.${review.continuation.state}`)}</p>
+                        )}
+                      </>
                     ) : (
                       <ReviewCard review={review} issue={issue} api={api} />
                     )}
@@ -148,6 +183,13 @@ function ReviewCard({
         </p>
       ) : null}
       <ReviewObservation observation={review.observation} />
+      {review.continuation && (
+        <PrContinuation
+          continuation={review.continuation}
+          reviewUrl={review.observation?.url}
+          publicationReader={{ projectId: issue.project_id, issueId: issue.id, list: api.list }}
+        />
+      )}
       <IssueCodeReviewRefresh issue={issue} review={review} api={api} />
       <details>
         <summary>{t('issueReviews.provenance')}</summary>

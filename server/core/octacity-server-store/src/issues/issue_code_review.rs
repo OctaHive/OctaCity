@@ -205,6 +205,8 @@ pub struct IssueCodeReviewRow {
   pub association: IssueCodeReviewAssociation,
   /// Latest retained safe observation, possibly stale or blocked.
   pub observation: Option<IssueCodeReviewObservation>,
+  /// Monitor enrolled for this exact review under the same security scope.
+  pub monitor: Option<crate::IssuePrMonitor>,
 }
 /// Internal bounded observation cursor, wrapped by the common application opaque codec.
 #[derive(Clone, Debug)]
@@ -217,6 +219,10 @@ pub struct ReadIssueCodeReviews {
   pub scope: ManagementSecurityScope,
   /// Current native repository metadata visibility, checked before membership/order/cursors.
   pub visibility: IssueCodeReviewRepositoryVisibility,
+  /// Project Run collection grant, applied before choosing recent Runs and publications.
+  pub run_visibility: crate::FactoryRunListVisibility,
+  /// Select only monitors linked to this exact original or follow-up Run.
+  pub run_id: Option<octacity_server_factory::FactoryRunId>,
   /// Original observed membership; absent starts a fresh observation.
   pub boundary: Option<u64>,
   /// Original local association sequence.
@@ -283,6 +289,38 @@ pub trait IssueCodeReviewStore: IssueStore {
   ) -> Result<IssueCodeReviewStorePage<IssueCodeReviewObservationRecord>, StoreError>;
   /// Retained safe metadata only; never contacts a provider.
   async fn issue_code_reviews(&self, request: ReadIssueCodeReviews) -> Result<IssueCodeReviewStorePage, StoreError>;
+
+  /// Next batch of publication IDs in descending order, without loading receipts.
+  async fn issue_pr_publication_candidates(
+    &self,
+    _: &ReadIssueCodeReviews,
+    _: FactoryDigest,
+    _: octacity_server_factory::FactoryRunId,
+    _: u16,
+  ) -> Result<Vec<octacity_server_factory::FactoryRunId>, StoreError> {
+    Ok(Vec::new())
+  }
+
+  /// Reads the accepted receipt of one authorized publication candidate.
+  async fn issue_pr_publication(
+    &self,
+    _: &ReadIssueCodeReviews,
+    _: FactoryDigest,
+    _: octacity_server_factory::FactoryRunId,
+  ) -> Result<Option<crate::IssuePrPublishedRun>, StoreError> {
+    Ok(None)
+  }
+
+  /// Next metadata-only history batch, after an already examined Run.
+  async fn issue_pr_recent_runs_before(
+    &self,
+    _: &ReadIssueCodeReviews,
+    _: FactoryDigest,
+    _: octacity_server_factory::FactoryRunId,
+    _: u16,
+  ) -> Result<Vec<crate::IssuePrReworkRun>, StoreError> {
+    Ok(Vec::new())
+  }
 }
 pub(crate) fn invalid_issue_code_review() -> StoreError {
   StoreError::invalid(

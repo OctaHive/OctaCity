@@ -5,14 +5,15 @@ import {
   requireManagementResponse,
   type IdempotencyRequestHeaders,
 } from '../../api/client';
+import { createIssueCodeReviewList, REVIEW_PAGE_LIMIT } from '../../api/issueCodeReviewList';
 
-const REVIEW_PAGE_LIMIT = 20;
 export type IssueCodeReview = components['schemas']['IssueCodeReviewProjection'];
 export type ReviewAttachment = components['schemas']['AttachIssueCodeReviewRequest'];
 
 /** Retained reads share the generated management transport; none dispatches a provider. */
 export function createIssueCodeReviewsApi(client = managementApi) {
   return {
+    ...createIssueCodeReviewList(client),
     async refresh(
       project_id: string,
       issue_id: string,
@@ -64,19 +65,6 @@ export function createIssueCodeReviewsApi(client = managementApi) {
           await client.POST('/api/v1/projects/{project_id}/issues/{issue_id}/code-reviews', {
             params: { path: { project_id, issue_id }, header: headers },
             body,
-          })
-        ).data,
-      );
-    },
-    async list(project_id: string, issue_id: string, after: string | null, signal?: AbortSignal) {
-      return requireManagementResponse(
-        (
-          await client.GET('/api/v1/projects/{project_id}/issues/{issue_id}/code-reviews', {
-            params: {
-              path: { project_id, issue_id },
-              query: { limit: REVIEW_PAGE_LIMIT, ...(after ? { after } : {}) },
-            },
-            signal: signal ?? null,
           })
         ).data,
       );

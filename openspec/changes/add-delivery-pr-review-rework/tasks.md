@@ -21,6 +21,6 @@
 
 ## 5. Show and qualify the complete journey
 
-- [ ] 5.1 Extend the existing scoped Issue and Run views. Test waiting, queued, active, blocked and terminal states, last observation time, safe failure reasons, exact SHA links and historical verification results.
-- [ ] 5.2 Cover review-driven and check-driven rework through the released preset in a disposable test environment. Verify restart deduplication, exact verified commit publication to the existing PR, the conflict path and a second observation cycle for the new head.
-- [ ] 5.3 Document enablement, eligible reviewers and checks, limits, recovery and legacy behavior. Validate the OpenSpec change and run the relevant repository checks.
+- [x] 5.1 Extend the existing scoped Issue and Run views. Test waiting, queued, active, blocked and terminal states, last observation time, safe failure reasons, exact SHA links and historical verification results.
+- [x] 5.2 Cover review-driven and check-driven rework through the released preset in a disposable test environment. Verify restart deduplication, exact verified commit publication to the existing PR, the conflict path and a second observation cycle for the new head.
+- [x] 5.3 Document enablement, eligible reviewers and checks, limits, recovery and legacy behavior. Validate the OpenSpec change and run the relevant repository checks.

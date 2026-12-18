@@ -246,6 +246,10 @@ impl PostgresStore {
       return Err(conflict());
     }
     let replaced = matches!(poll, PrMonitorPoll::Rechecked { .. });
+    let admission_blocker = match &poll {
+      PrMonitorPoll::AdmissionBlocked(blocker) => Some(Json(*blocker)),
+      _ => None,
+    };
     let observed = |earlier, current: Box<octacity_server_store::IssueCodeReviewObservation>| {
       let (status, due) = match current.state {
         Some(IssueCodeReviewState::Closed | IssueCodeReviewState::Merged) => ("finished", None),
@@ -261,7 +265,9 @@ impl PostgresStore {
         }
         observed(Some(earlier), current)
       }
-      PrMonitorPoll::Retained => ("waiting", Some(next.unix_millis()), 0, [None, None]),
+      PrMonitorPoll::Retained | PrMonitorPoll::AdmissionBlocked(_) => {
+        ("waiting", Some(next.unix_millis()), 0, [None, None])
+      }
       PrMonitorPoll::Unavailable => (
         "unavailable",
         Some(next.unix_millis()),
@@ -291,6 +297,7 @@ impl PostgresStore {
       return Err(conflict());
     }
     let [earlier, current] = observations;
+    let mut observation_id = None;
     if let Some(current) = current {
       use super::issue_code_review::{append_observation, mark_preflight_feedback};
       crate::issues::issue::lock(&mut tx, association.project_id, association.issue_id).await?;
@@ -305,6 +312,7 @@ impl PostgresStore {
       let current = append_observation(&mut tx, scope, association, *current)
         .await?
         .observation;
+      observation_id = Some(current.id);
       if let Some(earlier) = earlier
         && earlier.observation.observed_at == current.observation.observed_at
         && earlier.sequence > current.sequence
@@ -314,7 +322,10 @@ impl PostgresStore {
     }
     sqlx::query(
       "UPDATE delivery_pr_monitors SET due_at=$2,status=$3,failures=$4,fence=NULL,lease_until=NULL, \
-      pending_rework=CASE WHEN $3='finished' OR $5 THEN NULL ELSE pending_rework END \
+      pending_rework=CASE WHEN $3='finished' OR $5 THEN NULL \
+        WHEN $7::jsonb IS NOT NULL AND pending_rework->>'reason'='ready' \
+        THEN jsonb_set(pending_rework,'{admission_blocker}',$7) ELSE pending_rework END, \
+      last_observation_id=COALESCE($6,last_observation_id) \
        WHERE id=$1",
     )
     .bind(claim.id)
@@ -322,6 +333,8 @@ impl PostgresStore {
     .bind(status)
     .bind(i32::from(failures))
     .bind(replaced)
+    .bind(observation_id.map(|id| id.as_bytes().to_vec()))
+    .bind(admission_blocker)
     .execute(&mut *tx)
     .await
     .map_err(unavailable)?;

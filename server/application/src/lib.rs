@@ -102,6 +102,8 @@ pub use factory::admission::factory_triage_context::{
   MAX_TRIAGE_SUPPORTING_ALIAS_BYTES, TriageContextProblem, TriageProjectContextDraft,
 };
 pub use factory::artifacts::factory_artifact_flow_inputs::FactoryArtifactFlowInputs;
+#[cfg(any(test, feature = "test-support"))]
+pub use factory::artifacts::factory_artifact_flow_inputs::prepared_capture_on_work_base;
 pub use factory::artifacts::factory_artifact_reader::{
   FactoryArtifactReader, FactoryNodeContextSource, FactoryProjectInputReader, FactoryRetainedArtifact,
   FactoryRetainedInput, ReadFactoryArtifact,

@@ -35,10 +35,175 @@ pub enum PrMonitorPoll {
   },
   /// The open observation was already saved during reconciliation.
   Retained,
+  /// The eligible intent remains pending after a durable admission refusal.
+  AdmissionBlocked(PrReworkAdmissionBlocker),
   /// Observation was unavailable. Retain the last accepted observation.
   Unavailable,
   /// The pinned policy or read authority no longer permits observation.
   Blocked,
+}
+
+/// Retained scheduler status, independent of the last successful observation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrMonitorStatus {
+  /// Polling is scheduled or in progress.
+  Waiting,
+  /// The last poll failed to obtain an observation.
+  Unavailable,
+  /// The installed policy or read authority blocks observation.
+  Blocked,
+  /// A confirmed closure or merge retired the monitor.
+  Finished,
+}
+
+/// Scoped read of an enrolled monitor. No lease, policy identity or feedback text is exposed.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct IssuePrMonitor {
+  /// Latest persisted scheduling status.
+  pub status: PrMonitorStatus,
+  /// Run that originally published this PR, subject to independent Run visibility.
+  pub origin_run_id: octacity_server_factory::FactoryRunId,
+  /// Last observation accepted by this monitor, separately from manual refreshes.
+  pub observation: Option<IssueCodeReviewObservation>,
+  /// Original publication's scoped local association.
+  pub origin: Option<crate::IssueWorkAssociation>,
+  /// Current unconsumed signals, excluding the private remediation input.
+  pub pending: Option<IssuePrPendingRework>,
+  /// Newest eligible Run with active work first, independent of the requested historical result.
+  pub current_run: Option<IssuePrReworkRun>,
+  /// Bounded recent continuation Runs, or the exact Run requested.
+  pub runs: Vec<IssuePrReworkRun>,
+  /// Newest visible accepted branch receipt, or the selected Run's receipt on an exact read.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub publication: Option<IssuePrPublishedRun>,
+}
+
+/// Compact trusted branch receipt and current summary delivery status.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct IssuePrPublishedRun {
+  /// Independently authorized Work association.
+  pub association: crate::IssueWorkAssociation,
+  /// Exact commit confirmed by the PR update.
+  pub commit: octacity_server_domain::ImmutableRevision,
+  /// Public proof sealed with new receipts. Exact legacy reads can resolve older proof.
+  pub verification: Option<octacity_server_factory::FactoryPrUpdateVerification>,
+  /// Whether the original receipt deferred confirmation of the PR summary.
+  pub summary_pending: bool,
+  /// Current result of the exact deferred summary operation.
+  pub summary_delivery: Option<crate::FactoryOutboxState>,
+}
+
+/// Allowlisted category of a retained rework trigger.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IssuePrReworkReason {
+  /// An authorized human requested changes.
+  HumanReview,
+  /// A required check reported a test defect.
+  RequiredCheck,
+}
+
+/// Why an authorized rework input has not been admitted.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IssuePrPendingReason {
+  /// The input is eligible for admission.
+  Ready,
+  /// An existing Run owns the slot.
+  ActiveRun,
+  /// The PR's configured allowance has been exhausted.
+  RoundLimit,
+}
+
+/// Read-only pending rework, with no native event identifiers or feedback text.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct IssuePrPendingRework {
+  /// Admission status at the time of the observation.
+  pub reason: IssuePrPendingReason,
+  /// Distinct kinds of authorized feedback.
+  pub reasons: Vec<IssuePrReworkReason>,
+  /// Safe refusal for this exact pending intent, independently of provider read status.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub admission_blocker: Option<PrReworkAdmissionBlocker>,
+}
+
+/// Allowlisted reasons an eligible PR intent could not be admitted.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrReworkAdmissionBlocker {
+  /// Current launch policy disallows automatic Work.
+  LaunchPolicyDenied,
+  /// The configured capture step cannot use the exact PR head.
+  CheckoutMismatch,
+  /// A required admission capability or configuration is unavailable.
+  AdmissionUnavailable,
+}
+
+/// A rework Run recorded under this PR monitor.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct IssuePrReworkRun {
+  /// Exact local association, independently authorized on presentation.
+  pub association: crate::IssueWorkAssociation,
+  /// Immutable PR head used at admission.
+  pub head: octacity_server_domain::ImmutableRevision,
+  /// Distinct kinds of the original authorized feedback.
+  pub reasons: Vec<IssuePrReworkReason>,
+}
+
+/// Bounded lifecycle and outcome for an Issue's follow-up link.
+#[derive(Clone, Debug)]
+pub struct IssuePrRunStatus {
+  /// Exact Run and Work identity in the requested Project.
+  pub run_id: octacity_server_factory::FactoryRunId,
+  /// Immutable Work linked to the Run.
+  pub work_id: octacity_server_factory::WorkEnvelopeId,
+  /// Retained lifecycle state.
+  pub state: octacity_server_factory::FactoryRunState,
+  /// Version used to fence an optional historical journal read.
+  pub version: octacity_server_factory::FactoryRunVersion,
+  /// Safe terminal outcome, if available.
+  pub completion: Option<crate::FactoryRunCompletionSummary>,
+  /// Safe unresolved failure, if included in the backend's bounded projection.
+  pub failure: Option<IssuePrExecutionStop>,
+  /// Reason retained by the current lifecycle checkpoint, including stops before an attempt.
+  pub flow_failure: Option<crate::FactoryFlowFailureReason>,
+  /// Whether the current checkpoint rejected a node's resolved input.
+  pub input_rejected: bool,
+}
+
+/// Safe fields read from an execution stop receipt for the Issue continuation.
+/// Historical receipts can omit diagnostic flags.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize)]
+pub struct IssuePrExecutionStop {
+  /// Failure before Build dispatch.
+  pub preparation_failure: Option<octacity_server_factory::FlowPreparationFailure>,
+  /// Rejected credential access before startup.
+  #[serde(default)]
+  pub credential_check_failed: bool,
+  /// Retained environment preparation cause.
+  pub environment_failure: Option<octacity_server_factory::EnvironmentPreparationFailure>,
+  /// Positive evidence that execution did not start.
+  #[serde(default)]
+  pub execution_not_started: bool,
+  /// Positive evidence that the execution timed out.
+  #[serde(default)]
+  pub execution_timed_out: bool,
+  /// Rejection of the retained result by the execution owner.
+  pub rejection: Option<octacity_server_factory::FlowResultRejection>,
+}
+
+impl From<crate::FactoryRunFailureSummary> for IssuePrExecutionStop {
+  fn from(summary: crate::FactoryRunFailureSummary) -> Self {
+    Self {
+      preparation_failure: summary.preparation_failure,
+      credential_check_failed: summary.credential_check_failed,
+      environment_failure: summary.environment_failure,
+      execution_not_started: summary.execution_not_started,
+      execution_timed_out: summary.execution_timed_out,
+      rejection: summary.rejection,
+    }
+  }
 }
 
 /// Namespace reserved for the fenced PR continuation admission operation.
@@ -49,6 +214,8 @@ pub const PR_REWORK_EXECUTION_VERSION: &str = "v2";
 pub const MAX_REWORK_TRIGGERS: u16 = 64;
 /// Maximum number of bounded comments or check summaries frozen for the model.
 pub const MAX_REWORK_FINDINGS: u16 = 12;
+/// Recent follow-up links per PR in collection reads. Exact Run lookup has no recency limit.
+pub const MAX_RECENT_PR_REWORK_RUNS: u16 = 3;
 
 /// Bounded, authorized observations keyed by their verified native event digest.
 pub type PrReworkFeedback = BTreeMap<FactoryDigest, Vec<FactorySafeText>>;
@@ -117,6 +284,19 @@ pub struct PrReworkIntent {
 }
 
 impl PrReworkIntent {
+  /// The released Coder input contract distinguishes the implementation role from other reasoning steps.
+  pub fn is_execution_coder(
+    node: &octacity_server_factory::FlowNodeDefinition,
+    schemas: &[octacity_server_factory::FlowDataSchema],
+  ) -> bool {
+    node.kind() == octacity_server_factory::FlowNodeKind::Reasoning
+      && node.input_schema().is_some_and(|reference| {
+        schemas
+          .iter()
+          .any(|schema| schema.reference() == reference && schema.is_pr_rework_coder_input())
+      })
+  }
+
   /// Freezes bounded, provider-verified event identities and original lineage.
   pub fn new(
     claim: &PrMonitorClaim,

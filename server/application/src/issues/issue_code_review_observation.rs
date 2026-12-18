@@ -191,6 +191,7 @@ impl<S: IssueCodeReviewStore> IssueCodeReviewHandlers<S> {
       .store
       .issue_code_review_observations(
         ReadIssueCodeReviews {
+          run_id: None,
           project_id: selected.project_id,
           issue_id: selected.issue_id,
           scope: security,
@@ -198,6 +199,7 @@ impl<S: IssueCodeReviewStore> IssueCodeReviewHandlers<S> {
           after: selected.after.map(|c| c.after),
           limit: selected.limit,
           visibility,
+          run_visibility: octacity_server_store::FactoryRunListVisibility::none(),
         },
         query.association_id,
       )

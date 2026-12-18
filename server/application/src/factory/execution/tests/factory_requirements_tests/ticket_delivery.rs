@@ -1,5 +1,6 @@
 //! Ticket-delivery qualification against the common Factory owner.
 use super::*;
+use crate::FactoryFlowActionPlugin;
 
 fn delivery_context() -> ManagementRequestContext {
   ManagementRequestContext::trusted_network(ManagementRequestId::new(uuid::Uuid::new_v4()).unwrap())
@@ -661,7 +662,7 @@ fn preparation_template(extra_parts: &[&str], issue_input: bool) -> FlowDefiniti
   template
 }
 
-fn bind_baseline_observation_schema(template: &mut FlowDefinitionTemplate) {
+pub(crate) fn bind_baseline_observation_schema(template: &mut FlowDefinitionTemplate) {
   let mut observation = crate::factory_node_test_support::probe_observation_contract();
   observation.report_version = crate::FactoryCommandObservationReportVersion::V4;
   let schema = observation.report_schema().unwrap();
@@ -2735,7 +2736,7 @@ async fn assert_rework_delivery_journey(
     "remediation":notes, "material":material,
   });
   let checks = TicketDeliveryChecks {
-    review: ["satisfied"; 2],
+    review: ["violated", "satisfied"],
     repository: ["passed"; 2],
     candidates: Mutex::default(),
     review_ttl_millis: None,
@@ -2743,6 +2744,20 @@ async fn assert_rework_delivery_journey(
   };
   let mut template = crate::delivery_v13_template_fixture();
   bind_baseline_observation_schema(&mut template);
+  let coder = template
+    .nodes
+    .iter_mut()
+    .find(|node| node.key == key("implementation"))
+    .unwrap();
+  let mut context = serde_json::to_value(coder.context_binding.as_ref().unwrap()).unwrap();
+  assert!(
+    context
+      .as_object_mut()
+      .unwrap()
+      .remove("capture_on_work_base_when_present")
+      .is_some()
+  );
+  coder.context_binding = Some(serde_json::from_value(context).unwrap());
   let (snapshot, terminal, _) = run_development(
     template,
     checks,
@@ -2760,16 +2775,43 @@ async fn assert_rework_delivery_journey(
       .data
       .inputs
       .iter()
-      .find(|row| row.node() == &key(name))
+      .filter(|row| row.node() == &key(name))
+      .min_by_key(|row| row.generation())
       .unwrap()
   };
   let coder = input("implementation");
   assert_eq!(coder.payload().value()["remediation"], json!(notes));
   let work_head = snapshot.work.subject().repository().unwrap().base_revision();
   assert_eq!(coder.context().unwrap().checkout_revision(), Some(work_head));
-  let review = input("review");
+  let correction = snapshot
+    .flow
+    .data
+    .inputs
+    .iter()
+    .find(|input| input.node() == &key("implementation") && input.generation() == 1)
+    .unwrap();
+  let context = correction.context().unwrap();
+  let previous = context
+    .subject()
+    .candidate()
+    .expect("restore the first review candidate");
+  assert_ne!(previous.candidate_revision(), work_head);
+  assert_eq!(
+    context.checkout_revision(),
+    Some(work_head),
+    "the previous tree must be captured on the PR head"
+  );
+  let review = snapshot
+    .flow
+    .data
+    .inputs
+    .iter()
+    .filter(|row| row.node() == &key("review"))
+    .max_by_key(|row| row.generation())
+    .unwrap();
   let validation = input("protected_validation");
   let candidate = review.context().unwrap().subject().candidate().unwrap();
+  assert_ne!(candidate.candidate_revision(), previous.candidate_revision());
   assert_ne!(candidate.candidate_revision(), work_head);
   assert_eq!(validation.context().unwrap().subject().candidate(), Some(candidate));
   assert_eq!(
@@ -2836,12 +2878,24 @@ fn ticket_delivery_rejects_stale_review_before_routing_environment_failure() {
   });
 }
 
-struct TicketDeliveryChecks {
+pub(crate) struct TicketDeliveryChecks {
   review: [&'static str; 2],
   repository: [&'static str; 2],
   candidates: Mutex<Vec<Value>>,
   review_ttl_millis: Option<i64>,
   validation_ttl_millis: Option<i64>,
+}
+
+impl TicketDeliveryChecks {
+  pub(crate) fn passing() -> Self {
+    Self {
+      review: ["satisfied"; 2],
+      repository: ["passed"; 2],
+      candidates: Mutex::default(),
+      review_ttl_millis: None,
+      validation_ttl_millis: None,
+    }
+  }
 }
 
 impl FactoryTestOutputBuilder for TicketDeliveryChecks {
@@ -3144,26 +3198,12 @@ enum DevelopmentInput<'a> {
   },
 }
 
-async fn run_development(
+pub(crate) fn configure_delivery_development(
   mut template: FlowDefinitionTemplate,
-  outputs: impl FactoryTestOutputBuilder + 'static,
-  publisher: Option<Arc<Publisher>>,
-  mut human_response: Option<&str>,
-  wait_millis: i64,
-  input: DevelopmentInput<'_>,
-  verified_capture: bool,
-) -> (
-  FactoryRunSnapshot,
-  FactoryKey,
-  Arc<testing::InMemoryFactoryConfigurationStore>,
-) {
-  let (size, rework, rework_work, existing_store) = match input {
-    DevelopmentInput::IssueSize(size) => (size, None, None, None),
-    DevelopmentInput::PullRequest(payload) => ("small", Some(payload), None, None),
-    DevelopmentInput::AdmittedPullRequest { payload, work, store } => {
-      ("small", Some(payload), Some(*work), Some(store))
-    }
-  };
+  size: &str,
+  work: WorkEnvelope,
+  rework: bool,
+) -> (PublishedFactoryAdmission, Arc<Execution>) {
   let mut summary = json!({"work_kind":"defect","size":size,"risk":"low",
     "recommended_route":"requirements","component":"api","severity":"low","dependencies":[]});
   let input = if ordinary_delivery_entry(&template) == key("reproduction-needed") {
@@ -3233,13 +3273,92 @@ async fn run_development(
     }
   };
   let template = without_protected_test_pool(template);
-  let (admission, execution) = if rework.is_some() {
-    let work = rework_work.unwrap_or_else(|| testing::factory_node_journal_contract_fixture().admission.work);
+  if rework {
     crate::factory_flow_tests::configured_fixture_with_profiles(template, work, configure)
   } else {
-    let (admission, execution, _) = delivery_fixture_with_profiles(template, input, configure);
+    let (admission, execution, _) = requirements_fixture_with_work(template, input, work, configure);
     (admission, execution)
+  }
+}
+
+pub(crate) fn delivery_publication_registry<P: FactoryCandidatePublisher + 'static>(
+  admission: &PublishedFactoryAdmission,
+  execution: &Arc<Execution>,
+  publisher: Arc<P>,
+  store: Arc<dyn FactoryRunStore>,
+  verified_capture: bool,
+) -> Arc<FactoryNodeExecutorRegistry> {
+  delivery_publication_registry_with(admission, execution, publisher, store, verified_capture, |plugin| {
+    plugin
+  })
+}
+
+pub(crate) fn delivery_publication_registry_with<P: FactoryCandidatePublisher + 'static>(
+  admission: &PublishedFactoryAdmission,
+  execution: &Arc<Execution>,
+  publisher: Arc<P>,
+  store: Arc<dyn FactoryRunStore>,
+  verified_capture: bool,
+  wrap_publication: impl FnOnce(Arc<dyn FactoryFlowActionPlugin>) -> Arc<dyn FactoryFlowActionPlugin>,
+) -> Arc<FactoryNodeExecutorRegistry> {
+  let definition = admission
+    .flow
+    .closure()
+    .definition(admission.flow.root_run().definition())
+    .unwrap();
+  let node = definition.node(&key("publish_pull_request")).unwrap();
+  let identity = node.action().unwrap().plugin().clone();
+  let publication = FactoryFlowActionAdapter::new(wrap_publication(Arc::new(
+    FactoryCandidatePublicationAction::new(
+      identity.clone(),
+      publisher,
+      node.outcome(&key("published")).unwrap().clone(),
+    )
+    .with_run_store(store),
+  )));
+  let adapter = Arc::new(FactoryNodeBuildAdapter::new(execution.clone(), execution.clone()));
+  let reasoning: Arc<dyn crate::FactoryNodeExecutor> = if verified_capture {
+    Arc::new(CaptureObservationFixture(adapter.clone()))
+  } else {
+    adapter.clone()
   };
+  let tool = NodeExecutionIdentity::External(fixtures_build_tool(admission));
+  Arc::new(
+    FactoryNodeExecutorRegistry::new(vec![
+      (FlowNodeKind::Reasoning, tool.clone(), reasoning),
+      (FlowNodeKind::BuildCommand, tool, adapter),
+      (
+        FlowNodeKind::TrustedAction,
+        NodeExecutionIdentity::External(identity),
+        Arc::new(publication),
+      ),
+    ])
+    .unwrap(),
+  )
+}
+
+async fn run_development(
+  template: FlowDefinitionTemplate,
+  outputs: impl FactoryTestOutputBuilder + 'static,
+  publisher: Option<Arc<Publisher>>,
+  mut human_response: Option<&str>,
+  wait_millis: i64,
+  input: DevelopmentInput<'_>,
+  verified_capture: bool,
+) -> (
+  FactoryRunSnapshot,
+  FactoryKey,
+  Arc<testing::InMemoryFactoryConfigurationStore>,
+) {
+  let (size, rework, rework_work, existing_store) = match input {
+    DevelopmentInput::IssueSize(size) => (size, None, None, None),
+    DevelopmentInput::PullRequest(payload) => ("small", Some(payload), None, None),
+    DevelopmentInput::AdmittedPullRequest { payload, work, store } => {
+      ("small", Some(payload), Some(*work), Some(store))
+    }
+  };
+  let work = rework_work.unwrap_or_else(|| testing::factory_node_journal_contract_fixture().admission.work);
+  let (admission, execution) = configure_delivery_development(template, size, work, rework.is_some());
   let mut execution = Arc::try_unwrap(execution).ok().unwrap();
   execution.output_builder = Some(Arc::new(outputs));
   let exact = admission.work.subject().repository().unwrap();
@@ -3258,40 +3377,7 @@ async fn run_development(
   let existing = existing_store.is_some();
   let store = existing_store.unwrap_or_else(|| Arc::new(testing::InMemoryFactoryConfigurationStore::new()));
   let registry = if let Some(publisher) = publisher {
-    let definition = admission
-      .flow
-      .closure()
-      .definition(admission.flow.root_run().definition())
-      .unwrap();
-    let node = definition.node(&key("publish_pull_request")).unwrap();
-    let identity = node.action().unwrap().plugin().clone();
-    let publication = FactoryFlowActionAdapter::new(Arc::new(
-      FactoryCandidatePublicationAction::new(
-        identity.clone(),
-        publisher,
-        node.outcome(&key("published")).unwrap().clone(),
-      )
-      .with_run_store(store.clone()),
-    ));
-    let adapter = Arc::new(FactoryNodeBuildAdapter::new(execution.clone(), execution.clone()));
-    let reasoning: Arc<dyn crate::FactoryNodeExecutor> = if verified_capture {
-      Arc::new(CaptureObservationFixture(adapter.clone()))
-    } else {
-      adapter.clone()
-    };
-    let tool = NodeExecutionIdentity::External(fixtures_build_tool(&admission));
-    Arc::new(
-      FactoryNodeExecutorRegistry::new(vec![
-        (FlowNodeKind::Reasoning, tool.clone(), reasoning),
-        (FlowNodeKind::BuildCommand, tool, adapter),
-        (
-          FlowNodeKind::TrustedAction,
-          NodeExecutionIdentity::External(identity),
-          Arc::new(publication),
-        ),
-      ])
-      .unwrap(),
-    )
+    delivery_publication_registry(&admission, &execution, publisher, store.clone(), verified_capture)
   } else {
     delivery_execution_registry(&admission, &execution, verified_capture)
   };
@@ -3907,7 +3993,7 @@ fn pull_request_template() -> (FlowDefinitionTemplate, FactoryKey, octacity_serv
   publication_permissions(template)
 }
 
-fn publication_permissions(
+pub(crate) fn publication_permissions(
   mut template: FlowDefinitionTemplate,
 ) -> (FlowDefinitionTemplate, FactoryKey, octacity_server_factory::NetworkHost) {
   let publication = template
@@ -3933,22 +4019,14 @@ fn publication_permissions(
   (template, writer, host)
 }
 
-async fn publish_manual_delivery_configuration(
+pub(crate) fn delivery_admission_choices(
   admission: &PublishedFactoryAdmission,
-  store: &Arc<testing::InMemoryFactoryConfigurationStore>,
-) {
-  use crate::factory_node_test_support::publication::PublicationChoices;
-  use crate::{
-    AuthorizedCommandHandler, CreateFactoryConfigurationCommand, CreateFactoryFlowDefinitionCommand,
-    FactoryConfigurationHandlers, FactoryFlowDefinitionDraft, FactoryFlowDefinitionHandlers,
-    TrustedNetworkManagementPolicy,
-  };
+  mut entries: FactoryConfigurationChoiceEntries,
+) -> FactoryConfigurationChoices {
   let admitted = &admission.flow;
-  let configuration = admission.work.configuration();
-  let project = configuration.project_id();
   let root = admitted.closure().definition(admitted.closure().root()).unwrap();
   let original = testing::factory_profile_selection_capabilities(admitted);
-  let mut entries = original.entries();
+  entries.references.extend(original.entries().references);
   let mut register = |kind, reference: &ImmutableReference| {
     if !entries
       .references
@@ -3994,15 +4072,21 @@ async fn publish_manual_delivery_configuration(
       reference: reference(name.as_str()),
     });
   }
-  for (kind, name) in [
-    (FactoryChoiceKind::AdmissionPolicy, "manual-launch"),
-    (FactoryChoiceKind::PermissionCeiling, "delivery-access"),
-  ] {
-    entries.references.push(FactoryReferenceChoice {
-      kind,
-      alias: key(name),
-      reference: reference(name),
-    });
+  if !entries
+    .references
+    .iter()
+    .any(|entry| entry.kind == FactoryChoiceKind::AdmissionPolicy)
+  {
+    for (kind, name) in [
+      (FactoryChoiceKind::AdmissionPolicy, "manual-launch"),
+      (FactoryChoiceKind::PermissionCeiling, "delivery-access"),
+    ] {
+      entries.references.push(FactoryReferenceChoice {
+        kind,
+        alias: key(name),
+        reference: reference(name),
+      });
+    }
   }
   let publisher = root.node(&key("publish_pull_request")).unwrap();
   let action = publisher.action().unwrap();
@@ -4029,6 +4113,24 @@ async fn publish_manual_delivery_configuration(
       .with_role_profile_capability(alias.clone(), capability.clone())
       .unwrap();
   }
+  choices
+}
+
+async fn publish_manual_delivery_configuration(
+  admission: &PublishedFactoryAdmission,
+  store: &Arc<testing::InMemoryFactoryConfigurationStore>,
+) {
+  use crate::factory_node_test_support::publication::PublicationChoices;
+  use crate::{
+    AuthorizedCommandHandler, CreateFactoryConfigurationCommand, CreateFactoryFlowDefinitionCommand,
+    FactoryConfigurationHandlers, FactoryFlowDefinitionDraft, FactoryFlowDefinitionHandlers,
+    TrustedNetworkManagementPolicy,
+  };
+  let admitted = &admission.flow;
+  let configuration = admission.work.configuration();
+  let project = configuration.project_id();
+  let root = admitted.closure().definition(admitted.closure().root()).unwrap();
+  let choices = delivery_admission_choices(admission, FactoryConfigurationChoiceEntries::default());
   let policy = Arc::new(TrustedNetworkManagementPolicy);
   let repository_store = Arc::new(testing::InMemoryConfigurationStore::new());
   if let Some(repository) =
@@ -4705,7 +4807,7 @@ fn devops_prepares_an_exact_candidate_for_trusted_production_pr_publication() {
   });
 }
 
-fn baseline_report(exact: &ExactSubject, status: &str, finding: &str) -> Value {
+pub(crate) fn baseline_report(exact: &ExactSubject, status: &str, finding: &str) -> Value {
   let observation = crate::factory_node_test_support::probe_observation_contract();
   let mut report = json!({
     "input_digest": FactoryDigest::from_bytes([1; 32]),
@@ -4925,13 +5027,7 @@ fn assert_v15_summary_recovery(scenario: SummaryRecoveryCase) {
     PublicationCase::ClosedAfterWrite
   };
   crate::factory_flow_tests::run_ready(async {
-    let checked = || TicketDeliveryChecks {
-      review: ["satisfied"; 2],
-      repository: ["passed"; 2],
-      candidates: Mutex::default(),
-      review_ttl_millis: None,
-      validation_ttl_millis: None,
-    };
+    let checked = TicketDeliveryChecks::passing;
     let publisher = |behavior| {
       Arc::new(Publisher {
         behavior,
@@ -5006,6 +5102,11 @@ fn assert_v15_summary_recovery(scenario: SummaryRecoveryCase) {
     assert_eq!(external["branch_reference"], *branch);
     assert_eq!(external["summary_pending"], true);
     assert_eq!(external["remote_head"], result.payload().value()["candidate_revision"]);
+    let published = crate::IssuePrContinuationRun::retained_publication(&rework, head, "23").unwrap();
+    assert_eq!(serde_json::json!(published.0), external["remote_head"]);
+    assert_eq!(published.2, Some(crate::IssuePrSummaryState::Pending));
+    assert!(published.1.unwrap().protected_checks_passed);
+    assert!(crate::IssuePrContinuationRun::retained_publication(&rework, head, "24").is_none());
     let update = {
       let requests = publisher.requests.lock().unwrap();
       assert_eq!(
@@ -5146,6 +5247,12 @@ fn assert_v15_summary_recovery(scenario: SummaryRecoveryCase) {
       assert_eq!(worker.dispatch_once(expired).await.unwrap().claimed, 0);
       let completed = store.factory_run_snapshot(rework.run.id()).await.unwrap();
       assert_eq!(
+        crate::IssuePrContinuationRun::retained_publication(&completed, head, "23")
+          .unwrap()
+          .2,
+        Some(crate::IssuePrSummaryState::Failed),
+      );
+      assert_eq!(
         completed
           .outbox
           .iter()
@@ -5178,6 +5285,9 @@ fn assert_v15_summary_recovery(scenario: SummaryRecoveryCase) {
     assert_eq!(recovered.delivered, 1);
     assert_eq!(remote.posts.load(Ordering::SeqCst), expected_posts);
     let completed = store.factory_run_snapshot(rework.run.id()).await.unwrap();
+    let (commit, _, summary) = crate::IssuePrContinuationRun::retained_publication(&completed, head, "23").unwrap();
+    assert_eq!(serde_json::json!(commit), external["remote_head"]);
+    assert_eq!(summary, Some(crate::IssuePrSummaryState::Confirmed));
     assert_eq!(
       completed
         .resolved_terminal_result()

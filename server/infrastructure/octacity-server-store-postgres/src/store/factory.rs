@@ -202,6 +202,14 @@ impl FactoryDiscoveryStore for PostgresStore {
   ) -> Result<FactoryRunSummary, StoreError> {
     crate::factory::authoring::factory_discovery::read_run(&self.pool, run_id, visibility).await
   }
+
+  async fn issue_pr_run_statuses(
+    &self,
+    project: octacity_server_domain::ProjectId,
+    runs: &[octacity_server_factory::FactoryRunId],
+  ) -> Result<Vec<octacity_server_store::IssuePrRunStatus>, StoreError> {
+    crate::factory::authoring::factory_discovery::read_issue_pr_run_statuses(&self.pool, project, runs).await
+  }
 }
 
 #[async_trait]

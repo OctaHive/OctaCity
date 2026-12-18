@@ -137,7 +137,12 @@ pub(super) fn parameters(operation: &ManagementOperation) -> Vec<Value> {
       }
     },
     ParameterProfile::IssueExternalChecks=>parameters.push(cursor_parameter_with_max(octacity_server_application::MAX_ISSUE_OBSERVATION_CURSOR_BYTES)),
-    ParameterProfile::IssueObservations => parameters.extend([cursor_parameter_with_max(octacity_server_application::MAX_ISSUE_OBSERVATION_CURSOR_BYTES),limit_parameter(octacity_server_application::MAX_ISSUE_HISTORY_PAGE_SIZE,super::super::adapter::DEFAULT_PAGE_LIMIT)]),
+    ParameterProfile::IssueObservations | ParameterProfile::IssueCodeReviews => {
+      parameters.extend([cursor_parameter_with_max(octacity_server_application::MAX_ISSUE_OBSERVATION_CURSOR_BYTES),limit_parameter(octacity_server_application::MAX_ISSUE_HISTORY_PAGE_SIZE,super::super::adapter::DEFAULT_PAGE_LIMIT)]);
+      if matches!(operation.parameter_profile,ParameterProfile::IssueCodeReviews) {
+        parameters.push(json!({"name":"run_id","in":"query","required":false,"schema":{"type":"string","format":"uuid"},"description":"Return the enrolled PR for this exact visible original publication or rework Run."}));
+      }
+    },
     ParameterProfile::IssueExecutions => parameters.extend([
       cursor_parameter_with_max(octacity_server_application::MAX_ISSUE_EXECUTION_CURSOR_BYTES),
       limit_parameter(octacity_server_application::MAX_ISSUE_HISTORY_PAGE_SIZE,super::super::adapter::DEFAULT_PAGE_LIMIT)

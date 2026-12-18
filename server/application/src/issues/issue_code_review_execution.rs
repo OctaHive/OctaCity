@@ -1,5 +1,10 @@
 //! Reuses the existing exact Issue/Work/Run journal instead of accepting caller lineage claims.
 use super::*;
+use crate::{IssuePrContinuationBlock, IssuePrContinuationRun, IssuePrSummaryState, IssuePrVerification};
+use octacity_server_domain::ImmutableRevision;
+use octacity_server_factory::FactoryRunId;
+use octacity_server_store::IssuePrRunStatus;
+use std::collections::{BTreeMap, BTreeSet};
 #[async_trait::async_trait]
 impl<S: IssueExecutionStore + IssueStore, F: FactoryDiscoveryStore + octacity_server_store::FactoryRunStore + 'static>
   crate::IssueCodeReviewExecutionReader for IssueExecutionHandlers<S, F>
@@ -59,6 +64,197 @@ impl<S: IssueExecutionStore + IssueStore, F: FactoryDiscoveryStore + octacity_se
     }
     verified_publication(&snapshot, record, &binding.candidate, selection.item.item.as_str()).map(Some)
   }
+
+  async fn visible_run(&self, context: &ManagementRequestContext, run_id: FactoryRunId) -> bool {
+    crate::factory::authoring::factory_configuration_choices::require_visible_reference(
+      self.policy.as_ref(),
+      context,
+      ManagementResourceKind::FactoryRun,
+      run_id,
+    )
+    .await
+    .is_ok()
+  }
+
+  async fn continuation_statuses(
+    &self,
+    project: ProjectId,
+    runs: BTreeSet<FactoryRunId>,
+  ) -> Result<BTreeMap<FactoryRunId, IssuePrRunStatus>, ApplicationError> {
+    Ok(
+      self
+        .factory
+        .issue_pr_run_statuses(project, &runs.into_iter().collect::<Vec<_>>())
+        .await?
+        .into_iter()
+        .map(|status| (status.run_id, status))
+        .collect(),
+    )
+  }
+
+  async fn continuation_run(
+    &self,
+    retained: &octacity_server_store::IssuePrReworkRun,
+    run: &IssuePrRunStatus,
+    exact_result: Option<&crate::IssueCodeReviewSelection>,
+  ) -> Option<IssuePrContinuationRun> {
+    use octacity_server_factory::{FactoryRunState, FlowOutcomeKind};
+    use octacity_server_store::{FactoryRunCommandStatus, PublicCheckBlockerReason};
+    if run.run_id != retained.association.run_id || run.work_id != retained.association.work_id {
+      return None;
+    }
+    let mut projected =
+      IssuePrContinuationRun::new(run.run_id, run.state, retained.head.clone(), retained.reasons.clone());
+    if let Some(completion) = &run.completion {
+      projected.publication_failure = completion.publication_failure;
+      if completion.kind == FlowOutcomeKind::Failure {
+        projected.failure = Some(
+          if completion
+            .public_check_failures
+            .iter()
+            .any(|check| check.blocker_reason == Some(PublicCheckBlockerReason::EnvironmentFailure))
+          {
+            IssuePrContinuationBlock::ChecksUnavailable
+          } else if completion.command_status == Some(FactoryRunCommandStatus::EnvironmentUnavailable) {
+            IssuePrContinuationBlock::ExecutionEnvironmentUnavailable
+          } else {
+            IssuePrContinuationBlock::RunFailed
+          },
+        );
+      } else if completion.kind == FlowOutcomeKind::Success
+        && let Some(selection) = exact_result
+      {
+        match self.factory.factory_run_snapshot(run.run_id).await {
+          Ok(snapshot) if snapshot.run.version() == run.version => {
+            if let Some((commit, verification, summary)) =
+              IssuePrContinuationRun::retained_publication(&snapshot, &retained.head, selection.item.item.as_str())
+            {
+              projected.verified_commit = Some(commit);
+              projected.verification = verification;
+              projected.summary = summary;
+            }
+          }
+          _ => projected.result_pending = true,
+        }
+      }
+    }
+    if run.state == FactoryRunState::Stopped {
+      use octacity_server_store::FactoryFlowFailureReason;
+      let checkpoint_cause = match &run.flow_failure {
+        Some(FactoryFlowFailureReason::ContextInputInvalid { input }) => {
+          projected.failure_input = Some(input.clone());
+          Some(IssuePrContinuationBlock::InputPreparationFailed)
+        }
+        Some(FactoryFlowFailureReason::NodeExecutionTimedOut { .. }) => {
+          Some(IssuePrContinuationBlock::ExecutionTimedOut)
+        }
+        Some(FactoryFlowFailureReason::ProfileSelectionTimedOut) => {
+          Some(IssuePrContinuationBlock::ProfileSelectionTimedOut)
+        }
+        Some(FactoryFlowFailureReason::ExecutionTraceInvalid { .. }) => {
+          Some(IssuePrContinuationBlock::ExecutionTraceInvalid)
+        }
+        None if run.input_rejected => Some(IssuePrContinuationBlock::InputPreparationFailed),
+        None => None,
+      };
+      projected.failure = Some(
+        checkpoint_cause
+          .or_else(|| run.failure.as_ref().and_then(stopped_cause))
+          .or(projected.failure)
+          .unwrap_or(IssuePrContinuationBlock::RunStopped),
+      );
+    }
+    Some(projected)
+  }
+}
+
+fn stopped_cause(failure: &octacity_server_store::IssuePrExecutionStop) -> Option<IssuePrContinuationBlock> {
+  use IssuePrContinuationBlock as Block;
+  use octacity_server_factory::{FlowPreparationFailure as Preparation, FlowResultRejection as Rejection};
+  match (failure.preparation_failure, failure.rejection.as_ref()) {
+    (Some(Preparation::PrReworkVerificationUnavailable), _)
+    | (_, Some(Rejection::PrReworkVerificationUnavailable | Rejection::ValidationInputsUnavailable)) => {
+      Some(Block::VerificationUnavailable)
+    }
+    (Some(Preparation::PrReworkVerificationMismatch), _) | (_, Some(Rejection::PrReworkVerificationMismatch)) => {
+      Some(Block::VerificationMismatch)
+    }
+    (_, Some(Rejection::ValidationEvidenceExpired)) => Some(Block::VerificationExpired),
+    (Some(Preparation::RepositoryVerifierIsolationRequired), _) => Some(Block::ChecksUnavailable),
+    _ if failure.credential_check_failed => Some(Block::CredentialsUnavailable),
+    _ if failure.environment_failure.is_some() => Some(Block::ExecutionEnvironmentUnavailable),
+    _ if failure.execution_timed_out => Some(Block::ExecutionTimedOut),
+    _ if failure.execution_not_started => Some(Block::ExecutionNotStarted),
+    _ => None,
+  }
+}
+
+impl IssuePrContinuationRun {
+  /// Reuses the authorized Run's exact accepted update and bound verifier results.
+  /// The caller must establish Run and PR visibility before projecting this retained snapshot.
+  pub fn retained_publication(
+    snapshot: &octacity_server_store::FactoryRunSnapshot,
+    head: &ImmutableRevision,
+    native_review: &str,
+  ) -> Option<(
+    ImmutableRevision,
+    Option<IssuePrVerification>,
+    Option<IssuePrSummaryState>,
+  )> {
+    use crate::factory::artifacts::factory_candidate_publication as publication;
+    use octacity_server_factory::FlowOutcomeKind;
+    let (_, record) = snapshot.resolved_terminal_result().ok()??;
+    let node = snapshot
+      .admitted_flow
+      .closure()
+      .definition(record.input().definition())?
+      .node(record.input().node())?;
+    let action = publication_action(node)?;
+    if node.outcome(record.outcome())?.kind() != FlowOutcomeKind::Success
+      || !publication::is_rework_result(action, record.outcome())
+    {
+      return None;
+    }
+    let candidate = record.discovery()?.published_candidate()?;
+    if candidate.exact().base_revision() != head {
+      return None;
+    }
+    verified_publication(snapshot, record, candidate, native_review).ok()?;
+    let checks =
+      publication::retained_verifier_checks(snapshot, record, action, candidate).map(|checks| IssuePrVerification {
+        protected_checks_passed: checks.protected_checks_passed,
+        passed_public_targets: checks.passed_public_targets,
+      });
+    Some((
+      candidate.candidate_revision().clone(),
+      checks,
+      retained_review_summary(snapshot, record, action),
+    ))
+  }
+}
+
+fn retained_review_summary(
+  snapshot: &octacity_server_store::FactoryRunSnapshot,
+  record: &octacity_server_factory::FlowNodeRecord,
+  action: &octacity_server_factory::FlowActionBinding,
+) -> Option<IssuePrSummaryState> {
+  if !record
+    .payload()
+    .value()
+    .pointer("/external/summary_pending")?
+    .as_bool()?
+  {
+    return Some(IssuePrSummaryState::Confirmed);
+  }
+  let kind =
+    crate::factory::artifacts::factory_candidate_publication::review_summary_effect_kind(action.plugin()).ok()?;
+  let input = record.digest().ok()?;
+  let latest = snapshot
+    .outbox
+    .iter()
+    .filter(|row| row.kind == kind && row.input_digest == input && row.subject.run_id() == Some(snapshot.run.id()))
+    .max_by_key(|row| row.order_key());
+  Some(IssuePrSummaryState::from_delivery(true, latest.map(|row| row.state)))
 }
 
 /// Authoritative provenance available to the read-only monitor after a successful Delivery terminal.

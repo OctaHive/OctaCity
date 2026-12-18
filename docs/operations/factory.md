@@ -1315,6 +1315,153 @@ existing history; keep readers capable of the new form while such Work exists.
 Every step is available headlessly. The Console has no separate lifecycle
 authority, and leaving an unconfirmed form publishes no Work or configuration.
 
+### Follow a Delivery pull request
+
+#### Enable continuation for new Delivery Runs
+
+1. Publish a Flow from `ticket-delivery:v14` for a repository-neutral pipeline
+   or `ticket-delivery:v15` for OctaCity's declared repository checks. Publish an
+   enabled Configuration selecting that exact Flow, with automatic admission in
+   its launch policy and the Coder, independent Reviewer, verifier and trusted
+   publisher approved for the repository. The Flow must keep its released
+   `delivery-pr-rework:v2` input. The publisher must support ordinary PR
+   publication and conditional updates to the original branch. Use a publisher
+   with Delivery protocol v3 to recover a pending verification comment after
+   the PR head advances or the PR closes.
+   [Pipeline authoring](factory-pipeline-authoring.md)
+2. In the Server's private `integration_management.catalog_file`, configure
+   `review_polling` and add `continuation` to the installed GitHub
+   `review_readers` entry for this Project. Match the exact published
+   Configuration and root Flow references, local Repository UUID and immutable
+   publication target from the original Delivery admission. The read-only
+   adapter must support review protocol v2 with `workflow_checks = true`. Keep
+   the Project's `repository_read` grant and the publisher's scoped write grant
+   active. Install the catalog through the Server's normal deployment.
+   [Reader setup](../reference/issues.md#review-attachment-and-retained-http-observations) ·
+   [Catalog fields](../reference/protocols/work-source-reporter-v1.md#polling-a-confirmed-delivery-publication)
+3. Use `continuation.required_checks` to select the CI jobs and declare what
+   their failures mean. Add `continuation.rework` with a positive `max_rounds`
+   and the authorized `reviewer_ids` to allow follow-up Runs. A policy without
+   `rework` only observes the PR. The Server enrolls a matching confirmed
+   Delivery publication from its retained Issue Run. A manually attached link
+   remains available for inspection and carries no automatic admission
+   authority on its own. If Delivery created a draft, mark it **Ready for
+   review** in GitHub before expecting a follow-up Run.
+   [Admission contract](../reference/protocols/work-source-reporter-v1.md#durable-admission-of-a-delivery-rework-intent)
+
+#### Feedback and limits
+
+- **Human review.** Submit **Request changes** on the current PR head from a
+  human account whose numeric GitHub user ID appears in `reviewer_ids` and
+  still has `write` or `admin` access. The latest unambiguous submitted decision
+  from that reviewer on the head controls eligibility. Coder can receive bounded
+  notes from that review and its inline findings. Approval keeps an open PR
+  under observation for checks and manual merge.
+- **Required check.** Configure the exact job name, producer ID, workflow ID
+  and event, such as `pull_request`. This is the continuation policy's list of
+  checks. The Server verifies that the latest workflow run and the latest
+  attempt of the job belong to this PR and SHA. Use `test_defect` only when the
+  job reserves `failure` for test defects. Use `infrastructure` or
+  `unclassified` for other failure meanings. A passing retry supersedes an
+  earlier failure before admission. Missing, incomplete, cancelled, skipped,
+  timed-out and infrastructure results remain visible without triggering code
+  rework. [Check identity and retry rules](../reference/protocols/work-source-reporter-v1.md#server-reconciliation-of-required-checks)
+- **Capacity.** The original Run finishes when it publishes. Waiting for
+  feedback, CI, an available slot or a merge uses only Server polling. At most
+  one rework Run is active per PR. A qualifying review and check failure can
+  enter the same Run. The per-PR allowance counts accepted rounds, including
+  cancelled Runs, across all heads. When exhausted, the reason stays visible
+  and polling continues for closure or merge. Each v2 Run carries at most 12
+  bounded findings. [Polling and input bounds](../reference/protocols/work-source-reporter-v1.md#polling-a-confirmed-delivery-publication)
+
+#### Inspect and recover a continuation
+
+Open the Issue's **Results → Pull and merge requests** and select its PR. The
+**Delivery continuation** panel shows the head and time of the last accepted
+monitor observation, the human review state and required external checks for
+that head. It distinguishes waiting for checks, human review or manual merge,
+queued or running rework, blocked rework, and a closed or merged PR. Waiting on
+the PR uses Server polling without reserving execution resources.
+Registration follows publication in a separate worker. The original Run and
+the first Results page make up to three local discovery retries at 15-second
+intervals. The Results page checks each PR for a monitor and shares that limit
+across the page. Only discovery timer requests spend the Results allowance.
+Returning to the tab, opening Checks, reading the Issue summary and polling for
+existing monitor or Run progress leave it available. A newly attached PR
+without a monitor starts another series when a separate read finds it after
+the previous series ends. PRs first seen in discovery responses share that
+series, including PRs first seen in its third response. Moving between pages
+in the same Results view preserves the remaining allowance. If Checks keeps an
+in-flight discovery request alive after leaving the first page, its response
+still belongs to the original series. Discovery stops early once all listed
+PRs have monitors.
+An original Run with a receipt makes one additional retry a minute
+later, then checks again when the tab regains focus. A receipt can exist on
+a Flow with no monitoring policy. An admitted PR rework Run checks once a
+minute while its local projection is missing and the tab is visible. When a
+PR closes or merges during a rework Run, the card keeps reading local results
+until it has a completed or cancelled Run with settled results. A stopped Run
+stays in that refresh cycle so the card can show a later retry or cancellation.
+The Server's provider polling ends independently.
+
+The card links to the original Delivery Run and up to three recent follow-up
+Runs visible to the caller, with active work first. Each follow-up shows the
+head it started from. The most recent visible verified publication has its own
+commit, public verification and PR summary status, even after its Run leaves
+the recent list. For older receipts the card reads the exact Run for its
+verifier proof. The first successful empty response starts a series of up to
+three discovery retries at 15-second intervals. A response containing the Run
+resets the discovery budget. The Issue card and the Run page share a separate
+policy for HTTP 503. During an outage, they make three
+retries at 15-second intervals, then retry once a minute. They keep the
+verified commit visible while cached and reset the error count after a
+successful response, including one that marks the proof as pending. The
+branch update and summary can settle at different
+times. A stopped Run shows the saved cause from its current lifecycle checkpoint
+or unresolved step. This includes unavailable inputs during preparation before
+an attempt exists, credential access, environment preparation, execution
+timeouts, an expired profile-selection window and a rejected execution trace.
+Older Runs without a specific saved cause show the general stopped state.
+Open the Run for the full retained diagnostics.
+
+Opening an older Run directly keeps its verification tied to its published
+commit as the PR advances. To see the individual external checks for an older
+head, open the Issue's **Results → Checks** and select the PR.
+**Observation history** shows the PR metadata and aggregate check status.
+Manual refresh updates PR metadata and preserves the monitor's latest accepted
+observation. If a poll fails, its reason and the time of the retained
+observation remain visible.
+
+| State | Recovery |
+| --- | --- |
+| Provider unavailable, timed out or rate limited | Keep the retained observation and inspect its timestamp. Polling retries with backoff and honors a longer validated `Retry-After`. A Server restart resumes retained due work. |
+| Monitoring or admission blocked | Match the card's reason to the catalog policy, read grant, automatic launch policy or Coder checkout. Restore the matching configuration and grant to resume. Changing the check list or round allowance changes the policy identity and leaves the existing monitor pinned to its original policy. |
+| Rework could have been admitted before a restart | Check the linked Run on the Issue. Repeating the original accepted intent recovers that Work and Run. Later feedback is re-evaluated against the then-current head. |
+| Independent review, required checks or retained verification inputs failed | Open the stopped Run for the specific reason. Each round uses the original Issue requirements and protected inputs, then independently reviews and verifies the new candidate. An unavailable or incompatible retained input blocks publication. |
+| PR head or target changed during rework | Inspect the conflict and retained candidate on the linked Run. A conditional update appends one verified commit whose sole parent is the expected head. It requires the original open PR, its pinned target and a current write grant. An open PR's newer head is evaluated on a later poll. |
+| Push response lost or verification comment pending | Recovery first looks for the exact verified commit on the existing PR. If the branch update is confirmed, the Run retains the receipt while comment recovery proceeds separately. The managed comment preserves the PR description and other comments. After a reserved comment write, recovery only looks for its marker within the retry window. An unconfirmed comment can expire with the verified branch receipt intact. |
+| PR closed or merged | The monitor records the result and retires. Merge remains a human action in GitHub. |
+
+#### Previously published Flows and Runs
+
+Existing Runs keep their pinned Flow, Configuration, results and PR history.
+Publishing or selecting a newer preset applies to new Work. It does not
+retrofit a rework entry into a PR produced by an older Flow. Preset v11 stops
+at `pr_rework_pending_execution`. Presets v12 and v13 can verify a rework
+candidate and stop at `pr_rework_verified`. Presets v14 and v15 can append the
+verified commit when their matching continuation is enabled. Earlier ordinary
+Delivery keeps its original publication behavior and ordinary Issue inspection
+continues to use the v1 reader. The default local stand installer still uses
+its existing presets. To suspend a configured continuation, remove its policy
+from the deployed catalog. Retained observations, Run history and confirmed
+receipts stay readable under their existing access rules.
+
+A customized rework Flow must identify a single root Coder reasoning step
+whose input has the `factory.base.implementation_input` schema identity and
+declares `pr_remediation` as an array of text. A compatible new schema version
+keeps that field and the same schema identity. New rework freezes the exact
+PR head for that step, including when it restores a previous candidate tree.
+
 ### Agent activity in a Run
 
 Open the Run and use **Agent activity** above its execution journal. Each linked
