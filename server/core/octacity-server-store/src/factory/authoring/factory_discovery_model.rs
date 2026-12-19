@@ -548,6 +548,9 @@ pub struct FactoryRunFailureSummary {
   #[serde(default, skip_serializing_if = "Option::is_none")]
   /// Safe environment preparation cause, without backend prose.
   pub environment_failure: Option<octacity_server_factory::EnvironmentPreparationFailure>,
+  /// Validated immutable image selected by the retained Job, without backend logs.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub environment_image: Option<String>,
   /// Positive coordinator or Agent evidence of a startup refusal, without raw logs.
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub execution_not_started: bool,
@@ -755,6 +758,7 @@ impl FactoryRunSummaryDiagnostics {
         credential_check_failed: stop.credential_check_failed(),
         credential_check_failure: stop.credential_check_failure(),
         environment_failure: stop.environment_failure(),
+        environment_image: None,
         execution_not_started: stop.execution_not_started(),
         execution_timed_out: stop.execution_timed_out(),
         runner_failure: None,

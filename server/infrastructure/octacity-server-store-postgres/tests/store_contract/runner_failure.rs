@@ -1,9 +1,70 @@
 use super::*;
-use octacity_server_domain::LeaseId;
+use octacity_server_domain::{AttemptId, JobId, LeaseId};
 use octacity_server_store::{
   ClaimExpiredLeases, FactoryRunnerFailure, FactoryRunnerFailureReadStore as _, JobEventReadVisibility, LeaseGrant,
   LeaseRecoveryAction, LeaseRecoveryStore as _, RecoverExpiredLease, WorkerOwner,
 };
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn job_image_is_read_from_the_exact_retained_runtime_and_respects_visibility() {
+  let database = TestDatabase::migrated().await;
+  let fixture = authoritative_store_contract_fixture();
+  seed_authoritative_prerequisites(&database.pool, &fixture)
+    .await
+    .unwrap();
+  let store = PostgresAuthoritativeStore::new(database.pool.clone(), support::test_signer());
+  store.accept_trigger(fixture.request.clone()).await.unwrap();
+  let attempt = fixture.request.attempt_id;
+  let job = JobId::from_uuid(
+    sqlx::query_scalar("SELECT id FROM jobs WHERE attempt_id = $1 LIMIT 1")
+      .bind(attempt.as_uuid())
+      .fetch_one(&database.pool)
+      .await
+      .unwrap(),
+  )
+  .unwrap();
+  let reader = PostgresStore::new(database.pool.clone());
+  let image = format!("local.octacity/factory-delivery@sha256:{}", "a".repeat(64));
+  for target in [
+    json!({"mode":"oci","platform":{"os":"linux","architecture":"arm64"},"isolation":"hypervisor","image":image}),
+    json!({"mode":"virtualization","host_platform":{"os":"macos","architecture":"arm64"},
+      "target_platform":{"os":"linux","architecture":"arm64"},"immutable_image":image,
+      "required_guarantees":octacity_protocol::guarantees_for(octacity_protocol::ExecutionMode::Virtualization)}),
+  ] {
+    sqlx::query(
+      "UPDATE jobs SET job_spec_template = jsonb_set(job_spec_template, '{policy,runtime,target}', $2)
+      WHERE id = $1",
+    )
+    .bind(job.as_uuid())
+    .bind(sqlx::types::Json(target))
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+      reader
+        .read_job_image(job, attempt, JobEventReadVisibility::all())
+        .await
+        .unwrap(),
+      Some(image.clone()),
+    );
+    assert_eq!(
+      reader
+        .read_job_image(job, attempt, JobEventReadVisibility::none())
+        .await
+        .unwrap(),
+      None,
+    );
+    assert_eq!(
+      reader
+        .read_job_image(job, AttemptId::generate(), JobEventReadVisibility::all())
+        .await
+        .unwrap(),
+      None,
+    );
+  }
+  database.cleanup().await;
+}
 
 #[tokio::test]
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]

@@ -85,6 +85,22 @@ pub enum FilesystemIdentity {
   WindowsVolume(u32),
 }
 
+impl FilesystemIdentity {
+  /// Samples the volume holding a path, using its nearest existing ancestor
+  /// when an application has not created its storage directory yet.
+  pub fn containing(path: &Path) -> Result<Self, InventoryError> {
+    let mut ancestors = path.ancestors().peekable();
+    while let Some(ancestor) = ancestors.next() {
+      match filesystem_identity(ancestor) {
+        Err(InventoryError::FilesystemIdentity { source, .. })
+          if source.kind() == std::io::ErrorKind::NotFound && ancestors.peek().is_some() => {}
+        result => return result,
+      }
+    }
+    Err(InventoryError::Filesystem(path.to_owned()))
+  }
+}
+
 /// One refreshed filesystem observation used by local admission policy.
 ///
 /// The kernel identity, rather than the diagnostic mount path, lets the agent

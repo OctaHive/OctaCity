@@ -1,4 +1,5 @@
 export const enMessages = {
+  'environmentPreparation.pinnedImage': 'Pinned image',
   'environmentPreparation.imageNotCached':
     'The required image is missing or incomplete in the worker’s local cache. Restore the pinned image before retrying. The task was not started.',
   'environmentPreparation.imageRegistry':

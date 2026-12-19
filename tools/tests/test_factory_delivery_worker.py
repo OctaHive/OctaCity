@@ -16,7 +16,7 @@ class DeliveryWorkerTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "private credentials require POSIX")
     def test_pending_enrollment_does_not_bypass_registration_or_pool_guards(self):
         import bootstrap_local_stand as bootstrap
-        from test_bootstrap_local_stand import ENROLLMENT, REGISTRATION
+        from tools.tests.test_bootstrap_local_stand import ENROLLMENT, REGISTRATION
         pool = "66666666-6666-4666-8666-666666666666"
         detail = {"name":"owned-agent", "pool_id":pool, "pool_version":1,
             "enabled":True, "current_execution":None, "resources":{"registration_expires_at":1}}
@@ -44,7 +44,7 @@ class DeliveryWorkerTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "private credentials require POSIX")
     def test_pending_first_enrollment_is_reissued_for_existing_owned_pool(self):
         import bootstrap_local_stand as bootstrap
-        from test_bootstrap_local_stand import ENROLLMENT
+        from tools.tests.test_bootstrap_local_stand import ENROLLMENT
         pool = "66666666-6666-4666-8666-666666666666"
         for selector in ({"pool_id": pool}, {"pool_name": "owned-pool"}):
             with self.subTest(selector=selector), tempfile.TemporaryDirectory() as temporary:
@@ -64,11 +64,11 @@ class DeliveryWorkerTests(unittest.TestCase):
                     "expected_platform":{"operating_system":"macos", "architecture":"arm64"}})
 
     @unittest.skipUnless(os.name == "posix", "private credentials require POSIX")
-    def test_pending_enrollment_is_replaced_after_guest_preparation_before_launch(self):
+    def test_pending_enrollment_is_replaced_after_configuration_before_launch(self):
         import factory_delivery_worker as worker
         import bootstrap_local_stand as bootstrap
         import local_stand_lifecycle as lifecycle
-        from test_bootstrap_local_stand import ENROLLMENT
+        from tools.tests.test_bootstrap_local_stand import ENROLLMENT
         pool = "66666666-6666-4666-8666-666666666666"
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -83,28 +83,23 @@ class DeliveryWorkerTests(unittest.TestCase):
             configuration.write_text('agent_id = "primary"\n'); configuration.chmod(0o600)
             plan = SimpleNamespace(configuration=configuration, msb=Path("/verified/microsandbox/bin/msb"),
                 agent=Path("/verified/agent"), guest_agent=None)
-            prepared = []
             client = mock.Mock()
             client.get.side_effect = [
                 {"items":[{"id":"worker", "name":worker.AGENT_NAME}], "next_cursor":None},
                 {"name":worker.AGENT_NAME, "pool_id":pool, "pool_version":1, "enabled":True,
                  "current_execution":None, "resources":{"registration_expires_at":1}}]
             def issue(*args):
-                self.assertTrue(prepared, "enrollment must not age while guest preparation runs")
+                self.assertEqual(len(list(directory.glob("config-*.toml"))), 1)
+                self.assertEqual(credential.read_text().strip(), pending)
                 return {"disposition":"applied", "credential":ENROLLMENT, "pool_id":pool,
                     "pool_version":1, "expires_at_unix_ms":8000000000000}
             client.post.side_effect = issue
-            def prepare(*args, **kwargs):
-                client.post.assert_not_called()
-                self.assertEqual(credential.read_text().strip(), pending)
-                prepared.append(True)
             owner = mock.Mock()
             owner.reconcile_before_start.return_value = lifecycle.StartDisposition.STARTABLE
             def launch(*args, **kwargs):
                 self.assertEqual(credential.read_text().strip(), ENROLLMENT)
             owner.launch.side_effect = launch
-            with mock.patch("factory_triage_setup.prepare_guest_image", side_effect=prepare):
-                worker.start(root, owner, plan, client, 1)
+            worker.start(root, owner, plan, client, 1)
             client.post.assert_called_once()
             self.assertEqual(credential.stat().st_mode & 0o777, 0o600)
 
@@ -114,7 +109,7 @@ class DeliveryWorkerTests(unittest.TestCase):
         import bootstrap_local_stand as bootstrap
         import local_stand_lifecycle as lifecycle
         import start_local_stand_agent as starter
-        from test_bootstrap_local_stand import REGISTRATION
+        from tools.tests.test_bootstrap_local_stand import REGISTRATION
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -134,7 +129,7 @@ class DeliveryWorkerTests(unittest.TestCase):
             configuration = root / "primary.toml"
             configuration.write_text('agent_id = "primary"\n'); configuration.chmod(0o600)
             plan = SimpleNamespace(configuration=configuration, msb=Path("/verified/microsandbox/bin/msb"))
-            with mock.patch("factory_triage_setup.prepare_guest_image"), self.assertRaisesRegex(
+            with self.assertRaisesRegex(
                     starter.AgentStartupError, "registration.*HTTP 503"):
                 worker.start(root, owner, plan, client, 1)
 
@@ -147,7 +142,7 @@ class DeliveryWorkerTests(unittest.TestCase):
         import factory_delivery_worker as worker
         import bootstrap_local_stand as bootstrap
         import local_stand_lifecycle as lifecycle
-        from test_bootstrap_local_stand import ENROLLMENT, REGISTRATION
+        from tools.tests.test_bootstrap_local_stand import ENROLLMENT, REGISTRATION
         calls = []
         pool = "66666666-6666-4666-8666-666666666666"
 
@@ -185,10 +180,9 @@ class DeliveryWorkerTests(unittest.TestCase):
                 self.assertEqual(credential.read_text(), ENROLLMENT + "\n")
 
             owner.launch.side_effect = require_enrollment
-            with mock.patch("factory_triage_setup.prepare_guest_image"):
-                worker.start(root, owner, plan, Client(), 1)
-                owner.reconcile_before_start.return_value = lifecycle.StartDisposition.ALREADY_RUNNING
-                worker.start(root, owner, plan, Client(), 1)
+            worker.start(root, owner, plan, Client(), 1)
+            owner.reconcile_before_start.return_value = lifecycle.StartDisposition.ALREADY_RUNNING
+            worker.start(root, owner, plan, Client(), 1)
             self.assertEqual(credential.read_text(), ENROLLMENT + "\n")
             self.assertEqual(credential.stat().st_mode & 0o777, 0o600)
             self.assertEqual(owner.launch.call_count, 1)
@@ -201,7 +195,7 @@ class DeliveryWorkerTests(unittest.TestCase):
     def test_refresh_preserves_valid_and_unrecoverable_registrations(self):
         import factory_delivery_worker as worker
         import bootstrap_local_stand as bootstrap
-        from test_bootstrap_local_stand import REGISTRATION
+        from tools.tests.test_bootstrap_local_stand import REGISTRATION
 
         for overrides, error in [
             ({"resources": {"registration_expires_at": 8000000000000}}, None),
@@ -272,7 +266,7 @@ class DeliveryWorkerTests(unittest.TestCase):
     def test_preparation_reserves_a_separate_pool_and_credential_without_replacing_the_primary(self):
         from factory_delivery_worker import prepare
         import bootstrap_local_stand as bootstrap
-        from test_bootstrap_local_stand import ENROLLMENT
+        from tools.tests.test_bootstrap_local_stand import ENROLLMENT
         calls = []
         original = {"allowed_pools": ["primary"], "runtime": {"class": "virtualization"}, "artifacts": {"kept": True}}
         class Client:

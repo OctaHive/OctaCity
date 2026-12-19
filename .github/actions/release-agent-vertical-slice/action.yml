@@ -148,6 +148,12 @@ runs:
               cargo test --locked -p octacity-release-harness --test factory_manual_authoring \
                 "${authoring_case}" -- --ignored --exact --nocapture
             done
+            if [[ "${OCTACITY_RELEASE_BACKEND}" == linux-microsandbox ]]; then
+              : "${OCTACITY_CONTRACT_MICROSANDBOX_IMAGE_ARCHIVE:?runner must retain the qualified guest archive}"
+              test -f "${OCTACITY_CONTRACT_MICROSANDBOX_IMAGE_ARCHIVE}"
+              cargo test --locked -p octacity-release-harness --test factory_manual_authoring \
+                retained_run_recovers_its_guest_with_both_agent_caches_cold -- --ignored --exact --nocapture
+            fi
             cargo test --locked -p octacity-server --test factory_work_source_pilot \
               'postgres::recovery::' -- --ignored --nocapture --test-threads=1
             ;;

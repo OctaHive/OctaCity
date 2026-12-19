@@ -621,25 +621,40 @@ receipt and returns it in Run details as optional
 an old receipt preserves its identity and leaves unavailable detail absent.
 
 The top-level Agent setting `require_cached_images` defaults to `false`, retaining
-ordinary Microsandbox `IfMissing` behavior. With `true`, the execution owner uses
-`PullPolicy::Never`: image cache loss produces a local refusal, not a registry
-request during Job startup. The Factory stand generates `true`; its installer
-owns image preparation. This is host policy, not a Pipeline setting.
+ordinary Microsandbox `IfMissing` behavior. The Factory stand sets it to `true`
+and provides both archive roots through `retained_image_archives`. Primary and
+validation workers keep separate Microsandbox caches. Each worker checks the Job's
+exact image digest, guest platform and the consistency of cached defaults and
+ordered layers with the verified OCI documents. The Agent checks other aliases
+with the same digest when a cache entry is unusable. A matching entry under an
+earlier tag can restore the full Job reference without reading the archive.
+An unreadable cache alias still allows recovery from an archive for the exact
+Job digest. If there is no matching archive, the cache error remains available.
+Cache admission requires the materialized image filesystem. The Agent verifies
+the VMDK's paths and extent ranges without writing a comparison file. As in the
+SDK, `createType` and geometry values may be bare or enclosed in a single pair
+of double quotes. When the descriptor is missing or incorrect, the SDK rebuilds
+it from the verified layers.
 
-The failed Delivery `test_on_base` investigation found a stale catalog entry:
-`msb image inspect` still returned the pinned image, while that worker's actual
-cache directory was absent. In Microsandbox 0.7.15 the ordinary `IfMissing` path
-requires cached layer/filesystem artifacts, not merely a catalog row, and falls
-back to the registry when they are missing. The catalog alone therefore could
-not qualify the local stand's synthetic registry reference. The available logs
-do not establish who originally removed the image bytes.
+The installer qualifies the selected guest. Historical images are restored on
+demand from their original `image.docker.tar` and `image.json` when a Job needs
+them. If a copy cannot be read, imported or verified, the Agent tries the next
+retained copy for the same repository and digest within the original Job
+deadline. Cancellation and destination cache failures stop preparation.
+The importer checks space on the worker's image-cache filesystem for the
+archive plus the configured reserves for storage roots on that same filesystem,
+using the same calculation during installation and Job preparation.
+If a copy fails that check or runs out of space during extraction, the next
+copy is checked with the same reserves. When all copies are rejected, any
+space error takes precedence in the preparation diagnostic.
+Extraction runs in a temporary cache on the destination filesystem. Preparation
+uses the original Job deadline through cache lookup, extraction and publication.
+The worker stops and reaps extraction before returning a cancelled or timed-out
+preparation. The installer and the worker verify content and platform before
+publishing the pinned image.
 
-At Factory stand preparation, retained images are now idempotently imported
-from their saved `image.docker.tar` in each worker's own Microsandbox home,
-including historical admitted references. The pinned image owner reconstructs
-its cache; Python does not duplicate its filesystem-layout/readiness rules.
-The installer verifies the original digest after import, performs no registry
-fallback, and does not rebuild a retained image from changed sources. This adds
-archive-import work at startup. If an archive is missing, corrupt, or imports to
-a different identity, startup fails before accepting Jobs. If bytes disappear
-later, the Job receives a precise local-cache refusal in its Run history.
+A missing or invalid historical image stops the affected Job during environment
+preparation. When the exact Job and its OCI runtime are still available, the Run
+details include the immutable image alongside the preparation failure, including
+a timeout. The details require permission to read the linked Build, Job and Job events.
+Old Run receipts remain valid and continue to show their available evidence.

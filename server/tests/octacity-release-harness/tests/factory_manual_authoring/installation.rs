@@ -7,13 +7,50 @@ pub(super) struct Resources {
   pub project: String,
   pub pool: String,
   pub configuration: BuildConfigurationRef,
+  pub validation: Option<ValidationWorker>,
   /// Exact latest policy publication observed by this HTTP fixture.
   pub policy_version: u64,
 }
-pub(super) async fn create(client: &Client, origin: &str, backend: &ReleaseBackend) -> Resources {
-  let pool = resource_id(&post_management(client,origin,"/api/v1/agent-pools","manual-pool",json!({
-    "name":"manual-workers", "definition":{"enabled":true,"drain_state":"accepting","admission_policy":backend.pool_admission_policy(),"concurrency_limit":2,"fairness_policy":"priority_fifo","static_capacity_limit":2}
-  })).await);
+
+pub(super) struct ValidationWorker {
+  pub pool: String,
+  pub configuration: BuildConfigurationRef,
+}
+
+async fn publish_pool(client: &Client, origin: &str, backend: &ReleaseBackend, name: &str, capacity: u64) -> String {
+  resource_id(&post_management(client,origin,"/api/v1/agent-pools",name,json!({
+    "name":name, "definition":{"enabled":true,"drain_state":"accepting","admission_policy":backend.pool_admission_policy(),"concurrency_limit":capacity,"fairness_policy":"priority_fifo","static_capacity_limit":capacity}
+  })).await)
+}
+
+async fn publish_configuration(
+  client: &Client,
+  origin: &str,
+  project: &str,
+  key: &str,
+  name: &str,
+  definition: Value,
+) -> BuildConfigurationRef {
+  let published = post_management(
+    client,
+    origin,
+    "/api/v1/build-configurations",
+    key,
+    json!({
+      "project_id":project,"name":name,"definition":definition,
+    }),
+  )
+  .await;
+  BuildConfigurationRef::new(
+    resource_id(&published).parse().unwrap(),
+    BuildConfigurationVersion::INITIAL,
+    project.parse().unwrap(),
+    FactoryDigest::content_sha256(&serde_json::to_vec(&published["resource"]["definition"]).unwrap()),
+  )
+}
+
+pub(super) async fn create(client: &Client, origin: &str, backend: &ReleaseBackend, cold_images: bool) -> Resources {
+  let pool = publish_pool(client, origin, backend, "manual-workers", 2).await;
   let project = resource_id(
     &post_management(
       client,
@@ -28,23 +65,43 @@ pub(super) async fn create(client: &Client, origin: &str, backend: &ReleaseBacke
     "project_id":project,"name":"Installed isolated worker","dag":{"nodes":[{"id":"execute","name":"Managed task","dependency_policy":"all_succeeded","required_capabilities":backend.required_capabilities(),"execution":{"octafile":"Octafile.yml","commands":["execute"],"parallel":false,"failfast":true}}],"edges":[]}
   })).await);
   let outputs = json!({"artifact_count":16,"artifact_bytes":4*1024*1024,"report_count":16,"report_bytes":4*1024*1024,"single_output_bytes":4*1024*1024});
-  let published = post_management(client,origin,"/api/v1/build-configurations","manual-build-capability",json!({
-    "project_id":project,"name":"Source-free managed worker","definition":{
+  let mut definition = json!({
       "enabled":true,"source":{"kind":"source_free_v1"},"job_concurrency_limit":2,"pipeline_id":pipeline,"pipeline_version":1,
       "parameters":{"parameters":{},"deny_unknown":true},"triggers":["manual"],
       "agent_requirements":{"capabilities":backend.required_capabilities(),"labels":{},"minimum_cpu_millis":1000,"minimum_memory_bytes":536870912,"minimum_disk_bytes":backend.workspace_bytes()},
       "allowed_pools":[pool],"runtime":{"class":backend.runtime_class(),"operating_system":"linux","architecture":backend.guest_architecture(),"host_platform":backend.host_platform(),"required_guarantees":backend.required_guarantees(),"immutable_image":backend.immutable_image(),"cpu_millis":1000,"memory_bytes":536870912,"writable_disk_bytes":backend.workspace_bytes(),"timeout_seconds":120,"network":{"mode":"disabled"},"workload_identity_profile":null},
       "cache":{"namespace":null,"read":false,"write":false},"artifacts":outputs,"retry":{"max_attempts":1,"retry_on":[]}
-    }
-  })).await;
-  let definition = &published["resource"]["definition"];
-  let configuration = BuildConfigurationRef::new(
-    resource_id(&published).parse().unwrap(),
-    BuildConfigurationVersion::INITIAL,
-    project.parse().unwrap(),
-    FactoryDigest::content_sha256(&serde_json::to_vec(definition).unwrap()),
-  );
+  });
+  let configuration = publish_configuration(
+    client,
+    origin,
+    &project,
+    "manual-build-capability",
+    "Source-free managed worker",
+    definition.clone(),
+  )
+  .await;
+  let validation = if cold_images {
+    let pool = publish_pool(client, origin, backend, "manual-validation-workers", 1).await;
+    definition["allowed_pools"] = json!([pool]);
+    definition["job_concurrency_limit"] = json!(1);
+    let configuration = publish_configuration(
+      client,
+      origin,
+      &project,
+      "manual-validation-build",
+      "Source-free validation worker",
+      definition,
+    )
+    .await;
+    Some(ValidationWorker { pool, configuration })
+  } else {
+    None
+  };
   let mut policy = support::project_policy_body(&pool, "", backend.runtime_class(), backend.execution_target());
+  if let Some(worker) = &validation {
+    policy["policy"]["pools"]["value"] = json!([pool, worker.pool]);
+  }
   policy["policy"]["repositories"]["value"] = json!([]);
   policy["policy"]["artifacts"]["value"] = outputs;
   policy["policy"]["concurrency"]["value"] = json!({"active_builds":2,"active_jobs":2});
@@ -60,6 +117,7 @@ pub(super) async fn create(client: &Client, origin: &str, backend: &ReleaseBacke
     project,
     pool,
     configuration,
+    validation,
     policy_version: published_policy["resource"]["version"].as_u64().unwrap(),
   }
 }
@@ -199,6 +257,7 @@ pub(super) fn catalog(
   resources: &Resources,
   profile: &FactoryCodexBuildProfile,
   codes: &[&FactoryCodexBuildProfile],
+  validation: Option<&FactoryCodexBuildProfile>,
 ) -> PathBuf {
   let reference = |name: &str| {
     ImmutableReference::new(
@@ -226,7 +285,7 @@ pub(super) fn catalog(
       .map(|reference| json!({"kind":"node_capability","alias":reference.identity(),"reference":reference})),
   );
   let mut body = json!({"version":1,"projects":[{"project_id":resources.project,"references":references,"build_configurations":[{"alias":"isolated-worker","reference":resources.configuration}],"role_profiles":{"manual-runtime":{"ceiling":definition(profile),"parameters":FlowDataSchema::new("parameters".parse().unwrap(),"v1".parse().unwrap(),FlowValueSchema::Object{fields:BTreeMap::new()}).unwrap(),"public_environment":{},"enforcement":PermissionCategory::ALL}}}],"codex":[{"toolchain":profile.toolchain,"build_configuration":profile.build_configuration,"instructions":profile.instructions,"credentials":profile.credentials,"credential_purpose":"evaluator","usage_policy":profile.usage_policy,"pipeline_node":profile.pipeline_node,"parameters":{},"mcp_configurations":[],"project_permissions":profile.project_permissions,"local_permissions":{"grants":profile.local_permissions.grants(),"enforceable":PermissionCategory::ALL}}]});
-  for (index, code) in codes.iter().enumerate() {
+  let additional = codes.iter().enumerate().map(|(index, &profile)| {
     let capability_alias = if index == 0 {
       "manual-code-runtime".to_owned()
     } else {
@@ -237,6 +296,16 @@ pub(super) fn catalog(
     } else {
       format!("code-worker-{index}")
     };
+    (capability_alias, build_alias, profile)
+  });
+  let validation = validation.map(|profile| {
+    (
+      "manual-validation-runtime".to_owned(),
+      "validation-worker".to_owned(),
+      profile,
+    )
+  });
+  for (capability_alias, build_alias, code) in additional.chain(validation) {
     let project = &mut body["projects"][0];
     project["references"][1]["metadata"]["permission_declarations"] =
       serde_json::to_value(&code.project_permissions).unwrap();

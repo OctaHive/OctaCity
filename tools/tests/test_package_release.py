@@ -719,6 +719,7 @@ class PackageReleaseTests(unittest.TestCase):
                 "pull_microsandbox_image fake_msb /tmp/microsandbox-state '" + image + "' \"$archive\"",
                 "[[ $(<\"$pull_attempt_file\") == 2 ]]",
                 "[[ $(<\"$load_count_file\") == 1 ]]",
+                "[[ $(<\"$archive\") == 'docker archive' ]]",
                 "printf '0\\n' >\"$pull_attempt_file\"",
                 "success_after=4",
                 "if pull_microsandbox_image fake_msb /tmp/microsandbox-state '" + image + "' \"$archive\"; then",

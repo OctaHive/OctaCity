@@ -253,6 +253,11 @@ def microsandbox_state_root(root: Path) -> Path:
     return MICROSANDBOX_STATE_PARENT / f"ocm-{state.current_uid()}-{identity}"
 
 
+def agent_storage_roots(root: Path, state_root: Path) -> tuple[Path, Path, Path]:
+    """Return the work, state and Octa cache roots for the primary Agent."""
+    return root / "agent/work", state_root, root / "agent/cache"
+
+
 def _regular_file(
     path: Path,
     description: str,
@@ -485,6 +490,14 @@ def _virtualization_provider(
     }
 
 
+def _retained_archive_paths(root: Path) -> list[str]:
+    return [str(root / name) for name in ("delivery-guest", "triage-guest")]
+
+
+def _retained_archive_setting(paths: list[str] | str) -> str:
+    return f"retained_image_archives = {_toml_value(paths)}\n"
+
+
 def _render_config(
     *,
     root: Path,
@@ -497,10 +510,8 @@ def _render_config(
     factory_profile: dict[str, Any] | None = None,
     temporary_state_root: Path | None = None,
 ) -> bytes:
-    agent_root = root / "agent"
-    work_root = agent_root / "work"
-    state_root = temporary_state_root or microsandbox_state_root(root)
-    cache_root = agent_root / "cache"
+    work_root, state_root, cache_root = agent_storage_roots(root, temporary_state_root or microsandbox_state_root(root))
+    retained_archive_setting = _retained_archive_setting(_retained_archive_paths(root)) if factory_profile is not None else ""
     values = {
         "credential": _toml_string(credential),
         "ca": _toml_string(ca_certificate),
@@ -591,7 +602,7 @@ environment_identity = {values["identity"]}
 executable = {values["msb"]}
 libkrunfw = {values["libkrunfw"]}
 metrics_sample_interval_seconds = 1
-
+{retained_archive_setting}
 [server_signing_keys]
 local-stand = {values["signing_key"]}
 
@@ -682,7 +693,11 @@ def validated_launch_plan(
         raise AgentConfigurationError("native installation manifest has no Microsandbox version")
     guest = _qualified_guest_agent(installation, manifest, snapshot)
     expected_provider = _virtualization_provider(installation, version,manifest.get("microsandbox_agentd_sha256"))
-    if providers[0] != expected_provider:
+    allowed_providers = [expected_provider]
+    if profile_path is not None:
+        archives = _retained_archive_paths(root)
+        allowed_providers.extend({**expected_provider, "retained_image_archives": paths} for paths in (archives, archives[0]))
+    if providers[0] not in allowed_providers:
         raise AgentConfigurationError("Agent configuration differs from the pinned Microsandbox provider")
     return AgentLaunchPlan(
         expected_config,
@@ -922,9 +937,13 @@ def generate_agent_configuration(
                 previous = contents.replace(
                     f"max_output_limits = {_toml_inline_integer_table(LOCAL_OUTPUT_LIMITS)}".encode(),
                     f"max_output_limits = {legacy_outputs}".encode(), 1)
-                generations = (contents, previous,
-                    contents.replace(b"require_cached_images = true\n", b"", 1),
-                    previous.replace(b"require_cached_images = true\n", b"", 1))
+                archives = _retained_archive_paths(root)
+                archive_setting = _retained_archive_setting(archives).encode()
+                delivery_only = _retained_archive_setting(archives[0]).encode()
+                before_archive_setting = tuple(doc.replace(archive_setting, b"", 1) for doc in (contents, previous))
+                generations = (contents, previous, *before_archive_setting,
+                    *(doc.replace(archive_setting, delivery_only, 1) for doc in (contents, previous)),
+                    *(doc.replace(b"require_cached_images = true\n", b"", 1) for doc in before_archive_setting))
                 existing = _regular_file(destination, "generated Agent configuration",
                     max_bytes=max(map(len, generations)), modes=frozenset({PRIVATE_FILE_MODE}))
                 if existing in generations:

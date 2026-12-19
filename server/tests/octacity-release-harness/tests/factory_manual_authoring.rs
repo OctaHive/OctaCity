@@ -107,7 +107,7 @@ enum Scenario<'a> {
   Console(&'a str),
   RepositoryFree,
   Repositories,
-  Recovery,
+  Recovery { cold_images: bool },
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -125,7 +125,13 @@ async fn unrelated_three_step_workflow_isolates_repositories_a_b_and_no_code() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires current Server/Agent, disposable services and qualified Microsandbox"]
 async fn manual_workflow_recovers_after_accepted_result_with_original_documents_once() {
-  journey(Scenario::Recovery).await;
+  journey(Scenario::Recovery { cold_images: false }).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires disposable services, qualified Microsandbox and a matching retained guest archive"]
+async fn retained_run_recovers_its_guest_with_both_agent_caches_cold() {
+  journey(Scenario::Recovery { cold_images: true }).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -140,7 +146,11 @@ async fn journey(scenario: Scenario<'_>) {
     Scenario::CiAnalysis => Some("en"),
     _ => None,
   };
-  let backend = ReleaseBackend::from_environment();
+  let mut backend = ReleaseBackend::from_environment();
+  let cold_images = matches!(scenario, Scenario::Recovery { cold_images: true });
+  if cold_images {
+    recovery::ColdWorkers::pin_imported_image(&mut backend).await;
+  }
   let runtime = octacity_release_harness::validate_installed_agent_runtime(
     &octacity_release_harness::AgentRuntimeBundles {
       agent: required_path("OCTACITY_RELEASE_AGENT_ROOT", true),
@@ -207,7 +217,7 @@ async fn journey(scenario: Scenario<'_>) {
   let binary = required_path("OCTACITY_MANUAL_SERVER_BINARY", true);
   let mut server = spawn_server(&binary, &config, &log, &directory.join("server.err"));
   wait_for_server_ready(&client, &origin, &mut server, &log).await;
-  let mut resources = installation::create(&client, &origin, &backend).await;
+  let mut resources = installation::create(&client, &origin, &backend, cold_images).await;
   if matches!(scenario, Scenario::Repositories) {
     // An independent policy edit must not make source installation infer
     // the policy precondition from the number of repositories installed.
@@ -277,7 +287,12 @@ async fn journey(scenario: Scenario<'_>) {
     .chain(second_code.iter())
     .map(|code| &code.profile)
     .collect();
-  let profiles = installation::catalog(&directory, &resources, &profile, &codes);
+  let validation_profile = resources.validation.as_ref().map(|worker| {
+    let mut profile = profile.clone();
+    profile.build_configuration = worker.configuration.clone();
+    profile
+  });
+  let profiles = installation::catalog(&directory, &resources, &profile, &codes, validation_profile.as_ref());
   let ci = if matches!(scenario, Scenario::CiAnalysis) {
     Some(ci_analysis::install(&directory, &resources, &profile, &profiles).await)
   } else {
@@ -373,6 +388,11 @@ async fn journey(scenario: Scenario<'_>) {
     .await
   } else {
     let published = installation::publish_role(&client, &origin, &resources, &profile, "manual-first-agent").await;
+    let validation_role = if let Some(profile) = &validation_profile {
+      Some(installation::publish_role(&client, &origin, &resources, profile, "manual-validation-agent").await)
+    } else {
+      None
+    };
     let resolved = post_management(
       &client,
       &origin,
@@ -393,16 +413,16 @@ async fn journey(scenario: Scenario<'_>) {
     assert!(resolved["build"].is_object());
     if matches!(
       scenario,
-      Scenario::RepositoryFree | Scenario::Repositories | Scenario::Recovery
+      Scenario::RepositoryFree | Scenario::Repositories | Scenario::Recovery { .. }
     ) {
       let authored = isolation::run(
         &client,
         &origin,
         &resources,
         &profile,
-        &published,
+        (&published, validation_role.as_ref()),
         code.as_ref().zip(second_code.as_ref()),
-        matches!(scenario, Scenario::Recovery),
+        matches!(scenario, Scenario::Recovery { .. }),
       )
       .await;
       let run = authored.run.clone();
@@ -475,13 +495,15 @@ async fn journey(scenario: Scenario<'_>) {
     &backend,
     &overrides,
   );
+  let _archives = cold_images.then(|| recovery::ColdWorkers::retain_archives(&backend, &agent_config));
   let mut worker = agent::spawn_agent(
     &required_path("OCTACITY_MANUAL_AGENT_BINARY", true),
     &agent_config,
     &agent_directory.join("stdout.log"),
     &agent_directory.join("stderr.log"),
   );
-  if matches!(scenario, Scenario::Recovery) {
+  let mut cold_workers = None;
+  if let Scenario::Recovery { .. } = scenario {
     let checkpoint = recovery::checkpoint(&client, &origin, &resources.project, &run, &directory).await;
     recovery::edit_documents(&client, &origin, &resources.project, isolated.as_ref().unwrap()).await;
     // The installed Agent has finite transport retries; restart its normal
@@ -491,12 +513,36 @@ async fn journey(scenario: Scenario<'_>) {
     shutdown_server(&mut server, &log).await;
     server = spawn_server(&binary, &config, &log, &directory.join("server.err"));
     wait_for_server_ready(&client, &origin, &mut server, &log).await;
+    let agent_binary = required_path("OCTACITY_MANUAL_AGENT_BINARY", true);
+    let not_before = std::time::SystemTime::now()
+      .duration_since(std::time::UNIX_EPOCH)
+      .unwrap()
+      .as_millis() as u64;
+    if let Some(validation) = &resources.validation {
+      let enrollment = post_management(&client, &origin, "/api/v1/agent-enrollments", "manual-validation-enrollment",
+        json!({"pool_id":validation.pool,"pool_version":1,"expected_platform":{"operating_system":backend.agent_platform().0,"architecture":backend.agent_platform().1}})).await;
+      cold_workers = Some(
+        recovery::ColdWorkers::prepare(
+          &backend,
+          &agent_config,
+          &directory,
+          &agent_binary,
+          &string(&enrollment, "credential"),
+        )
+        .await,
+      );
+    }
     worker = agent::spawn_agent(
-      &required_path("OCTACITY_MANUAL_AGENT_BINARY", true),
+      &agent_binary,
       &agent_config,
       &agent_directory.join("restarted-stdout.log"),
       &agent_directory.join("restarted-stderr.log"),
     );
+    if let (Some(cold), Some(validation)) = (&cold_workers, &resources.validation) {
+      cold
+        .wait_for_registration(&client, &origin, &resources.pool, &validation.pool, not_before)
+        .await;
+    }
     recovery::resume(&client, &origin, &run, &checkpoint).await;
   }
   let mut last_state = None;
@@ -546,7 +592,7 @@ async fn journey(scenario: Scenario<'_>) {
     verification::completed(&client, &origin, &run, locale.is_none(), code.as_ref()).await
   };
   match scenario {
-    Scenario::CiAnalysis | Scenario::RepositoryFree | Scenario::Recovery => assert!(
+    Scenario::CiAnalysis | Scenario::RepositoryFree | Scenario::Recovery { .. } => assert!(
       !directory.join("git-invocations").exists(),
       "repository-free execution must not invoke Git"
     ),
@@ -579,6 +625,9 @@ async fn journey(scenario: Scenario<'_>) {
   }
   worker.kill().await.unwrap();
   worker.wait().await.unwrap();
+  if let Some(cold) = &mut cold_workers {
+    cold.check_and_stop().await;
+  }
   shutdown_server(&mut server, &log).await;
   server = spawn_server(&binary, &config, &log, &directory.join("server.err"));
   wait_for_server_ready(&client, &origin, &mut server, &log).await;
@@ -602,7 +651,8 @@ async fn journey(scenario: Scenario<'_>) {
         Scenario::Console(locale) => format!("manual-console-{locale}.json"),
         Scenario::RepositoryFree => "manual-isolation-no-code.json".to_owned(),
         Scenario::Repositories => "manual-isolation-a-b.json".to_owned(),
-        Scenario::Recovery => "manual-recovery.json".to_owned(),
+        Scenario::Recovery { cold_images: false } => "manual-recovery.json".to_owned(),
+        Scenario::Recovery { cold_images: true } => "retained-guest-recovery.json".to_owned(),
       }),
       serde_json::to_vec_pretty(&json!({
         "locale":locale,

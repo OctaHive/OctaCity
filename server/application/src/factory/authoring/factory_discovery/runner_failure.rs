@@ -1,8 +1,6 @@
-//! Safe classifications from the exact failed Job linked by a Run stop.
+//! Safe diagnostics from the exact failed Job linked by a Run stop.
 
-use octacity_server_store::{
-  FactoryRunFailureSummary, FactoryRunSnapshot, FactoryRunnerFailure, FactoryRunnerFailureReadStore,
-};
+use octacity_server_store::{FactoryRunFailureSummary, FactoryRunSnapshot, FactoryRunnerFailureReadStore};
 
 use super::super::factory_configuration_choices::require_visible_reference;
 use crate::{
@@ -10,20 +8,45 @@ use crate::{
   ReadJobEventsQuery, management_security::owned_collection_resource,
 };
 
-pub(super) async fn read(
+pub(super) async fn enrich(
   events: &dyn FactoryRunnerFailureReadStore,
   policy: &dyn ManagementAuthorizationPolicy,
   context: &ManagementRequestContext,
   snapshot: &FactoryRunSnapshot,
-  failure: &FactoryRunFailureSummary,
-) -> Option<FactoryRunnerFailure> {
-  if failure.budget_exceeded.is_some()
-    || failure.execution_not_started
-    || failure.execution_timed_out
-    || failure.rejection.is_some()
-  {
-    return None;
+  failure: &mut FactoryRunFailureSummary,
+) {
+  let environment_failure = failure.environment_failure.is_some();
+  let runner_failure = failure.budget_exceeded.is_none()
+    && !failure.execution_not_started
+    && !failure.execution_timed_out
+    && failure.rejection.is_none();
+  if !(environment_failure || runner_failure) {
+    return;
   }
+  let Some((job, attempt, visibility)) = visible_job(policy, context, snapshot, failure).await else {
+    return;
+  };
+  if environment_failure {
+    failure.environment_image = events.read_job_image(job, attempt, visibility).await.ok().flatten();
+  } else {
+    failure.runner_failure = events
+      .read_terminal_runner_failure(job, attempt, visibility)
+      .await
+      .ok()
+      .flatten();
+  }
+}
+
+async fn visible_job(
+  policy: &dyn ManagementAuthorizationPolicy,
+  context: &ManagementRequestContext,
+  snapshot: &FactoryRunSnapshot,
+  failure: &FactoryRunFailureSummary,
+) -> Option<(
+  octacity_server_domain::JobId,
+  octacity_server_domain::AttemptId,
+  octacity_server_store::JobEventReadVisibility,
+)> {
   let stop = snapshot
     .flow
     .data
@@ -54,8 +77,5 @@ pub(super) async fn read(
     .await
     .ok()?;
   let visibility = grant.visibility_for::<ReadJobEventsQuery>().ok()?;
-  events
-    .read_terminal_runner_failure(job_id, execution.attempt_id(), visibility)
-    .await
-    .ok()?
+  Some((job_id, execution.attempt_id(), visibility))
 }

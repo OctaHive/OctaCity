@@ -1,0 +1,6 @@
+{
+  "archive": "image.docker.tar",
+  "receipt": "image.json",
+  "max_archive_bytes": 2147483648,
+  "max_receipt_bytes": 4096
+}

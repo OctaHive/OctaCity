@@ -209,8 +209,11 @@ class NativeAgentStartupTests(unittest.TestCase):
                 archive = Path(arguments[arguments.index("--output") + 1])
                 archive.write_bytes(b"retained test image archive")
                 archive.chmod(0o600)
+            digest = "sha256:" + "c" * 64
+            if arguments[1:3] == ["image", "inspect"]:
+                digest = arguments[3].partition("@")[2] or digest
             return subprocess.CompletedProcess([], 0, stdout=json.dumps({
-                "digest": "sha256:" + "c" * 64, "os": "linux", "architecture": "arm64"}))
+                "digest": digest, "os": "linux", "architecture": "arm64"}))
 
         with (
             mock.patch.object(
@@ -347,9 +350,17 @@ class NativeAgentStartupTests(unittest.TestCase):
         with self.assertRaisesRegex(starter.AgentStartupError, "Pool"):
             starter.RegistrationObserver(client, None, name="local-stand-delivery-validation", pool_id="primary-pool").registered(1)
 
-    def test_delivery_start_waits_for_a_distinct_validation_worker(self):
+    def test_both_agents_register_with_cold_caches_without_importing_historical_guests(self):
         directory = self.root / "agent-validation"
         directory.mkdir(mode=0o700)
+        self.addCleanup(shutil.rmtree, configurator.microsandbox_state_root(directory), True)
+        profile = {"factory_permissions": {}, "tool_executables": {}, "allowed_network_hosts": []}
+        profile_path = self.root / "config/factory-agent-profile.toml"
+        self.receipt["factory_agent_profile"] = str(profile_path)
+        self.config.write_bytes(configurator._render_config(
+            root=self.root, installation=self.installation, credential=self.root / "agent/credential",
+            ca_certificate=self.root / "pki/local-ca.pem", signing_public_key="fixture",
+            microsandbox_version="0.7.6", factory_profile=profile))
         credential = directory / "credential"
         credential.write_text(ENROLLMENT + "\n")
         credential.chmod(0o600)
@@ -364,14 +375,18 @@ class NativeAgentStartupTests(unittest.TestCase):
         (self.root / "pki").mkdir(mode=0o700)
         (self.root / "pki/local-ca.pem").write_text("public CA")
         (self.root / "pki/local-ca.pem").chmod(0o644)
-        retained = self.root / "delivery-guest" / ("a" * 64)
-        retained.mkdir(parents=True, mode=0o700)
-        archive = retained / "image.docker.tar"
-        archive.write_bytes(b"retained target-revision guest")
-        archive.chmod(0o600)
-        image = retained / "image.json"
-        image.write_text(json.dumps({"reference": "local.octacity/factory-delivery@sha256:" + "c" * 64}))
-        image.chmod(0o600)
+        retained = {}
+        for identity in ("a", "b"):
+            guest = self.root / "delivery-guest" / (identity * 64)
+            guest.mkdir(parents=True, mode=0o700)
+            for name, contents in (
+                ("image.docker.tar", identity.encode()),
+                ("image.json", json.dumps({"reference": "local.octacity/factory-delivery@sha256:" + identity * 64}).encode()),
+            ):
+                path = guest / name
+                path.write_bytes(contents)
+                path.chmod(0o600)
+                retained[path] = contents
         class WorkerTransport(AgentTransport):
             def request(inner, method, path, headers, body, timeout_seconds):
                 if path == "/api/v1/agent-pools/validation-pool":
@@ -382,18 +397,22 @@ class NativeAgentStartupTests(unittest.TestCase):
                 return super().request(method, path, headers, body, timeout_seconds)
 
         with (
+            mock.patch.object(configurator, "read_factory_agent_profile", return_value=profile),
             mock.patch("factory_delivery_ui.prepare", side_effect=AssertionError("validation worker rebuilt a guest")),
             mock.patch("pinned_source_archive.urlopen", side_effect=AssertionError("Agent startup fixture attempted a network download")),
+            mock.patch.object(owner, "launch", wraps=owner.launch) as launch,
         ):
             _, _, runner = self.start(owner, WorkerTransport([self.online_page, page]))
-        self.assertTrue(any("load" in call.args[0] and str(archive) in call.args[0]
-                            for call in runner.call_args_list))
-        self.assertTrue(any("inspect" in call.args[0] and call.kwargs["env"]["MSB_HOME"] != str(self.state_root / "microsandbox")
-                            for call in runner.call_args_list), "the independent worker must possess its pinned guest image")
+        self.assertEqual([call.args[0] for call in launch.call_args_list], [starter.AGENT_PROCESS_NAME, "validation-agent"])
+        self.assertEqual([call.args[0] for call in runner.call_args_list if call.args[0][1:2] == ["image"]], [])
+        self.assertEqual({path: path.read_bytes() for path in retained}, retained)
         self.assertIn("agent-validation/config-", owner.launched[0][-1])
         import tomllib
-        document = tomllib.loads(Path(owner.launched[0][-1]).read_text())
-        self.assertEqual(document["agent_id"], "local-stand-delivery-validation")
+        for launch_call, name in zip(launch.call_args_list, (starter.AGENT_NAME, "local-stand-delivery-validation")):
+            document = tomllib.loads(Path(launch_call.args[1][-1]).read_text(encoding="utf-8"))
+            self.assertEqual(document["agent_id"], name)
+            self.assertEqual(document["virtualization_providers"][0]["retained_image_archives"],
+                [str(self.root / "delivery-guest"), str(self.root / "triage-guest")])
 
     def test_registration_still_rejects_malformed_or_paginated_agent_pages(self):
         for page, message in (

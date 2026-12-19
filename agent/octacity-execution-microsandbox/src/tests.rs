@@ -6,6 +6,8 @@ use octacity_execution::{
   FACTORY_OUTPUT_ROOT, FACTORY_SCRATCH_ROOT, FACTORY_SOURCE_ROOT, FactoryExecutionLayout, LocalCacheCapacity,
 };
 
+mod retained_images;
+
 fn runner(root: &Path) -> RunnerProgram {
   RunnerProgram {
     release_root: root.to_owned(),
@@ -846,7 +848,7 @@ async fn a_missing_pinned_image_refuses_locally_before_any_vm_or_registry_access
     isolation: OciIsolation::Hypervisor,
   };
   let error = match engine
-    .start(&runner(&release), selected, CancellationToken::new())
+    .start(&runner(&release), selected.clone(), CancellationToken::new())
     .await
   {
     Err(error) => error,
@@ -861,4 +863,18 @@ async fn a_missing_pinned_image_refuses_locally_before_any_vm_or_registry_access
     format!("{error}").contains("image not cached"),
     "cache miss must not become a registry request: {error}"
   );
+
+  let engine = engine.with_retained_image_archives(vec![canonical.join("delivery-guest")]);
+  let error = match engine
+    .start(&runner(&release), selected, CancellationToken::new())
+    .await
+  {
+    Err(error) => error,
+    Ok(_) => panic!("a missing retained image cannot start"),
+  };
+  assert_eq!(
+    error.preparation_failure(),
+    Some(octacity_execution::ExecutionPreparationFailure::ImageNotCached)
+  );
+  assert!(error.to_string().contains("has no matching retained archive"));
 }

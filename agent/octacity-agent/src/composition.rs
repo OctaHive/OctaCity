@@ -437,15 +437,29 @@ impl BackendAssembly {
         environment_identity,
         executable,
         libkrunfw,
+        retained_image_archives,
         metrics_sample_interval_seconds,
       } = provider;
-      let engine = Arc::new(microsandbox_engine(
+      let engine = microsandbox_engine(
         validated,
         runner,
         executable,
         libkrunfw,
         *metrics_sample_interval_seconds,
-      )?);
+      )?;
+      let reserve = if retained_image_archives.is_empty() {
+        0
+      } else {
+        crate::maintenance::retained_image_reserve(
+          crate::maintenance::configured_disk_reserves(&validated.config),
+          &engine.image_cache_directory()?,
+        )?
+      };
+      let engine = Arc::new(
+        engine
+          .with_retained_image_archives(retained_image_archives.clone())
+          .with_retained_image_space_reserve(reserve),
+      );
       let engine_capability = exactly_one_capability(MICROSANDBOX_ENGINE_NAME, engine.capabilities())?;
       if engine_capability.isolation != OciIsolation::Hypervisor {
         return Err("Microsandbox virtualization provider must enforce hypervisor isolation".into());

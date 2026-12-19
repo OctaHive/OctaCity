@@ -1036,6 +1036,7 @@ it('shows the retained rate-limit check failure without claiming that sign-in wa
 
 it('shows the retained image registry refusal in the Run without backend URLs or logs', () => {
   const original = runFixture();
+  const pinnedImage = 'local.octacity/factory-delivery@sha256:' + 'a'.repeat(64);
   const run = {
     ...original,
     state: 'stopped' as const,
@@ -1048,6 +1049,7 @@ it('shows the retained image registry refusal in the Run without backend URLs or
         rejection: null,
         execution_not_started: true,
         environment_failure: 'image_registry' as const,
+        environment_image: pinnedImage,
       },
     },
   };
@@ -1058,6 +1060,7 @@ it('shows the retained image registry refusal in the Run without backend URLs or
   );
   const alert = screen.getByRole('alert');
   expect(within(alert).getByText(/image could not be obtained from the registry/i)).toBeTruthy();
+  expect(within(alert).getByText(pinnedImage)).toBeTruthy();
   expect(alert.textContent).toContain('test_on_base');
   expect(alert.textContent).not.toContain('https://');
 });

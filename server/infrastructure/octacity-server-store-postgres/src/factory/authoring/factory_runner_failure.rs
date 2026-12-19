@@ -1,10 +1,37 @@
-use octacity_protocol::RUNNER_FAILURE_EVENT_SCHEMA_VERSION;
+use octacity_protocol::{RUNNER_FAILURE_EVENT_SCHEMA_VERSION, RuntimeTarget};
 use octacity_server_domain::{AttemptId, JobId};
+use octacity_server_job::JobRuntimePolicy;
 use octacity_server_store::{FactoryRunnerFailure, JobEventReadVisibility, StoreError};
 use serde_json::Value;
 use sqlx::{PgPool, types::Json};
 
 use crate::database::unavailable;
+
+pub(crate) async fn read_job_image(
+  pool: &PgPool,
+  job: JobId,
+  attempt: AttemptId,
+  visibility: JobEventReadVisibility,
+) -> Result<Option<String>, StoreError> {
+  if !visibility.allows(&job) {
+    return Ok(None);
+  }
+  let runtime: Option<Option<Json<JobRuntimePolicy>>> =
+    sqlx::query_scalar("SELECT job_spec_template #> '{policy,runtime}' FROM jobs WHERE id = $1 AND attempt_id = $2")
+      .bind(job.as_uuid())
+      .bind(attempt.as_uuid())
+      .fetch_optional(pool)
+      .await
+      .map_err(unavailable)?;
+  Ok(match runtime.flatten().map(|runtime| runtime.0) {
+    Some(JobRuntimePolicy::Current(runtime)) if runtime.target.validate().is_ok() => runtime.target.immutable_image,
+    Some(JobRuntimePolicy::Legacy(runtime)) if runtime.validate().is_ok() => match runtime.target {
+      RuntimeTarget::Oci { image, .. } => Some(image),
+      RuntimeTarget::Native { .. } => None,
+    },
+    _ => None,
+  })
+}
 
 pub(crate) async fn read_terminal_runner_failure(
   pool: &PgPool,

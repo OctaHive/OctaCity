@@ -394,6 +394,8 @@ class LocalStandAgentConfigurationTests(unittest.TestCase):
         self.assertEqual(configuration["allowed_network_hosts"], ["api.openai.com"])
         self.assertEqual(configuration["tool_executables"]["codex-cli"]["sha256"], digest)
         self.assertEqual(len(configuration["virtualization_providers"]), 1)
+        self.assertEqual(configuration["virtualization_providers"][0]["retained_image_archives"],
+                         [str(self.root.resolve() / kind) for kind in ("delivery-guest", "triage-guest")])
         CONFIGURATOR.validated_launch_plan(self.root.resolve(), self.installation, receipt)
 
     def test_retains_delivery_disk_provenance_in_the_profile_without_passing_it_to_the_agent(self):
@@ -536,6 +538,8 @@ else:
         self._factory_update_inputs()
         configuration = self.root / "config/agent.toml"
         previous = configuration.read_bytes().replace(b"require_cached_images = true\n", b"", 1)
+        previous = b"".join(line for line in previous.splitlines(keepends=True)
+                            if not line.startswith(b"retained_image_archives = "))
         configuration.write_bytes(previous)
         policy = self.root / "config/factory-agent-profile.toml"
         profiles = self.root / "config/server/factory-profiles.json"
@@ -555,6 +559,8 @@ else:
                 self.assertEqual(events, ["preflight", "stop"])
                 current = tomllib.loads(configuration.read_text())
                 self.assertTrue(current["require_cached_images"])
+                self.assertEqual(current["virtualization_providers"][0]["retained_image_archives"],
+                                 [str(self.root.resolve() / kind) for kind in ("delivery-guest", "triage-guest")])
                 self.assertEqual(current["credential_file"], str(self.credential.resolve()))
 
         self.assertEqual(self.credential.read_bytes(), credential)
@@ -621,6 +627,8 @@ else:
 
         with (
             mock.patch.object(CONFIGURATOR, "_require_apple_silicon"),
+            mock.patch("local_stand_rust_caches.reclaim_rust_caches"),
+            mock.patch("local_stand_test_environments.reclaim_test_caches"),
             mock.patch.object(launcher, "_prepare_native_installation",
                 return_value=launcher.NativeInstallation(candidate, {})),
             mock.patch.object(launcher, "_build_images"),
@@ -870,6 +878,8 @@ else:
         credential = self.credential.read_bytes()
         with (
             mock.patch.object(CONFIGURATOR, "_require_apple_silicon"),
+            mock.patch("local_stand_rust_caches.reclaim_rust_caches"),
+            mock.patch("local_stand_test_environments.reclaim_test_caches"),
             mock.patch.object(launcher, "_prepare_native_installation", return_value=launcher.NativeInstallation(self.installation, {})),
             mock.patch.object(launcher, "_build_images"),
             mock.patch.object(launcher.installation_update, "validate_factory_installation"),

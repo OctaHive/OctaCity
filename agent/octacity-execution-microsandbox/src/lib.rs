@@ -47,6 +47,8 @@ pub const MICROSANDBOX_ENGINE_NAME: &str = "microsandbox";
 
 mod execution;
 mod plan;
+mod retained_images;
+pub use retained_images::prepare_installed_guest;
 
 use execution::{MicrosandboxExecution, pump_events, pump_stdin};
 use plan::{SandboxPlan, canonical_runtime_file, directory_size_roots_async};
@@ -105,6 +107,8 @@ pub struct MicrosandboxEngine {
   cleanup_timeout: Duration,
   metrics_sample_interval: Duration,
   require_cached_images: bool,
+  retained_image_archives: Vec<PathBuf>,
+  retained_image_space_reserve: u64,
 }
 
 /// Operator-installed Microsandbox runtime and agent-owned state roots.
@@ -134,6 +138,29 @@ impl MicrosandboxEngine {
   pub fn with_cached_images_only(mut self) -> Self {
     self.require_cached_images = true;
     self
+  }
+
+  /// Enables on-demand recovery from operator-owned retained archive directories.
+  #[must_use]
+  pub fn with_retained_image_archives(mut self, directories: Vec<PathBuf>) -> Self {
+    self.retained_image_archives = directories;
+    self
+  }
+
+  /// Keeps the operator's free-space margins available during a cold image import.
+  #[must_use]
+  pub fn with_retained_image_space_reserve(mut self, bytes: u64) -> Self {
+    self.retained_image_space_reserve = bytes;
+    self
+  }
+
+  /// Filesystem destination of retained image staging for this local backend.
+  pub fn image_cache_directory(&self) -> Result<PathBuf, ExecutionError> {
+    self
+      .backend
+      .as_local()
+      .map(LocalBackend::cache_dir)
+      .ok_or_else(|| backend("retained images require a local Microsandbox backend"))
   }
 
   /// Qualifies the actual SDK-selected guest payload for filtered source views
@@ -229,6 +256,8 @@ impl MicrosandboxEngine {
       cleanup_timeout,
       metrics_sample_interval,
       require_cached_images: false,
+      retained_image_archives: Vec::new(),
+      retained_image_space_reserve: 0,
     })
   }
 }
@@ -302,6 +331,9 @@ impl OciEngine for MicrosandboxEngine {
     )
     .await??;
     let network = network_policy(&request.network)?;
+    self
+      .prepare_retained_image(&plan.image, deadline, &cancellation)
+      .await?;
     info!(execution_id = %request.execution_id, sandbox = %plan.name, image = %plan.image, "starting Microsandbox");
     let creation_result = {
       // Keep the SDK creation state out of the deadline and cancellation wrappers.

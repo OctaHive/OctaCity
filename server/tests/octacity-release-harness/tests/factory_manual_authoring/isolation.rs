@@ -10,6 +10,7 @@ pub(super) struct Authored {
   pub criteria: Value,
   pub code: Vec<(String, String)>,
   pub checkpoint: bool,
+  validation_profile: Option<Value>,
 }
 
 pub(super) async fn run(
@@ -17,10 +18,11 @@ pub(super) async fn run(
   origin: &str,
   resources: &installation::Resources,
   profile: &FactoryCodexBuildProfile,
-  role: &Value,
+  roles: (&Value, Option<&Value>),
   code: Option<(&code::CodeInstallation, &code::CodeInstallation)>,
   checkpoint: bool,
 ) -> Authored {
+  let (role, validation_role) = roles;
   let project = &resources.project;
   if let Some((a, b)) = code {
     assert_ne!(a.repository, b.repository);
@@ -118,11 +120,11 @@ pub(super) async fn run(
     };
     step["context_binding"] = context(&[("guide", "specification", &documents[index])]);
     step["context_binding"]["work_task"] = json!("task");
-    let selected = if code.is_some() { &roles[index] } else { role };
-    let capability = match (code.is_some(), index) {
-      (true, 1) => "manual-code-runtime",
-      (true, 2) => "manual-code-runtime-1",
-      _ => "manual-runtime",
+    let (selected, capability) = match (code.is_some(), index, validation_role) {
+      (true, 1, _) => (&roles[1], "manual-code-runtime"),
+      (true, 2, _) => (&roles[2], "manual-code-runtime-1"),
+      (false, 1, Some(validation)) => (validation, "manual-validation-runtime"),
+      _ => (role, "manual-runtime"),
     };
     let binding = post_management(
       client,
@@ -248,6 +250,7 @@ pub(super) async fn run(
     task,
     criteria,
     checkpoint,
+    validation_profile: validation_role.map(|role| role["profiles"][0]["reference"].clone()),
     code: code.map_or_else(Vec::new, |(a, b)| {
       vec![
         (a.repository.clone(), a.revision.clone()),
@@ -315,10 +318,16 @@ pub(super) async fn completed(client: &Client, origin: &str, authored: &Authored
       calls[0]["record"]["profile"]["model_or_tool"]
     );
     if authored.code.is_empty() {
-      assert_eq!(
-        call["record"]["profile"]["selected_profile"],
-        calls[0]["record"]["profile"]["selected_profile"]
-      );
+      let primary = &calls
+        .iter()
+        .find(|row| row["record"]["node"]["node_key"] == "compose")
+        .unwrap()["record"]["profile"]["selected_profile"];
+      let expected = authored
+        .validation_profile
+        .as_ref()
+        .filter(|_| call["record"]["node"]["node_key"] == "translate")
+        .unwrap_or(primary);
+      assert_eq!(&call["record"]["profile"]["selected_profile"], expected,);
     }
   }
   for link in builds {

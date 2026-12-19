@@ -15,7 +15,7 @@ tools_directory = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(tools_directory.parent), str(tools_directory)]
 from factory_stand_policy import STAND_INPUTS
 from local_stand_build_inputs import BuildSnapshot
-from tools.tests.stand_git_fixture import git, ui_build_repository
+from tools.tests.stand_git_fixture import git, guest_build_repository, ui_build_repository
 
 
 class FactoryDeliveryUIBuildTests(unittest.TestCase):
@@ -40,11 +40,11 @@ class FactoryDeliveryUIBuildTests(unittest.TestCase):
             ])
 
     @unittest.skipUnless(os.name == "posix", "guest state requires POSIX ownership")
-    def test_environment_update_restores_retained_images_for_saved_runs_after_cache_loss(self):
+    def test_environment_update_qualifies_only_the_selected_guest_and_preserves_history(self):
         import factory_triage_setup as triage
         import factory_delivery_ui as ui
         sandbox = json.loads((STAND_INPUTS / "factory-runtime-sandbox.json").read_text(encoding="utf-8"))
-        cache, builds = {}, []
+        builds, qualified = [], []
         current = {"digest": "a" * 64}
         def extract(_archive, destination, **_options):
             binary = destination / sandbox["executable"]
@@ -55,14 +55,13 @@ class FactoryDeliveryUIBuildTests(unittest.TestCase):
                 builds.append(arguments)
             elif arguments[:3] == ["docker", "image", "save"]:
                 Path(arguments[arguments.index("--output") + 1]).write_text(current["digest"])
-            elif "load" in arguments:
-                digest = Path(arguments[arguments.index("--input") + 1]).read_text()
-                cache[arguments[arguments.index("--tag") + 1]] = digest
-            elif "inspect" in arguments:
-                reference = arguments[arguments.index("inspect") + 1]
-                if reference not in cache:
-                    raise subprocess.CalledProcessError(1, arguments)
-                return subprocess.CompletedProcess(arguments, 0, json.dumps({"os": "linux", "architecture": "arm64", "digest": "sha256:" + cache[reference]}))
+            elif "prepare-retained-guest" in arguments:
+                directory = Path(arguments[arguments.index("--directory") + 1])
+                tag = arguments[arguments.index("--tag") + 1]
+                digest = (directory / "image.docker.tar").read_text()
+                reference = tag.rsplit(":", 1)[0] + "@sha256:" + digest
+                qualified.append(reference)
+                return subprocess.CompletedProcess(arguments, 0, json.dumps({"reference": reference}))
             return subprocess.CompletedProcess(arguments, 0, "")
         with tempfile.TemporaryDirectory() as directory, patch.object(triage.runtime, "download"), \
                 patch.object(triage.runtime, "extract_tar_archive", side_effect=extract):
@@ -70,16 +69,21 @@ class FactoryDeliveryUIBuildTests(unittest.TestCase):
             (root / "pki").mkdir()
             certificate = root / "pki/local-ca.pem"
             certificate.write_bytes(b"public stand CA"); certificate.chmod(0o644)
+            repository = root / "guest-checkout"
+            guest_build_repository(repository)
+            snapshot = BuildSnapshot.capture(repository)
             def prepare(base):
                 with patch.object(ui, "prepare", return_value=base):
-                    return triage.prepare_guest_image(root, root / "native", delivery=True, microsandbox_home=root / "msb", execute=execute)
+                    return triage.prepare_guest_image(root, root / "native", delivery=True, microsandbox_home=root / "msb", execute=execute, snapshot=snapshot)
             first = prepare("base-a")
             current["digest"] = "b" * 64
             second = prepare("base-b")
             self.assertNotEqual(first, second)
-            cache.clear()
+            archives = {path: path.read_bytes() for path in (root / "delivery-guest").rglob("image.docker.tar")}
+            qualified.clear()
             self.assertEqual(prepare("base-b"), second)
-            self.assertEqual(set(cache), {first, second}, "saved Runs must recover their own retained image; rebuilding only the current guest leaves them unusable")
+            self.assertEqual(qualified, [second])
+            self.assertEqual({path: path.read_bytes() for path in archives}, archives)
             self.assertEqual(len(builds), 2, "recovery must import the retained bytes without rebuilding")
 
     @unittest.skipUnless(os.environ.get("OCTACITY_TEST_DELIVERY_UI_IMAGE"), "requires the built Linux UI verification image")
@@ -149,10 +153,13 @@ class FactoryDeliveryUIBuildTests(unittest.TestCase):
                 self.assertEqual((Path(arguments[-1]) / "codex-requirements.toml").read_bytes(), committed_requirements)
             if arguments[:3] == ["docker", "image", "save"]:
                 archive = Path(arguments[arguments.index("--output") + 1])
+                self.assertEqual(archive.name, "committed-guest.tar")
                 archive.write_bytes(b"verified fixture image archive")
                 archive.chmod(0o600)
-            return subprocess.CompletedProcess(arguments, 0, json.dumps({
-                "os": "linux", "architecture": "arm64", "digest": "sha256:" + "b" * 64}))
+            if "prepare-retained-guest" in arguments:
+                return subprocess.CompletedProcess(arguments, 0, json.dumps({
+                    "reference": "local.octacity/factory-delivery@sha256:" + "b" * 64}))
+            return subprocess.CompletedProcess(arguments, 0, "")
 
         with tempfile.TemporaryDirectory() as directory, \
                 patch.object(triage.runtime, "download"), \
@@ -163,8 +170,14 @@ class FactoryDeliveryUIBuildTests(unittest.TestCase):
             policy_dir = source / "deployment/local-stand"
             for name in ("factory-runtime-sandbox.json", "factory-runtime.json", "factory-codex-requirements.toml"):
                 (policy_dir / name).write_bytes((STAND_INPUTS / name).read_bytes())
+            layout = json.loads((STAND_INPUTS / "retained-image-layout.json").read_text(encoding="utf-8"))
+            layout.update(archive="committed-guest.tar", receipt="committed-guest.json")
+            layout_path = policy_dir / "retained-image-layout.json"
+            layout_path.write_text(json.dumps(layout), encoding="utf-8")
             git(source, "add", ".")
             git(source, "commit", "-qm", "guest pins")
+            layout.update(archive="uncommitted.tar", receipt="uncommitted.json")
+            layout_path.write_text(json.dumps(layout), encoding="utf-8")
             requirements = policy_dir / "factory-codex-requirements.toml"
             committed_requirements = requirements.read_bytes()
             requirements.write_bytes(b"uncommitted guest change")
@@ -176,6 +189,7 @@ class FactoryDeliveryUIBuildTests(unittest.TestCase):
             triage.prepare_guest_image(root, root / "native", delivery=True,
                                        microsandbox_home=root / "msb", execute=execute,
                                        snapshot=BuildSnapshot.capture(source))
+            self.assertEqual(len(list((root / "delivery-guest").rglob("committed-guest.json"))), 1)
         self.assertEqual(len(recipes), 1)
         self.assertTrue(recipes[0].startswith("FROM local.octacity/ui-verification:content-" + "a" * 64 + "\n"))
         self.assertIn("update-ca-certificates", recipes[0])
@@ -247,7 +261,7 @@ class FactoryDeliveryUIBuildTests(unittest.TestCase):
                 Path(arguments[arguments.index("--output") + 1]).write_bytes(b"native-importer-fixture")
                 return subprocess.CompletedProcess(arguments, 0, "")
             return subprocess.CompletedProcess(arguments, 0, json.dumps({
-                "os": "linux", "architecture": "arm64", "digest": "sha256:" + "b" * 64}))
+                "reference": "local.octacity/factory-delivery@sha256:" + "b" * 64}))
 
         try:
             with tempfile.TemporaryDirectory() as directory, \
@@ -256,8 +270,10 @@ class FactoryDeliveryUIBuildTests(unittest.TestCase):
                     patch.object(triage.runtime, "extract_tar_archive", side_effect=extract):
                 root = Path(directory)
                 init_local_stand.initialize(root)
+                repository = root / "guest-checkout"
+                guest_build_repository(repository)
                 triage.prepare_guest_image(root, root / "native", delivery=True,
-                                           microsandbox_home=root / "msb", execute=execute)
+                                           microsandbox_home=root / "msb", execute=execute, snapshot=BuildSnapshot.capture(repository))
                 self.assertEqual(len(built), 1)
                 trusted = subprocess.run(["docker", "run", "--rm", "--network", "none", "--read-only",
                     "--entrypoint", "/usr/bin/openssl", built[0], "verify", "-CAfile",

@@ -528,6 +528,7 @@ pub(super) fn insert_factory_schemas(schemas: &mut Map<String, Value>) {
                 "environment_failure",
                 json!({"type":"string", "enum":octacity_server_application::EnvironmentPreparationFailure::ALL}),
               ),
+              ("environment_image", non_empty_string()),
               ("node_attempt_id", non_empty_string()),
               ("node", key()),
               ("build_id", nullable(non_empty_string())),

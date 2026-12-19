@@ -5,11 +5,16 @@
 //! workspace is accepted until every mounted filesystem can hold all of the
 //! reservations that share it.
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+  collections::BTreeMap,
+  path::{Path, PathBuf},
+};
 
 use octacity_cache_session::CacheSessionManager;
 use octacity_config::{AgentConfig, DiskReservations};
-use octacity_inventory::{FilesystemIdentity, FilesystemSample, HostMonitor, StorageFilesystems, StorageRoots};
+use octacity_inventory::{
+  FilesystemIdentity, FilesystemSample, HostMonitor, InventoryError, StorageFilesystems, StorageRoots,
+};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
@@ -120,12 +125,37 @@ fn disk_requirements(
 }
 
 fn required_on_filesystem(requirements: &[DiskRequirement], filesystem: FilesystemIdentity) -> u64 {
+  sum_for_filesystem(
+    requirements
+      .iter()
+      .map(|requirement| (requirement.filesystem.identity, requirement.required_bytes)),
+    filesystem,
+  )
+}
+
+fn sum_for_filesystem(
+  requirements: impl IntoIterator<Item = (FilesystemIdentity, u64)>,
+  filesystem: FilesystemIdentity,
+) -> u64 {
   requirements
-    .iter()
-    .filter(|requirement| requirement.filesystem.identity == filesystem)
-    .fold(0_u64, |total, requirement| {
-      total.saturating_add(requirement.required_bytes)
-    })
+    .into_iter()
+    .filter(|(identity, _)| *identity == filesystem)
+    .fold(0_u64, |total, (_, bytes)| total.saturating_add(bytes))
+}
+
+pub(crate) fn configured_disk_reserves(config: &AgentConfig) -> [(&Path, u64); 3] {
+  [
+    (&config.work_root, config.maintenance.work_reserve_bytes),
+    (&config.state_root, config.maintenance.state_reserve_bytes),
+    (&config.cache.root, config.maintenance.cache_reserve_bytes),
+  ]
+}
+
+/// Preserve only the configured margins sharing the resolved import destination.
+pub(crate) fn retained_image_reserve(roots: [(&Path, u64); 3], destination: &Path) -> Result<u64, InventoryError> {
+  let destination = FilesystemIdentity::containing(destination)?;
+  let [work, state, cache] = roots.map(|(root, bytes)| FilesystemIdentity::containing(root).map(|id| (id, bytes)));
+  Ok(sum_for_filesystem([work?, state?, cache?], destination))
 }
 
 fn disk_pressure(requirements: Vec<DiskRequirement>) -> Vec<DiskPressure> {
@@ -195,6 +225,22 @@ mod tests {
     assert_eq!(pressure.len(), 2);
     assert_eq!(pressure[0].roots, vec!["work", "state"]);
     assert_eq!(pressure[1].roots, vec!["cache"]);
+  }
+
+  #[test]
+  fn retained_image_import_keeps_only_the_manual_reserves_on_its_volume() {
+    let (work, state, cache) = (filesystem_identity(1), filesystem_identity(2), filesystem_identity(3));
+    let reservations = [(work, 4096), (state, 512), (cache, 1024)];
+    assert_eq!(sum_for_filesystem(reservations, state), 512);
+    assert_eq!(
+      sum_for_filesystem([(work, 4096), (state, 512), (state, 1024)], state),
+      1536
+    );
+    assert_eq!(
+      sum_for_filesystem([(state, 4096), (state, 512), (state, 1024)], state),
+      5632
+    );
+    assert_eq!(sum_for_filesystem(reservations, filesystem_identity(4)), 0);
   }
 
   #[cfg(any(

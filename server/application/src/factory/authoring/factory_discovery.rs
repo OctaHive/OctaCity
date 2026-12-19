@@ -355,8 +355,7 @@ impl<S: FactoryDiscoveryStore + octacity_server_store::FactoryRunStore + 'static
       if let Some(reader) = &self.runner_diagnostics
         && let Some(failure) = &mut diagnostics.execution_failure
       {
-        failure.runner_failure =
-          runner_failure::read(reader.as_ref(), self.policy.as_ref(), context, &snapshot, failure).await;
+        runner_failure::enrich(reader.as_ref(), self.policy.as_ref(), context, &snapshot, failure).await;
       }
       summary.diagnostics = diagnostics;
     }

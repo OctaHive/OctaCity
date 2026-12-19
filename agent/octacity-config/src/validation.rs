@@ -142,6 +142,7 @@ pub(super) fn validate_virtualization_providers(
       VirtualizationProviderConfig::Microsandbox {
         executable,
         libkrunfw,
+        retained_image_archives,
         metrics_sample_interval_seconds,
         ..
       } => {
@@ -150,6 +151,9 @@ pub(super) fn validate_virtualization_providers(
         }
         *executable = canonical_regular_file("Microsandbox executable", executable)?;
         *libkrunfw = canonical_regular_file("Microsandbox libkrunfw", libkrunfw)?;
+        if retained_image_archives.iter().any(|path| !path.is_absolute()) {
+          return invalid("Microsandbox retained_image_archives must contain absolute paths");
+        }
         if *metrics_sample_interval_seconds == 0 {
           return invalid("Microsandbox metrics_sample_interval_seconds must be greater than zero");
         }

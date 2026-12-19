@@ -62,7 +62,7 @@ pub trait FactoryDiscoveryStore: Send + Sync {
   }
 }
 
-/// Safe runner evidence used by the Factory Run details projection.
+/// Safe Job diagnostics used by the Factory Run details projection.
 #[async_trait]
 pub trait FactoryRunnerFailureReadStore: Send + Sync {
   /// Returns a safe code tied to the exact terminal Job lease and failed step.
@@ -72,4 +72,14 @@ pub trait FactoryRunnerFailureReadStore: Send + Sync {
     attempt: AttemptId,
     visibility: JobEventReadVisibility,
   ) -> Result<Option<FactoryRunnerFailure>, StoreError>;
+
+  /// Returns the image from the exact retained Job runtime, if still available.
+  async fn read_job_image(
+    &self,
+    _job: JobId,
+    _attempt: AttemptId,
+    _visibility: JobEventReadVisibility,
+  ) -> Result<Option<String>, StoreError> {
+    Ok(None)
+  }
 }

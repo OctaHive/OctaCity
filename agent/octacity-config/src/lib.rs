@@ -458,9 +458,25 @@ pub enum VirtualizationProviderConfig {
     executable: PathBuf,
     /// Exact libkrun firmware library.
     libkrunfw: PathBuf,
+    /// Operator-owned directories containing retained image receipts and archives.
+    #[serde(default, deserialize_with = "deserialize_archive_directories")]
+    retained_image_archives: Vec<PathBuf>,
     /// Interval at which the microVM backend collects accounting samples.
     metrics_sample_interval_seconds: u64,
   },
+}
+
+fn deserialize_archive_directories<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<PathBuf>, D::Error> {
+  #[derive(Deserialize)]
+  #[serde(untagged)]
+  enum Directories {
+    One(PathBuf),
+    Multiple(Vec<PathBuf>),
+  }
+  Ok(match Directories::deserialize(input)? {
+    Directories::One(directory) => vec![directory],
+    Directories::Multiple(directories) => directories,
+  })
 }
 
 /// Startup configuration after cryptographic and filesystem validation.

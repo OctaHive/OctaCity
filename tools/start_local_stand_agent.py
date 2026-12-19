@@ -272,7 +272,7 @@ def _start_locked(
             poll_interval_seconds=0.25,
         )
         import factory_delivery_worker
-        factory_delivery_worker.start(root, owner, plan, client, startup_timeout_seconds, snapshot=snapshot)
+        factory_delivery_worker.start(root, owner, plan, client, startup_timeout_seconds)
     except (AgentStartupError, lifecycle.LifecycleError) as cause:
         if launched:
             _cleanup_failed_start(owner, cause)

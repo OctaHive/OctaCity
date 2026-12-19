@@ -307,6 +307,11 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
                             : t('factory.failureUnknown'))))}
               </p>
             )}
+            {environmentFailure && failure?.environment_image ? (
+              <p className={notice.requestIdentity}>
+                {t('environmentPreparation.pinnedImage')} <code>{failure.environment_image}</code>
+              </p>
+            ) : null}
             {execution ? <FactoryExecutionFailureDetails run={run} context={execution} /> : null}
             {failure ? (
               <Link to={stepHref(failure.node_attempt_id)}>{t('factory.failureOpenStep')}</Link>

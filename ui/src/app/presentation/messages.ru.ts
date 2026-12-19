@@ -1,6 +1,7 @@
 import type { MessageCatalog } from './messages.en';
 
 export const ruMessages = {
+  'environmentPreparation.pinnedImage': 'Закреплённый образ',
   'environmentPreparation.imageNotCached':
     'Нужный образ отсутствует или неполон в локальном кэше исполнителя. Восстановите закреплённый образ перед повтором. Код задачи не запускался.',
   'environmentPreparation.imageRegistry':

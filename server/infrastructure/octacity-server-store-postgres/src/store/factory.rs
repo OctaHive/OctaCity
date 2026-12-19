@@ -225,6 +225,15 @@ impl FactoryRunnerFailureReadStore for PostgresStore {
     )
     .await
   }
+
+  async fn read_job_image(
+    &self,
+    job: JobId,
+    attempt: AttemptId,
+    visibility: JobEventReadVisibility,
+  ) -> Result<Option<String>, StoreError> {
+    crate::factory::authoring::factory_runner_failure::read_job_image(&self.pool, job, attempt, visibility).await
+  }
 }
 
 #[async_trait]

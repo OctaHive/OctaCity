@@ -11,10 +11,7 @@ import json
 import os
 from pathlib import Path
 import secrets
-import re
-import shutil
 import subprocess
-import sys
 import tempfile
 import time
 import uuid
@@ -35,21 +32,18 @@ _INSTALLED_ADMISSION = "triage-admission"
 _INSTALLED_ACCESS_DEFAULT = "triage-ceiling"
 
 
-class _RetainedGuestUnavailable(ValueError):
-    """Neither the original archive nor complete exact native cache is available."""
-
-
 def prepare_guest_image(root: Path, native: Path, *, delivery: bool = False,
                         microsandbox_home: Path | None = None, execute=subprocess.run,
                         snapshot: build_inputs.BuildSnapshot | None = None,
-                        target_locks: tuple[bytes, ...] = (), retained_only: bool = False) -> str | None:
+                        target_locks: tuple[bytes, ...] = ()) -> str:
     """Qualify an immutable guest with the public stand CA in its normal trust store.
 
     Delivery extends a separately built, committed-source UI toolchain. Only a
     public certificate, reviewed sandbox executable and managed Codex requirements
     enter this derivative build context. Model credentials, gateway keys and
     workstation configuration never enter image layers.
-    A secondary worker restores retained guests without resolving build inputs again.
+    Qualify the selected guest. Agents recover their pinned historical guests
+    from retained archives when an execution needs them.
     """
     snapshot = snapshot or build_inputs.BuildSnapshot.capture(factory_stand_policy.REPOSITORY)
     repository = snapshot.repository
@@ -57,37 +51,35 @@ def prepare_guest_image(root: Path, native: Path, *, delivery: bool = False,
     inputs = build_inputs.load_build_inputs(policy_dir / "inputs.json", repository, read_text=snapshot.read_text)
     name = "delivery" if delivery else "triage"
     repository = f"local.octacity/factory-{name}"
-    image_directory = root / f"{name}-guest"
-    work = None
-    if not retained_only:
-        base = inputs["native"]["microsandbox"]["guest_image"]
-        certificate = state.read_regular_file(root / "pki/local-ca.pem", "guest trust anchor",
-            max_bytes=65536, modes=frozenset({0o644}))
-        recipe = (f"FROM {base}\nCOPY local-ca.pem /etc/pki/ca-trust/source/anchors/octacity-local-ca.pem\n"
-                  "RUN update-ca-trust\n")
-        sandbox = None
-        if delivery:
-            sandbox = json.loads(snapshot.read_text(policy_dir / "factory-runtime-sandbox.json"))
-            if sandbox["version"] != json.loads(snapshot.read_text(policy_dir / runtime.POLICY.name))["archive"]["version"]:
-                raise ValueError("guest sandbox differs from the installed Codex runtime")
-            requirements = snapshot.read_bytes(policy_dir / "factory-codex-requirements.toml")
-            import factory_delivery_ui
-            base = factory_delivery_ui.prepare(root, execute=execute, snapshot=snapshot, target_locks=target_locks)
-            recipe = (f"FROM {base}\nCOPY local-ca.pem /usr/local/share/ca-certificates/octacity-local-ca.crt\n"
-                + "RUN update-ca-certificates\n"
-                + "COPY --chmod=0555 bwrap /usr/bin/bwrap\n"
-                + "RUN install -d -m 0755 /etc/codex\n"
-                + "COPY --chmod=0444 codex-requirements.toml /etc/codex/requirements.toml\n"
-                + "RUN /usr/local/bin/node --version && /usr/bin/bwrap --version && /usr/bin/cmp --version"
-                + " && /usr/bin/git --version && /usr/bin/git diff --no-index /dev/null /dev/null\n")
-        identity = {"base": base, "ca_sha256": hashlib.sha256(certificate).hexdigest(),
-                    "recipe_sha256": hashlib.sha256(recipe.encode()).hexdigest()}
-        if sandbox is not None:
-            identity["sandbox_sha256"] = sandbox["sha256"]
-            identity["codex_requirements_sha256"] = hashlib.sha256(requirements).hexdigest()
-        # Both source-free and repository guests retain their admitted archives.
-        work = image_directory / hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
-        state.publish_immutable_json(work / "inputs.json", identity)
+    base = inputs["native"]["microsandbox"]["guest_image"]
+    certificate = state.read_regular_file(root / "pki/local-ca.pem", "guest trust anchor",
+        max_bytes=65536, modes=frozenset({0o644}))
+    recipe = (f"FROM {base}\nCOPY local-ca.pem /etc/pki/ca-trust/source/anchors/octacity-local-ca.pem\n"
+              "RUN update-ca-trust\n")
+    sandbox = None
+    if delivery:
+        sandbox = json.loads(snapshot.read_text(policy_dir / "factory-runtime-sandbox.json"))
+        if sandbox["version"] != json.loads(snapshot.read_text(policy_dir / runtime.POLICY.name))["archive"]["version"]:
+            raise ValueError("guest sandbox differs from the installed Codex runtime")
+        requirements = snapshot.read_bytes(policy_dir / "factory-codex-requirements.toml")
+        import factory_delivery_ui
+        base = factory_delivery_ui.prepare(root, execute=execute, snapshot=snapshot, target_locks=target_locks)
+        recipe = (f"FROM {base}\nCOPY local-ca.pem /usr/local/share/ca-certificates/octacity-local-ca.crt\n"
+            + "RUN update-ca-certificates\n"
+            + "COPY --chmod=0555 bwrap /usr/bin/bwrap\n"
+            + "RUN install -d -m 0755 /etc/codex\n"
+            + "COPY --chmod=0444 codex-requirements.toml /etc/codex/requirements.toml\n"
+            + "RUN /usr/local/bin/node --version && /usr/bin/bwrap --version && /usr/bin/cmp --version"
+            + " && /usr/bin/git --version && /usr/bin/git diff --no-index /dev/null /dev/null\n")
+    identity = {"base": base, "ca_sha256": hashlib.sha256(certificate).hexdigest(),
+                "recipe_sha256": hashlib.sha256(recipe.encode()).hexdigest()}
+    if sandbox is not None:
+        identity["sandbox_sha256"] = sandbox["sha256"]
+        identity["codex_requirements_sha256"] = hashlib.sha256(requirements).hexdigest()
+    # Both source-free and repository guests retain their admitted archives.
+    identity_digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+    work = root / f"{name}-guest" / identity_digest
+    state.publish_immutable_json(work / "inputs.json", identity)
     home = microsandbox_home or agent.microsandbox_state_root(root) / "microsandbox"
     state.ensure_private_directory(home.parent)
     state.ensure_private_directory(home)
@@ -98,76 +90,37 @@ def prepare_guest_image(root: Path, native: Path, *, delivery: bool = False,
     def run(arguments):
         return execute(arguments, check=True, capture_output=True, text=True, timeout=180, env=environment)
 
-    def load(archive, reference):
-        descriptor, metadata = state.open_regular_file(archive, "retained triage guest archive", max_bytes=2 * 1024**3,
-            modes=frozenset({0o600, 0o644}))
-        os.close(descriptor)
-        reserve = sum(agent.LOCAL_STORAGE_RESERVES[key] for key in
-            ("work_reserve_bytes", "state_reserve_bytes", "cache_reserve_bytes"))
-        required = metadata.st_size + reserve
-        available = shutil.disk_usage(home).free
-        if available < required:
-            raise ValueError(f"Insufficient disk space for {name} guest image import: available={available} bytes; "
-                f"required={required} bytes (archive={metadata.st_size}, Agent reserves={reserve}); cache={home}")
+    layout = json.loads(snapshot.read_text(policy_dir / "retained-image-layout.json"))
+    receipt = work / layout["receipt"]
+    archive = work / layout["archive"]
+    tag = repository + ":" + identity_digest
+
+    def qualify():
+        timeout = 180
+        reserves = [(str(path), agent.LOCAL_STORAGE_RESERVES[key]) for path, key in zip(
+            agent.agent_storage_roots(root, home.parent),
+            ("work_reserve_bytes", "state_reserve_bytes", "cache_reserve_bytes"), strict=True)]
+        command = [str(native / "agent/bin/octacity-agent"), "prepare-retained-guest",
+            "--home", str(home), "--msb", msb, "--directory", str(work), "--tag", tag,
+            "--disk-reserves", json.dumps(reserves), "--timeout-seconds", str(timeout)]
         try:
-            run([msb, "image", "load", "--input", str(archive), "--tag", reference])
+            result = execute(command, check=True, capture_output=True, text=True, timeout=timeout + 10, env=environment)
         except subprocess.CalledProcessError as error:
-            if "no space left on device" not in (error.stderr or "").lower():
-                raise
-            raise ValueError(f"{name} guest image import ran out of disk space: "
-                f"available_now={shutil.disk_usage(home).free} bytes; cache={home}") from None
-
-    def inspect(reference):
-        value = json.loads(run([msb, "image", "inspect", reference, "--format", "json"]).stdout)
-        if (value.get("os") != "linux" or value.get("architecture") != "arm64"
-                or not re.fullmatch(r"sha256:[0-9a-f]{64}", value.get("digest", ""))):
-            raise ValueError("triage guest image identity is invalid")
-        return value["digest"]
-
-    def restore(retained_work):
-        receipt = retained_work / "image.json"
-        archive = retained_work / "image.docker.tar"
-        retained = state.load_json_object(state.read_regular_file(receipt, "triage guest image",
-            max_bytes=4096, modes=frozenset({0o600})), "triage guest image")
-        reference = retained.get("reference", "")
-        if set(retained) != {"reference"} or not re.fullmatch(re.escape(repository) + r"@sha256:[0-9a-f]{64}", reference):
-            raise ValueError("retained guest image reference is invalid")
-        # Inspect alone cannot prove that cached filesystem artifacts survive.
-        # The native pull owner validates a complete warm cache before registry
-        # access; the exact retained digest is still checked below.
-        if not archive.exists() and not archive.is_symlink():
             try:
-                run([msb, "image", "pull", reference])
-            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-                raise _RetainedGuestUnavailable(f"Retained guest archive is missing and exact cached image is unavailable: "
-                    f"{archive}; restore this archive before restarting the stand (image={reference})") from None
-        else:
-            load(archive, reference)
-        if reference == repository + "@" + inspect(reference):
-            return reference
-        raise ValueError("restored triage guest differs from its retained identity")
+                message = json.loads(error.stdout or "").get("error")
+            except (ValueError, AttributeError):
+                message = None
+            raise ValueError(message or f"Could not qualify the retained {name} guest image") from None
+        except subprocess.TimeoutExpired:
+            raise ValueError(f"Qualifying the retained {name} guest image exceeded its deadline") from None
+        verified = state.load_json_object(result.stdout, "verified guest image")
+        if set(verified) != {"reference"} or not isinstance(verified["reference"], str):
+            raise ValueError(f"Native {name} guest qualification returned no image reference")
+        return verified
 
-    # Restore available history in each Agent's home without changing admitted pins.
-    # Missing history cannot prevent installation of a distinct current environment.
-    unavailable = []
-    for previous in sorted(image_directory.iterdir()):
-        if previous != work and (previous / "image.json").exists():
-            if previous.is_symlink() or not re.fullmatch(r"[0-9a-f]{64}", previous.name):
-                raise ValueError("retained guest directory is invalid")
-            try:
-                restore(previous)
-            except _RetainedGuestUnavailable:
-                unavailable.append(str(previous / "image.docker.tar"))
-    if unavailable:
-        print(f"Unavailable historical {name} guest archives: {', '.join(unavailable)}. "
-              "Continuing current environment preparation; saved executions still require their exact image.",
-              file=sys.stderr)
-    if work is None:
-        return None
-    receipt = work / "image.json"
-    archive = work / "image.docker.tar"
-    if receipt.exists():
-        return restore(work)
+    if receipt.exists() or receipt.is_symlink():
+        return qualify()["reference"]
+
     context = work / "context"
     state.ensure_private_directory(context)
     (context / "Dockerfile").write_text(recipe)
@@ -181,18 +134,14 @@ def prepare_guest_image(root: Path, native: Path, *, delivery: bool = False,
                 max_expanded_bytes=sandbox["expanded_max_bytes"],
                 max_file_bytes=sandbox["file_max_bytes"], max_members=sandbox["member_max_count"])
             (context / "bwrap").write_bytes((staging / "release" / sandbox["executable"]).read_bytes())
-    tag = repository + ":" + hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     if archive.is_symlink() or archive.exists() and not archive.is_file():
         raise ValueError("triage guest archive path is invalid")
     run(["docker", "build", "--network", "none", "--platform=linux/arm64", "--tag", tag, str(context)])
     run(["docker", "image", "save", "--output", str(archive), tag])
-    load(archive, tag)
-    reference = repository + "@" + inspect(tag)
-    load(archive, reference)
-    if reference != repository + "@" + inspect(reference):
-        raise ValueError(f"{name} guest import changed image identity")
-    state.publish_immutable_json(receipt, {"reference": reference})
-    return reference
+    verified = qualify()
+    state.publish_immutable_json(receipt, verified)
+    return verified["reference"]
+
 
 
 def preparation_mapping(project: str) -> dict:

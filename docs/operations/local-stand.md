@@ -83,8 +83,8 @@ preparation. Compose startup and bootstrap use the same revision as Server,
 gateway, and MinIO. The launcher retains those Compose files and the gateway's
 bind-mounted configuration under `compose-inputs/<revision>` in the stand root
 so container restarts can still read them. The Delivery guest and the Codex
-installer use that revision's runtime policy. The installer also reads the
-companion release policy from the same commit. If `HEAD` changes during startup,
+installer use that revision's runtime policy. The archive layout and companion
+release policy also come from the same commit. If `HEAD` changes during startup,
 the next invocation picks up the new commit. Commit the revision that is meant
 to run before starting the stand. The first `up` builds and downloads pinned
 artifacts. Later starts reuse verified images, archives, and native
@@ -631,7 +631,8 @@ fields, completion document and common local writer come from
 `deployment/local-stand/factory-triage.json`. Step assignments live in the release's
 `assignments-v4.json`. These defaults are not prerequisites for **Add pipeline**.
 Triage setup and Delivery validation capacity read these checkout defaults through
-one UTF-8 loader. Guest image build inputs still come from the selected Git snapshot.
+one UTF-8 loader. The installer reads guest image build inputs and
+`deployment/local-stand/retained-image-layout.json` from the selected Git snapshot.
 The launcher seeds only an unpublished Project field catalog, calls the shared
 read-only preset resolver, then publishes its ordinary editable Flow and disabled
 Configuration through the same owners as Console. It does not reconstruct result
@@ -2799,23 +2800,24 @@ stand or pipeline.
 
 ### A saved Run cannot find its guest after a worker cache reset
 
-The normal Factory installer checks every retained guest receipt in both the
-primary and verification Agent homes. Missing images are loaded from the
-original `triage-guest/<identity>/image.docker.tar` and
-`delivery-guest/<identity>/image.docker.tar`, then inspected against their
-retained immutable reference. This does not rebuild or substitute an admitted
-Run's image. Preserve these archives while their Runs remain usable. If an archive
-is missing, the retained guest can still be recovered from a complete native cache: the installer
-asks Microsandbox to resolve that exact pinned reference and verifies its original
-digest and Linux ARM64 platform. A catalog-only `inspect` is not sufficient. This
-does not rebuild the old guest or manufacture a replacement archive. If native
-resolution fails or times out for a historical environment, startup reports its
-missing archive path without copying native command output and continues preparing
-the distinct current environment. Historical receipts and immutable references
-remain unchanged; an affected saved execution still needs its exact original image.
-If the missing environment is the current selected guest, startup stops with its
-archive path and exact image reference. An inconsistent image, invalid receipt or
-unsafe path still fails; no replacement identity is selected for a retained receipt.
+Stand startup registers both Agents without importing historical images. Factory
+setup only qualifies the guests selected for the current installation. Before a
+Build starts, its Agent checks its own cache for the exact pinned image. On a
+miss, it looks up the registry, repository and digest in `triage-guest` and
+`delivery-guest`, imports only the matching archive and verifies the digest and
+guest platform. The published reference keeps the Job's tag and digest.
+A complete cache hit needs no archive read. A missing or mismatched historical
+archive stops preparation of the affected Build with an image diagnostic. The
+original Run keeps its image pin.
+
+Each Agent keeps its own writable cache. Preserve the original
+`triage-guest/<identity>/image.docker.tar` and
+`delivery-guest/<identity>/image.docker.tar` files while saved Runs need them.
+For a selected installation guest whose archive is missing, the installer can
+still qualify a complete native cache entry with its original digest and Linux
+ARM64 platform. The installer checks the materialized image filesystem. If the
+selected guest is unavailable, installation reports its archive path and exact
+image reference.
 
 Guest archives are retained inputs, including those under older content-addressed
 directories. Do not delete them by age or keep only the latest few versions.
@@ -2823,16 +2825,47 @@ Native-cache recovery helps when the archive alone was removed; a cold cache sti
 needs the original archive. Keep the recovered native cache when that archive has
 been lost. Normal automatic cleanup only reclaims marked disposable test caches.
 
-Before each guest import, the installer checks free space on the target
-Microsandbox cache filesystem against the archive's verified size plus the
-Agent's existing work, state and cache reserves from `LOCAL_STORAGE_RESERVES` in
-`tools/configure_local_stand_agent.py`. The error reports available, required,
-archive and reserve bytes and the cache path. This is a minimum admission check;
-layer extraction can need more temporary space. A later `No space left on device`
-failure is also reported as disk exhaustion with the current free bytes and cache
-path, without copying arbitrary command output into the error. Free disposable
-build caches and retry the same stand command; retained image archives, volumes
-and Agent state stay in place.
+Before a cold guest import, the shared native importer checks free space on the
+target Microsandbox cache filesystem against the archive size plus the required
+reserve. The installer and the running Agent use the same calculation. It sums
+the configured work, state and Octa cache margins for roots on that filesystem.
+If a retained copy fails the space check or runs out of space during extraction,
+the Agent checks the next exact copy with the same reserve. If all copies are
+rejected, a space error takes precedence over other archive errors. The preflight
+error reports available, required, archive and reserve bytes and the cache path.
+An extraction space error reports current free bytes and the cache path while
+keeping command output private.
+
+Extraction uses an isolated cache on the destination filesystem. The importer
+checks the exact manifest digest, image platform, runtime defaults and ordered
+layers before publishing a pinned reference. The Agent checks other cache
+aliases for the same digest when one is unusable. It can reuse verified layers
+under an earlier tag and repair a missing VMDK without extracting the archive.
+If an alias cannot be read, the Agent can still restore the exact image from a
+retained archive. If a matching archive is damaged, the Agent tries the next
+retained copy for the same repository and digest and verifies it before publishing
+the image. Checking a valid VMDK only reads its descriptor and backing paths,
+lengths and offsets. As in the SDK, `createType` and geometry values may be bare
+or enclosed in one pair of double quotes. The SDK repairs invalid descriptors.
+The Job's original deadline and cancellation cover waits on cache locks during
+lookup and publication. Run details show the linked OCI image alongside
+environment preparation failures, including timeouts, for authorized viewers.
+
+The Linux Microsandbox release check runs this recovery with disposable Server,
+PostgreSQL and MinIO services. It pauses a real Run, restarts the Server and
+requires fresh registrations from both Agents in their respective Pools with
+empty image caches. Their temporary state roots share the runner's short parent
+directory so the Unix sockets fit independently of the run and attempt IDs.
+The same Run dispatches one successor to each Pool and each
+Agent restores only the retained image. For a manual run, use the isolated
+authoring fixture inputs and set `OCTACITY_CONTRACT_MICROSANDBOX_IMAGE_ARCHIVE`
+to the archive used to preload `OCTACITY_CONTRACT_MICROSANDBOX_IMAGE`. The
+fixture admits the manifest digest reported by Microsandbox for that archive.
+
+```sh
+cargo test --locked -p octacity-release-harness --test factory_manual_authoring \
+  retained_run_recovers_its_guest_with_both_agent_caches_cold -- --ignored --exact
+```
 
 A backend startup refusal or a runner failure before its task command now produces
 durable Agent `execution_not_started`
@@ -2973,7 +3006,8 @@ using the same shared check for the primary and validation Agents. Run the usual
 and an already running Agent are retained. A saved one-time enrollment may have
 expired while images were prepared or after an interrupted startup. The shared
 startup check replaces it with fresh enrollment for the expected existing Pool,
-immediately before process launch and after validation guest image preparation.
+immediately before process launch. Historical guest images are prepared when
+a Job needs them.
 Bootstrap preserves pending enrollment locally instead of replaying its original,
 potentially expired issuance. Failed checks leave the credential untouched and
 report a registration error before launch.

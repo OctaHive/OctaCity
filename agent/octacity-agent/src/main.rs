@@ -43,6 +43,23 @@ enum Command {
     /// Path to the agent TOML configuration.
     config: PathBuf,
   },
+  /// Qualify the selected guest archive for the local installer.
+  #[command(hide = true)]
+  PrepareRetainedGuest {
+    #[arg(long)]
+    home: PathBuf,
+    #[arg(long)]
+    msb: PathBuf,
+    #[arg(long)]
+    directory: PathBuf,
+    #[arg(long)]
+    tag: String,
+    /// JSON pairs of storage roots and their configured free space margins.
+    #[arg(long)]
+    disk_reserves: String,
+    #[arg(long)]
+    timeout_seconds: u64,
+  },
   /// Run under the Windows Service Control Manager.
   #[cfg(windows)]
   #[command(hide = true)]
@@ -63,6 +80,40 @@ enum LogFormat {
 
 fn main() -> ExitCode {
   let cli = Cli::parse();
+  if let Command::PrepareRetainedGuest {
+    home,
+    msb,
+    directory,
+    tag,
+    disk_reserves,
+    timeout_seconds,
+  } = &cli.command
+  {
+    let result = run_on_runtime(octacity_execution_microsandbox::prepare_installed_guest(
+      home,
+      msb,
+      directory,
+      tag,
+      |destination| {
+        let roots: [(PathBuf, u64); 3] = serde_json::from_str(disk_reserves).map_err(std::io::Error::other)?;
+        maintenance::retained_image_reserve(
+          roots.each_ref().map(|(root, bytes)| (root.as_path(), *bytes)),
+          destination,
+        )
+        .map_err(std::io::Error::other)
+      },
+      std::time::Duration::from_secs(*timeout_seconds),
+    ))
+    .map_err(|error| error.to_string())
+    .and_then(|result| result.map_err(|error| error.to_string()));
+    let (status, response) = match result {
+      Ok(reference) => (ExitCode::SUCCESS, serde_json::json!({"reference": reference})),
+      Err(error) => (ExitCode::FAILURE, serde_json::json!({"error": error})),
+    };
+    println!("{response}");
+    return status;
+  }
+
   if let Err(error) = init_tracing(cli.log_filter.as_deref(), cli.log_format, &cli.command) {
     eprintln!("octacity-agent: failed to initialize tracing: {error}");
     return ExitCode::FAILURE;
@@ -71,6 +122,7 @@ fn main() -> ExitCode {
   let result = match cli.command {
     Command::Validate { config } => run_async_command(app::validate(config)),
     Command::Run { config } => run_async_command(app::run(config)),
+    Command::PrepareRetainedGuest { .. } => unreachable!("installer command emits its own response"),
     #[cfg(windows)]
     Command::Service { service_name, config } => windows_service::dispatch(service_name, config),
   };
@@ -93,10 +145,16 @@ fn run_async_command<F>(future: F) -> Result<(), Box<dyn std::error::Error>>
 where
   F: Future<Output = Result<(), Box<dyn std::error::Error>>>,
 {
-  tokio::runtime::Builder::new_multi_thread()
-    .enable_all()
-    .build()?
-    .block_on(future)
+  run_on_runtime(future)?
+}
+
+fn run_on_runtime<F: Future>(future: F) -> std::io::Result<F::Output> {
+  Ok(
+    tokio::runtime::Builder::new_multi_thread()
+      .enable_all()
+      .build()?
+      .block_on(future),
+  )
 }
 
 fn init_tracing(filter: Option<&str>, format: LogFormat, command: &Command) -> Result<(), Box<dyn std::error::Error>> {

@@ -256,7 +256,7 @@ class FactoryTriageGuestTests(unittest.TestCase):
                 self.assertIn("OctaCity Local Stand CA", trusted.stdout)
                 self.assertEqual(triage.prepare_guest_image(root, native, execute=execute), image)
                 self.assertEqual(len(tags), 1)
-                self.assertTrue((root / "triage-guest/image.docker.tar").is_file(), "immutable image bytes remain available for recovery")
+                self.assertTrue(len(list((root / "triage-guest").rglob("image.docker.tar"))) == 1, "immutable image bytes remain available for recovery")
             finally:
                 for tag in tags:
                     subprocess.run(["docker", "image", "rm", tag], check=False, capture_output=True, timeout=30)

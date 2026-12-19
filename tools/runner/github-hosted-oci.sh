@@ -202,7 +202,6 @@ pull_microsandbox_image() {
   docker image save --output "$archive" "$image"
   MSB_HOME="$state_root/microsandbox" \
     "$executable" image load --quiet --input "$archive" --tag "$image"
-  rm -f -- "$archive"
 }
 
 setup_microsandbox() {
@@ -242,6 +241,7 @@ setup_microsandbox() {
     "OCTACITY_CONTRACT_MICROSANDBOX_LIBKRUNFW=$firmware" \
     "OCTACITY_CONTRACT_MICROSANDBOX_ENVIRONMENT_IDENTITY=microsandbox-${MICROSANDBOX_VERSION}-linux-$(uname -m)" \
     "OCTACITY_CONTRACT_MICROSANDBOX_IMAGE=$image" \
+    "OCTACITY_CONTRACT_MICROSANDBOX_IMAGE_ARCHIVE=$root/microsandbox-image.tar" \
     "OCTACITY_CONTRACT_MICROSANDBOX_ALLOWED_HOST=example.com" \
     "OCTACITY_CONTRACT_MICROSANDBOX_DENIED_HOST=www.cloudflare.com"
 }

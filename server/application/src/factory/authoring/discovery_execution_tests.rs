@@ -155,6 +155,10 @@ struct RetainedRunnerFailure {
 }
 
 #[cfg(test)]
+const RETAINED_IMAGE: &str =
+  "local.octacity/factory-delivery@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+#[cfg(test)]
 #[async_trait]
 impl FactoryRunnerFailureReadStore for RetainedRunnerFailure {
   async fn read_terminal_runner_failure(
@@ -167,6 +171,18 @@ impl FactoryRunnerFailureReadStore for RetainedRunnerFailure {
     assert_eq!(attempt, self.attempt);
     assert!(visibility.allows(&job));
     Ok(Some(self.cause))
+  }
+
+  async fn read_job_image(
+    &self,
+    job: octacity_server_domain::JobId,
+    attempt: octacity_server_domain::AttemptId,
+    visibility: JobEventReadVisibility,
+  ) -> Result<Option<String>, StoreError> {
+    assert_eq!(job, self.job);
+    assert_eq!(attempt, self.attempt);
+    assert!(visibility.allows(&job));
+    Ok(Some(RETAINED_IMAGE.to_owned()))
   }
 }
 
@@ -354,20 +370,54 @@ fn run_details_recover_stopped_execution_evidence_from_the_journal_behind_a_lega
     snapshot.flow.data.build_executions.push(fixture.execution.clone());
     summary.state = FactoryRunState::Stopped;
     summary.version = snapshot.run.version();
-    for (unavailable, cause, expected) in [
-      (false, FactoryRunnerFailure::CodexOutputInvalid, "codex_output_invalid"),
+    use octacity_server_factory::EnvironmentPreparationFailure as Environment;
+    for (unavailable, environment_failure, cause, expected) in [
       (
         false,
+        None,
+        FactoryRunnerFailure::CodexOutputInvalid,
+        "codex_output_invalid",
+      ),
+      (
+        false,
+        None,
         FactoryRunnerFailure::CodexOutputMissingTerminal,
         "codex_output_missing_terminal",
       ),
       (
         false,
+        None,
         FactoryRunnerFailure::CodexOutputMalformedJson,
         "codex_output_malformed_json",
       ),
-      (true, FactoryRunnerFailure::CodexOutputInvalid, ""),
+      (true, None, FactoryRunnerFailure::CodexOutputInvalid, ""),
+      (
+        false,
+        Some(Environment::ImageNotCached),
+        FactoryRunnerFailure::CodexOutputInvalid,
+        "",
+      ),
+      (
+        false,
+        Some(Environment::EnvironmentTimeout),
+        FactoryRunnerFailure::CodexOutputInvalid,
+        "",
+      ),
     ] {
+      let mut snapshot = snapshot.clone();
+      if let Some(environment_failure) = environment_failure {
+        let stop = snapshot
+          .flow
+          .data
+          .stops
+          .pop()
+          .unwrap()
+          .with_execution_not_started(true)
+          .unwrap()
+          .with_environment_failure(Some(environment_failure))
+          .unwrap();
+        snapshot.flow.data.stops.push(stop);
+      }
       let events = Arc::new(RetainedRunnerFailure {
         job: fixture.execution.jobs()[0],
         attempt: fixture.execution.attempt_id(),
@@ -375,7 +425,7 @@ fn run_details_recover_stopped_execution_evidence_from_the_journal_behind_a_lega
       });
       let store = Arc::new(LegacyDiscovery {
         summary: summary.clone(),
-        snapshot: snapshot.clone(),
+        snapshot,
         reads: AtomicUsize::new(0),
         journal_unavailable: unavailable,
       });
@@ -397,7 +447,13 @@ fn run_details_recover_stopped_execution_evidence_from_the_journal_behind_a_lega
         assert!(wire.get("failure_context").is_none());
         assert_eq!(details.state, FactoryRunState::Stopped);
       } else {
-        assert_eq!(wire["execution_failure"]["runner_failure"], expected);
+        if environment_failure.is_some() {
+          assert_eq!(wire["execution_failure"]["environment_image"], RETAINED_IMAGE);
+          assert!(wire["execution_failure"].get("runner_failure").is_none());
+        } else {
+          assert_eq!(wire["execution_failure"]["runner_failure"], expected);
+          assert!(wire["execution_failure"].get("environment_image").is_none());
+        }
         assert_eq!(
           wire["execution_failure"]["node_attempt_id"],
           serde_json::json!(fixture.attempt.id())

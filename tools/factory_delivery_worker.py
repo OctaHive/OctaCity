@@ -13,7 +13,6 @@ import bootstrap_local_stand as bootstrap
 import factory_stand_policy
 import local_stand_state as state
 import verify_local_stand_integration as integration
-from local_stand_build_inputs import BuildSnapshot
 
 PROCESS_NAME = "validation-agent"
 AGENT_NAME = "local-stand-delivery-validation"
@@ -41,7 +40,7 @@ def configuration(root: Path, primary: dict) -> Path:
     return path
 
 
-def start(root: Path, owner, plan, client, timeout_seconds: float, *, snapshot: BuildSnapshot | None = None) -> None:
+def start(root: Path, owner, plan, client, timeout_seconds: float) -> None:
     """Join the standard lifecycle and wait for the separate Pool registration."""
     import time
     import tomllib
@@ -58,12 +57,6 @@ def start(root: Path, owner, plan, client, timeout_seconds: float, *, snapshot: 
     primary = tomllib.loads(state.read_regular_file(plan.configuration, "primary Agent configuration",
         max_bytes=4 * 1024**2, modes=frozenset({0o600})).decode())
     selected = configuration(root, primary)
-    # Each Agent owns a distinct Microsandbox home. Reimport the archives
-    # prepared by the installer, including guests pinned by previous Runs.
-    import factory_triage_setup as triage
-    triage.prepare_guest_image(root, plan.msb.parent.parent.parent, delivery=True,
-        microsandbox_home=Path(tomllib.loads(selected.read_text())["state_root"]) / "microsandbox",
-        execute=starter.subprocess.run, snapshot=snapshot, retained_only=True)
     if disposition is not lifecycle.StartDisposition.ALREADY_RUNNING:
         try:
             bootstrap.refresh_expired_agent_registration(root / "agent-validation/credential", client,
