@@ -14,6 +14,15 @@ use crate::{
 /// versions have no update or delete operation.
 #[async_trait]
 pub trait ConfigurationStore: Send + Sync {
+  /// Reads reviews from one immutable owning Project policy, regardless of its current version.
+  async fn project_environment_bindings(
+    &self,
+    _project: octacity_server_domain::ProjectId,
+    _version: octacity_server_domain::ProjectPolicyVersion,
+  ) -> Result<crate::ProjectEnvironmentBindings, StoreError> {
+    Err(StoreError::Unavailable)
+  }
+
   /// Creates one Repository identity together with version one.
   async fn create_repository(
     &self,

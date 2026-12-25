@@ -111,6 +111,7 @@ pub(super) fn input_snapshot(prepared: &PreparedManualTrigger) -> Result<Value, 
   encode_snapshot(&BuildInputSnapshot {
     parameters: prepared.parameters.clone(),
     source: prepared.source.clone(),
+    environment: None,
   })
 }
 

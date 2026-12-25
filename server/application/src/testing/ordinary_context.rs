@@ -64,6 +64,7 @@ pub(crate) fn context() -> (BuildExecutionContext, PoolId) {
       repository_id: Some(repository_id),
       repository_version: Some(RepositoryVersion::INITIAL),
       source: None,
+      environment: None,
       pipeline_id,
       pipeline_version: PipelineVersion::INITIAL,
       parameters: ParameterSchema {

@@ -150,7 +150,13 @@ fn recovered_admission_cannot_drop_or_widen_its_execution_resolution() {
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn execution_resolution_survives_restart_recovery_and_lost_admission_acknowledgement() {
   let database = TestDatabase::migrated().await;
-  let original = admission();
+  let mut original = admission();
+  let mut pins = original.flow.execution_bindings().to_vec();
+  pins[0].environment = Some(octacity_server_factory::FlowEnvironmentPin {
+    project_policy_version: octacity_server_domain::ProjectPolicyVersion::INITIAL,
+    contracts_digest: digest(87),
+  });
+  original.flow = original.flow.with_execution_bindings(pins).unwrap();
   let (store, repository) = seed_projection_configuration(&database, &original).await;
   let request = AdmitFactoryWork {
     incoming: None,
@@ -195,6 +201,7 @@ async fn execution_resolution_survives_restart_recovery_and_lost_admission_ackno
   let mut competing = request.clone();
   let mut pins = competing.flow.execution_bindings().to_vec();
   pins[0].binding.task_digest = digest(84);
+  pins[0].environment.as_mut().unwrap().contracts_digest = digest(88);
   competing.flow = competing.flow.with_execution_bindings(pins).unwrap();
   let replay = restarted
     .admit_factory_work(management_mutation_with_request(competing, "lost-ack-retry"))
@@ -319,6 +326,71 @@ async fn missing_execution_checkpoint_survives_restart_and_reaches_run_summary()
   start.current.budget_id = start.budget.id;
   store.commit_factory_run_transition(start).await.unwrap();
   let snapshot = store.factory_run_snapshot(run.id()).await.unwrap();
+  let intent = &snapshot.flow.data.build_intents[0];
+  let operation = intent.operation_id().unwrap();
+  let artifact = octacity_server_domain::ArtifactId::generate();
+  let upload = octacity_server_domain::ArtifactUploadId::generate();
+  let publication = PublishFactoryExecutionInputs {
+    intent: intent.clone(),
+    ownership: octacity_server_factory::FactoryClaimOwnership::new(claim.owner.clone(), claim.claim),
+    inputs: vec![FactoryExecutionInputPublication {
+      input: octacity_protocol::ProtectedInputV3 {
+        artifact_id: artifact.to_string(),
+        size_bytes: 20,
+        sha256: digest(90).to_string(),
+        media_type: FACTORY_ENVIRONMENT_INPUT_MEDIA_TYPE.to_owned(),
+        destination: format!("{}/environment-inputs.json", octacity_protocol::PROTECTED_INPUT_ROOT),
+      },
+      upload_id: upload,
+    }],
+    published_at: time(11),
+  };
+  assert_eq!(
+    store
+      .reserve_factory_execution_inputs(publication.clone())
+      .await
+      .unwrap(),
+    FactoryExecutionInputDisposition::Pending
+  );
+  assert_eq!(
+    store
+      .authorize_factory_execution_input_write(&publication, artifact)
+      .await
+      .unwrap(),
+    FactoryExecutionInputDisposition::Pending
+  );
+  assert!(
+    store
+      .authorize_factory_execution_input_write(&publication, octacity_server_domain::ArtifactId::generate())
+      .await
+      .is_err()
+  );
+  let mut expired = publication.clone();
+  expired.published_at = intent.node().deadline();
+  assert!(
+    store
+      .authorize_factory_execution_input_write(&expired, artifact)
+      .await
+      .is_err()
+  );
+  assert!(
+    store
+      .published_factory_environment_input(operation)
+      .await
+      .unwrap()
+      .is_none()
+  );
+  assert!(
+    store
+      .published_factory_dependency(operation, artifact)
+      .await
+      .unwrap()
+      .is_none()
+  );
+  store
+    .publish_factory_execution_inputs(publication.clone())
+    .await
+    .unwrap();
   let mut waiting = factory_flow_contract_transition(&snapshot, &claim, 12);
   waiting.next_run = FactoryRun::restore(
     run.id(),
@@ -332,6 +404,38 @@ async fn missing_execution_checkpoint_survives_restart_and_reaches_run_summary()
   waiting.lifecycle_checkpoint.unavailable_executions = vec![fixture.attempt.id()];
   store.commit_factory_run_transition(waiting).await.unwrap();
   let restarted = PostgresStore::new(database.pool.clone());
+  let prepared = restarted
+    .published_factory_environment_input(operation)
+    .await
+    .unwrap()
+    .unwrap();
+  assert_eq!(prepared.artifact_id, artifact);
+  assert_eq!(prepared.upload_id, upload);
+  assert_eq!(prepared.digest.as_bytes(), digest(90).as_bytes());
+  assert_eq!(
+    restarted
+      .published_factory_dependency(operation, artifact)
+      .await
+      .unwrap(),
+    Some(prepared)
+  );
+  assert!(
+    restarted
+      .published_factory_dependency(digest(91), artifact)
+      .await
+      .unwrap()
+      .is_none()
+  );
+  assert_eq!(
+    restarted
+      .reserve_factory_execution_inputs(publication.clone())
+      .await
+      .unwrap(),
+    FactoryExecutionInputDisposition::Published
+  );
+  let mut conflicting = publication;
+  conflicting.inputs[0].input.sha256 = digest(91).to_string();
+  assert!(restarted.reserve_factory_execution_inputs(conflicting).await.is_err());
   let retained = restarted.factory_run_snapshot(run.id()).await.unwrap();
   assert_eq!(retained.flow, snapshot.flow);
   let summary = restarted

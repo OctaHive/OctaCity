@@ -1,4 +1,8 @@
 //! Ordinary Build preparation from an exact installed command and retained inputs.
+use crate::factory::execution::{
+  factory_build_materialization::materialize_with_prepared_environment,
+  factory_environment_inputs::{FactoryEnvironmentInvocation, prepare_environment, publish_with_environment},
+};
 use crate::*;
 use async_trait::async_trait;
 use octacity_artifact_store::ArtifactBytePublisher;
@@ -16,6 +20,7 @@ pub struct FactoryCommandBuildMaterializer<C, S, B> {
   validation: Option<Arc<dyn FactoryProtectedValidationInputSource>>,
   test_observation: Option<Arc<dyn FactoryProtectedTestObservationInputSource>>,
   work_inputs: Option<Arc<dyn ArtifactRecordStore>>,
+  environment_inputs: Option<Arc<dyn FactoryEnvironmentInputSource>>,
   clock: Arc<dyn FactoryExecutionClock>,
 }
 impl<C, S, B> FactoryCommandBuildMaterializer<C, S, B> {
@@ -44,6 +49,7 @@ impl<C, S, B> FactoryCommandBuildMaterializer<C, S, B> {
       validation: None,
       test_observation: None,
       work_inputs: None,
+      environment_inputs: None,
       clock,
     })
   }
@@ -66,8 +72,14 @@ impl<C, S, B> FactoryCommandBuildMaterializer<C, S, B> {
       validation: None,
       test_observation: None,
       work_inputs: None,
+      environment_inputs: None,
       clock,
     })
+  }
+  /// Adds exact dependency input preparation for reviewed environment selections.
+  pub fn with_environment_inputs(mut self, source: Arc<dyn FactoryEnvironmentInputSource>) -> Self {
+    self.environment_inputs = Some(source);
+    self
   }
   /// Adds exact owner-fenced candidate reconstruction; absent by default.
   #[must_use]
@@ -207,7 +219,9 @@ impl<C: BuildExecutionContextSource, S: FactoryExecutionInputStore, B: ArtifactB
           .ok_or(Invalid)?
           .read_candidate_context(intent, &ownership, now, intent.node().deadline())
           .await
-          .map_err(|_| Invalid)?,
+          .map_err(|error| {
+            crate::factory::execution::factory_build_materialization::candidate_context_error(&context, error, Invalid)
+          })?,
       )
     } else {
       None
@@ -249,11 +263,31 @@ impl<C: BuildExecutionContextSource, S: FactoryExecutionInputStore, B: ArtifactB
         intent.node().deadline(),
       )?);
     }
-    let mut manifest = self
-      .publisher
-      .publish(intent, &ownership, compiled.documents().to_vec())
-      .await
-      .map_err(|_| Unavailable)?;
+    let environment = prepare_environment(
+      self.environment_inputs.as_deref(),
+      &context,
+      intent,
+      admitted,
+      FactoryEnvironmentInvocation {
+        candidate: candidate.as_ref(),
+        task_digest: profile.task_digest(),
+        tasks: &profile.program.tasks.iter().map(String::as_str).collect::<Vec<_>>(),
+        documents: compiled.documents(),
+        additional_inputs: compiled.additional_inputs(),
+        work_inputs: &task_inputs,
+      },
+      &ownership,
+      self.clock.as_ref(),
+    )
+    .await?;
+    let (mut manifest, environment) = publish_with_environment(
+      self.publisher.as_ref(),
+      intent,
+      &ownership,
+      compiled.documents().to_vec(),
+      environment,
+    )
+    .await?;
     manifest.inputs.extend_from_slice(compiled.additional_inputs());
     manifest.inputs.extend(task_inputs);
     manifest
@@ -265,7 +299,7 @@ impl<C: BuildExecutionContextSource, S: FactoryExecutionInputStore, B: ArtifactB
     if now >= intent.node().deadline() || intent.node().verify_observer(&ownership, now).is_err() {
       return Err(Conflict);
     }
-    materialize_factory_managed_build_with_source(
+    materialize_with_prepared_environment(
       FactoryManagedBuildInput {
         context,
         intent: intent.clone(),
@@ -287,6 +321,7 @@ impl<C: BuildExecutionContextSource, S: FactoryExecutionInputStore, B: ArtifactB
         candidate: candidate.map(|context| context.candidate().clone()),
         capture: None,
       },
+      environment,
     )
   }
 }

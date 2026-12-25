@@ -294,6 +294,143 @@ fn an_async_executor_cannot_publish_or_acknowledge_progress_after_its_observer_c
   });
 }
 
+#[test]
+fn dependency_timeout_is_retained_before_the_observer_claim_expires() {
+  use crate::factory::execution::factory_environment_inputs::{
+    FactoryEnvironmentInvocation, PrepareFactoryEnvironment, prepare_environment,
+  };
+  use octacity_server_domain::{ProjectPolicyVersion, Timestamp};
+  use octacity_server_factory::{FlowEnvironmentPin, FlowPreparationFailure};
+  use std::sync::atomic::Ordering;
+
+  struct StalledPreparation(Arc<MovingClock>);
+  #[async_trait]
+  impl FactoryEnvironmentInputSource for StalledPreparation {
+    async fn prepare(
+      &self,
+      request: PrepareFactoryEnvironment<'_>,
+    ) -> Result<PreparedFactoryEnvironment, OrdinaryBuildApplicationError> {
+      self.0.0.store(request.deadline.unix_millis(), Ordering::SeqCst);
+      Err(OrdinaryBuildApplicationError::PreparationRejected(
+        FlowPreparationFailure::DependencyPreparationTimeout,
+      ))
+    }
+  }
+  #[async_trait]
+  impl FactoryNodeExecutor for StalledPreparation {
+    async fn observe(
+      &self,
+      request: FactoryNodeExecutionRequest<'_>,
+    ) -> Result<FactoryNodeExecutionStep, ApplicationError> {
+      let (mut context, _) = super::super::factory_test_support::ordinary_context::context();
+      context.configuration.definition.environment = Some(
+        serde_json::from_value(serde_json::json!({
+          "project_policy_version": 1, "nodes": {"worker": "checks"}
+        }))
+        .unwrap(),
+      );
+      prepare_environment(
+        Some(self),
+        &context,
+        request.build.unwrap(),
+        request.admitted,
+        FactoryEnvironmentInvocation {
+          task_digest: FactoryDigest::from_bytes([26; 32]),
+          tasks: &[],
+          candidate: None,
+          documents: &[],
+          additional_inputs: &[],
+          work_inputs: &[],
+        },
+        &request.ownership,
+        self.0.as_ref(),
+      )
+      .await
+      .map_err(super::super::factory_node_build::build_error)?;
+      panic!("a stalled preparation must not accept a Build")
+    }
+    async fn cancel(
+      &self,
+      _: FactoryNodeExecutionRequest<'_>,
+      _: Timestamp,
+    ) -> Result<FactoryNodeCancellationStep, ApplicationError> {
+      panic!("this test observes preparation")
+    }
+  }
+
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let mut fixture = octacity_server_store::testing::factory_node_journal_contract_fixture();
+    let mut pins = fixture.admission.flow.execution_slots();
+    pins[0].environment = Some(FlowEnvironmentPin {
+      project_policy_version: ProjectPolicyVersion::INITIAL,
+      contracts_digest: FactoryDigest::from_bytes([26; 32]),
+    });
+    fixture.admission.flow = fixture.admission.flow.with_execution_bindings(pins).unwrap();
+    let store = Arc::new(octacity_server_store::testing::InMemoryFactoryConfigurationStore::new());
+    let audit = octacity_server_store::testing::management_mutation_with_request((), "dependency-timeout")
+      .audit()
+      .clone();
+    store
+      .seed_factory_run(fixture.admission.clone(), FactoryDigest::from_bytes([1; 32]), &audit)
+      .unwrap();
+    let run = &fixture.admission.run;
+    let claim = FactoryRunClaimRecord::new(
+      run.id(),
+      fixture.attempt.owner().clone(),
+      octacity_server_factory::FactoryClaim::new(fixture.attempt.claim().fence(), at(10), at(50)).unwrap(),
+    );
+    store
+      .claim_factory_run(ClaimFactoryRun {
+        run_id: run.id(),
+        expected_version: run.version(),
+        record: claim.clone(),
+        audit: FactoryAuditFact::new(
+          run.id(),
+          AuditActorKind::Worker,
+          None,
+          "factory.claimed".parse().unwrap(),
+          FactoryDigest::from_bytes([1; 32]),
+          "accepted".parse().unwrap(),
+          at(10),
+        ),
+      })
+      .await
+      .unwrap();
+    let clock = Arc::new(MovingClock(11.into()));
+    let runner = FactoryNodeRunner::new(
+      store.clone(),
+      Arc::new(StalledPreparation(clock.clone())),
+      clock.clone(),
+    );
+    let target = FactoryNodeTarget {
+      flow_run_id: fixture.input.flow_run_id(),
+      cycle_id: fixture.input.cycle_id(),
+      node: fixture.input.node().clone(),
+    };
+    assert_eq!(
+      runner
+        .run_once(run.id(), claim.id, target.clone(), Some(fixture.input), at(11))
+        .await
+        .unwrap(),
+      FactoryNodeStep::Advanced
+    );
+    clock.0.store(12, Ordering::SeqCst);
+    assert_eq!(
+      runner.run_once(run.id(), claim.id, target, None, at(12)).await.unwrap(),
+      FactoryNodeStep::ExecutionStopped
+    );
+    let stopped = store.factory_run_snapshot(run.id()).await.unwrap();
+    assert!(stopped.flow.data.build_executions.is_empty());
+    let summary =
+      serde_json::to_value(octacity_server_store::FactoryRunSummaryDiagnostics::from_snapshot(&stopped).unwrap())
+        .unwrap();
+    assert_eq!(
+      summary["execution_failure"]["preparation_failure"],
+      "dependency_preparation_timeout"
+    );
+  });
+}
+
 pub(crate) mod profile_selection;
 
 #[path = "factory_node_issue_fields_tests.rs"]

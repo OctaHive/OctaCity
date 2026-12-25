@@ -13,9 +13,8 @@ pub(crate) enum BuildConfigurationPolicyError {
   ArtifactPolicyTooBroad,
 }
 
-pub(crate) fn validate_configuration_policy(
-  context: &BuildExecutionContext,
-) -> Result<(), BuildConfigurationPolicyError> {
+/// Shared ceilings. Managed Factory assembly separately requires its retained preparation proof.
+pub(crate) fn validate_execution_policy(context: &BuildExecutionContext) -> Result<(), BuildConfigurationPolicyError> {
   let definition = &context.configuration.definition;
   let policy = &context.effective_policy.policy;
   if context

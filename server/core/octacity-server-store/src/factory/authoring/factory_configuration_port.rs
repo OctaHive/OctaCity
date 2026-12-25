@@ -1,6 +1,8 @@
 use async_trait::async_trait;
 use octacity_server_domain::ProjectId;
-use octacity_server_factory::{FactoryConfigurationId, FactoryConfigurationVersion};
+use octacity_server_factory::{
+  BuildConfigurationRef, FactoryConfigurationId, FactoryConfigurationVersion, FlowEnvironmentPin,
+};
 
 use crate::{
   CreateFactoryConfiguration, FactoryConfigurationAvailability, FactoryConfigurationMutationOutcome,
@@ -35,6 +37,16 @@ pub trait FactoryCapabilitySource: Send + Sync {
 /// trusted port rather than from management clients.
 #[async_trait]
 pub trait FactoryConfigurationStore: Send + Sync {
+  /// Reads reviewed environments from the exact selected Build and Project policy versions.
+  /// Positions match `builds`; versions without an environment have no pin.
+  async fn factory_build_environments(
+    &self,
+    _project: ProjectId,
+    builds: &[&BuildConfigurationRef],
+  ) -> Result<Vec<Option<FlowEnvironmentPin>>, StoreError> {
+    Ok(vec![None; builds.len()])
+  }
+
   /// Returns an exact prior mutation result before mutable capability lookup.
   async fn replay_factory_configuration_mutation(
     &self,

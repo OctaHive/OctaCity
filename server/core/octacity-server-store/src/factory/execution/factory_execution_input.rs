@@ -5,6 +5,9 @@ use octacity_protocol::{ProtectedInputManifestV3, ProtectedInputV3};
 use octacity_server_domain::{ArtifactId, ArtifactUploadId, Timestamp};
 use octacity_server_factory::{FactoryClaimOwnership, FlowBuildIntent};
 
+/// Internal media type for the exact prepared dependency files of one Build operation.
+pub const FACTORY_ENVIRONMENT_INPUT_MEDIA_TYPE: &str = "application/vnd.octacity.environment-inputs.v1+json";
+
 /// Backend-neutral published byte identity used only for protected execution input transfer.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PublishedExecutionInput {
@@ -118,11 +121,37 @@ pub trait FactoryRoleInvocationStore: Send + Sync {
 /// Durable pre-write reservation and independently verified publication.
 #[async_trait]
 pub trait FactoryExecutionInputStore: Send + Sync {
+  /// Recovers a previously published dependency input document for one fenced operation.
+  async fn published_factory_environment_input(
+    &self,
+    _operation: octacity_server_factory::FactoryDigest,
+  ) -> Result<Option<PublishedExecutionInput>, StoreError> {
+    Ok(None)
+  }
+
+  /// Recovers one exact private dependency from a fully published node operation.
+  async fn published_factory_dependency(
+    &self,
+    _operation: octacity_server_factory::FactoryDigest,
+    _artifact: ArtifactId,
+  ) -> Result<Option<PublishedExecutionInput>, StoreError> {
+    Ok(None)
+  }
+
   /// Reserves cleanup metadata before storage I/O; unpublished inputs stay invisible.
   async fn reserve_factory_execution_inputs(
     &self,
     request: PublishFactoryExecutionInputs,
   ) -> Result<FactoryExecutionInputDisposition, StoreError>;
+  /// Rechecks the current owner and one already reserved object before a physical write.
+  /// Older adapters can revalidate through the complete reservation operation.
+  async fn authorize_factory_execution_input_write(
+    &self,
+    request: &PublishFactoryExecutionInputs,
+    _artifact: ArtifactId,
+  ) -> Result<FactoryExecutionInputDisposition, StoreError> {
+    self.reserve_factory_execution_inputs(request.clone()).await
+  }
   /// Atomically binds the complete verified manifest to the persisted operation.
   /// Fresh publication is fenced; an exact replay remains read-only after expiry.
   async fn publish_factory_execution_inputs(&self, request: PublishFactoryExecutionInputs) -> Result<(), StoreError>;

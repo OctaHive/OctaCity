@@ -1081,6 +1081,27 @@ it.each([
     'pr_rework_verification_mismatch',
     'The original protected verification inputs or verifier differ from the values pinned to this Run.',
   ],
+  [
+    'dependency_integrity_mismatch',
+    'The size or digest of a dependency or retained Build input differs from its expected value.',
+  ],
+  [
+    'dependency_download_unavailable',
+    'A required dependency or retained Build input is unavailable.',
+  ],
+  [
+    'dependency_source_denied',
+    'A dependency source is outside the approved hosts, or the download redirected.',
+  ],
+  ['dependency_preparation_timeout', 'Dependency preparation exceeded its time limit.'],
+  [
+    'dependency_candidate_invalid',
+    'The retained Git candidate could not be verified against its base revision.',
+  ],
+  [
+    'dependency_invocation_mismatch',
+    'The installed task differs from the task approved for this environment.',
+  ],
 ] as const)('explains a pre-Build refusal %s without inventing a Job link', (reason, message) => {
   const run = runFixture();
   run.state = 'stopped';

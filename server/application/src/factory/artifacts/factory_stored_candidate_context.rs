@@ -85,12 +85,12 @@ impl<R: FactoryRunStore, A: ArtifactRecordStore, Q: BuildQueryStore, B: Artifact
     let snapshot = self.runs.factory_run_snapshot(intent.input().factory_run_id()).await?;
     verify_current_consumer(&snapshot, intent, ownership, at)?;
     let result = self
-      .read_selected_context(&snapshot, intent, at, required_until)
-      .await?;
+      .read_selected_context(&snapshot, intent, at, required_until, true)
+      .await;
     let now = self.clock.now()?.max(at);
     let current = self.runs.factory_run_snapshot(intent.input().factory_run_id()).await?;
     verify_current_consumer(&current, intent, ownership, now)?;
-    Ok(result)
+    result
   }
 }
 
@@ -114,7 +114,7 @@ impl<R: FactoryRunStore, A: ArtifactRecordStore, Q: BuildQueryStore, B: Artifact
     let snapshot = self.runs.factory_run_snapshot(intent.input().factory_run_id()).await?;
     verify_retained_consumer(&snapshot, intent)?;
     let context = self
-      .read_selected_context(&snapshot, intent, at, required_until)
+      .read_selected_context(&snapshot, intent, at, required_until, false)
       .await?;
     let now = self.clock.now()?.max(at);
     let current = self.runs.factory_run_snapshot(intent.input().factory_run_id()).await?;
@@ -137,6 +137,7 @@ impl<R, A: ArtifactRecordStore, Q: BuildQueryStore, B: ArtifactByteReader>
     intent: &FlowBuildIntent,
     observed_at: Timestamp,
     required_until: Timestamp,
+    execution_authorized: bool,
   ) -> Result<FactoryCandidateContext, ApplicationError> {
     let invalid = ApplicationError::invalid;
     let (record, manifest) = selected_candidate_capture(snapshot, intent)?;
@@ -168,10 +169,14 @@ impl<R, A: ArtifactRecordStore, Q: BuildQueryStore, B: ArtifactByteReader>
       observed_at,
       required_until,
     };
-    if intent.node().node_kind() == FlowNodeKind::BuildCommand {
-      return self.source.read_source(request).await;
+    let include_model_context = intent.node().node_kind() != FlowNodeKind::BuildCommand;
+    if execution_authorized {
+      self.source.read_for_execution(request, include_model_context).await
+    } else if include_model_context {
+      self.source.read(request).await
+    } else {
+      self.source.read_source(request).await
     }
-    self.source.read(request).await
   }
 }
 // Select owner-verified capture metadata through the frozen artifact bindings.

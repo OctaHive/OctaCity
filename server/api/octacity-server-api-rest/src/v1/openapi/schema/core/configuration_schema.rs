@@ -48,6 +48,7 @@ pub(super) fn insert_repository_schemas(schemas: &mut Map<String, Value>) {
 }
 
 pub(super) fn insert_configuration_schemas(schemas: &mut Map<String, Value>) {
+  insert_environment_schemas(schemas);
   schemas.insert(
     "ParameterType".to_owned(),
     string_enum(&["string", "integer", "boolean"]),
@@ -240,6 +241,7 @@ pub(super) fn insert_configuration_schemas(schemas: &mut Map<String, Value>) {
       ("agent_requirements", schema_ref("AgentRequirements")),
       ("allowed_pools", unique_array(non_empty_string())),
       ("runtime", schema_ref("RuntimePolicy")),
+      ("environment", nullable(schema_ref("BuildEnvironmentSelection"))),
       ("secrets_profile", nullable(non_empty_string())),
       ("cache", schema_ref("CachePolicy")),
       ("artifacts", schema_ref("ArtifactPolicy")),
@@ -308,5 +310,85 @@ pub(super) fn insert_configuration_schemas(schemas: &mut Map<String, Value>) {
   schemas.insert(
     "BuildConfigurationMutationResponse".to_owned(),
     mutation_response("BuildConfigurationResource"),
+  );
+}
+
+fn insert_environment_schemas(schemas: &mut Map<String, Value>) {
+  use octacity_server_application::{MAX_ENVIRONMENT_BINDINGS, MAX_PREPARATION_INPUTS, MAX_PREPARATION_SOURCES};
+
+  let mut selection = object(
+    [
+      ("project_policy_version", positive_integer()),
+      (
+        "nodes",
+        json!({
+          "type": "object", "minProperties": 1, "maxProperties": MAX_ENVIRONMENT_BINDINGS,
+          "additionalProperties": non_empty_string()
+        }),
+      ),
+    ],
+    &["project_policy_version", "nodes"],
+  );
+  selection["description"] = json!(
+    "Reviewed Project environment selection for managed Factory Runs. Ordinary triggers reject Build Configurations with this selection."
+  );
+  schemas.insert("BuildEnvironmentSelection".to_owned(), selection);
+  schemas.insert(
+    "EnvironmentPreparationContract".to_owned(),
+    object(
+      [
+        ("version", json!({"type":"string","const":"v1"})),
+        ("execution", schema_ref("JobExecution")),
+        (
+          "managed_task_digest",
+          json!({"type":"string","pattern":"^[0-9a-f]{64}$"}),
+        ),
+        ("platform", schema_ref("Platform")),
+        ("base_image", non_empty_string()),
+        ("adapter", nullable(schema_ref("FactoryImmutableReferenceResource"))),
+        (
+          "dependency_inputs",
+          json!({
+            "type": "array", "maxItems": MAX_PREPARATION_INPUTS,
+            "items": object([("path", non_empty_string()), ("source", non_empty_string())], &["path", "source"])
+          }),
+        ),
+        (
+          "allowed_sources",
+          json!({
+            "type": "array", "maxItems": MAX_PREPARATION_SOURCES, "uniqueItems": true,
+            "items": non_empty_string()
+          }),
+        ),
+        (
+          "limits",
+          object(
+            [
+              ("cpu_millis", positive_integer()),
+              ("memory_bytes", positive_integer()),
+              ("disk_bytes", positive_integer()),
+              ("elapsed_millis", positive_integer()),
+            ],
+            &["cpu_millis", "memory_bytes", "disk_bytes", "elapsed_millis"],
+          ),
+        ),
+      ],
+      &[
+        "version",
+        "execution",
+        "platform",
+        "base_image",
+        "dependency_inputs",
+        "allowed_sources",
+        "limits",
+      ],
+    ),
+  );
+  schemas.insert(
+    "ProjectEnvironmentBindings".to_owned(),
+    json!({
+      "type": "object", "maxProperties": MAX_ENVIRONMENT_BINDINGS,
+      "additionalProperties": schema_ref("EnvironmentPreparationContract")
+    }),
   );
 }

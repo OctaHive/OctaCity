@@ -496,7 +496,7 @@ impl JobSpecTemplate {
     }
     match &self.execution {
       JobExecutionIntent::Ordinary(execution) => {
-        super::derive::validate_execution_template(execution)?;
+        execution.validate()?;
         super::derive::execution_variables(&self.parameters)?;
       }
       JobExecutionIntent::Managed(_) if !self.parameters.is_empty() || self.policy.secrets_profile.is_some() => {
@@ -638,6 +638,21 @@ pub struct JobExecutionTemplate {
   /// Whether the runner stops scheduling after the first failure.
   #[serde(default)]
   pub failfast: bool,
+}
+
+impl JobExecutionTemplate {
+  /// Checks the command names before binding or deriving a Job.
+  pub fn validate(&self) -> Result<(), JobSpecDerivationError> {
+    if self.commands.is_empty()
+      || self
+        .commands
+        .iter()
+        .any(|command| command.is_empty() || command.trim() != command || command.chars().any(char::is_control))
+    {
+      return Err(JobSpecDerivationError::InvalidTemplate);
+    }
+    Ok(())
+  }
 }
 
 /// A signed JobSpec produced only from validated server-owned intent.

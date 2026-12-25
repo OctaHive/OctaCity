@@ -30,7 +30,7 @@ pub use profile_selection_record::{
 pub use profile_signal::FlowProfileSelectionSignal;
 mod build;
 mod execution_resolution;
-pub use execution_resolution::FlowExecutionBinding;
+pub use execution_resolution::{FlowEnvironmentPin, FlowExecutionBinding};
 mod build_execution;
 mod build_intent;
 pub use build_execution::FlowBuildExecution;
@@ -74,9 +74,9 @@ pub use build::{
   RepositoryCheckFailureReason, RepositoryTargetResult,
 };
 pub use data::{
-  FlowDataSchema, FlowFieldSchema, FlowPayload, FlowValueSchema, MAX_FLOW_DATA_BYTES, MAX_FLOW_SCHEMA_BYTES,
-  MAX_FLOW_SCHEMA_DEPTH, MAX_FLOW_SCHEMA_ENTRIES, MAX_FLOW_SCHEMA_ITEMS, MAX_FLOW_VARIANT_NAME_BYTES,
-  PR_REWORK_CODER_FEEDBACK,
+  FlowDataSchema, FlowFieldSchema, FlowPayload, FlowValueSchema, MAX_FLOW_DATA_BYTES, MAX_FLOW_DATA_SCHEMAS,
+  MAX_FLOW_SCHEMA_BYTES, MAX_FLOW_SCHEMA_DEPTH, MAX_FLOW_SCHEMA_ENTRIES, MAX_FLOW_SCHEMA_ITEMS,
+  MAX_FLOW_VARIANT_NAME_BYTES, PR_REWORK_CODER_FEEDBACK,
 };
 pub use gate::{FlowGateBinding, MAX_FLOW_GATE_PARAMETER_BYTES};
 pub use input::{FlowInputPreparation, FlowNodeCode, FlowNodeInput, FlowRecordReference};

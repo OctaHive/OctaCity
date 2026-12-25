@@ -2330,15 +2330,20 @@ fn retained_role_for_intent(
 
 #[test]
 fn installed_coding_profile_signs_scoped_capture_from_the_exact_retained_candidate() {
-  assert_candidate_capture_materialization(false);
+  assert_candidate_capture_materialization(false, false);
 }
 
 #[test]
 fn narrowed_capture_is_signed_without_expanding_the_steps_write_paths() {
-  assert_candidate_capture_materialization(true);
+  assert_candidate_capture_materialization(true, false);
 }
 
-fn assert_candidate_capture_materialization(narrow_capture: bool) {
+#[test]
+fn codex_materializer_reports_missing_candidate_bundle_metadata() {
+  assert_candidate_capture_materialization(false, true);
+}
+
+fn assert_candidate_capture_materialization(narrow_capture: bool, missing_bundle: bool) {
   crate::factory::admission::tests::factory_admission_tests::run_ready(async {
     use crate::factory::commands::tests::factory_command_materializer_tests::{
       Bytes, Context, Inputs, managed_context,
@@ -2421,6 +2426,15 @@ fn assert_candidate_capture_materialization(narrow_capture: bool) {
       .map(|host| octacity_server_domain::NetworkHost::new(host.as_str()).unwrap())
       .collect();
     context.configuration.definition.runtime.network = ConfigurationNetworkPolicy::Restricted { allowed_hosts: hosts };
+    if missing_bundle {
+      context.configuration.definition.environment = Some(
+        serde_json::from_value(serde_json::json!({
+          "project_policy_version":1,"nodes":{(profile.pipeline_node.as_str()):"checks"},
+        }))
+        .unwrap(),
+      );
+      candidate.artifacts.remove_published_artifact(candidate.bundle_id);
+    }
     let owner = FactoryClaimOwnership::new(intent.node().owner().clone(), intent.node().claim());
     let task = intent
       .input()
@@ -2459,10 +2473,19 @@ fn assert_candidate_capture_materialization(narrow_capture: bool) {
     )
     .unwrap()
     .with_candidate_context_source(source);
-    let accepted = materializer
+    let result = materializer
       .materialize(intent, &candidate.admitted, owner, at(34))
-      .await
-      .unwrap();
+      .await;
+    if missing_bundle {
+      assert_eq!(
+        result.err(),
+        Some(OrdinaryBuildApplicationError::PreparationRejected(
+          octacity_server_factory::FlowPreparationFailure::DependencyDownloadUnavailable,
+        ))
+      );
+      return;
+    }
+    let accepted = result.unwrap();
     accepted.validate_fresh().unwrap();
     let managed = accepted.jobs[0].job_spec_template.managed_intent().unwrap();
     let causal = managed.factory().unwrap();

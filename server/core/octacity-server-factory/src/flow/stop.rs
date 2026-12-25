@@ -84,10 +84,30 @@ pub enum FlowPreparationFailure {
   PrReworkVerificationUnavailable,
   /// The original proof disagrees with the frozen rework inputs or installed verifier.
   PrReworkVerificationMismatch,
+  /// The reviewed package preparation adapter is absent from this installation.
+  DependencyAdapterUnavailable,
+  /// A declared dependency manifest does not satisfy its reviewed format.
+  DependencyManifestInvalid,
+  /// The retained Git candidate could not be verified against the exact Build source.
+  DependencyCandidateInvalid,
+  /// A requested package origin falls outside current deployment or reviewed Project authority.
+  DependencySourceDenied,
+  /// A returned dependency differs from the frozen size or digest.
+  DependencyIntegrityMismatch,
+  /// The preparation or download exceeded the remaining Build or preparation time.
+  DependencyPreparationTimeout,
+  /// A dependency response was interrupted before its complete contents were received.
+  DependencyDownloadInterrupted,
+  /// The dependency set exceeds the applicable size or count budget.
+  DependencyResourceLimit,
+  /// The authorized repository could not supply a dependency.
+  DependencyDownloadUnavailable,
+  /// The managed task differs from the invocation qualified by its environment.
+  DependencyInvocationMismatch,
 }
 impl FlowPreparationFailure {
   /// Complete public vocabulary shared by discovery and the management API.
-  pub const ALL: [Self; 7] = [
+  pub const ALL: [Self; 17] = [
     Self::BuildRequestInvalid,
     Self::BuildConfigurationInvalid,
     Self::PermissionsMismatch,
@@ -95,6 +115,16 @@ impl FlowPreparationFailure {
     Self::RepositoryVerifierIsolationRequired,
     Self::PrReworkVerificationUnavailable,
     Self::PrReworkVerificationMismatch,
+    Self::DependencyAdapterUnavailable,
+    Self::DependencyManifestInvalid,
+    Self::DependencyCandidateInvalid,
+    Self::DependencySourceDenied,
+    Self::DependencyIntegrityMismatch,
+    Self::DependencyPreparationTimeout,
+    Self::DependencyDownloadInterrupted,
+    Self::DependencyResourceLimit,
+    Self::DependencyDownloadUnavailable,
+    Self::DependencyInvocationMismatch,
   ];
 }
 

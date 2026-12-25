@@ -943,6 +943,91 @@ impl IssueArtifactReader for RevokingReadinessDocuments {
     panic!("no object reads")
   }
 }
+
+struct RevokingReadinessPool {
+  fixture: Arc<testing::ReadinessExecutionFixture>,
+  visible: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[async_trait]
+impl ManagementQueryUseCase<GetAgentPoolQuery> for RevokingReadinessPool {
+  type Error = ApplicationError;
+
+  async fn execute_management_query(
+    &self,
+    context: &ManagementRequestContext,
+    grant: &ManagementAuthorizationGrant,
+    query: GetAgentPoolQuery,
+  ) -> Result<AgentPoolProjection, ApplicationError> {
+    let pool = self.fixture.execute_management_query(context, grant, query).await?;
+    self.visible.store(false, Ordering::SeqCst);
+    Ok(pool)
+  }
+}
+
+#[tokio::test]
+async fn readiness_withholds_placement_after_build_or_pipeline_access_is_revoked() {
+  for kind in [
+    ManagementResourceKind::BuildConfiguration,
+    ManagementResourceKind::Pipeline,
+  ] {
+    let (_, project, store, parameters) = published_target(true).await;
+    let visible = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let policy = Arc::new(RevocableReadinessPolicy {
+      visible: visible.clone(),
+      kind,
+    });
+    let fixture = Arc::new(testing::ReadinessExecutionFixture::new(
+      project,
+      parameters["profiles"]["eligibility"]["build"].clone(),
+      serde_json::from_value(parameters["repository"].clone()).unwrap(),
+    ));
+    let agents = Arc::new(AuthorizedQueryHandler::new(policy.clone(), fixture.clone()));
+    let pools = Arc::new(AuthorizedQueryHandler::new(
+      policy.clone(),
+      Arc::new(RevokingReadinessPool {
+        fixture: fixture.clone(),
+        visible: visible.clone(),
+      }),
+    ));
+    let metadata = Arc::new(AuthorizedQueryHandler::new(
+      policy.clone(),
+      Arc::new(PresetRepository(repository(project), None)),
+    ));
+    let handler = FactoryReadinessHandlers::new(
+      store,
+      policy.clone(),
+      Arc::new(ReadinessClock(std::sync::atomic::AtomicI64::new(1000))),
+      std::time::Duration::from_secs(30),
+    )
+    .unwrap()
+    .with_repositories(metadata)
+    .with_placement(FactoryReadinessPlacement::new(fixture, agents, pools));
+    let response = readiness_handler_router(handler, policy)
+      .oneshot(json_request(
+        "POST",
+        &format!(
+          "/api/v1/factory-configurations/{}/versions/1/readiness",
+          parameters["configuration_id"].as_str().unwrap()
+        ),
+        "read",
+        None,
+        &serde_json::json!({"repository":parameters["repository"]}).to_string(),
+      ))
+      .await
+      .unwrap();
+    assert!(!visible.load(Ordering::SeqCst), "the pool must have been observed");
+    assert_eq!(response.status(), StatusCode::OK);
+    let result = json(response).await;
+    assert!(
+      result["checks"].as_array().unwrap().iter().any(|check| {
+        check["aspect"] == "agent" && check["state"] == "unknown" && check["reason"] == "execution_context_unavailable"
+      }),
+      "revoked {kind:?} must withhold placement: {result}"
+    );
+  }
+}
+
 #[tokio::test]
 async fn readiness_rechecks_exact_subject_visibility_after_awaiting_dependencies() {
   for kind in [
@@ -1298,15 +1383,21 @@ async fn readiness_review_expiry_includes_the_final_authorization_fence() {
     "{result}"
   );
 }
+fn with_readiness_environment(fixture: testing::ReadinessExecutionFixture) -> testing::ReadinessExecutionFixture {
+  fixture.with_environment(
+    serde_json::from_value(serde_json::json!({"project_policy_version":1,"nodes":{"root":"checks"}})).unwrap(),
+  )
+}
+
 #[tokio::test]
 async fn readiness_review_tool_using_agent_requires_the_exact_control_contract() {
   let (_, project, store, parameters) = published_target_with_runtime(true, PresetTestRuntime::ControlledTools).await;
   let policy = Arc::new(TrustedNetworkManagementPolicy);
-  let fixture = Arc::new(testing::ReadinessExecutionFixture::new(
+  let fixture = Arc::new(with_readiness_environment(testing::ReadinessExecutionFixture::new(
     project,
     parameters["profiles"]["eligibility"]["build"].clone(),
     serde_json::from_value(parameters["repository"].clone()).unwrap(),
-  ));
+  )));
   fixture.agent.lock().unwrap().inventory.factory_executions[0].controlled_tools = false;
   let agents = Arc::new(AuthorizedQueryHandler::new(policy.clone(), fixture.clone()));
   let metadata = Arc::new(AuthorizedQueryHandler::new(
@@ -1321,7 +1412,10 @@ async fn readiness_review_tool_using_agent_requires_the_exact_control_contract()
   )
   .unwrap()
   .with_repositories(metadata)
-  .with_placement(FactoryReadinessPlacement::new(fixture, agents.clone(), agents));
+  .with_placement(
+    FactoryReadinessPlacement::new(fixture, agents.clone(), agents)
+      .with_dependency_preparation(testing::unavailable_readiness_environment_store(), None),
+  );
   let routes = readiness_handler_router(handler, policy);
   let result = json(
     routes
@@ -1348,6 +1442,15 @@ async fn readiness_review_tool_using_agent_requires_the_exact_control_contract()
         && check["state"] == "unknown"
         && check["reason"] == "tool_control_unobserved"),
     "{result}"
+  );
+
+  assert!(
+    result["checks"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .any(|check| check["aspect"] == "environment" && check["reason"] == "dependency_contract_unavailable"),
+    "Agent tool requirements must not mask environment observations: {result}"
   );
 }
 
@@ -1414,9 +1517,8 @@ async fn readiness_rejects_pipeline_shapes_that_the_selected_materializer_cannot
 }
 
 #[tokio::test]
-async fn readiness_shared_pool_supports_many_required_profiles_within_the_observation_budget() {
-  let (router, project, store) = preset_router().await;
-  let parameters = selected_parameters(&router, project, &store).await;
+async fn readiness_withholds_incompatible_pipeline_diagnostics_without_access() {
+  let (_, project, store, parameters) = published_target(true).await;
   testing::qualify_readiness_pipeline(
     &store,
     project,
@@ -1424,40 +1526,18 @@ async fn readiness_shared_pool_supports_many_required_profiles_within_the_observ
     "root",
   )
   .await;
-  let resolved = json(
-    router
-      .clone()
-      .oneshot(json_request(
-        "POST",
-        &format!("/api/v1/projects/{project}/factory-presets/resolve"),
-        "read",
-        None,
-        &parameters.to_string(),
-      ))
-      .await
-      .unwrap(),
-  )
-  .await;
-  let mut definition = resolved["configuration"].clone();
-  testing::expand_readiness_profiles(&mut definition, 43);
-  let publication = router
-    .oneshot(json_request(
-      "POST",
-      "/api/v1/factory-configurations",
-      "shared-pool-budget",
-      None,
-      &serde_json::json!({"id":parameters["configuration_id"],"project_id":project,"definition":definition})
-        .to_string(),
-    ))
-    .await
-    .unwrap();
-  assert_eq!(publication.status(), StatusCode::CREATED, "{}", json(publication).await);
-  let policy = Arc::new(TrustedNetworkManagementPolicy);
-  let fixture = Arc::new(testing::ReadinessExecutionFixture::new(
-    project,
-    parameters["profiles"]["eligibility"]["build"].clone(),
-    serde_json::from_value(parameters["repository"].clone()).unwrap(),
-  ));
+  let policy = Arc::new(RevocableReadinessPolicy {
+    visible: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    kind: ManagementResourceKind::Pipeline,
+  });
+  let fixture = Arc::new(
+    testing::ReadinessExecutionFixture::new(
+      project,
+      parameters["profiles"]["eligibility"]["build"].clone(),
+      serde_json::from_value(parameters["repository"].clone()).unwrap(),
+    )
+    .with_pipeline_nodes(&["root", "child"]),
+  );
   let agents = Arc::new(AuthorizedQueryHandler::new(policy.clone(), fixture.clone()));
   let metadata = Arc::new(AuthorizedQueryHandler::new(
     policy.clone(),
@@ -1494,7 +1574,111 @@ async fn readiness_shared_pool_supports_many_required_profiles_within_the_observ
       .as_array()
       .unwrap()
       .iter()
+      .any(|check| check["aspect"] == "agent"
+        && check["state"] == "unknown"
+        && check["reason"] == "execution_context_unavailable"),
+    "{result}"
+  );
+}
+
+#[tokio::test]
+async fn readiness_shared_pool_supports_many_required_profiles_within_the_observation_budget() {
+  let (router, project, store) = preset_router().await;
+  let parameters = selected_parameters(&router, project, &store).await;
+  testing::qualify_readiness_pipeline(
+    &store,
+    project,
+    parameters["profiles"]["eligibility"]["build"].clone(),
+    "root",
+  )
+  .await;
+  let resolved = json(
+    router
+      .clone()
+      .oneshot(json_request(
+        "POST",
+        &format!("/api/v1/projects/{project}/factory-presets/resolve"),
+        "read",
+        None,
+        &parameters.to_string(),
+      ))
+      .await
+      .unwrap(),
+  )
+  .await;
+  let mut definition = resolved["configuration"].clone();
+  testing::expand_readiness_profiles(&mut definition, 64);
+  let publication = router
+    .oneshot(json_request(
+      "POST",
+      "/api/v1/factory-configurations",
+      "shared-pool-budget",
+      None,
+      &serde_json::json!({"id":parameters["configuration_id"],"project_id":project,"definition":definition})
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+  assert_eq!(publication.status(), StatusCode::CREATED, "{}", json(publication).await);
+  let policy = Arc::new(TrustedNetworkManagementPolicy);
+  let fixture = Arc::new(with_readiness_environment(testing::ReadinessExecutionFixture::new(
+    project,
+    parameters["profiles"]["eligibility"]["build"].clone(),
+    serde_json::from_value(parameters["repository"].clone()).unwrap(),
+  )));
+  let agents = Arc::new(AuthorizedQueryHandler::new(policy.clone(), fixture.clone()));
+  let metadata = Arc::new(AuthorizedQueryHandler::new(
+    policy.clone(),
+    Arc::new(PresetRepository(repository(project), None)),
+  ));
+  let handler = FactoryReadinessHandlers::new(
+    store,
+    policy.clone(),
+    Arc::new(ReadinessClock(std::sync::atomic::AtomicI64::new(1000))),
+    std::time::Duration::from_secs(30),
+  )
+  .unwrap()
+  .with_repositories(metadata)
+  .with_placement(
+    FactoryReadinessPlacement::new(fixture.clone(), agents.clone(), agents)
+      .with_dependency_preparation(testing::unavailable_readiness_environment_store(), None),
+  );
+  let routes = readiness_handler_router(handler, policy);
+  let result = json(
+    routes
+      .oneshot(json_request(
+        "POST",
+        &format!(
+          "/api/v1/factory-configurations/{}/versions/1/readiness",
+          parameters["configuration_id"].as_str().unwrap()
+        ),
+        "read",
+        None,
+        &serde_json::json!({"repository":parameters["repository"]}).to_string(),
+      ))
+      .await
+      .unwrap(),
+  )
+  .await;
+  assert!(
+    result["checks"]
+      .as_array()
+      .unwrap()
+      .iter()
       .any(|check| check["aspect"] == "agent" && check["state"] == "ready"),
     "{result}"
+  );
+
+  assert_eq!(fixture.context_loads(), 1, "all candidates select the same exact Build");
+
+  let environments = result["checks"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .filter(|check| check["aspect"] == "environment" && check["subject"]["node"] == "eligibility")
+    .count();
+  assert_eq!(
+    environments, 1,
+    "profile candidates share one environment observation for the Flow step"
   );
 }

@@ -86,6 +86,20 @@ fn an_installation_update_during_admission_never_mixes_deferred_bindings_or_chan
       Some(SourceReference::new("refs/heads/main").unwrap()),
     );
     store.seed_project(project).unwrap();
+    let first_environment = octacity_server_factory::FlowEnvironmentPin {
+      project_policy_version: octacity_server_domain::ProjectPolicyVersion::new(3).unwrap(),
+      contracts_digest: digest(85),
+    };
+    let second_environment = octacity_server_factory::FlowEnvironmentPin {
+      project_policy_version: octacity_server_domain::ProjectPolicyVersion::new(4).unwrap(),
+      contracts_digest: digest(86),
+    };
+    store
+      .seed_factory_build_environment(&first.build_configuration, first_environment.clone())
+      .unwrap();
+    store
+      .seed_factory_build_environment(&second.build_configuration, second_environment.clone())
+      .unwrap();
     store.seed_repository_version(repository.clone()).unwrap();
     seed_permitted_configuration(
       &store,
@@ -104,12 +118,19 @@ fn an_installation_update_during_admission_never_mixes_deferred_bindings_or_chan
     for pin in snapshot.admitted_flow.execution_bindings() {
       assert_eq!(pin.binding.build_configuration, first.build_configuration);
       assert_eq!(pin.binding.task_digest, first.command.as_ref().unwrap().task_digest);
+      assert_eq!(pin.environment.as_ref(), Some(&first_environment));
     }
+    assert_eq!(store.factory_build_environment_read_count().unwrap(), 1);
     assert_eq!(
       admit(&handlers, request.clone()).await.unwrap().factory_run_id,
       a.factory_run_id
     );
     assert_eq!(store.factory_run_snapshot(a.factory_run_id).await.unwrap(), snapshot);
+    assert_eq!(
+      store.factory_build_environment_read_count().unwrap(),
+      1,
+      "replay reuses the saved pins"
+    );
     request.external_identity = ExternalWorkIdentity::new("new-deliberate-request").unwrap();
     request.idempotency_key = IdempotencyKey::new("new-deliberate-request").unwrap();
     let b = admit(&handlers, request).await.unwrap();
@@ -117,6 +138,8 @@ fn an_installation_update_during_admission_never_mixes_deferred_bindings_or_chan
     for pin in snapshot.admitted_flow.execution_bindings() {
       assert_eq!(pin.binding.build_configuration, second.build_configuration);
       assert_eq!(pin.binding.task_digest, second.command.as_ref().unwrap().task_digest);
+      assert_eq!(pin.environment.as_ref(), Some(&second_environment));
     }
+    assert_eq!(store.factory_build_environment_read_count().unwrap(), 2);
   });
 }

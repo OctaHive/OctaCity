@@ -705,8 +705,30 @@ pub struct ReadinessExecutionFixture {
   /// Current Pool observation.
   pub pool: Mutex<crate::AgentPoolProjection>,
   context: crate::BuildExecutionContext,
+  context_loads: std::sync::atomic::AtomicUsize,
+  has_agent: bool,
+}
+/// A metadata source without the Project policy version selected by a readiness fixture.
+pub fn unavailable_readiness_environment_store() -> Arc<dyn octacity_server_store::ConfigurationStore> {
+  Arc::new(octacity_server_store::testing::InMemoryConfigurationStore::new())
 }
 impl ReadinessExecutionFixture {
+  /// Number of exact Build context reads during readiness.
+  pub fn context_loads(&self) -> usize {
+    self.context_loads.load(std::sync::atomic::Ordering::Relaxed)
+  }
+
+  /// Adds a pinned environment to the Build while no Agent is enrolled.
+  #[cfg(test)]
+  pub fn with_environment_and_no_agents(mut self, selection: octacity_server_store::BuildEnvironmentSelection) -> Self {
+    self.has_agent = false;
+    self.with_environment(selection)
+  }
+  /// Adds a pinned environment selection to the observed Build.
+  pub fn with_environment(mut self, selection: octacity_server_store::BuildEnvironmentSelection) -> Self {
+    self.context.configuration.definition.environment = Some(selection);
+    self
+  }
   /// Models a worker without a Repository; only an explicit source-free mode makes it valid.
   pub fn without_repository(mut self, source: Option<octacity_server_domain::BuildSourceMode>) -> Self {
     self.context.repository = None;
@@ -855,6 +877,8 @@ impl ReadinessExecutionFixture {
       agent: Mutex::new(agent),
       pool: Mutex::new(pool),
       context,
+      context_loads: Default::default(),
+      has_agent: true,
     }
     .with_pipeline_nodes(&["root"])
   }
@@ -867,6 +891,7 @@ impl crate::BuildExecutionContextSource for ReadinessExecutionFixture {
     id: octacity_server_domain::BuildConfigurationId,
     version: octacity_server_domain::BuildConfigurationVersion,
   ) -> Result<crate::BuildExecutionContext, crate::BuildExecutionContextError> {
+    self.context_loads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if (project, id, version)
       != (
         self.context.configuration.project_id,
@@ -895,10 +920,10 @@ impl crate::ManagementQueryUseCase<crate::ListAgentsQuery> for ReadinessExecutio
     let mut agent = self.agent.lock().unwrap().clone();
     agent.resources = None;
     Ok(crate::AgentPageProjection {
-      agents: vec![agent],
+      agents: if self.has_agent { vec![agent] } else { Vec::new() },
       next_cursor: None,
-      active_count: 1,
-      total_count: 1,
+      active_count: self.has_agent.into(),
+      total_count: self.has_agent.into(),
     })
   }
 }

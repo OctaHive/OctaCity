@@ -4,6 +4,7 @@ use octacity_server_factory::{
   AdmittedFlow, FactoryConfigurationChoices, FlowBuildBinding, FlowDefinitionRef, FlowExecutionBinding,
   FlowNodeDefinition,
 };
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Every admission ingress resolves against one catalog view before retaining its Run.
 pub(crate) async fn resolve_installed(
@@ -13,23 +14,68 @@ pub(crate) async fn resolve_installed(
 ) -> Result<AdmittedFlow, ApplicationError> {
   crate::factory::validation::factory_access_profile_compatibility::validate_admitted(&flow)?;
   let requires_catalog = !flow.execution_requirements().is_empty();
-  if !requires_catalog && flow.exact_command_requirements().is_empty() {
-    return Ok(flow);
-  }
   let Some(catalog) = catalog else {
     return if requires_catalog { Err(unavailable()) } else { Ok(flow) };
   };
-  let availability = if requires_catalog {
-    catalog.factory_configuration_availability(project).await?
+  let flow = if requires_catalog || !flow.exact_command_requirements().is_empty() {
+    let availability = if requires_catalog {
+      catalog.factory_configuration_availability(project).await?
+    } else {
+      // Exact commands do not depend on Project Runtime settings for their elapsed ceiling.
+      catalog.factory_configuration_installation(project).await?
+    };
+    match availability {
+      octacity_server_store::FactoryConfigurationAvailability::Available(choices) => resolve(flow, &choices)?,
+      _ if requires_catalog => return Err(unavailable()),
+      _ => flow,
+    }
   } else {
-    // Exact commands already name their installed implementation. Reading its
-    // elapsed ceiling does not depend on projecting Project Runtime settings.
-    catalog.factory_configuration_installation(project).await?
+    flow
   };
-  let octacity_server_store::FactoryConfigurationAvailability::Available(choices) = availability else {
-    return if requires_catalog { Err(unavailable()) } else { Ok(flow) };
-  };
-  resolve(flow, &choices)
+  freeze_environments(flow, catalog, project).await
+}
+
+async fn freeze_environments(
+  flow: AdmittedFlow,
+  catalog: &dyn octacity_server_store::FactoryConfigurationStore,
+  project: octacity_server_domain::ProjectId,
+) -> Result<AdmittedFlow, ApplicationError> {
+  let mut pins = flow.execution_bindings().to_vec();
+  let resolved = pins
+    .iter()
+    .map(|pin| (pin.definition, &pin.node, &pin.candidate))
+    .collect::<BTreeSet<_>>();
+  let exact = flow
+    .execution_slots()
+    .into_iter()
+    .filter(|pin| !resolved.contains(&(pin.definition, &pin.node, &pin.candidate)))
+    .collect::<Vec<_>>();
+  pins.extend(exact);
+  if pins.is_empty() {
+    return Ok(flow);
+  }
+
+  let builds = pins
+    .iter()
+    .map(|pin| pin.binding.build_configuration.clone())
+    .collect::<BTreeSet<_>>();
+  let environments = catalog
+    .factory_build_environments(project, &builds.iter().collect::<Vec<_>>())
+    .await?;
+  if environments.len() != builds.len() {
+    return Err(unavailable());
+  }
+  let environments: BTreeMap<_, _> = builds.into_iter().zip(environments).collect();
+  for pin in &mut pins {
+    pin.environment = environments
+      .get(&pin.binding.build_configuration)
+      .ok_or_else(unavailable)?
+      .clone();
+  }
+  pins.retain(|pin| {
+    pin.binding.execution_contract.is_some() || pin.command_elapsed_limit_millis.is_some() || pin.environment.is_some()
+  });
+  flow.with_execution_bindings(pins).map_err(|_| unavailable())
 }
 
 pub(super) fn resolve(
@@ -58,6 +104,15 @@ pub(crate) fn resolve_node_build_bindings(
   node: &FlowNodeDefinition,
   choices: &FactoryConfigurationChoices,
 ) -> Result<Vec<FlowBuildBinding>, ApplicationError> {
+  node_build_binding_results(definition, node, choices).collect()
+}
+
+// Readiness can report the remaining candidates when an individual binding is unavailable.
+pub(super) fn node_build_binding_results<'a>(
+  definition: FlowDefinitionRef,
+  node: &'a FlowNodeDefinition,
+  choices: &'a FactoryConfigurationChoices,
+) -> impl Iterator<Item = Result<FlowBuildBinding, ApplicationError>> + 'a {
   node
     .build()
     .map(|binding| (None, binding))
@@ -68,7 +123,7 @@ pub(crate) fn resolve_node_build_bindings(
         .iter()
         .map(|(key, candidate)| (Some(key), &candidate.build))
     }))
-    .map(|(candidate, binding)| {
+    .map(move |(candidate, binding)| {
       if binding.execution_contract.is_none() {
         return Ok(binding.clone());
       }
@@ -78,10 +133,10 @@ pub(crate) fn resolve_node_build_bindings(
         candidate: candidate.cloned(),
         binding: binding.clone(),
         command_elapsed_limit_millis: None,
+        environment: None,
       };
       resolve_binding(&pin, node, choices).map(|pin| pin.binding)
     })
-    .collect()
 }
 
 /// Qualify one logical slot without changing its published definition.

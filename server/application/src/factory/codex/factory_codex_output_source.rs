@@ -404,7 +404,13 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
       .as_ref()
       .map(|context| context.candidate().materialization(intent.input(), now))
       .transpose()?;
-    let mut compiler_inputs = managed.protected_inputs().clone();
+    let mut compiler_inputs = crate::factory::execution::factory_environment_inputs::without_prepared_dependencies(
+      managed.protected_inputs().clone(),
+      intent,
+      &snapshot.admitted_flow,
+      &profile.pipeline_node,
+      &build.build.input_snapshot,
+    )?;
     if let Some(materialization) = &materialization {
       let (instruction, expected_inputs) = materialization.wire_inputs();
       if causality.change_set_materialization.as_ref() != Some(&instruction) {

@@ -1,4 +1,5 @@
 //! Exact retained candidate inputs separated from declared textual model context.
+use super::factory_artifact_reader::ArtifactReadError;
 use crate::{
   ApplicationError, FactoryArtifactReader, FactoryManagedCandidateProof, FactoryNodeBuildOutputDocument,
   ReadFactoryArtifact, VerifiedFactoryCandidateDeliverables,
@@ -75,6 +76,8 @@ pub struct FactoryCandidateContext {
   input_digest: FactoryDigest,
   candidate: FactoryManagedCandidateProof,
   bundle: ArtifactRecord,
+  bundle_reference: octacity_server_factory::FactoryArtifactReference,
+  capture_parent: octacity_server_domain::ImmutableRevision,
   manifest: ArtifactRecord,
   deliverables: Option<VerifiedFactoryCandidateDeliverables>,
   model_context: BTreeMap<ArtifactId, Vec<u8>>,
@@ -93,6 +96,12 @@ impl FactoryCandidateContext {
   /// Exact retained bundle publication; binary bytes have not been read here.
   pub const fn bundle(&self) -> &ArtifactRecord {
     &self.bundle
+  }
+  pub(crate) const fn bundle_reference(&self) -> &octacity_server_factory::FactoryArtifactReference {
+    &self.bundle_reference
+  }
+  pub(crate) const fn capture_parent(&self) -> &octacity_server_domain::ImmutableRevision {
+    &self.capture_parent
   }
   /// Exact retained trusted capture manifest publication.
   pub const fn manifest(&self) -> &ArtifactRecord {
@@ -130,7 +139,7 @@ impl<A: ArtifactRecordStore, S: BuildQueryStore, B: ArtifactByteReader> FactoryC
     &self,
     request: ReadFactoryCandidateContext<'_>,
   ) -> Result<FactoryCandidateContext, ApplicationError> {
-    self.read_selected(request, true).await
+    self.read_selected(request, true, false).await
   }
 
   // Trusted commands consume the candidate as source. Their private inputs
@@ -139,13 +148,22 @@ impl<A: ArtifactRecordStore, S: BuildQueryStore, B: ArtifactByteReader> FactoryC
     &self,
     request: ReadFactoryCandidateContext<'_>,
   ) -> Result<FactoryCandidateContext, ApplicationError> {
-    self.read_selected(request, false).await
+    self.read_selected(request, false, false).await
+  }
+
+  pub(super) async fn read_for_execution(
+    &self,
+    request: ReadFactoryCandidateContext<'_>,
+    include_model_context: bool,
+  ) -> Result<FactoryCandidateContext, ApplicationError> {
+    self.read_selected(request, include_model_context, true).await
   }
 
   async fn read_selected(
     &self,
     request: ReadFactoryCandidateContext<'_>,
     include_model_context: bool,
+    execution: bool,
   ) -> Result<FactoryCandidateContext, ApplicationError> {
     let invalid = ApplicationError::invalid;
     let context = request.input.context().ok_or_else(invalid)?;
@@ -181,12 +199,24 @@ impl<A: ArtifactRecordStore, S: BuildQueryStore, B: ArtifactByteReader> FactoryC
       observed_at: request.observed_at,
       required_until: request.required_until,
     };
-    let bundle = self
-      .reader
-      .read_record(read(bundle_output.artifact.clone(), MAX_ARTIFACT_READ_BYTES))
-      .await?;
+    let bundle = read(bundle_output.artifact.clone(), MAX_ARTIFACT_READ_BYTES);
+    let bundle = if execution {
+      self
+        .reader
+        .read_preparation_record(bundle)
+        .await
+        .map_err(preparation_artifact_error)?
+    } else {
+      self.reader.read_record(bundle).await?
+    };
     let manifest = read(manifest_output.artifact.clone(), MAX_ARTIFACT_READ_BYTES);
-    let retained = if include_model_context {
+    let retained = if execution {
+      self
+        .reader
+        .read_preparation_evidence(manifest)
+        .await
+        .map_err(preparation_artifact_error)?
+    } else if include_model_context {
       self.reader.read(manifest).await?
     } else {
       self.reader.read_retained_evidence(manifest).await?
@@ -211,6 +241,8 @@ impl<A: ArtifactRecordStore, S: BuildQueryStore, B: ArtifactByteReader> FactoryC
       request.capture_tool,
     )
     .map_err(|_| invalid())?;
+    let capture_parent =
+      octacity_server_domain::ImmutableRevision::new(manifest.base_revision.clone()).map_err(|_| invalid())?;
     let change_summary = if include_model_context {
       let repository_scope = octacity_server_factory::FlowCodeScope::Repository;
       let scope = match request.input.code() {
@@ -268,6 +300,8 @@ impl<A: ArtifactRecordStore, S: BuildQueryStore, B: ArtifactByteReader> FactoryC
       input_digest: request.input.digest().map_err(|_| invalid())?,
       candidate: proof,
       bundle,
+      bundle_reference: bundle_output.artifact.clone(),
+      capture_parent,
       manifest: manifest_document.record,
       deliverables,
       model_context,
@@ -275,4 +309,11 @@ impl<A: ArtifactRecordStore, S: BuildQueryStore, B: ArtifactByteReader> FactoryC
       retained_until,
     })
   }
+}
+
+fn preparation_artifact_error(error: ArtifactReadError) -> ApplicationError {
+  error.environment_failure().map_or_else(
+    ApplicationError::unavailable,
+    ApplicationError::FactoryPreparationRejected,
+  )
 }

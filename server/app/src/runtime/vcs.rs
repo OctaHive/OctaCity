@@ -2,14 +2,15 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use octacity_server_application::{
-  ManualSourceSelection, RevisionResolutionError, RevisionResolutionRequest, RevisionResolver,
+  CandidateFileSource, ManualSourceSelection, RevisionResolutionError, RevisionResolutionRequest, RevisionResolver,
 };
 use octacity_server_domain::{ImmutableRevision, IntegrationId};
 use octacity_server_factory::FactoryRepositoryPath;
 use octacity_server_store::PublishedRepository;
-use octacity_server_vcs::{HostFailureClass, VcsAdapterRegistry};
+use octacity_server_vcs::{HostFailureClass, VcsAdapterRegistry, VcsHostError};
 use octacity_vcs_protocol::{
-  Command, FailureClass, Outcome, ReadFiles, RepositoryAccess, Request, ResolveRevision, VCS_PROTOCOL_VERSION,
+  CandidateBundle, Command, FailureClass, Outcome, ReadFiles, RepositoryAccess, Request, ResolveRevision,
+  VCS_PROTOCOL_VERSION,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -70,7 +71,7 @@ impl RevisionResolver for HostedRevisionResolver {
       ManualSourceSelection::DefaultReference => return Err(RevisionResolutionError::Invalid),
     };
     match self
-      .execute(&request.repository, |repository| {
+      .execute(&request.repository, None, |repository| {
         Command::ResolveRevision(ResolveRevision {
           repository,
           reference: reference.as_str().to_owned(),
@@ -92,13 +93,46 @@ impl RevisionResolver for HostedRevisionResolver {
     paths: &[FactoryRepositoryPath],
     max_bytes: u32,
   ) -> Result<BTreeMap<FactoryRepositoryPath, Vec<u8>>, RevisionResolutionError> {
+    self
+      .read_exact_files(repository, revision, paths, max_bytes, None)
+      .await
+  }
+
+  async fn read_candidate_files(
+    &self,
+    repository: &PublishedRepository,
+    candidate: CandidateFileSource<'_>,
+    paths: &[FactoryRepositoryPath],
+    max_bytes: u32,
+  ) -> Result<BTreeMap<FactoryRepositoryPath, Vec<u8>>, RevisionResolutionError> {
+    self
+      .read_exact_files(repository, candidate.revision, paths, max_bytes, Some(candidate))
+      .await
+  }
+}
+
+impl HostedRevisionResolver {
+  async fn read_exact_files(
+    &self,
+    repository: &PublishedRepository,
+    revision: &ImmutableRevision,
+    paths: &[FactoryRepositoryPath],
+    max_bytes: u32,
+    candidate: Option<CandidateFileSource<'_>>,
+  ) -> Result<BTreeMap<FactoryRepositoryPath, Vec<u8>>, RevisionResolutionError> {
     let Outcome::Files(files) = self
-      .execute(repository, |repository| {
+      .execute(repository, candidate.map(|source| source.bundle), |repository| {
         Command::ReadFiles(ReadFiles {
           repository,
           revision: revision.as_str().to_owned(),
           paths: paths.iter().map(|path| path.as_str().to_owned()).collect(),
           max_bytes,
+          candidate: candidate.map(|source| CandidateBundle {
+            base_revision: source.base.to_string(),
+            parent_revision: source.parent.to_string(),
+            size_bytes: source.bundle.len() as u64,
+            sha256: octacity_server_factory::FactoryDigest::content_sha256(source.bundle).to_string(),
+          }),
         })
       })
       .await?
@@ -120,12 +154,10 @@ impl RevisionResolver for HostedRevisionResolver {
       })
       .collect()
   }
-}
-
-impl HostedRevisionResolver {
   async fn execute(
     &self,
     repository: &PublishedRepository,
+    bundle: Option<&[u8]>,
     command: impl FnOnce(RepositoryAccess) -> Command,
   ) -> Result<Outcome, RevisionResolutionError> {
     let integration = self
@@ -137,36 +169,61 @@ impl HostedRevisionResolver {
       .resolve(&integration.adapter_id, &integration.adapter_sha256)
       .map_err(|_| RevisionResolutionError::Invalid)?;
     let operation_id = uuid::Uuid::new_v4().to_string();
-    let outcome = adapter
-      .execute(
-        Request {
-          protocol_version: VCS_PROTOCOL_VERSION,
-          request_id: uuid::Uuid::new_v4().to_string(),
-          command: command(RepositoryAccess {
-            operation_id,
-            repository_id: repository.id.to_string(),
-            repository_locator: repository.definition.repository_locator.as_str().to_owned(),
-            credential_handle: integration.credential_handle.clone(),
-          }),
-        },
-        self.operation_timeout,
-        self.cancellation_grace,
-        self.cancellation.child_token(),
-      )
-      .await
-      .map_err(|error| match error.class() {
+    let request = Request {
+      protocol_version: VCS_PROTOCOL_VERSION,
+      request_id: uuid::Uuid::new_v4().to_string(),
+      command: command(RepositoryAccess {
+        operation_id,
+        repository_id: repository.id.to_string(),
+        repository_locator: repository.definition.repository_locator.as_str().to_owned(),
+        credential_handle: integration.credential_handle.clone(),
+      }),
+    };
+    let cancellation = self.cancellation.child_token();
+    let outcome = match bundle {
+      Some(bytes) => {
+        adapter
+          .execute_with_candidate_bundle(
+            request,
+            bytes,
+            self.operation_timeout,
+            self.cancellation_grace,
+            cancellation,
+          )
+          .await
+      }
+      None => {
+        adapter
+          .execute(request, self.operation_timeout, self.cancellation_grace, cancellation)
+          .await
+      }
+    }
+    .map_err(|error| {
+      if matches!(error, VcsHostError::TimedOut { .. }) {
+        return RevisionResolutionError::TimedOut;
+      }
+      match error.class() {
         HostFailureClass::InvalidRequest | HostFailureClass::Permanent | HostFailureClass::ProtocolFault => {
           RevisionResolutionError::Invalid
         }
         HostFailureClass::Unsupported => RevisionResolutionError::Unavailable,
         HostFailureClass::Transient => RevisionResolutionError::Transient,
         HostFailureClass::Cancelled => RevisionResolutionError::Cancelled,
-      })?;
+      }
+    })?;
     match outcome {
       Outcome::Failure(failure) => Err(match failure.class {
         FailureClass::InvalidRequest | FailureClass::ProtocolFault => RevisionResolutionError::Invalid,
         FailureClass::Unsupported => RevisionResolutionError::Unavailable,
+        FailureClass::Permanent
+          if bundle.is_some() && failure.code == octacity_vcs_protocol::CANDIDATE_BUNDLE_INVALID =>
+        {
+          RevisionResolutionError::CandidateBundleInvalid
+        }
         FailureClass::Permanent if failure.code == "not_found" => RevisionResolutionError::NotFound,
+        FailureClass::Permanent if matches!(failure.code.as_str(), "blob_too_large" | "repository_too_large") => {
+          RevisionResolutionError::ResourceLimit
+        }
         FailureClass::Permanent => RevisionResolutionError::Invalid,
         FailureClass::Transient => RevisionResolutionError::Transient,
         FailureClass::Cancelled => RevisionResolutionError::Cancelled,
@@ -203,6 +260,8 @@ case "$request" in
     outcome='{"status":"files","payload":[{"path":"suite/fixture.bin","offset":0,"content_base64":"AP8=","truncated":false}]}' ;;
   *'"operation":"read_files"'*'"paths":["suite/truncated.bin"]'*)
     outcome='{"status":"files","payload":[{"path":"suite/truncated.bin","offset":0,"content_base64":"AP8=","truncated":true}]}' ;;
+  *'"operation":"read_files"'*'"candidate":{'*)
+    outcome='{"status":"failure","payload":{"class":"permanent","code":"candidate_bundle_invalid","diagnostic":"retained Git candidate could not be verified"}}' ;;
   *'"operation":"resolve_revision"'*)
     outcome='{"status":"resolved","payload":{"reference":"refs/heads/main","revision":"0123456789abcdef"}}' ;;
   *) exit 92 ;;
@@ -245,6 +304,49 @@ printf '{"protocol_version":1,"request_id":"%s","outcome":%s}\n' "$request_id" "
       resolver.read_files(&repository, &revision, &[path], 2).await,
       Err(RevisionResolutionError::Invalid)
     );
+    let candidate = ImmutableRevision::new("b".repeat(40)).unwrap();
+    let reason = resolver
+      .read_candidate_files(
+        &repository,
+        CandidateFileSource {
+          base: &revision,
+          parent: &revision,
+          revision: &candidate,
+          bundle: b"retained candidate",
+        },
+        &[FactoryRepositoryPath::new("packages.lock.json").unwrap()],
+        128,
+      )
+      .await
+      .unwrap_err();
+    assert_eq!(reason.to_string(), "retained Git candidate could not be verified");
+  }
+
+  #[tokio::test]
+  async fn a_vcs_file_read_preserves_the_adapter_timeout() {
+    let (root, digest) = install_adapter("#!/bin/sh\nIFS= read -r request || exit 90\nexec /bin/sleep 30\n");
+    let integration_id = IntegrationId::from_uuid(uuid::Uuid::new_v4()).unwrap();
+    let config: VcsIntegrationConfig = toml::from_str(&format!(
+      "integration_id = \"{integration_id}\"\nadapter_id = \"fixture\"\nadapter_sha256 = \"{digest}\"\ncredential_handle = \"secret:repository\"\n"
+    ))
+    .unwrap();
+    let resolver = HostedRevisionResolver::new(
+      Arc::new(VcsAdapterRegistry::discover(root.path()).unwrap()),
+      &[config],
+      Duration::from_millis(100),
+      Duration::from_millis(50),
+      CancellationToken::new(),
+    );
+    let error = resolver
+      .read_files(
+        &repository(integration_id),
+        &ImmutableRevision::new("0123456789abcdef").unwrap(),
+        &[FactoryRepositoryPath::new("packages.lock.json").unwrap()],
+        1024,
+      )
+      .await
+      .unwrap_err();
+    assert_eq!(error.to_string(), "source revision resolution timed out");
   }
 
   #[tokio::test]
@@ -310,7 +412,7 @@ printf '{"protocol_version":1,"request_id":"%s","outcome":%s}\n' "$request_id" "
     fs::write(
       directory.join("adapter.toml"),
       format!(
-        "manifest_version = 1\nadapter_id = \"fixture\"\nexecutable = \"adapter\"\nexecutable_sha256 = \"{digest}\"\n\n[protocol]\nmin = 1\nmax = 1\n\n[capabilities]\nlist_references = false\nread_commit = false\nlist_tree = false\nread_file = true\nread_files = true\nresolve_revision = true\n"
+        "manifest_version = 1\nadapter_id = \"fixture\"\nexecutable = \"adapter\"\nexecutable_sha256 = \"{digest}\"\n\n[protocol]\nmin = 1\nmax = 1\n\n[capabilities]\nlist_references = false\nread_commit = false\nlist_tree = false\nread_file = true\nread_files = true\nread_candidate_files = true\nresolve_revision = true\n"
       ),
     )
     .unwrap();

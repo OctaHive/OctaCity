@@ -1,6 +1,17 @@
 //! Physical implementation pins belong to the existing Run admission, never its published graph.
 use crate::{AdmittedFlow, FactoryError, FactoryKey, FlowBuildBinding, FlowDefinitionRef};
+use octacity_server_domain::ProjectPolicyVersion;
 use serde::{Deserialize, Serialize};
+
+/// Immutable identity of the reviewed environment contracts selected by an exact Build version.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlowEnvironmentPin {
+  /// Exact owning Project policy version; independent of the current installed policy.
+  pub project_policy_version: ProjectPolicyVersion,
+  /// Digest of the selected Pipeline node bindings and their full reviewed contracts.
+  pub contracts_digest: crate::FactoryDigest,
+}
 
 /// One reachable installed execution, including a not-yet-selected profile candidate.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -18,10 +29,22 @@ pub struct FlowExecutionBinding {
   /// Installed elapsed ceiling frozen for a newly admitted ordinary command.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub command_elapsed_limit_millis: Option<u64>,
+  /// Reviewed environment retained for deferred execution and retries.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub environment: Option<FlowEnvironmentPin>,
 }
 impl AdmittedFlow {
   /// Enumerates logical requirements over the whole pinned closure, without executing any branch.
   pub fn execution_requirements(&self) -> Vec<FlowExecutionBinding> {
+    self
+      .execution_slots()
+      .into_iter()
+      .filter(|pin| pin.binding.execution_contract.is_some())
+      .collect()
+  }
+
+  /// All possible installed execution slots, including exact bindings and untaken branches.
+  pub fn execution_slots(&self) -> Vec<FlowExecutionBinding> {
     self
       .closure()
       .definitions()
@@ -38,13 +61,13 @@ impl AdmittedFlow {
                 .iter()
                 .map(|(key, candidate)| (Some(key.clone()), &candidate.build))
             }))
-            .filter(|(_, binding)| binding.execution_contract.is_some())
             .map(move |(candidate, binding)| FlowExecutionBinding {
               definition: definition.reference(),
               node: node.key().clone(),
               candidate,
               binding: binding.clone(),
               command_elapsed_limit_millis: None,
+              environment: None,
             })
         })
       })
@@ -53,24 +76,19 @@ impl AdmittedFlow {
   /// Exact ordinary commands that can freeze an installed elapsed ceiling without changing their binding.
   pub fn exact_command_requirements(&self) -> Vec<FlowExecutionBinding> {
     self
-      .closure()
-      .definitions()
-      .iter()
-      .flat_map(|definition| {
-        definition.nodes().iter().filter_map(move |node| {
-          let binding = node.build()?;
-          (node.kind() == crate::FlowNodeKind::BuildCommand && binding.execution_contract.is_none()).then(|| {
-            FlowExecutionBinding {
-              definition: definition.reference(),
-              node: node.key().clone(),
-              candidate: None,
-              binding: binding.clone(),
-              command_elapsed_limit_millis: None,
-            }
-          })
-        })
-      })
+      .execution_slots()
+      .into_iter()
+      .filter(|pin| pin.binding.execution_contract.is_none() && self.is_static_command(pin))
       .collect()
+  }
+
+  fn is_static_command(&self, pin: &FlowExecutionBinding) -> bool {
+    pin.candidate.is_none()
+      && self
+        .closure()
+        .definition(pin.definition)
+        .and_then(|definition| definition.node(&pin.node))
+        .is_some_and(|node| node.kind() == crate::FlowNodeKind::BuildCommand)
   }
   /// Freezes a complete, non-widening resolution before the admission transaction.
   pub fn with_execution_bindings(mut self, bindings: Vec<FlowExecutionBinding>) -> Result<Self, FactoryError> {
@@ -147,11 +165,7 @@ impl AdmittedFlow {
 
   pub(super) fn validate_execution_bindings(&self) -> Result<(), FactoryError> {
     let mut matched = 0;
-    for original in self
-      .execution_requirements()
-      .into_iter()
-      .chain(self.exact_command_requirements())
-    {
+    for original in self.execution_slots() {
       let exact = original.binding.execution_contract.is_none();
       let mut matches = self.execution_bindings.iter().filter(|pin| {
         pin.definition == original.definition && pin.node == original.node && pin.candidate == original.candidate
@@ -164,14 +178,8 @@ impl AdmittedFlow {
       };
       if matches.next().is_some()
         || !original.binding.accepts_execution(&pin.binding)
-        || (exact && pin.command_elapsed_limit_millis.is_none())
-        || (pin.command_elapsed_limit_millis.is_some()
-          && (pin.candidate.is_some()
-            || !self
-              .closure()
-              .definition(pin.definition)
-              .and_then(|d| d.node(&pin.node))
-              .is_some_and(|node| node.kind() == crate::FlowNodeKind::BuildCommand)))
+        || (exact && pin.command_elapsed_limit_millis.is_none() && pin.environment.is_none())
+        || (pin.command_elapsed_limit_millis.is_some() && !self.is_static_command(pin))
       {
         return Err(invalid());
       }

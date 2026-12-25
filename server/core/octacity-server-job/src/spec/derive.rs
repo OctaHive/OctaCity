@@ -276,18 +276,6 @@ fn wire_execution(
   })
 }
 
-pub(super) fn validate_execution_template(template: &JobExecutionTemplate) -> Result<(), JobSpecDerivationError> {
-  if template.commands.is_empty()
-    || template
-      .commands
-      .iter()
-      .any(|command| command.is_empty() || command.trim() != command || command.chars().any(char::is_control))
-  {
-    return Err(JobSpecDerivationError::InvalidTemplate);
-  }
-  Ok(())
-}
-
 pub(super) fn execution_variables(
   parameters: &BTreeMap<String, Value>,
 ) -> Result<BTreeMap<String, String>, JobSpecDerivationError> {

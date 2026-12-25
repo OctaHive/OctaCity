@@ -281,6 +281,38 @@ fn installation_cannot_qualify_changed_native_outputs_or_wider_authority_as_the_
 }
 
 #[test]
+fn an_exact_build_environment_survives_run_snapshot_serialization() {
+  use crate::flow_test_support as fixture;
+  let work = fixture::work();
+  let binding = fixture::binding(work.subject().project_id());
+  let (_, flow, _, input, _) =
+    fixture::execution_fixture_with_retry_policy(FlowNodeKind::BuildCommand, work, binding.clone(), None, None, 2);
+  let legacy = serde_json::to_value(&flow).unwrap();
+  let mut snapshot = legacy.clone();
+  let mut pin = serde_json::to_value(&flow.exact_command_requirements()[0]).unwrap();
+  let environment = serde_json::json!({
+    "project_policy_version": 3,
+    "contracts_digest": FactoryDigest::from_bytes([82; 32]),
+  });
+  pin["environment"] = environment.clone();
+  snapshot["execution_bindings"] = serde_json::json!([pin]);
+
+  let restored: AdmittedFlow = serde_json::from_value(snapshot).unwrap();
+  restored.clone().validated().unwrap();
+  assert_eq!(
+    restored
+      .execution_binding(input.definition(), input.node(), None)
+      .unwrap(),
+    &binding
+  );
+  let restored = serde_json::to_value(restored).unwrap();
+  assert_eq!(restored["execution_bindings"][0]["environment"], environment);
+  let old: AdmittedFlow = serde_json::from_value(legacy.clone()).unwrap();
+  old.clone().validated().unwrap();
+  assert_eq!(serde_json::to_value(old).unwrap(), legacy);
+}
+
+#[test]
 fn late_intents_and_technical_retries_use_the_retained_execution_not_the_publication_hint() {
   use crate::flow_test_support as fixture;
   let work = fixture::work();

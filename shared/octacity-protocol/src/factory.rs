@@ -836,23 +836,34 @@ impl ProtectedInputManifestV3 {
     }
     strictly_ordered("protected inputs", &self.inputs, |input| &input.artifact_id)?;
     let mut total = 0_u64;
-    let mut destinations = Vec::with_capacity(self.inputs.len());
     for input in &self.inputs {
       bounded_identity("protected_inputs.artifact_id", &input.artifact_id)?;
       digest("protected_inputs.sha256", &input.sha256)?;
       media_type(&input.media_type)?;
-      protected_destination(&input.destination)?;
       total = total
         .checked_add(input.size_bytes)
         .ok_or_else(|| "protected input byte total overflowed".to_owned())?;
-      destinations.push(input.destination.as_str());
     }
     if total > MAX_PROTECTED_INPUT_BYTES {
       return Err("protected input bytes exceed the protocol bound".to_owned());
     }
-    destinations.sort_unstable();
-    if destinations.windows(2).any(|pair| path_contains(pair[0], pair[1])) {
-      return Err("protected input destinations must not collide".to_owned());
+    Self::validate_destinations(self.inputs.iter().map(|input| input.destination.as_str()))
+  }
+
+  /// Validates planned mount paths before producing or reading their artifact bytes.
+  pub fn validate_destinations<'a>(destinations: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
+    let mut paths = std::collections::BTreeSet::new();
+    let collision = || "protected input destinations must not collide".to_owned();
+    for path in destinations {
+      protected_destination(path)?;
+      if !paths.insert(path) {
+        return Err(collision());
+      }
+    }
+    for path in &paths {
+      if path.match_indices('/').any(|(index, _)| paths.contains(&path[..index])) {
+        return Err(collision());
+      }
     }
     Ok(())
   }

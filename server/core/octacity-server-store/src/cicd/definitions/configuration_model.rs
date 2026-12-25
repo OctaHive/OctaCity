@@ -530,6 +530,9 @@ pub struct BuildConfigurationDefinition {
   pub allowed_pools: BTreeSet<PoolId>,
   /// Runtime, resources, isolation, network, and workload identity.
   pub runtime: ConfigurationRuntimePolicy,
+  /// Optional exact Project and Pipeline node preparation bindings.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub environment: Option<crate::BuildEnvironmentSelection>,
   /// Optional logical Octa secret profile; never secret material.
   #[serde(default)]
   pub secrets_profile: Option<SecretProfileName>,
@@ -560,6 +563,9 @@ impl BuildConfigurationDefinition {
       return Err(StoreInputError::InvalidBuildConfiguration);
     }
     self.runtime.validate()?;
+    if let Some(environment) = &self.environment {
+      environment.validate()?;
+    }
     self.cache.validate()?;
     self
       .artifacts
@@ -647,7 +653,7 @@ fn valid_text(value: &str, max_bytes: usize) -> bool {
   !value.is_empty() && value.len() <= max_bytes && value.trim() == value && !value.chars().any(char::is_control)
 }
 
-fn valid_immutable_image(value: &str) -> bool {
+pub(super) fn valid_immutable_image(value: &str) -> bool {
   let Some((name, digest)) = value.rsplit_once("@sha256:") else {
     return false;
   };

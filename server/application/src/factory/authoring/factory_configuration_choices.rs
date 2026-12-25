@@ -115,6 +115,8 @@ pub struct FactoryConfigurationDocumentBounds {
   pub definitions: usize,
   /// Maximum declared schema fields or local named policies.
   pub schema_entries: usize,
+  /// Maximum number of data contracts in the complete Flow catalogue.
+  pub data_schemas: usize,
   /// Maximum UTF-8 bytes in one externally tagged data variant name.
   pub schema_variant_name_bytes: usize,
   /// Maximum declared schema array items.
@@ -195,6 +197,7 @@ pub const fn factory_configuration_document_bounds() -> FactoryConfigurationDocu
     transitions: factory::MAX_FLOW_DEFINITION_EDGES,
     definitions: factory::MAX_FLOW_DEFINITION_CLOSURE,
     schema_entries: factory::MAX_FLOW_SCHEMA_ENTRIES,
+    data_schemas: factory::MAX_FLOW_DATA_SCHEMAS,
     schema_variant_name_bytes: factory::MAX_FLOW_VARIANT_NAME_BYTES,
     schema_items: factory::MAX_FLOW_SCHEMA_ITEMS,
     schema_depth: factory::MAX_FLOW_SCHEMA_DEPTH,

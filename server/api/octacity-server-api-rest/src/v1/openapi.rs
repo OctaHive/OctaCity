@@ -375,7 +375,17 @@ mod preparation_failure_contract_tests {
       "dispatch_deadline_exceeded",
       "repository_verifier_isolation_required",
       "pr_rework_verification_unavailable",
-      "pr_rework_verification_mismatch"
+      "pr_rework_verification_mismatch",
+      "dependency_adapter_unavailable",
+      "dependency_manifest_invalid",
+      "dependency_candidate_invalid",
+      "dependency_source_denied",
+      "dependency_integrity_mismatch",
+      "dependency_preparation_timeout",
+      "dependency_download_interrupted",
+      "dependency_resource_limit",
+      "dependency_download_unavailable",
+      "dependency_invocation_mismatch"
     ]);
     let execution_failure = &schemas["FactoryRunSummaryDiagnostics"]["properties"]["execution_failure"]["anyOf"][0];
     let node_stop = &schemas["FactoryNodeStopDiagnostic"];

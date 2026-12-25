@@ -54,11 +54,76 @@ impl octacity_server_store::FactoryRoleInvocationStore for PostgresStore {
 }
 #[async_trait]
 impl FactoryExecutionInputStore for PostgresStore {
+  async fn published_factory_environment_input(
+    &self,
+    operation: FactoryDigest,
+  ) -> Result<Option<PublishedExecutionInput>, StoreError> {
+    let rows: Vec<uuid::Uuid> = sqlx::query_scalar(
+      "SELECT input.artifact_id FROM factory_execution_inputs input \
+       JOIN factory_execution_input_manifests manifest USING (operation_id) \
+       WHERE input.operation_id=$1 AND input.media_type=$2 \
+       AND manifest.published_at_millis IS NOT NULL AND input.deleted_at_millis IS NULL LIMIT 2",
+    )
+    .bind(operation.as_bytes().as_slice())
+    .bind(octacity_server_store::FACTORY_ENVIRONMENT_INPUT_MEDIA_TYPE)
+    .fetch_all(self.pool())
+    .await
+    .map_err(unavailable)?;
+    match rows.as_slice() {
+      [] => Ok(None),
+      [artifact] => {
+        read(
+          self.pool(),
+          ArtifactId::from_uuid(*artifact).map_err(|_| StoreError::Unavailable)?,
+        )
+        .await
+      }
+      _ => Err(conflict()),
+    }
+  }
   async fn reserve_factory_execution_inputs(
     &self,
     request: PublishFactoryExecutionInputs,
   ) -> Result<FactoryExecutionInputDisposition, StoreError> {
     apply(self.pool(), request, false).await
+  }
+  async fn authorize_factory_execution_input_write(
+    &self,
+    request: &PublishFactoryExecutionInputs,
+    artifact: ArtifactId,
+  ) -> Result<FactoryExecutionInputDisposition, StoreError> {
+    let operation = request.intent.operation_id().map_err(|_| conflict())?;
+    let mut tx = self.pool().begin().await.map_err(unavailable)?;
+    crate::factory::execution::factory_run::verify_node_dispatch(
+      &mut tx,
+      &request.intent,
+      &request.ownership,
+      request.published_at,
+    )
+    .await?;
+    let published: bool = sqlx::query_scalar(
+      "SELECT manifest.published_at_millis IS NOT NULL FROM factory_execution_inputs input \
+       JOIN factory_execution_input_manifests manifest USING (operation_id) \
+       WHERE input.operation_id=$1 AND input.artifact_id=$2 AND input.deleted_at_millis IS NULL",
+    )
+    .bind(operation.as_bytes().as_slice())
+    .bind(artifact.as_uuid())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(unavailable)?
+    .ok_or_else(conflict)?;
+    Ok(if published {
+      FactoryExecutionInputDisposition::Published
+    } else {
+      FactoryExecutionInputDisposition::Pending
+    })
+  }
+  async fn published_factory_dependency(
+    &self,
+    operation: FactoryDigest,
+    artifact: ArtifactId,
+  ) -> Result<Option<PublishedExecutionInput>, StoreError> {
+    read_selected(self.pool(), artifact, Some(operation)).await
   }
   async fn publish_factory_execution_inputs(&self, request: PublishFactoryExecutionInputs) -> Result<(), StoreError> {
     apply(self.pool(), request, true).await.map(|_| ())
@@ -149,9 +214,17 @@ async fn apply(
 }
 
 pub(crate) async fn read(pool: &PgPool, artifact: ArtifactId) -> Result<Option<PublishedExecutionInput>, StoreError> {
+  read_selected(pool, artifact, None).await
+}
+
+async fn read_selected(
+  pool: &PgPool,
+  artifact: ArtifactId,
+  operation: Option<FactoryDigest>,
+) -> Result<Option<PublishedExecutionInput>, StoreError> {
   type Row = (uuid::Uuid, i64, Vec<u8>, String, i64);
-  let row: Option<Row> = sqlx::query_as("SELECT input.upload_id,input.size_bytes,input.content_digest,input.media_type,manifest.expires_at_millis FROM factory_execution_inputs input JOIN factory_execution_input_manifests manifest USING (operation_id) WHERE input.artifact_id=$1 AND manifest.published_at_millis IS NOT NULL AND input.deleted_at_millis IS NULL")
-    .bind(artifact.as_uuid()).fetch_optional(pool).await.map_err(unavailable)?;
+  let row: Option<Row> = sqlx::query_as("SELECT input.upload_id,input.size_bytes,input.content_digest,input.media_type,manifest.expires_at_millis FROM factory_execution_inputs input JOIN factory_execution_input_manifests manifest USING (operation_id) WHERE input.artifact_id=$1 AND ($2::bytea IS NULL OR input.operation_id=$2) AND manifest.published_at_millis IS NOT NULL AND input.deleted_at_millis IS NULL")
+    .bind(artifact.as_uuid()).bind(operation.map(|value| value.as_bytes().to_vec())).fetch_optional(pool).await.map_err(unavailable)?;
   row
     .map(|(upload, size, digest, media, expires)| {
       Ok(PublishedExecutionInput {

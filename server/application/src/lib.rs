@@ -59,6 +59,9 @@ pub use issues::pr_check_policy::*;
 pub use management::project_text_intake::*;
 pub use octacity_protocol::{MAX_AGENT_HOST_TEXT_BYTES, MAX_AGENT_IP_ADDRESSES};
 pub use octacity_server_store::AgentResources;
+pub use octacity_server_store::{
+  BuildEnvironmentSelection, MAX_ENVIRONMENT_BINDINGS, MAX_PREPARATION_INPUTS, MAX_PREPARATION_SOURCES,
+};
 /// Shared memory ports and fixtures for public transport conformance; excluded from production builds.
 #[cfg(feature = "test-support")]
 pub mod testing {
@@ -152,6 +155,12 @@ pub use factory::execution::factory_decision_signal_node::{
   FactoryDecisionSignalNodeProfile,
 };
 pub use factory::execution::factory_decision_signal_plan::FactoryDecisionSignalRequestPlan;
+pub use factory::execution::factory_dependency_preparation::{
+  DependencyFetchError, FactoryDependencyFetcher, dependency_https_host, https_dependency_adapter,
+};
+pub use factory::execution::factory_environment_inputs::{
+  FactoryEnvironmentInputPreparer, FactoryEnvironmentInputSource, PrepareFactoryEnvironment, PreparedFactoryEnvironment,
+};
 pub use factory::execution::factory_flow::{
   FactoryFlowInputPreparer, FactoryFlowRunner, FactoryScopedValidationService,
 };
@@ -541,7 +550,7 @@ pub use triggers::internal_trigger_management::{
   ListInternalTriggersQuery, PublishInternalTriggerVersionCommand,
 };
 pub use triggers::manual_trigger::{
-  AcceptManualTriggerCommand, DurableManualTriggerService, EffectiveProjectPolicySource,
+  AcceptManualTriggerCommand, CandidateFileSource, DurableManualTriggerService, EffectiveProjectPolicySource,
   EffectiveProjectPolicySourceError, ExactRevisionResolver, JobSpecToolchainPolicy, ManualSourceSelection,
   ManualTriggerCommand, ManualTriggerContext, ManualTriggerContextError, ManualTriggerContextProvider,
   ManualTriggerError, ManualTriggerInputError, ManualTriggerOutcome, ManualTriggerRetryBatchOutcome,

@@ -5,9 +5,9 @@
 
 ## 2. Bind Project environments and dependencies
 
-- [ ] 2.1 Add reviewed versioned environment bindings to the existing Project and Build configuration contracts. Test configuration validation for an explicitly empty dependency set, unauthorized sources and a command or platform mismatch.
-- [ ] 2.2 Resolve the approved binding into the existing Run snapshot and materialize verified inputs for each exact Build source. Test deferred steps, untaken branches, lost acknowledgement replay and an installation update between admission and execution.
-- [ ] 2.3 Implement bounded preparation with scoped source access, verified content and existing readiness and Run diagnostics. Test denied sources, digest mismatch, timeout, interruption and preservation of verification isolation.
+- [x] 2.1 Add reviewed versioned environment bindings to the existing Project and Build configuration contracts. Test configuration validation for an explicitly empty dependency set, unauthorized sources and a command or platform mismatch.
+- [x] 2.2 Resolve the approved binding into the existing Run snapshot and materialize verified inputs for each exact Build source. Test deferred steps, untaken branches, lost acknowledgement replay and an installation update between admission and execution.
+- [x] 2.3 Implement bounded preparation with scoped source access, verified content and existing readiness and Run diagnostics. Test denied sources, digest mismatch, timeout, interruption and preservation of verification isolation.
 
 ## 3. Reuse prepared content safely
 

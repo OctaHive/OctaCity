@@ -310,6 +310,9 @@ pub struct BuildConfigurationDefinition {
   /// Explicit versioned source absence; repository-backed versions omit it.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub source: Option<octacity_server_application::BuildSourceMode>,
+  /// Optional exact Project and Pipeline node preparation bindings.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub environment: Option<octacity_server_application::BuildEnvironmentSelection>,
   /// Exact Pipeline identity.
   pub pipeline_id: String,
   /// Exact immutable Pipeline version.

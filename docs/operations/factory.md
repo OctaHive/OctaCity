@@ -516,6 +516,198 @@ admission or Configuration WIP owner. Requests are not clamped or published.
 Validation and these explanations allocate no budget and perform no
 credential-value, model or provider I/O.
 
+### Review an execution environment
+
+Publish `environment_bindings` as part of the existing Project policy document.
+Names are local to the owning Project and the chosen policy version. The binding
+identifies an exact Pipeline invocation, target platform and image digest.
+This example shows the policy field for a prebuilt environment with no external
+dependency preparation.
+
+```json
+{
+  "environment_bindings": {
+    "unit-checks": {
+      "version": "v1",
+      "execution": { "commands": ["test"] },
+      "managed_task_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "platform": { "os": "linux", "architecture": "arm64" },
+      "base_image": "registry.example/toolchain@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "dependency_inputs": [],
+      "allowed_sources": [],
+      "limits": {
+        "cpu_millis": 500,
+        "memory_bytes": 536870912,
+        "disk_bytes": 1073741824,
+        "elapsed_millis": 60000
+      }
+    }
+  }
+}
+```
+
+Declare every dependency input as a repository-relative `path` and an exact
+`source` host from `allowed_sources`. A contract with dependency inputs requires
+an adapter reference with an immutable `identity`, `version` and `digest`.
+Review these declarations at Project policy publication. They grant
+no additional network access, credentials or command authority to the Build.
+
+Select the binding in the Build Configuration used by the Factory Flow by supplying
+`environment`, with the exact `project_policy_version` and a `nodes` map from
+Pipeline node IDs to binding names. The selection below binds the Pipeline node
+`test` to `unit-checks` from policy version 3.
+
+```json
+{"environment": {"project_policy_version": 3, "nodes": {"test": "unit-checks"}}}
+```
+
+The `environment` selection is supported by managed Factory Runs. Ordinary
+manual, scheduled, external and internal triggers reject such configurations.
+The manual Trigger API returns HTTP 400 with a message that the Build
+Configuration requires a Factory Run. Use a Build Configuration without this
+selection for ordinary CI/CD triggers.
+
+The server compares the full invocation against
+the pinned Pipeline node, checks the Build runtime's platform and image digest,
+and enforces the Build resource limits as ceilings for preparation.
+
+Factory admission records the selected Project policy version and the digest of
+its selected contracts alongside the exact Build Configuration in the Run's
+execution snapshot. This also covers deferred steps and profile alternatives.
+Admission reads each exact Build selection once, including when several steps
+or profile alternatives share it. It reads and validates each selected Project
+policy version once per admission, including when different Builds share it.
+Admission reads configuration metadata only. An installation or Project policy
+update leaves the saved choices intact, including on admission replay.
+
+Only the selected executable step reads dependency files. It uses the Build's
+exact repository revision. Before reading lockfiles, preparation validates the
+reviewed policy once, checks it against the Pipeline, and compares the resulting binding digest
+with the Run snapshot. When the step explicitly selects a
+candidate, its lockfiles are read from the exact candidate tree reconstructed
+with the retained Git bundle. The VCS adapter verifies the artifact digest, the
+candidate commit and its parent. A missing file, unavailable bundle or wrong
+digest fails preparation. The Build never substitutes the base or current branch.
+
+Factory retains a private input document under the existing execution publication
+fence. It records the binding, exact source and file digests with up to 1 MiB of
+selected lockfile bytes per Build. If publication succeeded and its acknowledgement
+was lost, the same Build operation recovers the verified document without asking
+Git for the files again. An explicitly empty dependency set uses the pinned
+prebuilt image. Existing configurations and saved Runs keep their original bindings.
+
+For downloaded dependencies, the built-in adapter accepts a versioned HTTPS
+manifest of immutable files. Set `factory_dependency_hosts` at the root of the
+server TOML to the exact package hosts approved by the operator. One dependency
+input names one such host in the reviewed Project binding. Files from different
+origins use separate manifests. For example, a Project can declare
+`config/packages.lock.json` as a dependency input with source `packages.example`
+and select the following adapter reference.
+
+```toml
+factory_dependency_hosts = ["packages.example"]
+```
+
+```json
+{"identity":"https-sha256","version":"v1","digest":"cb5a86ea62925bf6d8664f99b470b0a155a38d3b093b90716b92085d12a58879"}
+```
+
+Replace the example `managed_task_digest` with the installed Build/Pipeline
+catalog entry's `command.task_digest` for a Command step or
+`compilation.task_digest` for a Codex step. The environment uses the installed
+task digest before any Role Profile derivation. Readiness and Build preparation
+compare that installed digest with the environment binding before any repository
+files are read. Readiness reports at most one `environment` observation per Flow
+step. It retains a visible blocked result and reports `unknown` when a
+candidate could not be checked and the other visible candidates were ready.
+Checks for other steps continue when Agent qualification is incomplete.
+Readiness reads each exact Build Configuration and Project policy version
+once per request. It checks access to the Build Configuration and Pipeline
+before using their facts and again before returning the report. The
+remediation identifies the need to restore the dependency adapter, review source allowlists or review the
+environment binding. Existing environment contracts without the field still
+decode and can resume when their reviewed task names match the retained managed
+program. Their readiness remains unconfirmed until the digest is supplied in a
+reviewed version. Flows without environment bindings keep their existing behavior.
+
+The selected file uses this format. Supply each artifact's exact byte length
+and lowercase SHA-256 from the approved release.
+
+```json
+{"version":1,"files":[{"name":"library.tar.gz","url":"https://packages.example/releases/library.tar.gz","size_bytes":512,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}
+```
+
+Preparation checks the full request against both allowlists before it contacts
+a package server. It uses HTTPS on port 443, with certificate validation and
+without ambient proxies, redirects, URL credentials, queries or fragments. The
+server verifies the received sizes and digests before publishing any package.
+Before reading lockfiles, the server passes the remaining byte allowance to the
+VCS adapter. For an unpublished candidate it checks the bundle's retained size before
+reading it and charges it while obtaining those files. During package planning,
+`memory_bytes` caps the selected raw lockfiles and declared package payloads.
+For a new publication, `disk_bytes` covers the encoded receipt and any declared
+package payloads. A prebuilt environment with an empty dependency set still
+needs enough space for its receipt. A replay uses the published receipt and
+retains its original lockfile and package accounting. Before
+contacting the registry the server verifies protected input count, byte and
+destination constraints, including paths used by existing Job inputs. One
+Build has a 64 MiB ceiling for the dependency data. The VCS adapter's process
+and temporary Git object database run under operator-owned infrastructure limits.
+The deadline covers reading the reviewed inputs, loading and verifying packages,
+and publishing the receipt, including for a prebuilt environment. Preparation
+also limits elapsed time to its one-core work allowance. For example, 500 millicores and a 10-second allowance give this serial
+adapter a 5-second window, including I/O waits. This models a time budget. Host
+CPU scheduling, process memory and Git scratch quotas are set by the deployment.
+The step deadline and remaining
+lease may shorten this window. A portion of the lease is reserved for recording
+the outcome while the worker still owns the attempt.
+
+Each Job receives only the verified files selected for its Pipeline node under
+`/octacity/protected/environment-dependencies/node-<node>-inputs/`, with filename
+`pkg-<name>.bin`. The JobSpec keeps the original network and credential grants
+and requires read-only protected inputs. Checks consume these files in their
+existing isolated environment. The server fetcher handles immutable files and
+does not execute package installers or unpack archives.
+
+Run details distinguish denied origins and redirects, unavailable adapters and
+sources, invalid manifests, mismatched sizes or digests, interrupted downloads,
+timeouts, incompatible managed tasks and exhausted resource limits. A preparation
+refusal leaves the step without a Job or passing verification evidence. When the
+final publication acknowledgement misses the deadline, the worker can retry the
+same operation within the original step deadline. It restores the exact packages
+if the commit succeeded, including when the approved registry is offline.
+In an environment-bound Command or Codex Build, missing or expired publication
+metadata for the selected candidate Git-bundle or capture manifest reports
+unavailable content, just like missing protected bytes. An integrity mismatch
+while reading or staging an object and a storage deadline during staging have
+concrete preparation reasons. The VCS operation deadline includes preparing
+scratch, staging the retained bundle and reading lockfiles. If it expires,
+Run details report `dependency_preparation_timeout`. Before a response arrives
+the host sends cancellation to the adapter, even after the adapter closes stdout.
+After a response the host stops the process group directly. On Unix this group
+also contains Git. The host cancels queued staging and copies the retained
+bundle only after a worker starts. It keeps ownership of the temporary directory
+until cleanup completes. If cleanup uses the remaining grace period, the host
+returns the adapter outcome and removal continues in the background. After Git
+exits, both output streams share a five-second drain budget, including on Windows
+and when the adapter runs standalone. Git stderr retention is capped at 64 KiB
+as it is read, and excess data is drained independently of the stdout limit.
+When the drain times out or stderr exceeds the byte limit, Git failure
+classification uses only complete stderr lines. It also uses a final line
+without a newline if stderr reached EOF within the limit, even if stdout
+remains open.
+Preparation can retry a lockfile read when Git returns a
+different byte count than its tree entry.
+If the advertised object has a type other than commit, Git identifies a damaged
+pack, or the recorded ancestry is incompatible, Run details report
+`dependency_candidate_invalid` before any download or Job dispatch.
+A temporary read failure for the staged bundle or a local Git object-store
+failure during cloning, import or validation remains retryable on the same
+operation. An unresolved thin-pack delta rejects the bundle if the clone's object
+store is complete. If the clone uses a promisor remote, the missing object can still be a source availability
+issue and the operation remains retryable. Replay still applies the current
+source policy. Cross-Build reuse uses a separate cache contract.
+
 ### Pipeline goals and process criteria
 
 The common Flow root accepts optional `process` metadata. `goals` and `criteria`

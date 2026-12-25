@@ -344,6 +344,9 @@ pub struct BuildConfigurationProjection {
   /// Explicit versioned source absence; historical repository projections omit this field.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub source: Option<octacity_server_domain::BuildSourceMode>,
+  /// Optional exact Project and Pipeline node preparation bindings.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub environment: Option<octacity_server_store::BuildEnvironmentSelection>,
   /// Exact immutable Pipeline reference.
   pub pipeline_id: PipelineId,
   /// Exact immutable Pipeline version.
@@ -482,6 +485,7 @@ impl TryFrom<PublishedBuildConfiguration> for BuildConfigurationProjection {
       repository_id: definition.repository_id,
       repository_version: definition.repository_version,
       source: definition.source,
+      environment: definition.environment,
       pipeline_id: definition.pipeline_id,
       pipeline_version: definition.pipeline_version,
       parameters,

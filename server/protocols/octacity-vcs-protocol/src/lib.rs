@@ -22,6 +22,16 @@ pub const MAX_PAGE_ENTRIES: u16 = 256;
 pub const MAX_FILE_CONTENT_BYTES: u32 = 1024 * 1024;
 /// Maximum selected files in one immutable batch.
 pub const MAX_BATCH_FILES: usize = 64;
+/// Maximum bytes in a separately staged Git candidate bundle.
+pub const MAX_CANDIDATE_BUNDLE_BYTES: u64 = 64 * 1024 * 1024;
+/// Private launch environment entry set by the verified host, never by a request.
+pub const CANDIDATE_BUNDLE_ENV: &str = "OCTACITY_VCS_CANDIDATE_BUNDLE";
+/// Private directory owned by the host for one request. Empty means unavailable.
+pub const SCRATCH_DIRECTORY_ENV: &str = "OCTACITY_VCS_SCRATCH_DIRECTORY";
+/// Private Unix launch flag indicating that the host owns the adapter's process group.
+pub const HOST_CONTAINS_PROCESSES_ENV: &str = "OCTACITY_VCS_HOST_CONTAINS_PROCESSES";
+/// Permanent failure code for a retained candidate that cannot be verified.
+pub const CANDIDATE_BUNDLE_INVALID: &str = "candidate_bundle_invalid";
 /// Maximum base64 characters that can encode one bounded file fragment.
 pub const MAX_FILE_CONTENT_BASE64_BYTES: usize = (MAX_FILE_CONTENT_BYTES as usize).div_ceil(3) * 4;
 /// Maximum bounded implementation metadata entries.
@@ -67,6 +77,9 @@ pub struct Capabilities {
   /// Reads an exact selection of complete files under a shared byte limit.
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub read_files: bool,
+  /// Reads an unpublished candidate from a private retained Git bundle.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub read_candidate_files: bool,
   /// Resolves an allowed mutable reference to one immutable revision.
   pub resolve_revision: bool,
 }
@@ -271,6 +284,14 @@ impl Request {
       Command::ReadFiles(value) => {
         value.repository.validate()?;
         field("revision", &value.revision)?;
+        if let Some(candidate) = &value.candidate {
+          field("base revision", &candidate.base_revision)?;
+          field("parent revision", &candidate.parent_revision)?;
+          sha256(&candidate.sha256)?;
+          if candidate.size_bytes == 0 || candidate.size_bytes > MAX_CANDIDATE_BUNDLE_BYTES {
+            return Err(ProtocolError::LimitExceeded("candidate bundle bytes"));
+          }
+        }
         if value.paths.is_empty()
           || value.paths.len() > MAX_BATCH_FILES
           || value.max_bytes == 0
@@ -424,6 +445,23 @@ pub struct ReadFiles {
   pub paths: Vec<String>,
   /// Total bytes across all complete files.
   pub max_bytes: u32,
+  /// Exact immutable artifact and ancestry for an unpublished candidate, when selected.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub candidate: Option<CandidateBundle>,
+}
+
+/// Verified artifact identity for an exact, privately staged candidate source.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CandidateBundle {
+  /// Repository commit from which the retained bundle was built.
+  pub base_revision: String,
+  /// Expected single parent of the candidate revision.
+  pub parent_revision: String,
+  /// Exact artifact size.
+  pub size_bytes: u64,
+  /// Exact lowercase SHA-256 of the artifact bytes.
+  pub sha256: String,
 }
 
 /// Mutable-reference resolution request.

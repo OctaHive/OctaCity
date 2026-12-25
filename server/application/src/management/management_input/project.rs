@@ -127,12 +127,17 @@ impl ManagementInputFactory {
     idempotency_key: &str,
     now_unix_ms: i64,
   ) -> Result<PublishProjectPolicyCommand, ManagementInputError> {
+    let policy = decode::<ProjectPolicyDefinition>(policy, "project policy")?;
+    policy
+      .environment_bindings
+      .validate()
+      .map_err(|_| ManagementInputError::Invalid("project environment bindings"))?;
     Ok(PublishProjectPolicyCommand {
       project_id: parse(project_id, "project id")?,
       expected_current_version: expected_current_version
         .map(|version_value| version(version_value, "project policy version"))
         .transpose()?,
-      policy: decode::<ProjectPolicyDefinition>(policy, "project policy")?,
+      policy,
       idempotency_key: parse(idempotency_key, "idempotency key")?,
       published_at: timestamp(now_unix_ms)?,
     })

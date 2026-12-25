@@ -687,8 +687,11 @@ profile loading are separate required installation components.
 
 `FactoryCodexBuildOutputSource` reconstructs the exact persisted common intent
 from ordinary Build origin. It matches installed identities and narrowed grants,
-then compares the generated program and complete protected manifest with the
-executed Job. Output lookup filters the exact Attempt before the byte/read ceiling.
+then compares the generated program and compiler inputs with the executed Job.
+For a managed environment, the Build receipt selects exact artifact identities
+and digests for the node's prepared dependencies before comparison. The same
+receipt boundary applies to native command observation. Output lookup filters
+the exact Attempt before the byte/read ceiling.
 The requested terminal Attempt must still be the latest ordinary Build Attempt;
 retained predecessor results cannot complete a node after a retry becomes current.
 The adapter verifies immutable bytes, trace structure, invocation provenance,
@@ -709,13 +712,25 @@ identifiers do not enter the projected node payload. The owner checks the declar
 schema and retains the raw Artifact digest plus the validated facts in provenance;
 the primary projected facts must equal the accepted node payload.
 
-`FactoryExecutionInputPublisher` publishes only explicit trusted compiler
-documents. It validates the complete protected manifest, derives stable opaque
+`FactoryExecutionInputPublisher` publishes explicit trusted compiler documents
+and verified environment inputs. It validates the complete manifest, derives stable opaque
 identities from the node operation and exact document content, and reserves
-cleanup metadata before writing bytes. Reservation and publication both verify
-the persisted intent, current owner, cancellation and original deadline.
+cleanup metadata once for the manifest. Each physical write rechecks the exact
+reserved object and the current node owner. Final publication verifies the
+persisted intent, cancellation and original deadline.
 Interrupted writes remain discoverable for cleanup; verified publication replays
-create no new objects. These private inputs have node provenance and never appear
+create no new objects. Preparation separates staging from the final metadata
+commit. A timeout during that commit leaves the acknowledgement uncertain and
+the same operation retryable under its original deadline. Preparation restores
+packages by operation and exact publication identity and rechecks the approved
+source policy. A new publication charges the encoded private receipt and any
+package payloads to the Project storage budget. The preparation deadline bounds
+receipt publication even for an empty dependency set. Command and Codex
+recover the candidate through the same retained lineage and ownership gates.
+For environment-bound Builds they propagate specific failures for missing or
+expired publication metadata, unavailable bytes, storage integrity and timeouts.
+Transient backend failures stay retryable.
+Private inputs never appear
 as Agent-produced Build outputs. `ArtifactBytePublisher` and `ArtifactByteReader`
 verify exact size and SHA-256, enforce a 64 MiB memory ceiling and apply storage
 operation deadlines; the S3 reader also binds GET to the inspected generation.

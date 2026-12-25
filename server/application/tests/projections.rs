@@ -217,6 +217,7 @@ fn configuration(project_id: ProjectId) -> PublishedBuildConfiguration {
       repository_id: Some(id(5)),
       repository_version: Some(RepositoryVersion::INITIAL),
       source: None,
+      environment: None,
       pipeline_id: id(3),
       pipeline_version: PipelineVersion::INITIAL,
       parameters: ParameterSchema {

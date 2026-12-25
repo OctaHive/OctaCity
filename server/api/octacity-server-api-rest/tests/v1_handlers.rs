@@ -137,6 +137,7 @@ struct RecordingApplication {
   factory_admission_overrides: Mutex<Vec<serde_json::Value>>,
   factory_flow_drafts: Mutex<Vec<octacity_server_application::FactoryFlowDefinitionDraft>>,
   build_summary_states: Option<(BuildState, AttemptState)>,
+  manual_trigger_refusal: Option<octacity_server_application::ManualTriggerInputError>,
   successful_workflow: bool,
   capability_unavailable_for_managed: bool,
 }
@@ -156,6 +157,7 @@ impl RecordingApplication {
       factory_admission_overrides: Mutex::default(),
       factory_flow_drafts: Mutex::default(),
       build_summary_states: Some((BuildState::Succeeded, AttemptState::Succeeded)),
+      manual_trigger_refusal: None,
       successful_workflow: true,
       capability_unavailable_for_managed: false,
     }
@@ -1247,6 +1249,9 @@ impl ManagementCommandUseCase<AcceptManualTriggerCommand> for RecordingApplicati
     _command: AcceptManualTriggerCommand,
   ) -> Result<<AcceptManualTriggerCommand as Command>::Outcome, Self::Error> {
     self.record("accept_manual_trigger");
+    if let Some(reason) = &self.manual_trigger_refusal {
+      return Err(ManualTriggerError::Invalid(reason.clone()));
+    }
     if !self.successful_workflow {
       return Err(ManualTriggerError::unavailable());
     }
@@ -1262,6 +1267,37 @@ impl ManagementCommandUseCase<AcceptManualTriggerCommand> for RecordingApplicati
       .unwrap(),
     )
   }
+}
+
+#[tokio::test]
+async fn manual_trigger_reports_that_preparation_requires_a_factory_run() {
+  let application = Arc::new(RecordingApplication {
+    manual_trigger_refusal: Some(octacity_server_application::ManualTriggerInputError::FactoryEnvironmentRequired),
+    ..Default::default()
+  });
+  let routes = management_router_with_application(
+    || true,
+    recording_management_application(application.clone(), application),
+  );
+  let response = routes
+    .oneshot(json_request(
+      "POST",
+      "/api/v1/triggers/manual",
+      "release-main-2026-09-18",
+      None,
+      include_str!("../fixtures/v1/accept-manual-trigger-request.json"),
+    ))
+    .await
+    .unwrap();
+  assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+  let body: serde_json::Value =
+    serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+  assert_eq!(body["code"], "invalid_request");
+  assert_eq!(
+    body["message"],
+    "build configuration requires a Factory Run to prepare its environment"
+  );
+  assert_json_matches_component(&openapi_document(), "ErrorResponse", &body);
 }
 
 fn management_contract_requests() -> Vec<Request<Body>> {

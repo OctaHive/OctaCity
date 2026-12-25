@@ -58,7 +58,7 @@ pub(super) fn insert(schemas: &mut Map<String, Value>) {
         ("limits", schema_ref("FactoryFlowAdmissionLimits")),
         (
           "data_schemas",
-          bounded_array(schema_ref("FactoryFlowDataSchema"), bounds.schema_entries),
+          bounded_array(schema_ref("FactoryFlowDataSchema"), bounds.data_schemas),
         ),
         (
           "pools",

@@ -145,6 +145,19 @@ where
   }
 }
 
+/// Exact locally retained candidate source selected by a Build.
+#[derive(Clone, Copy)]
+pub struct CandidateFileSource<'a> {
+  /// Repository revision supplying the retained bundle's prerequisite history.
+  pub base: &'a ImmutableRevision,
+  /// Exact single parent recorded by the trusted capture manifest.
+  pub parent: &'a ImmutableRevision,
+  /// Exact unpublished revision to read.
+  pub revision: &'a ImmutableRevision,
+  /// Verified retained Git bundle bytes.
+  pub bundle: &'a [u8],
+}
+
 /// Resolves or verifies one allowed source expression without materializing a workspace.
 #[async_trait]
 pub trait RevisionResolver: Send + Sync {
@@ -156,6 +169,20 @@ pub trait RevisionResolver: Send + Sync {
     &self,
     _repository: &PublishedRepository,
     _revision: &ImmutableRevision,
+    _paths: &[octacity_server_factory::FactoryRepositoryPath],
+    _max_bytes: u32,
+  ) -> Result<
+    std::collections::BTreeMap<octacity_server_factory::FactoryRepositoryPath, Vec<u8>>,
+    RevisionResolutionError,
+  > {
+    Err(RevisionResolutionError::Unavailable)
+  }
+
+  /// Reads complete files from the exact retained candidate tree.
+  async fn read_candidate_files(
+    &self,
+    _repository: &PublishedRepository,
+    _candidate: CandidateFileSource<'_>,
     _paths: &[octacity_server_factory::FactoryRepositoryPath],
     _max_bytes: u32,
   ) -> Result<

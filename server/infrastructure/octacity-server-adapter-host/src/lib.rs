@@ -11,7 +11,8 @@ mod process;
 mod registry;
 
 pub use process::{
-  HostError, HostFailureClass, ProcessRequest, cancel_request_id, classify_host_telemetry, execute_process,
+  HostError, HostFailureClass, OperationBudget, ProcessRequest, cancel_request_id, classify_host_telemetry,
+  execute_process, execute_process_with_budget,
 };
 pub use registry::{
   AdapterRegistry, MAX_EXECUTABLE_BYTES, RegistryAdapter, RegistryError, VerifiedExecutable, load_verified_adapter,

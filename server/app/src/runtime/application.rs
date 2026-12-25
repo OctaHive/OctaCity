@@ -65,6 +65,7 @@ pub(super) struct ApplicationAssembly {
   pub(super) agent_enrollment_secret_key: octacity_server_application::AgentEnrollmentSecretKey,
   pub(super) webhook_configuration: Option<WebhookHostConfiguration>,
   pub(super) revision_resolver: Arc<dyn RevisionResolver>,
+  pub(super) dependency_fetcher: Option<Arc<dyn octacity_server_application::FactoryDependencyFetcher>>,
   pub(super) cancellation: CancellationToken,
   pub(super) vcs_retry_policy: DurableRetryPolicy,
   pub(super) trigger_claim_lifetime: std::time::Duration,
@@ -93,6 +94,7 @@ pub(super) fn management_application(
     agent_enrollment_secret_key,
     webhook_configuration,
     revision_resolver,
+    dependency_fetcher,
     cancellation,
     vcs_retry_policy,
     trigger_claim_lifetime,
@@ -372,11 +374,14 @@ pub(super) fn management_application(
   .with_repositories(configuration_queries.clone())
   .with_artifacts(retained_artifacts.clone())
   .with_verification_inputs(store.clone())
-  .with_placement(octacity_server_application::FactoryReadinessPlacement::new(
-    execution_context,
-    agent_queries.clone(),
-    pool_queries.clone(),
-  ));
+  .with_placement(
+    octacity_server_application::FactoryReadinessPlacement::new(
+      execution_context,
+      agent_queries.clone(),
+      pool_queries.clone(),
+    )
+    .with_dependency_preparation(store.clone(), dependency_fetcher),
+  );
   let readiness = Arc::new(match &source_queries {
     Some(sources) => readiness
       .with_sources(sources.clone())

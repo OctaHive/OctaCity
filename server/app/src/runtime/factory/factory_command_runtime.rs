@@ -455,6 +455,7 @@ impl FactoryRuntimeResources {
       ),
     };
     let mut compiler = compiler
+      .with_environment_inputs(self.environment_inputs())
       .with_candidate_context_source(candidates.clone())
       .with_work_input_store(self.runs.clone());
     let mut outputs = outputs.with_retained_candidate_context_source(candidates);

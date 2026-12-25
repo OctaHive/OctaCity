@@ -108,12 +108,17 @@ impl ServerRuntime {
       )),
       None => Arc::new(octacity_server_application::ExactRevisionResolver),
     };
+    let dependency_fetcher = super::factory::factory_dependency_fetcher::install(
+      config.factory_dependency_hosts(),
+      cancellation.child_token(),
+    )?;
     let mut factory_installation = super::factory::prepare(
       &config,
       &mut resources,
       placement_store.clone(),
       installer,
       revision_resolver.clone(),
+      dependency_fetcher.clone(),
     )
     .await?;
     // Source services use the same database owner; finalize the immutable Factory inventory
@@ -272,6 +277,7 @@ impl ServerRuntime {
       agent_enrollment_secret_key: resources.agent_enrollment_secret_key,
       webhook_configuration,
       revision_resolver,
+      dependency_fetcher,
       cancellation: cancellation.child_token(),
       vcs_retry_policy,
       trigger_claim_lifetime: trigger_evaluation_policy.worker().claim_lifetime(),

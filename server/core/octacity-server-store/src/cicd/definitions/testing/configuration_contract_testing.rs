@@ -550,6 +550,7 @@ pub(crate) fn build_configuration(
     repository_id: Some(repository_id),
     repository_version: Some(repository_version),
     source: None,
+    environment: None,
     pipeline_id,
     pipeline_version,
     parameters: ParameterSchema {

@@ -61,6 +61,14 @@ impl FactoryBuildCancellationStore for PostgresAuthoritativeStore {
 
 #[async_trait]
 impl FactoryConfigurationStore for PostgresStore {
+  async fn factory_build_environments(
+    &self,
+    project: ProjectId,
+    builds: &[&octacity_server_factory::BuildConfigurationRef],
+  ) -> Result<Vec<Option<octacity_server_factory::FlowEnvironmentPin>>, StoreError> {
+    crate::cicd::definitions::configuration_query::factory_build_environments(self.pool(), project, builds).await
+  }
+
   async fn replay_factory_configuration_mutation(
     &self,
     request: ManagementMutation<ReplayFactoryConfigurationMutation>,

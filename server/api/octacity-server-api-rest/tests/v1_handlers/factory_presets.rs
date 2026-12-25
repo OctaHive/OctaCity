@@ -1837,22 +1837,7 @@ async fn an_example_opens_an_unconfigured_editor_draft_through_read_only_http() 
   let path = format!("/api/v1/projects/{project}/factory-presets");
   let page = json(router.clone().oneshot(empty_request("GET", &path, None)).await.unwrap()).await;
   for preset in page["items"].as_array().unwrap() {
-    let response = router
-      .clone()
-      .oneshot(json_request(
-        "POST",
-        &format!("{path}/draft"),
-        "unused-read",
-        None,
-        &serde_json::json!({"preset":preset["reference"],"flow_id":uuid::Uuid::new_v4().to_string()}).to_string(),
-      ))
-      .await
-      .unwrap();
-    let status = response.status();
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(response.headers()["cache-control"], "no-store");
-    let draft = json(response).await;
-    assert_eq!(status, StatusCode::OK, "{draft}");
+    let draft = open_example_draft(&router, &path, &preset["reference"]).await;
     assert_json_matches_component(&openapi_document(), "FactoryFlowDefinitionDraft", &draft);
     assert!(!draft["root"]["nodes"].as_array().unwrap().is_empty());
     assert!(
@@ -1865,4 +1850,59 @@ async fn an_example_opens_an_unconfigured_editor_draft_through_read_only_http() 
     );
   }
   assert_eq!(store.mutation_evidence_counts().await, before);
+}
+
+#[tokio::test]
+async fn octacity_delivery_pr_update_opens_as_an_editable_project_issue_draft() {
+  let (router, project, _) = preset_router().await;
+  let path = format!("/api/v1/projects/{project}/factory-presets");
+  let page = json(router.clone().oneshot(empty_request("GET", &path, None)).await.unwrap()).await;
+  let preset = page["items"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .find(|item| item["reference"]["identity"] == "ticket-delivery" && item["reference"]["version"] == "v15")
+    .expect("published OctaCity PR-update preset");
+  let draft = open_example_draft(&router, &path, &preset["reference"]).await;
+  assert_eq!(draft["issue_snapshot"]["definition_version"], 1);
+  assert!(
+    draft["schema_slots"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .any(|slot| slot["identity"] == "baseline_report")
+  );
+  let nodes = draft["root"]["nodes"].as_array().unwrap();
+  assert!(nodes.iter().any(|node| node["key"] == "pr_rework_entry"));
+  assert!(nodes.iter().all(|node| node["key"] != "reproduction"));
+  assert!(
+    draft["root"]["terminals"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .any(|terminal| terminal["key"] == "pull_request_updated")
+  );
+}
+
+async fn open_example_draft(router: &axum::Router, path: &str, reference: &serde_json::Value) -> serde_json::Value {
+  let reply = router
+    .clone()
+    .oneshot(json_request(
+      "POST",
+      &format!("{path}/draft"),
+      "unused-read",
+      None,
+      &serde_json::json!({"preset":reference,"flow_id":uuid::Uuid::new_v4().to_string()}).to_string(),
+    ))
+    .await
+    .unwrap();
+  let status = reply.status();
+  let cache_control = reply.headers().get("cache-control").cloned();
+  let draft = json(reply).await;
+  assert_eq!(status, StatusCode::OK, "preset {reference}: {draft}");
+  assert_eq!(
+    cache_control.as_ref().and_then(|value| value.to_str().ok()),
+    Some("no-store")
+  );
+  draft
 }

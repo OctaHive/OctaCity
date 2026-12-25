@@ -161,6 +161,11 @@ pub use cicd::definitions::definition_model::{
   TriggerDefinitionMutationOutcome,
 };
 pub use cicd::definitions::definition_port::DefinitionStore;
+pub use cicd::definitions::environment::{
+  BuildEnvironmentSelection, DependencyPreparationInput, EnvironmentPreparationContract, EnvironmentPreparationLimits,
+  EnvironmentPreparationVersion, MAX_ENVIRONMENT_BINDINGS, MAX_PREPARATION_INPUTS, MAX_PREPARATION_SOURCES,
+  ProjectEnvironmentBindings,
+};
 pub use cicd::definitions::pipeline_model::{
   CreatePipeline, PipelineMutationOutcome, PublishPipelineVersion, PublishedPipeline,
 };
@@ -385,9 +390,9 @@ pub use factory::authoring::factory_flow_definition::{
 pub use factory::execution::factory_phase_discovery::{ListPhaseReadyEntries, PhaseReadyPage, PhaseReadyPagePosition};
 
 pub use factory::execution::factory_execution_input::{
-  CompleteFactoryExecutionInputDeletion, FactoryExecutionInputDisposition, FactoryExecutionInputPublication,
-  FactoryExecutionInputRetentionStore, FactoryExecutionInputStore, FactoryRoleInvocationStore,
-  PublishFactoryExecutionInputs, PublishedExecutionInput, RetainedFactoryRoleInvocation,
+  CompleteFactoryExecutionInputDeletion, FACTORY_ENVIRONMENT_INPUT_MEDIA_TYPE, FactoryExecutionInputDisposition,
+  FactoryExecutionInputPublication, FactoryExecutionInputRetentionStore, FactoryExecutionInputStore,
+  FactoryRoleInvocationStore, PublishFactoryExecutionInputs, PublishedExecutionInput, RetainedFactoryRoleInvocation,
 };
 
 pub use factory::execution::factory_signal_receipt::{

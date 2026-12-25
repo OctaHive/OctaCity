@@ -705,7 +705,7 @@ pub(super) fn insert_factory_schemas(schemas: &mut Map<String, Value>) {
       [
         (
           "schema_slots",
-          bounded_array(schema_ref("FactoryImmutableReferenceResource"), bounds.schema_entries),
+          bounded_array(schema_ref("FactoryImmutableReferenceResource"), bounds.data_schemas),
         ),
         (
           "execution_defaults",
@@ -717,7 +717,7 @@ pub(super) fn insert_factory_schemas(schemas: &mut Map<String, Value>) {
         ("limits", schema_ref("FactoryFlowAdmissionLimits")),
         (
           "data_schemas",
-          bounded_array(schema_ref("FactoryFlowDataSchema"), bounds.schema_entries),
+          bounded_array(schema_ref("FactoryFlowDataSchema"), bounds.data_schemas),
         ),
         (
           "pools",

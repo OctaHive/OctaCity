@@ -4,6 +4,7 @@ pub(in crate::runtime) mod factory_command_runtime;
 #[cfg(test)]
 pub(in crate::runtime) mod factory_command_runtime_tests;
 pub(in crate::runtime) mod factory_connector_file;
+pub(in crate::runtime) mod factory_dependency_fetcher;
 #[cfg(test)]
 pub(in crate::runtime) mod factory_evaluation_runtime_tests;
 mod factory_execution_contract_file;
@@ -38,6 +39,8 @@ pub struct FactoryRuntimeResources {
   pub toolchain: JobSpecToolchainPolicy,
   /// Shared installed VCS resolver; Source and manual admission use the same policy.
   pub revisions: Arc<dyn octacity_server_application::RevisionResolver>,
+  /// Operator-approved HTTPS package origins for isolated preparation.
+  pub dependency_fetcher: Option<Arc<dyn octacity_server_application::FactoryDependencyFetcher>>,
 }
 
 impl FactoryRuntimeResources {
@@ -138,6 +141,17 @@ impl FactoryRuntimeResources {
       )
       .with_source_inputs(self.runs.clone())
       .with_project_inputs(self.runs.clone()),
+    )
+  }
+  fn environment_inputs(&self) -> Arc<dyn octacity_server_application::FactoryEnvironmentInputSource> {
+    Arc::new(
+      octacity_server_application::FactoryEnvironmentInputPreparer::new(
+        self.runs.clone(),
+        self.revisions.clone(),
+        self.retained_artifact_reader(),
+        |window| Box::pin(tokio::time::sleep(window)),
+      )
+      .with_dependency_fetcher(self.dependency_fetcher.clone()),
     )
   }
   /// Shares the same provider-independent publication service with every text ingress.
@@ -481,6 +495,7 @@ impl FactoryRuntimeResources {
     );
     let mut compiler = FactoryCodexBuildMaterializer::new(contexts, publisher, profiles.clone(), reader, clock.clone())
       .map_err(|_| FactoryRuntimeInstallationError::Invalid)?
+      .with_environment_inputs(self.environment_inputs())
       .with_review_invocation_source(review_invocations.clone())
       .with_runtime_settings_store(self.runs.clone());
     if let Some(candidate_contexts) = &candidate_contexts {
@@ -788,6 +803,7 @@ pub(super) async fn prepare(
   placement_store: Arc<PostgresAuthoritativeStore>,
   installer: Option<Arc<dyn FactoryRuntimeInstaller>>,
   revisions: Arc<dyn octacity_server_application::RevisionResolver>,
+  dependency_fetcher: Option<Arc<dyn octacity_server_application::FactoryDependencyFetcher>>,
 ) -> Result<Option<FactoryRuntimeInstallation>, super::ServerRuntimeError> {
   use super::ServerRuntimeError;
   let installed = match (config.factory(), installer) {
@@ -811,6 +827,7 @@ pub(super) async fn prepare(
         objects: resources.object_storage.clone(),
         toolchain: resources.job_spec_toolchain.clone(),
         revisions,
+        dependency_fetcher,
       }),
     )
     .await

@@ -17,6 +17,26 @@ use octacity_server_store::{
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+/// Bound environments propagate definitive retained-input failures to the preparation receipt.
+pub(crate) fn candidate_context_error(
+  context: &BuildExecutionContext,
+  error: crate::ApplicationError,
+  legacy: OrdinaryBuildApplicationError,
+) -> OrdinaryBuildApplicationError {
+  if context.configuration.definition.environment.is_some() {
+    match error {
+      crate::ApplicationError::FactoryPreparationRejected(reason) => {
+        return OrdinaryBuildApplicationError::PreparationRejected(reason);
+      }
+      error if error.classification() == crate::ApplicationFailure::Unavailable => {
+        return OrdinaryBuildApplicationError::Unavailable;
+      }
+      _ => {}
+    }
+  }
+  legacy
+}
+
 /// One server-generated task program for an explicitly selected Pipeline node.
 /// Protected inputs must already be published by the trusted input publisher.
 #[derive(Clone)]
@@ -204,7 +224,7 @@ pub(crate) fn validate_factory_build_context(
     _ => return Err(Invalid),
   }
   definition.validate().map_err(|_| Invalid)?;
-  crate::builds::build_configuration_policy::validate_configuration_policy(context).map_err(|_| Invalid)?;
+  crate::builds::build_configuration_policy::validate_execution_policy(context).map_err(|_| Invalid)?;
   use octacity_server_factory::FactoryBuildOutputLimit::*;
   let requested = intent.permissions().outputs();
   let actual = definition.artifacts;
@@ -245,12 +265,23 @@ pub fn materialize_factory_managed_build_with_source(
   input: FactoryManagedBuildInput,
   source: FactoryManagedSourcePlan,
 ) -> Result<AcceptFactoryBuild, OrdinaryBuildApplicationError> {
+  materialize_with_prepared_environment(input, source, None)
+}
+
+pub(crate) fn materialize_with_prepared_environment(
+  input: FactoryManagedBuildInput,
+  source: FactoryManagedSourcePlan,
+  environment: Option<super::factory_environment_inputs::PublishedFactoryEnvironment>,
+) -> Result<AcceptFactoryBuild, OrdinaryBuildApplicationError> {
   use OrdinaryBuildApplicationError::Invalid;
   validate_factory_build_context(&input.context, &input.intent)?;
   let context = &input.context;
   let repository = context.repository.as_ref();
   let configuration = &context.configuration;
   let definition = &configuration.definition;
+  if definition.environment.is_some() != environment.is_some() {
+    return Err(Invalid);
+  }
   let work_subject = input.intent.input().subject();
   let project_id = work_subject.project_id();
   let resource = input.intent.input().exact_resource().ok();
@@ -406,6 +437,12 @@ pub fn materialize_factory_managed_build_with_source(
       let program = input.programs.get(node.id()).ok_or(Invalid)?;
       program.protected_inputs.validate().map_err(|_| Invalid)?;
       let mut protected_inputs = program.protected_inputs.clone();
+      if let Some(inputs) = environment
+        .as_ref()
+        .and_then(|environment| environment.job_inputs.get(node.id()))
+      {
+        protected_inputs.inputs.extend_from_slice(inputs);
+      }
       for input in &candidate_inputs {
         if !protected_inputs.inputs.contains(input) {
           protected_inputs.inputs.push(input.clone());
@@ -477,6 +514,7 @@ pub fn materialize_factory_managed_build_with_source(
       input_snapshot: serde_json::to_value(crate::operations::snapshots::BuildInputSnapshot {
         parameters,
         source: source_selection,
+        environment: environment.map(|environment| environment.receipt),
       })
       .map_err(|_| Invalid)?,
       effective_policy_snapshot: serde_json::to_value(crate::operations::snapshots::BuildPolicySnapshot {

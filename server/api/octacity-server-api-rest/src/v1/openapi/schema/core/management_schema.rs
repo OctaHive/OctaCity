@@ -107,9 +107,14 @@ pub(super) fn insert_project_schemas(schemas: &mut Map<String, Value>) {
     "MoveProjectRequest".to_owned(),
     object([("parent_id", nullable(non_empty_string()))], &["parent_id"]),
   );
+  let project_policy_definition = json!({
+    "type": "object",
+    "properties": {"environment_bindings": schema_ref("ProjectEnvironmentBindings")},
+    "additionalProperties": true
+  });
   schemas.insert(
     "PublishProjectPolicyRequest".to_owned(),
-    object([("policy", json!({"type": "object"}))], &["policy"]),
+    object([("policy", project_policy_definition.clone())], &["policy"]),
   );
   schemas.insert(
     "ProjectPolicyResource".to_owned(),
@@ -128,7 +133,7 @@ pub(super) fn insert_project_schemas(schemas: &mut Map<String, Value>) {
       [
         ("project_id", non_empty_string()),
         ("version", positive_integer()),
-        ("definition", json!({"type":"object","additionalProperties":true})),
+        ("definition", project_policy_definition),
         ("effective", schema_ref("EffectiveProjectPolicy")),
       ],
       &["project_id", "version", "definition", "effective"],

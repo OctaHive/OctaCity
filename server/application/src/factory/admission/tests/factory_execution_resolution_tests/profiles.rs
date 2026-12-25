@@ -511,28 +511,65 @@ async fn assert_readiness_for_admitted_build(
       .with_pipeline_nodes(&[pipeline_node.as_str()]),
   );
   let policy = Arc::new(TrustedNetworkManagementPolicy);
-  let agents = Arc::new(AuthorizedQueryHandler::new(policy.clone(), fixture.clone()));
-  let handler = FactoryReadinessHandlers::new(store, policy.clone(), Arc::new(Clock), Duration::from_secs(30))
-    .unwrap()
-    .with_placement(FactoryReadinessPlacement::new(fixture, agents.clone(), agents));
-  let report = AuthorizedQueryHandler::new(policy, Arc::new(handler))
-    .handle_query(
-      &context(),
-      GetFactoryReadinessQuery {
-        id: configuration.id(),
-        version: configuration.version(),
-        selection: FactoryReadinessSelection {
-          repository,
-          input: None,
+  let observe = async |fixture: Arc<ReadinessExecutionFixture>, environment: bool| {
+    let agents = Arc::new(AuthorizedQueryHandler::new(policy.clone(), fixture.clone()));
+    let placement = FactoryReadinessPlacement::new(fixture, agents.clone(), agents);
+    let placement = if environment {
+      placement.with_dependency_preparation(
+        Arc::new(octacity_server_store::testing::InMemoryConfigurationStore::new()),
+        None,
+      )
+    } else {
+      placement
+    };
+    let handler =
+      FactoryReadinessHandlers::new(store.clone(), policy.clone(), Arc::new(Clock), Duration::from_secs(30))
+        .unwrap()
+        .with_placement(placement);
+    AuthorizedQueryHandler::new(policy.clone(), Arc::new(handler))
+      .handle_query(
+        &context(),
+        GetFactoryReadinessQuery {
+          id: configuration.id(),
+          version: configuration.version(),
+          selection: FactoryReadinessSelection {
+            repository: repository.clone(),
+            input: None,
+          },
         },
-      },
-    )
-    .await
-    .unwrap();
+      )
+      .await
+      .unwrap()
+  };
+  let report = observe(fixture, false).await;
   assert!(
     report.checks.iter().any(|check| {
       check.aspect == "agent" && check.state == FactoryReadinessState::Ready && check.reason == "compatible"
     }),
     "readiness must use the admitted Build after a compatible replacement: {report:?}"
+  );
+  let selection = serde_json::from_value(serde_json::json!({
+    "project_policy_version":1,"nodes":{(pipeline_node.as_str()):"checks"},
+  }))
+  .unwrap();
+  let fixture = ReadinessExecutionFixture::new(project, serde_json::to_value(binding).unwrap(), repository.clone())
+    .with_pipeline_nodes(&[pipeline_node.as_str()])
+    .with_environment_and_no_agents(selection);
+  let report = observe(Arc::new(fixture), true).await;
+  assert!(
+    report.checks.iter().any(|check| {
+      check.aspect == "environment"
+        && check.state == FactoryReadinessState::Unknown
+        && check.reason == "dependency_contract_unavailable"
+        && check.remediation == "review_environment_binding"
+        && check.subject.is_some()
+    }),
+    "readiness must diagnose the bound environment even without Agent capacity: {report:?}"
+  );
+  assert!(
+    report
+      .checks
+      .iter()
+      .any(|check| check.aspect == "agent" && check.reason == "capacity_absent")
   );
 }

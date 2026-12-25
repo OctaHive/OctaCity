@@ -177,6 +177,74 @@ impl<'a> ProcessRequest<'a> {
   }
 }
 
+/// A single deadline for preparation and adapter execution, with separate cleanup grace.
+#[derive(Clone, Copy)]
+pub struct OperationBudget {
+  deadline: Instant,
+  cancellation_grace: Duration,
+}
+
+impl OperationBudget {
+  /// Starts the operation clock before any work that must count towards the deadline.
+  pub fn new(operation_timeout: Duration, cancellation_grace: Duration) -> Result<Self, HostError> {
+    if operation_timeout.is_zero() || cancellation_grace.is_zero() {
+      return Err(HostError::InvalidRequest {
+        message: "operation timeout and cancellation grace must be greater than zero".to_owned(),
+      });
+    }
+    let deadline = Instant::now()
+      .checked_add(operation_timeout)
+      .ok_or_else(|| HostError::InvalidRequest {
+        message: "operation timeout is too large".to_owned(),
+      })?;
+    Ok(Self {
+      deadline,
+      cancellation_grace,
+    })
+  }
+
+  /// Checks cancellation and expiry before starting a unit of work.
+  pub fn check(&self, adapter: &str, cancellation: &CancellationToken) -> Result<(), HostError> {
+    if cancellation.is_cancelled() {
+      return Err(HostError::Cancelled {
+        adapter: adapter.to_owned(),
+      });
+    }
+    if Instant::now() >= self.deadline {
+      return Err(HostError::TimedOut {
+        adapter: adapter.to_owned(),
+      });
+    }
+    Ok(())
+  }
+
+  /// Caps a cleanup wait by the grace period and by the original deadline plus grace.
+  #[must_use]
+  pub fn cleanup_wait(&self) -> Duration {
+    self
+      .cancellation_grace
+      .saturating_sub(Instant::now().saturating_duration_since(self.deadline))
+  }
+
+  /// Runs one cancellation-safe operation within the shared deadline.
+  pub async fn run<T>(
+    &self,
+    adapter: &str,
+    cancellation: &CancellationToken,
+    operation: impl Future<Output = Result<T, HostError>>,
+  ) -> Result<T, HostError> {
+    self.check(adapter, cancellation)?;
+    let result = tokio::select! {
+      biased;
+      () = cancellation.cancelled() => Err(HostError::Cancelled { adapter: adapter.to_owned() }),
+      () = sleep_until(self.deadline) => Err(HostError::TimedOut { adapter: adapter.to_owned() }),
+      result = operation => result,
+    };
+    self.check(adapter, cancellation)?;
+    result
+  }
+}
+
 /// Executes one environment-cleared process and validates its first response before bounded cleanup.
 pub async fn execute_process<T, Decode>(
   request: ProcessRequest<'_>,
@@ -188,24 +256,30 @@ pub async fn execute_process<T, Decode>(
 where
   Decode: FnOnce(&[u8]) -> Result<T, String>,
 {
+  let budget = OperationBudget::new(operation_timeout, cancellation_grace)?;
+  execute_process_with_budget(request, budget, cancellation, decode).await
+}
+
+/// Executes an adapter within a deadline already started by its host.
+pub async fn execute_process_with_budget<T, Decode>(
+  request: ProcessRequest<'_>,
+  budget: OperationBudget,
+  cancellation: CancellationToken,
+  decode: Decode,
+) -> Result<T, HostError>
+where
+  Decode: FnOnce(&[u8]) -> Result<T, String>,
+{
   let adapter = request.executable.adapter_id().to_owned();
-  if operation_timeout.is_zero() || cancellation_grace.is_zero() || request.max_message_bytes == 0 {
+  if request.max_message_bytes == 0 {
     return Err(HostError::InvalidRequest {
-      message: "operation timeout, cancellation grace, and message limit must be greater than zero".to_owned(),
+      message: "message limit must be greater than zero".to_owned(),
     });
   }
-  let deadline = Instant::now()
-    .checked_add(operation_timeout)
-    .ok_or_else(|| HostError::InvalidRequest {
-      message: "operation timeout is too large".to_owned(),
-    })?;
-  run_before_deadline(
-    &adapter,
-    deadline,
-    &cancellation,
-    verify_current_executable(request.executable),
-  )
-  .await?;
+  let cancellation_grace = budget.cancellation_grace;
+  budget
+    .run(&adapter, &cancellation, verify_current_executable(request.executable))
+    .await?;
   let mut command = Command::new(request.executable.path());
   command
     .env_clear()
@@ -229,20 +303,16 @@ where
     adapter: adapter.clone(),
     source: std::io::Error::other(source),
   })?;
-  ensure_spawn_allowed(&adapter, deadline, &cancellation)?;
+  budget.check(&adapter, &cancellation)?;
   let child = process_group.spawn(command).map_err(|source| HostError::Spawn {
     adapter: adapter.clone(),
     source: std::io::Error::other(source),
   })?;
   let mut child = ChildGuard::new(child, process_group);
 
-  if let Err(error) = run_before_deadline(
-    &adapter,
-    deadline,
-    &cancellation,
-    verify_current_executable(request.executable),
-  )
-  .await
+  if let Err(error) = budget
+    .run(&adapter, &cancellation, verify_current_executable(request.executable))
+    .await
   {
     child.force_kill_and_wait().await;
     return Err(error);
@@ -263,48 +333,39 @@ where
   let mut stdout = BufReader::new(stdout);
   let mut stderr_task = Some(tokio::spawn(read_bounded(stderr, MAX_STDERR_BYTES)));
 
-  let write_result = tokio::select! {
-    biased;
-    () = cancellation.cancelled() => Err(HostError::Cancelled { adapter: adapter.clone() }),
-    () = sleep_until(deadline) => Err(HostError::TimedOut { adapter: adapter.clone() }),
-    result = write_frame(&adapter, &mut stdin, &request.request_frame, request.max_message_bytes) => result,
-  };
+  let write_result = budget
+    .run(
+      &adapter,
+      &cancellation,
+      write_frame(&adapter, &mut stdin, &request.request_frame, request.max_message_bytes),
+    )
+    .await;
   if let Err(error) = write_result {
     abort_process(&mut child, &mut stderr_task, cancellation_grace).await;
     return Err(error);
   }
 
-  enum ReadResult {
-    Frame(Vec<u8>),
-    Cancelled,
-    TimedOut,
-  }
-  let read_result = tokio::select! {
-    biased;
-    () = cancellation.cancelled() => ReadResult::Cancelled,
-    () = sleep_until(deadline) => ReadResult::TimedOut,
-    result = read_frame(&adapter, &mut stdout, request.max_message_bytes) => match result {
-      Ok(Some(frame)) => ReadResult::Frame(frame),
-      Ok(None) => {
-        let error = match timeout_at(deadline, child.wait()).await {
-          Ok(Ok(status)) if !status.success() => HostError::Crashed { adapter: adapter.clone() },
-          Ok(Ok(_)) => protocol(&adapter, "stdout closed before a response"),
-          Ok(Err(source)) => HostError::Io { adapter: adapter.clone(), source },
-          Err(_) => HostError::TimedOut { adapter: adapter.clone() },
-        };
-        abort_process(&mut child, &mut stderr_task, cancellation_grace).await;
-        return Err(error);
+  let response = budget
+    .run(&adapter, &cancellation, async {
+      if let Some(frame) = read_frame(&adapter, &mut stdout, request.max_message_bytes).await? {
+        return Ok(frame);
       }
-      Err(error) => {
-        abort_process(&mut child, &mut stderr_task, cancellation_grace).await;
-        return Err(error);
-      }
-    },
-  };
-
-  let frame = match read_result {
-    ReadResult::Frame(frame) => frame,
-    ReadResult::Cancelled => {
+      // EOF alone does not distinguish an adapter crash from a clean exit with no frame.
+      Err(match child.wait().await {
+        Ok(status) if !status.success() => HostError::Crashed {
+          adapter: adapter.clone(),
+        },
+        Ok(_) => protocol(&adapter, "stdout closed before a response"),
+        Err(source) => HostError::Io {
+          adapter: adapter.clone(),
+          source,
+        },
+      })
+    })
+    .await;
+  let frame = match response {
+    Ok(frame) => frame,
+    Err(error @ (HostError::Cancelled { .. } | HostError::TimedOut { .. })) => {
       stop_operation(
         &adapter,
         &request,
@@ -315,20 +376,11 @@ where
         cancellation_grace,
       )
       .await;
-      return Err(HostError::Cancelled { adapter });
+      return Err(error);
     }
-    ReadResult::TimedOut => {
-      stop_operation(
-        &adapter,
-        &request,
-        &mut child,
-        stdin,
-        stdout,
-        &mut stderr_task,
-        cancellation_grace,
-      )
-      .await;
-      return Err(HostError::TimedOut { adapter });
+    Err(error) => {
+      abort_process(&mut child, &mut stderr_task, cancellation_grace).await;
+      return Err(error);
     }
   };
   drop(stdin);
@@ -340,53 +392,26 @@ where
       return Err(protocol(&adapter, message));
     }
   };
-  let stdout_task = tokio::spawn(read_bounded(stdout, request.max_message_bytes));
-  if let Err(error) = finish_process(
-    &adapter,
-    &mut child,
-    stdout_task,
-    &mut stderr_task,
-    deadline,
-    cancellation_grace,
-  )
-  .await
+  if let Err(error) = budget
+    .run(
+      &adapter,
+      &cancellation,
+      finish_process(
+        &adapter,
+        &mut child,
+        stdout,
+        request.max_message_bytes,
+        &mut stderr_task,
+      ),
+    )
+    .await
   {
-    child.force_kill_and_wait().await;
+    // The response ends the protocol input. Cancellation now stops the group directly.
+    abort_process(&mut child, &mut stderr_task, cancellation_grace).await;
     return Err(error);
   }
   debug!(adapter = %adapter, request_id = request.request_id, "adapter operation completed");
   Ok(decoded)
-}
-
-fn ensure_spawn_allowed(adapter: &str, deadline: Instant, cancellation: &CancellationToken) -> Result<(), HostError> {
-  if cancellation.is_cancelled() {
-    Err(HostError::Cancelled {
-      adapter: adapter.to_owned(),
-    })
-  } else if Instant::now() >= deadline {
-    Err(HostError::TimedOut {
-      adapter: adapter.to_owned(),
-    })
-  } else {
-    Ok(())
-  }
-}
-
-async fn run_before_deadline<F>(
-  adapter: &str,
-  deadline: Instant,
-  cancellation: &CancellationToken,
-  operation: F,
-) -> Result<(), HostError>
-where
-  F: Future<Output = Result<(), HostError>>,
-{
-  tokio::select! {
-    biased;
-    () = cancellation.cancelled() => Err(HostError::Cancelled { adapter: adapter.to_owned() }),
-    () = sleep_until(deadline) => Err(HostError::TimedOut { adapter: adapter.to_owned() }),
-    result = operation => result,
-  }
 }
 
 /// Derives a bounded non-secret request identity for a cancellation frame.
@@ -514,46 +539,33 @@ async fn stop_operation(
 async fn finish_process(
   adapter: &str,
   child: &mut ChildGuard,
-  stdout_task: tokio::task::JoinHandle<Result<BoundedOutput, std::io::Error>>,
+  stdout: BufReader<tokio::process::ChildStdout>,
+  max_message_bytes: usize,
   stderr_task: &mut Option<tokio::task::JoinHandle<Result<BoundedOutput, std::io::Error>>>,
-  deadline: Instant,
-  cleanup_grace: Duration,
 ) -> Result<(), HostError> {
-  let completion = timeout_at(deadline, async {
-    let status = child.wait().await;
-    let stdout = stdout_task.await;
-    let stderr = match stderr_task.take() {
-      Some(task) => task.await,
-      None => return Err(protocol(adapter, "stderr was already collected")),
-    };
-    Ok::<_, HostError>((status, stdout, stderr))
-  })
-  .await;
-  let (status, stdout, stderr) = match completion {
-    Ok(result) => result?,
-    Err(_) => {
-      abort_process(child, stderr_task, cleanup_grace).await;
-      return Err(HostError::TimedOut {
+  let stderr = async {
+    let task = stderr_task
+      .as_mut()
+      .ok_or_else(|| protocol(adapter, "stderr was already collected"))?;
+    let result = task.await;
+    stderr_task.take();
+    result
+      .map_err(|_| protocol(adapter, "stderr reader task failed"))?
+      .map_err(|source| HostError::Io {
         adapter: adapter.to_owned(),
-      });
-    }
+        source,
+      })
   };
+  let (status, stdout, stderr) = tokio::join!(child.wait(), read_bounded(stdout, max_message_bytes), stderr);
   let status = status.map_err(|source| HostError::Io {
     adapter: adapter.to_owned(),
     source,
   })?;
-  let stdout = stdout
-    .map_err(|_| protocol(adapter, "stdout reader task failed"))?
-    .map_err(|source| HostError::Io {
-      adapter: adapter.to_owned(),
-      source,
-    })?;
-  let stderr = stderr
-    .map_err(|_| protocol(adapter, "stderr reader task failed"))?
-    .map_err(|source| HostError::Io {
-      adapter: adapter.to_owned(),
-      source,
-    })?;
+  let stdout = stdout.map_err(|source| HostError::Io {
+    adapter: adapter.to_owned(),
+    source,
+  })?;
+  let stderr = stderr?;
   if stdout.truncated || !stdout.bytes.is_empty() {
     return Err(protocol(adapter, "adapter emitted extra or oversized stdout"));
   }
@@ -574,8 +586,10 @@ async fn abort_process(
   grace: Duration,
 ) {
   child.force_kill_and_wait().await;
-  if let Some(task) = stderr_task.take() {
-    let _ = timeout(grace, task).await;
+  if let Some(mut task) = stderr_task.take()
+    && timeout(grace, &mut task).await.is_err()
+  {
+    task.abort();
   }
 }
 
@@ -659,12 +673,17 @@ mod tests {
   fn pre_spawn_guard_rejects_cancelled_and_expired_operations() {
     let cancellation = CancellationToken::new();
     cancellation.cancel();
+    let active = OperationBudget::new(Duration::from_secs(1), Duration::from_secs(1)).unwrap();
     assert!(matches!(
-      ensure_spawn_allowed("fixture", Instant::now() + Duration::from_secs(1), &cancellation),
+      active.check("fixture", &cancellation),
       Err(HostError::Cancelled { .. })
     ));
+    let expired = OperationBudget {
+      deadline: Instant::now(),
+      ..active
+    };
     assert!(matches!(
-      ensure_spawn_allowed("fixture", Instant::now(), &CancellationToken::new()),
+      expired.check("fixture", &CancellationToken::new()),
       Err(HostError::TimedOut { .. })
     ));
   }

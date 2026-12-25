@@ -2,8 +2,8 @@
 use crate::{
   FactoryError, FactoryInstructions, FactoryKey, FactoryRepositoryPath, FlowContextProjection, FlowDataProjection,
   FlowDefinitionTemplate, FlowExecutionPolicy, FlowGateProgram, FlowGateRule, FlowPredicate, FlowTemplateNode,
-  FlowTemplateSchema, FlowTransition, FlowTransitionTarget, MAX_FLOW_DATA_BYTES, MAX_FLOW_DEFINITION_EDGES,
-  MAX_FLOW_DEFINITION_NODES, MAX_FLOW_SCHEMA_ENTRIES,
+  FlowTemplateSchema, FlowTransition, FlowTransitionTarget, MAX_FLOW_DATA_BYTES, MAX_FLOW_DATA_SCHEMAS,
+  MAX_FLOW_DEFINITION_EDGES, MAX_FLOW_DEFINITION_NODES, MAX_FLOW_SCHEMA_ENTRIES,
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -182,8 +182,8 @@ impl FlowDefinitionTemplate {
       template.transitions.extend(part.transitions);
       template.context_projections.extend(part.context_projections);
       template.data_projections.extend(part.data_projections);
-      if template.schemas.len() > MAX_FLOW_SCHEMA_ENTRIES
-        || schema_revisions.len() > MAX_FLOW_SCHEMA_ENTRIES
+      if template.schemas.len() > MAX_FLOW_DATA_SCHEMAS
+        || schema_revisions.len() > MAX_FLOW_DATA_SCHEMAS
         || template.deliverable_policies.len() > MAX_FLOW_SCHEMA_ENTRIES
         || programs.len() > MAX_FLOW_DEFINITION_NODES
         || gate_bindings.len() > MAX_FLOW_DEFINITION_NODES

@@ -852,7 +852,7 @@ pub(crate) fn validate_data_catalogue(
     field: "admitted Flow data schemas",
   };
   if schemas.is_empty()
-    || schemas.len() > crate::MAX_FLOW_SCHEMA_ENTRIES
+    || schemas.len() > crate::MAX_FLOW_DATA_SCHEMAS
     || schemas
       .windows(2)
       .any(|pair| pair[0].reference() >= pair[1].reference())

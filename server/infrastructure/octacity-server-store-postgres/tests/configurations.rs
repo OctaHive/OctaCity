@@ -17,15 +17,258 @@ use octacity_server_pipeline::{
 use octacity_server_store::{
   ArtifactPolicy, BuildConfigurationDefinition, ConfigurationAgentRequirements, ConfigurationCachePolicy,
   ConfigurationNetworkPolicy, ConfigurationRetryPolicy, ConfigurationRuntimePolicy, ConfigurationStore as _,
-  ConfigurationTriggerPolicy, CreateBuildConfiguration, CreatePipeline, CreateRepository, IdempotencyKey,
-  ParameterDefinition, ParameterSchema, ParameterType, PipelineStore as _, PublishBuildConfigurationVersion,
-  PublishPipelineVersion, RepositoryDefinition, RepositorySelectionPolicy, RetryClass, RuntimeClass, SourceReference,
-  StoreError, TriggerKind, testing::management_mutation,
+  ConfigurationTriggerPolicy, CreateBuildConfiguration, CreatePipeline, CreateRepository, DefinitionStore as _,
+  IdempotencyKey, ParameterDefinition, ParameterSchema, ParameterType, PipelineStore as _,
+  PublishBuildConfigurationVersion, PublishPipelineVersion, PublishProjectPolicy, RepositoryDefinition,
+  RepositorySelectionPolicy, RetryClass, RuntimeClass, SourceReference, StoreError, TriggerKind,
+  testing::management_mutation,
 };
 use octacity_server_store_postgres::PostgresStore;
 use serde_json::{Value, json};
 use support::TestDatabase;
 use tokio::sync::Barrier;
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn build_environment_publication_checks_the_pinned_policy_and_pipeline() {
+  let database = TestDatabase::migrated().await;
+  let project = id::<ProjectId>(810);
+  let pool = id::<PoolId>(811);
+  let pipeline = id::<PipelineId>(812);
+  seed_project_and_pool(&database.pool, project, pool).await;
+  let store = PostgresStore::new(database.pool.clone());
+  let capability = ExecutionCapability::new("native").unwrap();
+  store
+    .create_pipeline(management_mutation(CreatePipeline {
+      id: pipeline,
+      project_id: project,
+      name: "environment-test".parse().unwrap(),
+      dag: PublishablePipelineDag::new(
+        vec![
+          PipelineNode::new(
+            PipelineNodeId::new("test").unwrap(),
+            JobName::new("test").unwrap(),
+            DependencyPolicy::AllSucceeded,
+            vec![capability.clone()],
+            json!({"commands":["test"]}),
+          )
+          .unwrap(),
+        ],
+        vec![],
+        &CapabilityCatalog::new([capability]),
+      )
+      .unwrap(),
+      idempotency_key: key("environment-pipeline"),
+      published_at: time(10),
+    }))
+    .await
+    .unwrap();
+
+  let image = format!("registry.example/toolchain@sha256:{}", "a".repeat(64));
+  let mut policy = json!({"environment_bindings":{"unit-checks":{
+    "version":"v1", "execution":{"commands":["test"]}, "base_image":image,
+    "platform":{"os":"linux","architecture":"arm64"},
+    "dependency_inputs":[], "allowed_sources":[],
+    "limits":{"cpu_millis":500,"memory_bytes":1,"disk_bytes":1,"elapsed_millis":1000}
+  }}});
+  policy["environment_bindings"]["alternate-checks"] = policy["environment_bindings"]["unit-checks"].clone();
+  let first = store
+    .publish_project_policy(management_mutation(PublishProjectPolicy {
+      project_id: project,
+      expected_current_version: None,
+      policy: policy.clone(),
+      idempotency_key: key("environment-policy"),
+      published_at: time(11),
+    }))
+    .await
+    .unwrap();
+  policy["environment_bindings"]["unit-checks"]["execution"]["commands"] = json!(["other"]);
+  let second = store
+    .publish_project_policy(management_mutation(PublishProjectPolicy {
+      project_id: project,
+      expected_current_version: Some(first.version),
+      policy,
+      idempotency_key: key("environment-policy-next"),
+      published_at: time(12),
+    }))
+    .await
+    .unwrap();
+
+  let mut legacy = serde_json::to_value(configuration(
+    id(813),
+    pipeline,
+    PipelineVersion::INITIAL,
+    pool,
+    "checks",
+  ))
+  .unwrap();
+  legacy.as_object_mut().unwrap().remove("repository_id");
+  legacy.as_object_mut().unwrap().remove("repository_version");
+  legacy["source"] = json!({"kind":"source_free_v1"});
+  legacy["runtime"]["class"] = json!("oci_hypervisor");
+  legacy["runtime"]["immutable_image"] = json!(image);
+  legacy["runtime"]["architecture"] = json!("arm64");
+  let config_id = id(814);
+  store
+    .create_build_configuration(management_mutation(CreateBuildConfiguration {
+      id: config_id,
+      project_id: project,
+      name: "environment-test".parse().unwrap(),
+      definition: serde_json::from_value(legacy.clone()).unwrap(),
+      idempotency_key: key("legacy-configuration"),
+      published_at: time(20),
+    }))
+    .await
+    .unwrap();
+
+  let mut selected = legacy.clone();
+  for (case, version, architecture, name) in [
+    ("wrong-command", second.version.get(), "arm64", "unit-checks"),
+    ("wrong-platform", first.version.get(), "amd64", "unit-checks"),
+    ("missing-binding", first.version.get(), "arm64", "missing"),
+    ("missing-version", 99, "arm64", "unit-checks"),
+    ("compatible", first.version.get(), "arm64", "unit-checks"),
+  ] {
+    selected["runtime"]["architecture"] = json!(architecture);
+    selected["environment"] = json!({"project_policy_version":version,"nodes":{"test":name}});
+    let outcome = store
+      .publish_build_configuration_version(management_mutation(PublishBuildConfigurationVersion {
+        id: config_id,
+        expected_current_version: BuildConfigurationVersion::INITIAL,
+        definition: serde_json::from_value(selected.clone()).unwrap(),
+        idempotency_key: key(case),
+        published_at: time(21),
+      }))
+      .await;
+    if case == "compatible" {
+      assert_eq!(
+        serde_json::to_value(outcome.unwrap().configuration.definition).unwrap(),
+        selected
+      );
+    } else {
+      assert!(
+        matches!(outcome, Err(StoreError::InvalidInput { .. })),
+        "{case}: {outcome:?}"
+      );
+    }
+  }
+  let retained = store
+    .build_configuration_version(config_id, BuildConfigurationVersion::INITIAL)
+    .await
+    .unwrap();
+  assert_eq!(serde_json::to_value(&retained.definition).unwrap(), legacy);
+  let latest = store
+    .build_configuration_version(config_id, BuildConfigurationVersion::INITIAL.next().unwrap())
+    .await
+    .unwrap();
+  let reference = |configuration: &octacity_server_store::PublishedBuildConfiguration| {
+    octacity_server_factory::BuildConfigurationRef::new(
+      configuration.id,
+      configuration.version,
+      configuration.project_id,
+      octacity_server_factory::FactoryDigest::content_sha256(&serde_json::to_vec(&configuration.definition).unwrap()),
+    )
+  };
+  let pins = octacity_server_store::FactoryConfigurationStore::factory_build_environments(
+    &store,
+    project,
+    &[&reference(&retained), &reference(&latest)],
+  )
+  .await
+  .unwrap();
+  assert!(pins[0].is_none());
+  assert_eq!(pins[1].as_ref().unwrap().project_policy_version, first.version);
+  let policy = store
+    .project_environment_bindings(project, first.version)
+    .await
+    .unwrap();
+  assert_eq!(
+    pins[1],
+    Some(latest.definition.environment.as_ref().unwrap().pin(&policy).unwrap())
+  );
+  let new_policy = store
+    .publish_project_policy(management_mutation(PublishProjectPolicy {
+      project_id: project,
+      expected_current_version: Some(second.version),
+      policy: json!({"environment_bindings":policy}),
+      idempotency_key: key("another-compatible-environment-policy"),
+      published_at: time(23),
+    }))
+    .await
+    .unwrap();
+  let mut new_environment = latest.definition.clone();
+  new_environment.environment.as_mut().unwrap().project_policy_version = new_policy.version;
+  let create = |number, name: &str, definition| {
+    management_mutation(CreateBuildConfiguration {
+      id: id(number),
+      project_id: project,
+      name: name.parse().unwrap(),
+      definition,
+      idempotency_key: key(name),
+      published_at: time(24),
+    })
+  };
+  let mut alternate_environment = latest.definition.clone();
+  alternate_environment
+    .environment
+    .as_mut()
+    .unwrap()
+    .nodes
+    .insert("test".parse().unwrap(), "alternate-checks".parse().unwrap());
+  let another = store
+    .create_build_configuration(create(815, "same-environment-policy", alternate_environment))
+    .await
+    .unwrap()
+    .configuration;
+  let another_pin = another.definition.environment.as_ref().unwrap().pin(&policy).unwrap();
+  assert_ne!(Some(&another_pin), pins[1].as_ref());
+  let different = store
+    .create_build_configuration(create(816, "different-environment-policy", new_environment))
+    .await
+    .unwrap()
+    .configuration;
+  let different_pin = different.definition.environment.as_ref().unwrap().pin(&policy).unwrap();
+  // Observe policy projection in the database without depending on the query plan.
+  sqlx::raw_sql(
+    "CREATE TABLE environment_policy_reads (version bigint NOT NULL);
+     CREATE FUNCTION record_environment_policy_read(selected_version bigint, value jsonb)
+     RETURNS jsonb VOLATILE LANGUAGE plpgsql AS $$
+       BEGIN
+         INSERT INTO environment_policy_reads VALUES (selected_version);
+         RETURN value;
+       END;
+     $$;
+     ALTER TABLE project_policy_versions RENAME TO original_project_policy_versions;
+     CREATE VIEW project_policy_versions AS
+       SELECT project_id, version, record_environment_policy_read(version, policy) AS policy
+       FROM original_project_policy_versions;",
+  )
+  .execute(&database.pool)
+  .await
+  .unwrap();
+  let resolved = octacity_server_store::FactoryConfigurationStore::factory_build_environments(
+    &store,
+    project,
+    &[
+      &reference(&another),
+      &reference(&retained),
+      &reference(&different),
+      &reference(&latest),
+    ],
+  )
+  .await
+  .unwrap();
+  assert_eq!(
+    resolved,
+    [Some(another_pin), None, Some(different_pin), pins[1].clone()]
+  );
+  let reads: Vec<i64> = sqlx::query_scalar("SELECT version FROM environment_policy_reads ORDER BY version")
+    .fetch_all(&database.pool)
+    .await
+    .unwrap();
+  assert_eq!(reads, [first.version.get() as i64, new_policy.version.get() as i64]);
+  database.cleanup().await;
+}
 
 #[tokio::test]
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
@@ -350,6 +593,7 @@ fn configuration(
     repository_id: Some(repository_id),
     repository_version: Some(RepositoryVersion::INITIAL),
     source: None,
+    environment: None,
     pipeline_id,
     pipeline_version,
     parameters: ParameterSchema {

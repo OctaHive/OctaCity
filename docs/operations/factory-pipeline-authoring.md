@@ -826,8 +826,12 @@ within its installed capability ceiling.
 Select the compatible installed baseline/candidate verification commands and the
 reviewed publication target. Reproduction is optional only under the example's
 explicit unresolved-defect stop route. Reproduction starts disabled in the
-example draft. Configure all bindings in this editor before normal publication;
-unconfigured executor bindings and report slots cannot be published. Choosing
+example draft. The preset resolver can bind the installed reproduction command
+alongside the baseline command and PR update steps in Delivery v15. The Flow
+catalogue supports up to 256 data contracts. Each schema object or enum still
+supports up to 64 fields or choices. Configure all bindings in this editor
+before normal publication. Unconfigured executor bindings and report slots
+cannot be published. Choosing
 an installed command connects its report contract to downstream typed consumers
 and retains the configured capture policy. Examples start with no code attached. In **Available code sources**,
 add the Project repository and reviewed revision, then set its access ceiling.

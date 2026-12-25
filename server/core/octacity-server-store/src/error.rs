@@ -385,6 +385,9 @@ pub enum StoreOperation {
 /// Invalid caller input rejected before any authoritative state changes.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 pub enum StoreInputError {
+  /// A preparation contract or its selection is invalid or incompatible.
+  #[error("invalid execution environment binding")]
+  InvalidEnvironmentBinding,
   /// Invalid immutable Project policy shape, owner or revision.
   #[error("invalid Project Factory policy")]
   InvalidFactoryProjectPolicy,

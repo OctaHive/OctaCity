@@ -15,8 +15,8 @@ pub use model::{
 };
 pub use octacity_server_job::JobSpecToolchainPolicy;
 pub use ports::{
-  EffectiveProjectPolicySource, ExactRevisionResolver, ManualTriggerContextProvider, RevisionResolver,
-  StoreBackedEffectiveProjectPolicySource, StoreBackedManualTriggerContext,
+  CandidateFileSource, EffectiveProjectPolicySource, ExactRevisionResolver, ManualTriggerContextProvider,
+  RevisionResolver, StoreBackedEffectiveProjectPolicySource, StoreBackedManualTriggerContext,
 };
 pub(crate) use preparation::select_source;
 pub use retry::{

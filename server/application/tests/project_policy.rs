@@ -125,6 +125,7 @@ fn root_policy() -> ProjectPolicyLayer {
         execution_target(ExecutionMode::Host),
         execution_target(ExecutionMode::Isolation),
       ])),
+      environment_bindings: Default::default(),
       cache: PolicyDirective::Replace(CachePolicy {
         namespaces: BTreeSet::from([namespace("project/main"), namespace("project/release")]),
         read: true,
@@ -164,6 +165,7 @@ fn inheriting_child(id: ProjectId, parent_id: ProjectId) -> ProjectPolicyLayer {
       identity_profiles: PolicyDirective::Inherit,
       runtimes: PolicyDirective::Inherit,
       execution_targets: PolicyDirective::Inherit,
+      environment_bindings: Default::default(),
       cache: PolicyDirective::Inherit,
       artifacts: PolicyDirective::Inherit,
       concurrency: PolicyDirective::Inherit,

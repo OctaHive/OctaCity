@@ -3,7 +3,7 @@ use crate::{
   BuildExecutionContextSource, FactoryBuildMaterializer, FactoryBuildPolicyLayers, FactoryCodexCandidateReaderFactory,
   FactoryCodexFlowCompilationOptions, FactoryExecutionClock, FactoryExecutionDocument, FactoryExecutionInputPublisher,
   FactoryManagedBuildInput, FactoryManagedSourcePlan, FactoryNodeContextSource, OrdinaryBuildApplicationError,
-  compile_codex_flow_task_with_options, materialize_factory_managed_build_with_source,
+  compile_codex_flow_task_with_options,
 };
 use async_trait::async_trait;
 use octacity_artifact_store::ArtifactBytePublisher;
@@ -614,6 +614,7 @@ pub struct FactoryCodexBuildMaterializer<C, S, B> {
   review: Option<Arc<dyn crate::FactoryReviewInvocationSource>>,
   role: Option<Arc<dyn crate::FactoryRoleInvocationSource>>,
   runtime_settings: Option<Arc<dyn octacity_server_store::FactoryRuntimeSettingsStore>>,
+  environment_inputs: Option<Arc<dyn crate::FactoryEnvironmentInputSource>>,
   clock: Arc<dyn FactoryExecutionClock>,
 }
 impl<C, S, B> FactoryCodexBuildMaterializer<C, S, B> {
@@ -646,8 +647,15 @@ impl<C, S, B> FactoryCodexBuildMaterializer<C, S, B> {
       review: None,
       role: None,
       runtime_settings: None,
+      environment_inputs: None,
       clock,
     })
+  }
+
+  /// Adds exact dependency input preparation for reviewed environment selections.
+  pub fn with_environment_inputs(mut self, source: Arc<dyn crate::FactoryEnvironmentInputSource>) -> Self {
+    self.environment_inputs = Some(source);
+    self
   }
 
   /// Adds immutable Project role content without changing static executor registration.
@@ -840,7 +848,13 @@ impl<
           .for_capture(profile.candidate_capture_tool.as_ref().ok_or(Invalid)?)
           .read_candidate_context(intent, &ownership, observed_at, intent.node().deadline())
           .await
-          .map_err(|_| Unavailable)?,
+          .map_err(|error| {
+            crate::factory::execution::factory_build_materialization::candidate_context_error(
+              &context,
+              error,
+              Unavailable,
+            )
+          })?,
       )
     } else {
       None
@@ -921,11 +935,28 @@ impl<
           .map_err(|_| Invalid)
       })
       .collect::<Result<Vec<_>, _>>()?;
-    let mut manifest = self
-      .publisher
-      .publish(intent, &ownership, documents)
-      .await
-      .map_err(|_| Unavailable)?;
+    use crate::factory::execution::factory_environment_inputs::{
+      FactoryEnvironmentInvocation, prepare_environment, publish_with_environment,
+    };
+    let environment = prepare_environment(
+      self.environment_inputs.as_deref(),
+      &context,
+      intent,
+      admitted,
+      FactoryEnvironmentInvocation {
+        candidate: candidate.as_ref(),
+        task_digest: profile.task_digest(),
+        tasks: &[compiled.task_name()],
+        documents: &documents,
+        additional_inputs: compiled.additional_inputs(),
+        work_inputs: &[],
+      },
+      &ownership,
+      self.clock.as_ref(),
+    )
+    .await?;
+    let (mut manifest, environment) =
+      publish_with_environment(self.publisher.as_ref(), intent, &ownership, documents, environment).await?;
     manifest.inputs.extend_from_slice(compiled.additional_inputs());
     manifest.inputs.sort_by(|a, b| a.artifact_id.cmp(&b.artifact_id));
     let program = compiled.managed_program(manifest).map_err(|_| Invalid)?;
@@ -936,7 +967,7 @@ impl<
     if now >= intent.node().deadline() || intent.node().verify_observer(&ownership, now).is_err() {
       return Err(Conflict);
     }
-    materialize_factory_managed_build_with_source(
+    crate::factory::execution::factory_build_materialization::materialize_with_prepared_environment(
       FactoryManagedBuildInput {
         context,
         intent: intent.clone(),
@@ -958,6 +989,7 @@ impl<
         candidate: candidate.map(|context| context.candidate().clone()),
         capture: selected_capture.map(|capture| capture.instruction().clone()),
       },
+      environment,
     )
   }
 }

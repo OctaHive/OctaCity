@@ -7,6 +7,8 @@ pub(crate) mod factory_decision_signal_tests;
 #[cfg(test)]
 pub(crate) mod factory_development_control_tests;
 #[cfg(test)]
+mod factory_environment_inputs_tests;
+#[cfg(test)]
 pub(crate) mod factory_flow_control_tests;
 #[cfg(test)]
 pub(crate) mod factory_flow_tests;

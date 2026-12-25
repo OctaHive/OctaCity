@@ -1,4 +1,5 @@
 use super::*;
+use octacity_server_application::{ManagementHandlerError, ManualTriggerError, ManualTriggerInputError};
 
 pub(super) async fn get_manual_trigger_definition(
   State(application): State<Arc<ManagementApplication>>,
@@ -55,7 +56,17 @@ pub(super) async fn accept_manual_trigger(
     .0
     .handle_authorized_command(&context, command)
     .await
-    .map_err(|error| authorized_handler_error(error, &request_id))?;
+    .map_err(|error| match &error {
+      ManagementHandlerError::Application(ManualTriggerError::Invalid(
+        reason @ ManualTriggerInputError::FactoryEnvironmentRequired,
+      )) => ApiError::new(
+        StatusCode::BAD_REQUEST,
+        ErrorCode::InvalidRequest,
+        &reason.to_string(),
+        &request_id,
+      ),
+      _ => authorized_handler_error(error, &request_id),
+    })?;
   Ok((StatusCode::OK, Json(trigger_response(outcome))))
 }
 

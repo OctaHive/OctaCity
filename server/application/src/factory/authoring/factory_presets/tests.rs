@@ -103,7 +103,22 @@ async fn delivery_fixture_for(delivery: release::Release) -> DeliveryFixture {
     Default::default(),
   )
   .unwrap();
-  let repository = repository(project, RepositoryId::generate(), None);
+  let schemas = template.data_schemas().unwrap();
+  let mut repository = repository(project, RepositoryId::generate(), None);
+  for node in template
+    .nodes
+    .iter()
+    .filter(|node| node.kind == FlowNodeKind::BuildCommand)
+  {
+    if let Some(locator) = crate::factory::execution::factory_code_sources::required_check_source(
+      Some(&node.input_binding),
+      schemas.get(&node.input_schema).map(FlowDataSchema::reference),
+    )
+    .unwrap()
+    {
+      repository.definition.repository_locator = locator.parse().unwrap();
+    }
+  }
   let repository_ref = crate::factory::execution::factory_code_sources::repository_reference(&repository).unwrap();
   let published_at = Timestamp::from_unix_millis(1).unwrap();
   let predecessor = PublishedFactoryFlowDefinition {
@@ -118,7 +133,6 @@ async fn delivery_fixture_for(delivery: release::Release) -> DeliveryFixture {
       flow: predecessor.clone(),
     }),
   ));
-  let schemas = template.data_schemas().unwrap();
   let receipt_schema = schemas[&key("pull_request_receipt")].clone();
   let target = ImmutableReference::new(key("review"), key("v1"), FactoryDigest::from_bytes([44; 32]));
   let mut installed = installed

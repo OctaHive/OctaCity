@@ -38,6 +38,8 @@ pub struct ServerConfig {
   #[serde(default)]
   factory_profiles_file: Option<PathBuf>,
   #[serde(default)]
+  factory_dependency_hosts: std::collections::BTreeSet<octacity_server_domain::NetworkHost>,
+  #[serde(default)]
   factory: Option<FactoryRuntimeConfig>,
   #[serde(default)]
   admission: AdmissionConfig,

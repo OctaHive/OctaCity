@@ -3802,6 +3802,26 @@ export const enMessages = {
     'The original protected verification inputs are missing or have expired.',
   'factory.buildPreparation.pr_rework_verification_mismatch':
     'The original protected verification inputs or verifier differ from the values pinned to this Run.',
+  'factory.buildPreparation.dependency_adapter_unavailable':
+    'The approved dependency preparation adapter is unavailable on this server.',
+  'factory.buildPreparation.dependency_manifest_invalid':
+    'A dependency manifest is missing or has an invalid format.',
+  'factory.buildPreparation.dependency_candidate_invalid':
+    'The retained Git candidate could not be verified against its base revision.',
+  'factory.buildPreparation.dependency_source_denied':
+    'A dependency source is outside the approved hosts, or the download redirected.',
+  'factory.buildPreparation.dependency_integrity_mismatch':
+    'The size or digest of a dependency or retained Build input differs from its expected value.',
+  'factory.buildPreparation.dependency_preparation_timeout':
+    'Dependency preparation exceeded its time limit.',
+  'factory.buildPreparation.dependency_download_interrupted':
+    'The dependency download was interrupted before the complete file arrived.',
+  'factory.buildPreparation.dependency_resource_limit':
+    'The dependency set exceeds the preparation size or file count limit.',
+  'factory.buildPreparation.dependency_download_unavailable':
+    'A required dependency or retained Build input is unavailable.',
+  'factory.buildPreparation.dependency_invocation_mismatch':
+    'The installed task differs from the task approved for this environment.',
   'factory.validationRejection.validation_inputs_unavailable':
     'The verifier’s input evidence could not be restored.',
   'factory.validationRejection.validation_evidence_expired':

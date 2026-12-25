@@ -1,6 +1,6 @@
 //! Durable bounded publication of trusted compiler documents.
 use crate::{ApplicationError, FactoryExecutionClock};
-use octacity_artifact_store::{ArtifactBytePublisher, ArtifactObject, MAX_ARTIFACT_READ_BYTES};
+use octacity_artifact_store::{ArtifactBytePublisher, ArtifactObject, ArtifactStoreError, MAX_ARTIFACT_READ_BYTES};
 use octacity_protocol::{ProtectedInputManifestV3, ProtectedInputV3};
 use octacity_server_domain::{ArtifactId, ArtifactUploadId};
 use octacity_server_factory::{FactoryClaimOwnership, FactoryDigest, FlowBuildIntent};
@@ -35,6 +35,56 @@ impl FactoryExecutionDocument {
       bytes,
     })
   }
+
+  pub(crate) fn publication(
+    &self,
+    operation: FactoryDigest,
+  ) -> Result<FactoryExecutionInputPublication, ApplicationError> {
+    execution_input_publication(
+      operation,
+      self.destination.clone(),
+      self.media_type.as_str(),
+      self.bytes.len() as u64,
+      FactoryDigest::content_sha256(&self.bytes),
+    )
+  }
+
+  pub(crate) fn size_bytes(&self) -> u64 {
+    self.bytes.len() as u64
+  }
+
+  pub(crate) fn destination(&self) -> &str {
+    &self.destination
+  }
+}
+
+/// Stable identity used both to publish and to recover a protected input.
+pub(crate) fn execution_input_publication(
+  operation: FactoryDigest,
+  destination: String,
+  media_type: &str,
+  size_bytes: u64,
+  digest: FactoryDigest,
+) -> Result<FactoryExecutionInputPublication, ApplicationError> {
+  let namespace = Uuid::new_v5(&Uuid::NAMESPACE_OID, &operation.as_bytes());
+  let identity = FactoryDigest::sha256(
+    "octacity.factory.execution-document.v1",
+    &[destination.as_bytes(), media_type.as_bytes(), &digest.as_bytes()],
+  );
+  let artifact =
+    ArtifactId::from_uuid(Uuid::new_v5(&namespace, &identity.as_bytes())).map_err(|_| ApplicationError::invalid())?;
+  let upload_id = ArtifactUploadId::from_uuid(Uuid::new_v5(&artifact.as_uuid(), b"trusted-publication:v1"))
+    .map_err(|_| ApplicationError::invalid())?;
+  Ok(FactoryExecutionInputPublication {
+    input: ProtectedInputV3 {
+      artifact_id: artifact.to_string(),
+      size_bytes,
+      sha256: digest.to_string(),
+      media_type: media_type.to_owned(),
+      destination,
+    },
+    upload_id,
+  })
 }
 
 /// Reserves cleanup identities before physical writes, then publishes under the same owner fence.
@@ -43,6 +93,32 @@ pub struct FactoryExecutionInputPublisher<S, B> {
   bytes: Arc<B>,
   clock: Arc<dyn FactoryExecutionClock>,
 }
+
+pub(crate) struct StagedFactoryExecutionInputs {
+  manifest: ProtectedInputManifestV3,
+  request: Option<PublishFactoryExecutionInputs>,
+}
+
+pub(crate) enum ExecutionInputStageError {
+  Application(ApplicationError),
+  Bytes(ArtifactStoreError),
+}
+
+impl From<ApplicationError> for ExecutionInputStageError {
+  fn from(error: ApplicationError) -> Self {
+    Self::Application(error)
+  }
+}
+
+impl ExecutionInputStageError {
+  fn into_application(self) -> ApplicationError {
+    match self {
+      Self::Application(error) => error,
+      Self::Bytes(_) => ApplicationError::unavailable(),
+    }
+  }
+}
+
 impl<S: FactoryExecutionInputStore, B: ArtifactBytePublisher> FactoryExecutionInputPublisher<S, B> {
   /// Installs authoritative publication, verified bytes and trusted time.
   pub fn new(store: Arc<S>, bytes: Arc<B>, clock: Arc<dyn FactoryExecutionClock>) -> Self {
@@ -92,38 +168,23 @@ impl<S: FactoryExecutionInputStore, B: ArtifactBytePublisher> FactoryExecutionIn
     ownership: &FactoryClaimOwnership,
     documents: Vec<FactoryExecutionDocument>,
   ) -> Result<ProtectedInputManifestV3, ApplicationError> {
+    let staged = self
+      .stage(intent, ownership, documents)
+      .await
+      .map_err(ExecutionInputStageError::into_application)?;
+    self.commit(staged).await
+  }
+
+  pub(crate) async fn stage(
+    &self,
+    intent: &FlowBuildIntent,
+    ownership: &FactoryClaimOwnership,
+    documents: Vec<FactoryExecutionDocument>,
+  ) -> Result<StagedFactoryExecutionInputs, ExecutionInputStageError> {
     let operation = intent.operation_id().map_err(|_| ApplicationError::invalid())?;
-    let namespace = Uuid::new_v5(&Uuid::NAMESPACE_OID, &operation.as_bytes());
     let mut pending = documents
       .into_iter()
-      .map(|document| {
-        let digest = FactoryDigest::content_sha256(&document.bytes);
-        let identity = FactoryDigest::sha256(
-          "octacity.factory.execution-document.v1",
-          &[
-            document.destination.as_bytes(),
-            document.media_type.as_str().as_bytes(),
-            &digest.as_bytes(),
-          ],
-        );
-        let artifact = ArtifactId::from_uuid(Uuid::new_v5(&namespace, &identity.as_bytes()))
-          .map_err(|_| ApplicationError::invalid())?;
-        let upload = ArtifactUploadId::from_uuid(Uuid::new_v5(&artifact.as_uuid(), b"trusted-publication:v1"))
-          .map_err(|_| ApplicationError::invalid())?;
-        Ok((
-          FactoryExecutionInputPublication {
-            input: ProtectedInputV3 {
-              artifact_id: artifact.to_string(),
-              size_bytes: document.bytes.len() as u64,
-              sha256: digest.to_string(),
-              media_type: document.media_type.as_str().to_owned(),
-              destination: document.destination,
-            },
-            upload_id: upload,
-          },
-          document.bytes,
-        ))
-      })
+      .map(|document| Ok((document.publication(operation)?, document.bytes)))
       .collect::<Result<Vec<_>, ApplicationError>>()?;
     pending.sort_by(|a, b| a.0.input.artifact_id.cmp(&b.0.input.artifact_id));
     let manifest = ProtectedInputManifestV3 {
@@ -136,15 +197,19 @@ impl<S: FactoryExecutionInputStore, B: ArtifactBytePublisher> FactoryExecutionIn
       inputs: pending.iter().map(|(entry, _)| entry.clone()).collect(),
       published_at: self.clock.now()?,
     };
-    if self.store.reserve_factory_execution_inputs(request.clone()).await?
+    if self
+      .store
+      .reserve_factory_execution_inputs(request.clone())
+      .await
+      .map_err(ApplicationError::from)?
       == FactoryExecutionInputDisposition::Published
     {
-      return Ok(manifest);
+      return Ok(StagedFactoryExecutionInputs {
+        manifest,
+        request: None,
+      });
     }
     for (entry, bytes) in pending {
-      request.published_at = self.clock.now()?;
-      // Revalidate cancellation and current ownership before each physical effect.
-      self.store.reserve_factory_execution_inputs(request.clone()).await?;
       let object = ArtifactObject::new(
         entry
           .input
@@ -157,14 +222,40 @@ impl<S: FactoryExecutionInputStore, B: ArtifactBytePublisher> FactoryExecutionIn
         entry.input.media_type,
       )
       .map_err(|_| ApplicationError::invalid())?;
+      request.published_at = self.clock.now()?;
+      if self
+        .store
+        .authorize_factory_execution_input_write(&request, object.artifact_id())
+        .await
+        .map_err(ApplicationError::from)?
+        == FactoryExecutionInputDisposition::Published
+      {
+        return Ok(StagedFactoryExecutionInputs {
+          manifest,
+          request: None,
+        });
+      }
       self
         .bytes
         .publish_verified(&object, bytes)
         .await
-        .map_err(|_| ApplicationError::unavailable())?;
+        .map_err(ExecutionInputStageError::Bytes)?;
     }
-    request.published_at = self.clock.now()?;
-    self.store.publish_factory_execution_inputs(request).await?;
-    Ok(manifest)
+    Ok(StagedFactoryExecutionInputs {
+      manifest,
+      request: Some(request),
+    })
+  }
+
+  /// Finalize the staged set. Losing this response can leave the set published.
+  pub(crate) async fn commit(
+    &self,
+    staged: StagedFactoryExecutionInputs,
+  ) -> Result<ProtectedInputManifestV3, ApplicationError> {
+    if let Some(mut request) = staged.request {
+      request.published_at = self.clock.now()?;
+      self.store.publish_factory_execution_inputs(request).await?;
+    }
+    Ok(staged.manifest)
   }
 }

@@ -11,6 +11,9 @@ pub const MAX_FLOW_SCHEMA_BYTES: usize = 64 * 1024;
 pub const MAX_FLOW_SCHEMA_DEPTH: usize = 16;
 /// Hard number of fields or finite enum alternatives at one shape node.
 pub const MAX_FLOW_SCHEMA_ENTRIES: usize = 64;
+/// Hard number of immutable data contracts in a Flow's catalogue.
+/// A multi-step Flow can compose more contracts than one object can have fields.
+pub const MAX_FLOW_DATA_SCHEMAS: usize = 256;
 /// Hard configured array-length ceiling.
 pub const MAX_FLOW_SCHEMA_ITEMS: u16 = 128;
 

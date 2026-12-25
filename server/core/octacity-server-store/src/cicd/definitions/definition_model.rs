@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-  IdempotencyKey, MutationDisposition, StoreError, StoreOperation, cicd::model::require_bounded_json_object,
+  IdempotencyKey, MutationDisposition, ProjectEnvironmentBindings, StoreError, StoreInputError, StoreOperation,
+  cicd::model::require_bounded_json_object,
 };
 
 /// Publishes the next immutable policy document for one Project.
@@ -28,10 +29,17 @@ pub struct PublishProjectPolicy {
 impl PublishProjectPolicy {
   /// Revalidates the generic persistence bounds at the adapter seam.
   pub fn validate(&self) -> Result<(), StoreError> {
-    require_bounded_json_object(&self.policy).map_err(|source| StoreError::InvalidInput {
+    let invalid = |source| StoreError::InvalidInput {
       operation: StoreOperation::PublishProjectPolicy,
       source,
-    })
+    };
+    require_bounded_json_object(&self.policy).map_err(invalid)?;
+    if let Some(bindings) = self.policy.get("environment_bindings") {
+      let bindings = ProjectEnvironmentBindings::deserialize(bindings)
+        .map_err(|_| invalid(StoreInputError::InvalidEnvironmentBinding))?;
+      bindings.validate().map_err(invalid)?;
+    }
+    Ok(())
   }
 }
 
@@ -112,4 +120,61 @@ pub struct TriggerDefinitionMutationOutcome {
   pub trigger_id: TriggerId,
   /// Exact immutable Trigger version.
   pub version: TriggerVersion,
+}
+
+#[cfg(test)]
+mod environment_policy_tests {
+  use super::*;
+  use serde_json::json;
+
+  #[test]
+  fn project_publication_requires_declared_inputs_and_approved_sources() {
+    let mut request = PublishProjectPolicy {
+      project_id: ProjectId::generate(),
+      expected_current_version: None,
+      policy: json!({
+        "environment_bindings": {
+          "unit-checks": {
+            "version": "v1",
+            "execution": {"commands": ["test"]},
+            "platform": {"os": "linux", "architecture": "arm64"},
+            "base_image": format!("registry.example/toolchain@sha256:{}", "a".repeat(64)),
+            "dependency_inputs": [],
+            "allowed_sources": [],
+            "limits": {"cpu_millis": 500, "memory_bytes": 1024, "disk_bytes": 1024, "elapsed_millis": 1000}
+          }
+        }
+      }),
+      idempotency_key: "review-environment".parse().unwrap(),
+      published_at: Timestamp::from_unix_millis(1000).unwrap(),
+    };
+    assert!(request.validate().is_ok(), "a prebuilt image may have no dependencies");
+    let original = request.policy.clone();
+    let binding = &mut request.policy["environment_bindings"]["unit-checks"];
+    binding["dependency_inputs"] = json!([{"path":"Cargo.lock","source":"packages.example"}]);
+    binding["allowed_sources"] = json!(["approved.example"]);
+    binding["adapter"] = json!({"identity":"prepare.cargo","version":"v1","digest":"b".repeat(64)});
+    assert!(
+      request.validate().is_err(),
+      "a dependency source must be on the reviewed allowlist"
+    );
+    request.policy["environment_bindings"]["unit-checks"]["allowed_sources"] = json!(["packages.example"]);
+    assert!(
+      request.validate().is_ok(),
+      "a reviewed source and adapter qualify the declared input"
+    );
+    request.policy = original.clone();
+    request.policy["environment_bindings"]["unit-checks"]["base_image"] =
+      json!(format!("registry.example/bad image@sha256:{}", "a".repeat(64)));
+    assert!(request.validate().is_err(), "the pinned image must be an OCI reference");
+    request.policy = original;
+    request.policy["environment_bindings"]["unit-checks"]
+      .as_object_mut()
+      .unwrap()
+      .remove("dependency_inputs");
+    assert!(
+      request.validate().is_err(),
+      "an endpoint must explicitly declare an empty dependency set"
+    );
+  }
 }

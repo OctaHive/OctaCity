@@ -22,6 +22,9 @@ impl ServerConfig {
   pub fn factory_profiles_file(&self) -> Option<&Path> {
     self.factory_profiles_file.as_deref()
   }
+  pub(crate) fn factory_dependency_hosts(&self) -> &std::collections::BTreeSet<octacity_server_domain::NetworkHost> {
+    &self.factory_dependency_hosts
+  }
   /// Explicit optional Flow owner bounds; absent means Factory is disabled.
   pub const fn factory(&self) -> Option<super::FactoryRuntimeConfig> {
     self.factory

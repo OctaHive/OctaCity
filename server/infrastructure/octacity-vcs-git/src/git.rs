@@ -4,6 +4,7 @@ use std::{
   collections::{BTreeMap, HashMap},
   ffi::OsString,
   fs,
+  io::{BufRead as _, BufReader, Read as _},
   path::{Path, PathBuf},
 };
 
@@ -14,11 +15,13 @@ use octacity_vcs_protocol::{
   ReadCommit, ReadFile, ReadFiles, Reference, ReferenceKind, ReferencePage, Request, ResolveRevision, ResolvedRevision,
   TreeEntry, TreeEntryKind, TreePage,
 };
-use processkit::{Command, ErrorReason, OutputBufferPolicy, OverflowMode};
+use processkit::Command;
+use sha2::{Digest as _, Sha256};
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{GitAdapterConfig, GitAdapterConfigError, null_device};
+use crate::git_process::{self, GitProcessError};
 
 const RETRY_AFTER_MS: u64 = 1_000;
 
@@ -33,11 +36,22 @@ enum GitError {
   Invalid(&'static str, &'static str),
   Permanent(&'static str, &'static str),
   Transient(&'static str, &'static str),
+  CommandFailed(Option<i32>),
+  DamagedPack,
+  UnresolvedPackDelta,
+  CandidateBundleInvalid,
   Cancelled,
 }
 
+#[derive(PartialEq, Eq)]
+enum GitCommandKind {
+  Local,
+  Remote,
+  Bundle,
+}
+
 struct BareRepository {
-  _temporary: TempDir,
+  temporary: TempDir,
   path: PathBuf,
   hooks: PathBuf,
 }
@@ -80,7 +94,7 @@ impl GitVcsAdapter {
     let output = context
       .run(
         Path::new("."),
-        "reference listing",
+        GitCommandKind::Remote,
         [
           OsString::from("ls-remote"),
           OsString::from("--heads"),
@@ -134,7 +148,7 @@ impl GitVcsAdapter {
     let output = context
       .run(
         Path::new("."),
-        "revision resolution",
+        GitCommandKind::Remote,
         [
           OsString::from("ls-remote"),
           OsString::from("--exit-code"),
@@ -175,7 +189,7 @@ impl GitVcsAdapter {
     let output = context
       .run(
         repository.path.parent().unwrap_or(Path::new(".")),
-        "commit read",
+        GitCommandKind::Local,
         git_dir_arguments(&repository.path, ["cat-file", "commit", request.revision.as_str()]),
         self.config.max_git_output_bytes,
       )
@@ -195,7 +209,7 @@ impl GitVcsAdapter {
     let output = context
       .run(
         repository.path.parent().unwrap_or(Path::new(".")),
-        "tree read",
+        GitCommandKind::Local,
         git_dir_arguments(&repository.path, ["ls-tree", "-z", "-l", treeish.as_str()]),
         self.config.max_git_output_bytes,
       )
@@ -239,8 +253,17 @@ impl GitVcsAdapter {
   ) -> Result<Vec<FileContent>, GitError> {
     require_object_id(&request.revision)?;
     let repository = self.clone_bare(&request.repository, cancellation).await?;
-    self.verify_commit(&repository, &request.revision, cancellation).await?;
-    let context = self.context(&request.repository, cancellation)?;
+    let context = GitContext {
+      hooks: repository.hooks.clone(),
+      ..self.context(&request.repository, cancellation)?
+    };
+    if let Some(candidate) = &request.candidate {
+      self
+        .import_candidate(&repository, &context, candidate, &request.revision)
+        .await?;
+    } else {
+      self.verify_commit(&repository, &request.revision, cancellation).await?;
+    }
     let mut remaining = request.max_bytes as usize;
     let mut files = Vec::with_capacity(request.paths.len());
     for path in &request.paths {
@@ -268,6 +291,134 @@ impl GitVcsAdapter {
     Ok(files)
   }
 
+  async fn import_candidate(
+    &self,
+    repository: &BareRepository,
+    context: &GitContext<'_>,
+    candidate: &octacity_vcs_protocol::CandidateBundle,
+    revision: &str,
+  ) -> Result<(), GitError> {
+    let invalid = || GitError::CandidateBundleInvalid;
+    require_object_id(&candidate.base_revision)?;
+    require_object_id(&candidate.parent_revision)?;
+    if candidate.size_bytes == 0 || candidate.size_bytes > octacity_vcs_protocol::MAX_CANDIDATE_BUNDLE_BYTES {
+      return Err(invalid());
+    }
+    let input =
+      std::env::var_os(octacity_vcs_protocol::CANDIDATE_BUNDLE_ENV).ok_or_else(GitError::candidate_read_unavailable)?;
+    let metadata = fs::symlink_metadata(&input).map_err(|_| GitError::candidate_read_unavailable())?;
+    if !metadata.is_file() || metadata.len() != candidate.size_bytes {
+      return Err(invalid());
+    }
+    let file = fs::File::open(&input).map_err(|_| GitError::candidate_read_unavailable())?;
+    let mut reader = BufReader::new(file).take(candidate.size_bytes + 1);
+    let mut digest = Sha256::new();
+    loop {
+      let chunk = reader.fill_buf().map_err(|_| GitError::candidate_read_unavailable())?;
+      if chunk.is_empty() {
+        break;
+      }
+      digest.update(chunk);
+      let length = chunk.len();
+      reader.consume(length);
+    }
+    if reader.limit() != 1 || hex::encode(digest.finalize()) != candidate.sha256 {
+      return Err(invalid());
+    }
+    let directory = repository.temporary.path();
+    // The host keeps this verified private staging file alive for the adapter process.
+    let path = input.to_str().ok_or_else(invalid)?;
+    let head = context
+      .run(
+        directory,
+        GitCommandKind::Bundle,
+        git_dir_arguments(&repository.path, ["bundle", "list-heads", path]),
+        4096,
+      )
+      .await
+      .map_err(GitError::during_candidate_validation)?;
+    let line = std::str::from_utf8(trim_ascii(&head)).map_err(|_| invalid())?;
+    if line.contains('\n') || line.split_once(' ').is_none_or(|(head, _)| head != revision) {
+      return Err(invalid());
+    }
+    self
+      .verify_commit(repository, &candidate.base_revision, context.cancellation)
+      .await
+      .map_err(GitError::during_candidate_validation)?;
+    context
+      .run(
+        directory,
+        GitCommandKind::Bundle,
+        git_dir_arguments(&repository.path, ["bundle", "verify", "--quiet", path]),
+        4096,
+      )
+      .await
+      .map_err(GitError::during_candidate_validation)?;
+    context
+      .run(
+        directory,
+        GitCommandKind::Bundle,
+        git_dir_arguments(&repository.path, ["bundle", "unbundle", path]),
+        4096,
+      )
+      .await
+      .map_err(|error| match error {
+        GitError::DamagedPack => GitError::CandidateBundleInvalid,
+        GitError::UnresolvedPackDelta if has_no_promisor_packs(repository) => GitError::CandidateBundleInvalid,
+        // Import writes Git objects. Its exit status alone cannot reject the
+        // candidate because it also covers failures of the temporary store.
+        GitError::CommandFailed(Some(_)) | GitError::UnresolvedPackDelta => GitError::Transient(
+          "candidate_import_unavailable",
+          "Git could not import the verified candidate into temporary storage",
+        ),
+        other => other,
+      })?;
+    enforce_directory_limit(&repository.path, self.config.max_repository_bytes)?;
+    let object_type = context
+      .run(
+        directory,
+        GitCommandKind::Local,
+        git_dir_arguments(&repository.path, ["cat-file", "-t", revision]),
+        256,
+      )
+      .await
+      .map_err(GitError::during_candidate_validation)?;
+    match trim_ascii(&object_type) {
+      b"commit" => (),
+      b"blob" | b"tree" | b"tag" => return Err(invalid()),
+      _ => return Err(GitError::candidate_validation_unavailable()),
+    }
+    let parents = context
+      .run(
+        directory,
+        GitCommandKind::Local,
+        git_dir_arguments(&repository.path, ["show", "--no-patch", "--format=%P", revision]),
+        256,
+      )
+      .await
+      .map_err(GitError::during_candidate_validation)?;
+    if trim_ascii(&parents) != candidate.parent_revision.as_bytes() {
+      return Err(invalid());
+    }
+    context
+      .run(
+        directory,
+        GitCommandKind::Local,
+        git_dir_arguments(
+          &repository.path,
+          ["merge-base", "--is-ancestor", &candidate.base_revision, revision],
+        ),
+        256,
+      )
+      .await
+      .map_err(|error| match error {
+        // Git distinguishes “not an ancestor” (1) from command errors.
+        GitError::CommandFailed(Some(1)) => GitError::CandidateBundleInvalid,
+        other => other,
+      })?;
+    Ok(())
+  }
+
   async fn read_blob(
     &self,
     repository: &BareRepository,
@@ -281,7 +432,7 @@ impl GitVcsAdapter {
     let tree = context
       .run(
         directory,
-        "file metadata read",
+        GitCommandKind::Local,
         git_dir_arguments(
           &repository.path,
           ["--literal-pathspecs", "ls-tree", "-zl", revision, "--", path],
@@ -296,26 +447,32 @@ impl GitVcsAdapter {
           && (entry.kind == TreeEntryKind::File || allow_symlink && entry.kind == TreeEntryKind::Symlink)
       })
       .ok_or(GitError::Permanent("not_a_file", "requested Git path is not a file"))?;
-    if entry.size_bytes.ok_or(GitError::Permanent(
+    let expected_size = entry.size_bytes.ok_or(GitError::Permanent(
       "invalid_blob_size",
       "Git returned an invalid file size",
-    ))?
-      > maximum as u64
-    {
+    ))?;
+    if expected_size > maximum as u64 {
       return Err(GitError::Permanent(
         "blob_too_large",
         "Git file exceeds the configured browsing limit",
       ));
     }
     let object = format!("{revision}:{path}");
-    context
+    let bytes = context
       .run(
         directory,
-        "file content read",
+        GitCommandKind::Local,
         git_dir_arguments(&repository.path, ["cat-file", "blob", object.as_str()]),
         maximum.max(1),
       )
-      .await
+      .await?;
+    if bytes.len() as u64 != expected_size {
+      return Err(GitError::Transient(
+        "git_blob_incomplete",
+        "Git's file output did not match the recorded object size",
+      ));
+    }
+    Ok(bytes)
   }
 
   async fn verify_commit(
@@ -334,7 +491,7 @@ impl GitVcsAdapter {
     let output = context
       .run(
         repository.path.parent().unwrap_or(Path::new(".")),
-        "commit verification",
+        GitCommandKind::Local,
         git_dir_arguments(
           &repository.path,
           ["rev-parse", "--verify", "--end-of-options", object.as_str()],
@@ -357,12 +514,17 @@ impl GitVcsAdapter {
     cancellation: &CancellationToken,
   ) -> Result<BareRepository, GitError> {
     let context = self.context(access, cancellation)?;
-    let temporary = tempfile::Builder::new()
-      .prefix("octacity-vcs-git-")
-      .tempdir()
-      .map_err(|_| GitError::Transient("temporary_storage", "temporary storage is unavailable"))?;
+    let mut directory = tempfile::Builder::new();
+    directory.prefix("octacity-vcs-git-");
+    let unavailable = || GitError::Transient("temporary_storage", "temporary storage is unavailable");
+    let temporary = match std::env::var_os(octacity_vcs_protocol::SCRATCH_DIRECTORY_ENV) {
+      Some(scratch) if scratch.is_empty() => return Err(unavailable()),
+      Some(scratch) => directory.tempdir_in(scratch),
+      None => directory.tempdir(),
+    }
+    .map_err(|_| unavailable())?;
     let hooks = temporary.path().join("disabled-hooks");
-    fs::create_dir(&hooks).map_err(|_| GitError::Transient("temporary_storage", "temporary storage is unavailable"))?;
+    fs::create_dir(&hooks).map_err(|_| unavailable())?;
     let path = temporary.path().join("repository.git");
     let context = GitContext {
       hooks: hooks.clone(),
@@ -371,7 +533,7 @@ impl GitVcsAdapter {
     context
       .run(
         temporary.path(),
-        "bare clone",
+        GitCommandKind::Remote,
         [
           OsString::from("clone"),
           OsString::from("--quiet"),
@@ -387,11 +549,7 @@ impl GitVcsAdapter {
       )
       .await?;
     enforce_directory_limit(&path, self.config.max_repository_bytes)?;
-    Ok(BareRepository {
-      _temporary: temporary,
-      path,
-      hooks,
-    })
+    Ok(BareRepository { temporary, path, hooks })
   }
 
   fn context<'a>(
@@ -424,7 +582,7 @@ impl GitContext<'_> {
   async fn run<I>(
     &self,
     directory: &Path,
-    _step: &'static str,
+    kind: GitCommandKind,
     arguments: I,
     max_output_bytes: usize,
   ) -> Result<Vec<u8>, GitError>
@@ -444,7 +602,7 @@ impl GitContext<'_> {
     } else {
       "https"
     };
-    let result = Command::new(&self.adapter.config.git_path)
+    let command = Command::new(&self.adapter.config.git_path)
       .env_clear()
       .env("GIT_CONFIG_NOSYSTEM", "1")
       .env("GIT_TERMINAL_PROMPT", "0")
@@ -475,41 +633,92 @@ impl GitContext<'_> {
       .arg("-c")
       .arg("fetch.writeCommitGraph=false")
       .args(arguments)
-      .current_dir(directory)
-      .cancel_on(self.cancellation.clone())
-      .output_buffer(
-        OutputBufferPolicy::unbounded()
-          .with_max_bytes(max_output_bytes)
-          .with_overflow(OverflowMode::Error),
-      )
-      .output_bytes()
+      .current_dir(directory);
+    let result = git_process::capture(command, max_output_bytes, self.cancellation)
       .await
-      .map_err(|source| match source.reason() {
-        ErrorReason::Cancelled { .. } => GitError::Cancelled,
-        ErrorReason::OutputTooLarge { .. } => {
+      .map_err(|source| match source {
+        GitProcessError::Cancelled => GitError::Cancelled,
+        GitProcessError::OutputLimit => {
           GitError::Permanent("git_output_limit", "Git output exceeds the configured limit")
         }
-        _ => GitError::Permanent("git_process_failed", "configured Git executable could not be run"),
+        GitProcessError::Failed => {
+          GitError::Permanent("git_process_failed", "configured Git executable could not be run")
+        }
       })?;
-    if !result.is_success() {
-      let diagnostic = String::from_utf8_lossy(result.stderr().as_bytes()).to_ascii_lowercase();
-      if diagnostic.contains("authentication failed")
-        || diagnostic.contains("not found")
-        || diagnostic.contains("does not appear to be a git repository")
-        || diagnostic.contains("repository not found")
+    if result.code != Some(0) {
+      let diagnostic = String::from_utf8_lossy(&result.stderr).to_ascii_lowercase();
+      if kind == GitCommandKind::Bundle
+        && let Some(error) = bundle_command_error(&diagnostic)
       {
+        return Err(error);
+      }
+      if kind == GitCommandKind::Remote && diagnostic.lines().any(is_remote_rejection) {
         return Err(GitError::Permanent(
           "repository_unavailable",
           "Git repository or credentials are invalid",
         ));
       }
-      return Err(GitError::Transient(
-        "git_command_failed",
-        "Git provider operation failed",
-      ));
+      return Err(GitError::CommandFailed(result.code));
     }
-    Ok(result.into_stdout())
+    Ok(result.stdout)
   }
+}
+
+fn is_remote_rejection(line: &str) -> bool {
+  // `clone` can also report local filesystem errors that include arbitrary paths.
+  matches!(line, "remote: repository not found." | "remote: repository not found")
+    || line.starts_with("fatal: authentication failed for ")
+    || line
+      .strip_prefix("fatal: repository '")
+      .is_some_and(|repository| repository.ends_with("' not found"))
+    || line
+      .strip_prefix("fatal: '")
+      .is_some_and(|repository| repository.ends_with("' does not appear to be a git repository"))
+}
+
+// Git uses the same exit status for corrupt input and a failed write. Only
+// explicit C-locale diagnostics from the bundle commands can reject a pack.
+fn bundle_command_error(diagnostic: &str) -> Option<GitError> {
+  if diagnostic
+    .lines()
+    .any(|line| line.starts_with("error: could not open '"))
+  {
+    return Some(GitError::candidate_read_unavailable());
+  }
+  if diagnostic.lines().any(|line| {
+    (line.starts_with("error: '") && line.ends_with("' does not look like a v2 or v3 bundle file"))
+      || line.starts_with("error: unrecognized header: ")
+      || line.starts_with("error: unrecognized bundle hash algorithm: ")
+  }) {
+    return Some(GitError::CandidateBundleInvalid);
+  }
+  if diagnostic.lines().any(|line| {
+    line.starts_with("fatal: pack is corrupted (")
+      || line.starts_with("fatal: pack has bad object at offset ")
+      || (line.starts_with("fatal: pack version ") && line.ends_with(" unsupported"))
+      || matches!(
+        line,
+        "fatal: early eof" | "fatal: pack signature mismatch" | "fatal: pack has junk at the end"
+      )
+  }) {
+    return Some(GitError::DamagedPack);
+  }
+  diagnostic
+    .lines()
+    .any(|line| {
+      line
+        .strip_prefix("fatal: pack has ")
+        .and_then(|details| details.split_once(" unresolved delta"))
+        .is_some_and(|(count, suffix)| matches!(suffix, "" | "s") && count.parse::<u64>().is_ok_and(|count| count > 0))
+    })
+    .then_some(GitError::UnresolvedPackDelta)
+}
+
+fn has_no_promisor_packs(repository: &BareRepository) -> bool {
+  // Git records filtered downloads with a .promisor sidecar in this fresh clone.
+  fs::read_dir(repository.path.join("objects/pack")).is_ok_and(|mut entries| {
+    entries.all(|entry| entry.is_ok_and(|entry| entry.path().extension().is_none_or(|ext| ext != "promisor")))
+  })
 }
 
 fn validate_remote(remote: &str, allow_file: bool) -> Result<(), GitError> {
@@ -798,11 +1007,46 @@ fn trim_ascii(bytes: &[u8]) -> &[u8] {
 }
 
 impl GitError {
+  fn candidate_read_unavailable() -> Self {
+    Self::Transient(
+      "candidate_import_unavailable",
+      "Git could not read the staged candidate bundle",
+    )
+  }
+
+  fn during_candidate_validation(self) -> Self {
+    match self {
+      Self::Permanent("revision_not_found", _) => Self::CandidateBundleInvalid,
+      // Git can fail a local check while the temporary object store is unavailable.
+      Self::CommandFailed(_) => Self::candidate_validation_unavailable(),
+      other => other,
+    }
+  }
+
+  fn candidate_validation_unavailable() -> Self {
+    Self::Transient(
+      "candidate_import_unavailable",
+      "Git could not validate the candidate against the temporary object store",
+    )
+  }
+
   fn into_failure(self) -> Failure {
     let (class, code, diagnostic, retry_after_ms) = match self {
       Self::Invalid(code, diagnostic) => (FailureClass::InvalidRequest, code, diagnostic, None),
       Self::Permanent(code, diagnostic) => (FailureClass::Permanent, code, diagnostic, None),
       Self::Transient(code, diagnostic) => (FailureClass::Transient, code, diagnostic, Some(RETRY_AFTER_MS)),
+      Self::CommandFailed(_) | Self::DamagedPack | Self::UnresolvedPackDelta => (
+        FailureClass::Transient,
+        "git_command_failed",
+        "Git provider operation failed",
+        Some(RETRY_AFTER_MS),
+      ),
+      Self::CandidateBundleInvalid => (
+        FailureClass::Permanent,
+        octacity_vcs_protocol::CANDIDATE_BUNDLE_INVALID,
+        "retained Git candidate could not be verified",
+        None,
+      ),
       Self::Cancelled => (
         FailureClass::Cancelled,
         "cancelled",

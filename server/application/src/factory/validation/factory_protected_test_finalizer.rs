@@ -170,7 +170,14 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
     crate::factory::artifacts::factory_stored_candidate_context::verify_retained_consumer(&snapshot, intent)?;
     let (profile, policy, inventory, files, transcript) = if let Some(author) = command {
       self
-        .verify_command(intent, &snapshot.admitted_flow, author.command(), &job, build_id, now)
+        .verify_command(
+          intent,
+          &snapshot.admitted_flow,
+          author.command(),
+          &job,
+          &build.build,
+          now,
+        )
         .await?;
       (
         &author.command().identity,
@@ -300,12 +307,12 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
     admitted: &AdmittedFlow,
     profile: &FactoryCommandBuildProfile,
     job: &JobRecord,
-    build_id: octacity_server_domain::BuildId,
+    build: &ImmutableBuildInput,
     now: octacity_server_domain::Timestamp,
   ) -> Result<(), ApplicationError> {
     let invalid = ApplicationError::invalid;
     let program = crate::factory::commands::factory_command_output_source::verify_command_job(
-      intent, admitted, profile, job, build_id,
+      intent, admitted, profile, job, build.id,
     )
     .map_err(|_| invalid())?;
     let candidate = if intent
@@ -336,7 +343,16 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
       compiled
     };
     let expected = compiled
-      .managed_program(program.protected_inputs.clone())
+      .managed_program(
+        crate::factory::execution::factory_environment_inputs::without_prepared_dependencies(
+          program.protected_inputs.clone(),
+          intent,
+          admitted,
+          &profile.pipeline_node,
+          &build.input_snapshot,
+        )
+        .map_err(|_| invalid())?,
+      )
       .map_err(|_| invalid())?;
     let materialization = candidate
       .as_ref()

@@ -629,6 +629,50 @@ fn resolve_larger_project_choice_catalog(count: usize, length: usize) {
 }
 
 #[test]
+fn v15_resolves_an_issue_flow_with_the_installed_reproduction_command() {
+  run_ready(async {
+    let fixture = delivery_fixture_for(release::OCTACITY_DELIVERY_REWORK_PUBLICATION).await;
+    let mut selection = fixture.selection.clone();
+    selection.accepted_predecessor = None;
+    selection.issue_snapshot = Some(issue_input());
+    let reproduction = selection.commands[&key("reproduction")].result.reference().clone();
+    let baseline = selection.commands[&key("tests_on_base")].result.reference().clone();
+    let result = AuthorizedQueryHandler::new(
+      fixture.policy.clone(),
+      Arc::new(
+        FactoryPresetHandlers::new(fixture.store.clone(), fixture.policy.clone())
+          .with_repositories(fixture.reader)
+          .with_issue_properties(properties(fixture.project).await),
+      ),
+    )
+    .handle_query(
+      &fixture.context,
+      ResolveFactoryPresetQuery {
+        project_id: fixture.project,
+        selection,
+      },
+    )
+    .await
+    .unwrap();
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let draft = result.flow.unwrap();
+    for (node, schema) in [("reproduction", reproduction), ("tests_on_base", baseline)] {
+      let step = draft.root.nodes.iter().find(|step| step.key() == &key(node)).unwrap();
+      assert_eq!(step.outcomes()[0].schema(), &schema);
+      assert!(draft.data_schemas.iter().any(|entry| entry.reference() == &schema));
+    }
+    assert!(draft.issue_snapshot.is_some());
+    assert!(
+      draft
+        .root
+        .terminals
+        .iter()
+        .any(|terminal| terminal.key() == &key("pull_request_updated"))
+    );
+  });
+}
+
+#[test]
 fn issue_delivery_resolves_and_publishes_project_contract_without_any_producer() {
   run_ready(async {
     let fixture = delivery_fixture().await;

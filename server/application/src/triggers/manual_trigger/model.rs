@@ -152,9 +152,18 @@ pub enum RevisionResolutionError {
   /// Repository or integration configuration is permanently invalid.
   #[error("source revision request is invalid")]
   Invalid,
+  /// The retained candidate bundle cannot be verified against its exact source.
+  #[error("retained Git candidate could not be verified")]
+  CandidateBundleInvalid,
+  /// Complete source content exceeds the caller or provider byte limit.
+  #[error("source content exceeds the byte limit")]
+  ResourceLimit,
   /// The provider failed transiently and the command may be retried.
   #[error("source revision provider is temporarily unavailable")]
   Transient,
+  /// The adapter's own time limit elapsed.
+  #[error("source revision resolution timed out")]
+  TimedOut,
   /// Resolution was cooperatively cancelled.
   #[error("source revision resolution was cancelled")]
   Cancelled,
@@ -211,6 +220,9 @@ pub enum ManualTriggerInputError {
   /// Effective Project policy does not allow the selected runtime class.
   #[error("runtime is not allowed by effective project policy")]
   RuntimeNotAllowed,
+  /// The selected Build Configuration needs a managed Factory Run for preparation.
+  #[error("build configuration requires a Factory Run to prepare its environment")]
+  FactoryEnvironmentRequired,
   /// Configuration and effective Project policy share no eligible Agent Pool.
   #[error("configuration and project policy share no allowed agent pool")]
   NoAllowedPool,
@@ -274,13 +286,20 @@ impl ManualTriggerError {
       Self::Context(ManualTriggerContextError::Store(StoreError::NotFound { .. })) => ApplicationFailure::NotFound,
       Self::Context(ManualTriggerContextError::Store(StoreError::Unavailable))
       | Self::Context(ManualTriggerContextError::Policy(EffectiveProjectPolicySourceError::Unavailable))
-      | Self::Revision(RevisionResolutionError::Transient | RevisionResolutionError::Unavailable)
+      | Self::Revision(
+        RevisionResolutionError::Transient | RevisionResolutionError::TimedOut | RevisionResolutionError::Unavailable,
+      )
       | Self::Store(StoreError::Unavailable) => ApplicationFailure::Unavailable,
       Self::Context(ManualTriggerContextError::Store(StoreError::Conflict { .. } | StoreError::Duplicate { .. }))
       | Self::Store(StoreError::Conflict { .. } | StoreError::Duplicate { .. }) => ApplicationFailure::Conflict,
       Self::Context(ManualTriggerContextError::Policy(EffectiveProjectPolicySourceError::Invalid))
       | Self::Context(ManualTriggerContextError::Store(_))
-      | Self::Revision(RevisionResolutionError::Invalid | RevisionResolutionError::Cancelled)
+      | Self::Revision(
+        RevisionResolutionError::Invalid
+        | RevisionResolutionError::CandidateBundleInvalid
+        | RevisionResolutionError::ResourceLimit
+        | RevisionResolutionError::Cancelled,
+      )
       | Self::Store(_)
       | Self::SnapshotEncoding
       | Self::JobSpec(_) => ApplicationFailure::Internal,

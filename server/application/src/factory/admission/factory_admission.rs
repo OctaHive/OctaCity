@@ -672,14 +672,19 @@ pub(crate) fn installed_source_scope(
 
 pub(crate) fn map_revision_error(error: RevisionResolutionError) -> ApplicationError {
   match error {
-    RevisionResolutionError::NotFound | RevisionResolutionError::Invalid => ApplicationError::invalid(),
+    RevisionResolutionError::NotFound
+    | RevisionResolutionError::Invalid
+    | RevisionResolutionError::CandidateBundleInvalid
+    | RevisionResolutionError::ResourceLimit => ApplicationError::invalid(),
     // Missing resolver/integration support is an installation prerequisite, not
     // a transient provider failure that another identical scan can repair.
     RevisionResolutionError::Unavailable => ApplicationError::SourceDependency {
       class: octacity_server_store::WorkSourceFailure::InvalidConfiguration,
       retry_after_millis: None,
     },
-    RevisionResolutionError::Transient | RevisionResolutionError::Cancelled => ApplicationError::unavailable(),
+    RevisionResolutionError::Transient | RevisionResolutionError::TimedOut | RevisionResolutionError::Cancelled => {
+      ApplicationError::unavailable()
+    }
   }
 }
 

@@ -3818,6 +3818,26 @@ export const ruMessages = {
     'Исходные материалы защищённой проверки отсутствуют или истёк срок их хранения.',
   'factory.buildPreparation.pr_rework_verification_mismatch':
     'Исходные материалы защищённой проверки или verifier отличаются от закреплённых за этим Run.',
+  'factory.buildPreparation.dependency_adapter_unavailable':
+    'На сервере недоступен утверждённый адаптер подготовки зависимостей.',
+  'factory.buildPreparation.dependency_manifest_invalid':
+    'Манифест зависимостей отсутствует или имеет неверный формат.',
+  'factory.buildPreparation.dependency_candidate_invalid':
+    'Сохранённый Git-кандидат не удалось проверить относительно его базовой ревизии.',
+  'factory.buildPreparation.dependency_source_denied':
+    'Источник зависимости не разрешён или перенаправил запрос.',
+  'factory.buildPreparation.dependency_integrity_mismatch':
+    'Размер или дайджест зависимости либо сохранённого входа Build отличается от ожидаемого.',
+  'factory.buildPreparation.dependency_preparation_timeout':
+    'Подготовка зависимостей превысила лимит времени.',
+  'factory.buildPreparation.dependency_download_interrupted':
+    'Загрузка зависимости прервалась до получения полного файла.',
+  'factory.buildPreparation.dependency_resource_limit':
+    'Набор зависимостей превысил лимит объёма или количества файлов.',
+  'factory.buildPreparation.dependency_download_unavailable':
+    'Требуемая зависимость или сохранённый вход Build недоступны.',
+  'factory.buildPreparation.dependency_invocation_mismatch':
+    'Установленная задача отличается от утверждённой для этого окружения.',
   'factory.validationRejection.validation_inputs_unavailable':
     'Не удалось восстановить материалы, на которых выполнялась проверка.',
   'factory.validationRejection.validation_evidence_expired':

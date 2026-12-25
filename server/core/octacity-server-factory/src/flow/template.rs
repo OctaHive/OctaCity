@@ -159,7 +159,7 @@ impl FlowDefinitionTemplate {
   /// Expands local schema choices under depth, node-count and encoded-size ceilings.
   /// Consumers get concrete content-addressed contracts; aliases grant no authority.
   pub fn data_schemas(&self) -> Result<BTreeMap<FactoryKey, FlowDataSchema>, FactoryError> {
-    if self.schemas.is_empty() || self.schemas.len() > MAX_FLOW_SCHEMA_ENTRIES {
+    if self.schemas.is_empty() || self.schemas.len() > MAX_FLOW_DATA_SCHEMAS {
       return Err(invalid());
     }
     self
@@ -224,9 +224,7 @@ impl FlowDefinitionTemplate {
     version: FlowDefinitionVersion,
     profiles: Option<&BTreeMap<FactoryKey, FlowBuildBinding>>,
   ) -> Result<PublishedFlowTemplate, FactoryError> {
-    if self.schemas.is_empty()
-      || self.schemas.len() > MAX_FLOW_SCHEMA_ENTRIES
-      || self.nodes.len() > MAX_FLOW_DEFINITION_NODES
+    if self.nodes.len() > MAX_FLOW_DEFINITION_NODES
       || self.deliverable_policies.len() > MAX_FLOW_SCHEMA_ENTRIES
       || serde_json::to_vec(self).map_err(|_| invalid())?.len() > MAX_FLOW_DATA_BYTES
     {

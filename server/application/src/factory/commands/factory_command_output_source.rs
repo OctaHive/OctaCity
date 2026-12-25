@@ -166,6 +166,7 @@ struct InspectedAttempt {
   usage: BudgetUsage,
   succeeded: bool,
   observed_at: Timestamp,
+  input_snapshot: serde_json::Value,
   program: FactoryManagedJobProgram,
   candidate_instruction: Option<octacity_protocol::ChangeSetMaterializationV3>,
 }
@@ -308,6 +309,7 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
         && job.state == JobState::Succeeded,
       snapshot,
       observed_at: now,
+      input_snapshot: build.build.input_snapshot,
       program,
       candidate_instruction: managed
         .factory()
@@ -381,6 +383,7 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
       uploads,
       usage,
       observed_at: now,
+      input_snapshot,
       program,
       candidate_instruction,
       ..
@@ -483,7 +486,15 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
         .authorize(&snapshot.work, &snapshot.admitted_flow, intent.input())
         .map_err(|_| Invalid)?;
     }
-    let expected = compiled.managed_program(program.protected_inputs.clone())?;
+    let expected = compiled.managed_program(
+      crate::factory::execution::factory_environment_inputs::without_prepared_dependencies(
+        program.protected_inputs.clone(),
+        &intent,
+        &snapshot.admitted_flow,
+        &profile.pipeline_node,
+        &input_snapshot,
+      )?,
+    )?;
     let expected_materialization = if let Some(validation) = validation {
       Some(validation.wire_inputs(&[]).map_err(|_| Invalid)?.0)
     } else {

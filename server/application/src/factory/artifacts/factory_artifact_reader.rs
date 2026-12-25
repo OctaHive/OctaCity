@@ -27,6 +27,31 @@ pub struct ReadFactoryArtifact {
   /// Exclusive end of the requested read window that retention must cover.
   pub required_until: Timestamp,
 }
+
+pub(crate) enum ArtifactReadError {
+  Selection(ApplicationError),
+  NotRetained,
+  Integrity,
+  Storage(ArtifactStoreError),
+}
+impl ArtifactReadError {
+  /// Only definitive failures become a preparation receipt. Backend outages remain retryable.
+  pub(crate) fn environment_failure(&self) -> Option<octacity_server_factory::FlowPreparationFailure> {
+    use octacity_server_factory::FlowPreparationFailure::*;
+    Some(match self {
+      Self::NotRetained | Self::Storage(ArtifactStoreError::NotFound) => DependencyDownloadUnavailable,
+      Self::Integrity | Self::Storage(ArtifactStoreError::Integrity { .. }) => DependencyIntegrityMismatch,
+      Self::Storage(ArtifactStoreError::TimedOut { .. }) => DependencyPreparationTimeout,
+      Self::Storage(ArtifactStoreError::Invalid { .. }) => DependencyResourceLimit,
+      Self::Selection(error) => match error.classification() {
+        crate::ApplicationFailure::NotFound => DependencyDownloadUnavailable,
+        crate::ApplicationFailure::Invalid => DependencyManifestInvalid,
+        _ => return None,
+      },
+      Self::Storage(ArtifactStoreError::Backend { .. }) => return None,
+    })
+  }
+}
 /// Published metadata and verified bytes; construction remains inside the reader.
 pub struct FactoryRetainedArtifact {
   record: ArtifactRecord,
@@ -172,6 +197,15 @@ impl<A: ArtifactRecordStore, S: BuildQueryStore, B: ArtifactByteReader> FactoryA
       .await
   }
 
+  /// Reads selected evidence under the same retention and ownership checks while
+  /// preserving storage classifications for the preparation receipt.
+  pub(crate) async fn read_preparation_evidence(
+    &self,
+    request: ReadFactoryArtifact,
+  ) -> Result<FactoryRetainedArtifact, ArtifactReadError> {
+    self.read_checked(request, ArtifactReadPolicy::RetainedEvidence).await
+  }
+
   /// Reads an immutable capture manifest for trusted preparation.
   pub(crate) async fn read_capture_manifest(
     &self,
@@ -189,6 +223,25 @@ impl<A: ArtifactRecordStore, S: BuildQueryStore, B: ArtifactByteReader> FactoryA
       .map_err(|_| ApplicationError::invalid())
   }
 
+  pub(crate) async fn read_published_execution_input(
+    &self,
+    input: &octacity_server_store::PublishedExecutionInput,
+  ) -> Result<Vec<u8>, ArtifactReadError> {
+    let object = ArtifactObject::new(
+      input.artifact_id,
+      input.upload_id,
+      input.size_bytes,
+      input.digest.to_string(),
+      input.media_type.as_str(),
+    )
+    .map_err(|_| ArtifactReadError::Integrity)?;
+    self
+      .bytes
+      .read_published(&object, MAX_ARTIFACT_READ_BYTES)
+      .await
+      .map_err(ArtifactReadError::Storage)
+  }
+
   /// Reads an explicitly selected input that can be rendered as model Context.
   pub(super) async fn read_model_input(
     &self,
@@ -202,6 +255,28 @@ impl<A: ArtifactRecordStore, S: BuildQueryStore, B: ArtifactByteReader> FactoryA
     request: ReadFactoryArtifact,
     policy: ArtifactReadPolicy,
   ) -> Result<FactoryRetainedArtifact, ApplicationError> {
+    self
+      .read_checked(request, policy)
+      .await
+      .map_err(|error| match (policy, error) {
+        (_, ArtifactReadError::Selection(error)) => error,
+        (_, ArtifactReadError::NotRetained) => ApplicationError::invalid(),
+        (
+          ArtifactReadPolicy::RetainedEvidence,
+          ArtifactReadError::Integrity
+          | ArtifactReadError::Storage(
+            ArtifactStoreError::NotFound | ArtifactStoreError::Integrity { .. } | ArtifactStoreError::Invalid { .. },
+          ),
+        ) => ApplicationError::invalid(),
+        _ => ApplicationError::unavailable(),
+      })
+  }
+
+  async fn read_checked(
+    &self,
+    request: ReadFactoryArtifact,
+    policy: ArtifactReadPolicy,
+  ) -> Result<FactoryRetainedArtifact, ArtifactReadError> {
     let upload = self.retained_upload(&request, policy).await?;
     let record = upload.artifact;
     let identity = record.identity();
@@ -212,25 +287,13 @@ impl<A: ArtifactRecordStore, S: BuildQueryStore, B: ArtifactByteReader> FactoryA
       identity.digest.to_string(),
       upload.transport_media_type.as_str(),
     )
-    .map_err(|_| ApplicationError::invalid())?;
+    .map_err(|_| ArtifactReadError::Selection(ApplicationError::invalid()))?;
     let bytes = self
       .bytes
       .read_published(&object, request.maximum_bytes)
       .await
-      .map_err(|error| match (policy, error) {
-        (
-          ArtifactReadPolicy::RetainedEvidence,
-          ArtifactStoreError::NotFound | ArtifactStoreError::Integrity { .. } | ArtifactStoreError::Invalid { .. },
-        ) => ApplicationError::invalid(),
-        _ => ApplicationError::unavailable(),
-      })?;
-    let verified = VerifiedFactoryArtifact::new(identity.clone(), bytes).map_err(|_| {
-      if policy == ArtifactReadPolicy::RetainedEvidence {
-        ApplicationError::invalid()
-      } else {
-        ApplicationError::unavailable()
-      }
-    })?;
+      .map_err(ArtifactReadError::Storage)?;
+    let verified = VerifiedFactoryArtifact::new(identity.clone(), bytes).map_err(|_| ArtifactReadError::Integrity)?;
     Ok(FactoryRetainedArtifact { record, verified })
   }
 
@@ -238,6 +301,20 @@ impl<A: ArtifactRecordStore, S: BuildQueryStore, B: ArtifactByteReader> FactoryA
   /// Candidate bundles are transferred to the Agent using their signed immutable
   /// identity; their binary contents do not belong in model-context rendering.
   pub async fn read_record(&self, request: ReadFactoryArtifact) -> Result<ArtifactRecord, ApplicationError> {
+    self
+      .read_preparation_record(request)
+      .await
+      .map_err(|error| match error {
+        ArtifactReadError::Selection(error) => error,
+        _ => ApplicationError::invalid(),
+      })
+  }
+
+  /// Reads the immutable identity without fetching the content, retaining the cause of failure.
+  pub(super) async fn read_preparation_record(
+    &self,
+    request: ReadFactoryArtifact,
+  ) -> Result<ArtifactRecord, ArtifactReadError> {
     Ok(
       self
         .retained_upload(&request, ArtifactReadPolicy::Trusted)
@@ -271,38 +348,48 @@ impl<A: ArtifactRecordStore, S: BuildQueryStore, B: ArtifactByteReader> FactoryA
     &self,
     request: &ReadFactoryArtifact,
     policy: ArtifactReadPolicy,
-  ) -> Result<ArtifactUploadRecord, ApplicationError> {
+  ) -> Result<ArtifactUploadRecord, ArtifactReadError> {
+    let invalid = || ArtifactReadError::Selection(ApplicationError::invalid());
     if request.artifact.encoded_size() > request.maximum_bytes
       || request.maximum_bytes > MAX_ARTIFACT_READ_BYTES
       || request.required_until <= request.observed_at
     {
-      return Err(ApplicationError::invalid());
+      return Err(invalid());
     }
     let upload = self
       .artifacts
       .published_artifact(request.artifact.artifact_id())
-      .await?;
+      .await
+      .map_err(|error| ArtifactReadError::Selection(error.into()))?;
     let record = &upload.artifact;
     let identity = record.identity();
+    // Regular output files are uploaded unchanged as binary, independently
+    // of their logical JSON/trace media type. No other transport conversion is supported.
+    if record
+      .published_at()
+      .is_none_or(|published| published > request.observed_at)
+      || (upload.transport_media_type != identity.media_type
+        && upload.transport_media_type.as_str() != "application/octet-stream")
+    {
+      return Err(invalid());
+    }
+    let build = self
+      .verify_record_reference(request, record)
+      .await
+      .map_err(ArtifactReadError::Selection)?;
     if !record.state().is_visible()
-      || record
-        .published_at()
-        .is_none_or(|published| published > request.observed_at)
       || identity
         .retention
         .delete_after()
         .is_some_and(|deadline| deadline < request.required_until)
-      // Regular output files are uploaded unchanged as binary, independently
-      // of their logical JSON/trace media type. Other transport conversions
-      // remain unsupported; this reader never unpacks or transforms content.
-      || (upload.transport_media_type != identity.media_type
-        && upload.transport_media_type.as_str() != "application/octet-stream")
     {
-      return Err(ApplicationError::invalid());
+      return Err(ArtifactReadError::NotRetained);
     }
-    let build = self.verify_record_reference(request, record).await?;
     if policy == ArtifactReadPolicy::Model {
-      self.verify_disclosable_build_output(record, &build).await?;
+      self
+        .verify_disclosable_build_output(record, &build)
+        .await
+        .map_err(ArtifactReadError::Selection)?;
     }
     Ok(upload)
   }

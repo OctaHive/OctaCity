@@ -11,6 +11,7 @@
 
 mod config;
 mod git;
+mod git_process;
 mod protocol_io;
 
 pub use config::{GitAdapterConfig, GitAdapterConfigError};

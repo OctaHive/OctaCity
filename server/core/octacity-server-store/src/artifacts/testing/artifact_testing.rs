@@ -62,6 +62,15 @@ impl InMemoryArtifactRecordStore {
     self
   }
 
+  /// Simulates removal of a published artifact while its Build lineage remains retained.
+  pub fn remove_published_artifact(&self, id: ArtifactId) {
+    let mut state = self.state.lock().unwrap();
+    assert!(state.records.remove(&id).is_some());
+    state
+      .uploads
+      .retain(|_, upload| upload.artifact.identity().artifact_id != id);
+  }
+
   fn require_lease(
     &self,
     access: LeaseAccess,

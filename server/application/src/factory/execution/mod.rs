@@ -11,6 +11,8 @@ pub(crate) mod factory_decision_signal;
 pub(crate) mod factory_decision_signal_node;
 pub(crate) mod factory_decision_signal_plan;
 pub(crate) mod factory_decision_signal_receipts;
+pub(crate) mod factory_dependency_preparation;
+pub(crate) mod factory_environment_inputs;
 pub(crate) mod factory_flow;
 pub(crate) mod factory_job_spec;
 pub(crate) mod factory_node;

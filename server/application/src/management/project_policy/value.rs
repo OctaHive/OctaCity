@@ -124,6 +124,12 @@ pub struct ProjectPolicyDefinition {
   /// Provider-neutral execution-target inheritance instruction.
   #[serde(default = "deny_provider_neutral_execution")]
   pub execution_targets: PolicyDirective<BTreeSet<ProjectExecutionTarget>>,
+  /// Reviewed Project-local environment bindings for new Build Configuration versions.
+  #[serde(
+    default,
+    skip_serializing_if = "octacity_server_store::ProjectEnvironmentBindings::is_empty"
+  )]
+  pub environment_bindings: octacity_server_store::ProjectEnvironmentBindings,
   /// Cache inheritance instruction.
   pub cache: PolicyDirective<CachePolicy>,
   /// Artifact inheritance instruction.

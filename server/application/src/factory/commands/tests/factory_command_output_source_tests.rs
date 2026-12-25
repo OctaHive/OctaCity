@@ -118,6 +118,9 @@ impl FactoryExecutionInputStore for Inputs {
   }
 }
 
+#[path = "factory_environment_replay_tests.rs"]
+mod environment_replay;
+
 struct Fixture {
   lease: LeaseAccess,
   runs: Arc<InMemoryFactoryConfigurationStore>,
@@ -1408,36 +1411,47 @@ fn retained_command_output_rejects_a_template_signed_for_another_ordinary_build(
   });
 }
 
+async fn retained_command_candidate_fixture(
+  configure: impl FnOnce(&mut FactoryCommandBuildProfile),
+) -> (
+  FactoryCommandBuildProfile,
+  crate::factory_candidate_context_test_support::CandidateContextFixture,
+) {
+  let work = fixtures::work();
+  let (_, _, mut profile) = crate::factory::commands::tests::factory_command_tests::command_fixture();
+  configure_profile(&mut profile, &work);
+  configure(&mut profile);
+  profile.candidate_capture_tool = Some(fixtures::reference("git.capture"));
+  let mut binding = fixtures::binding(work.subject().project_id());
+  binding.tool = profile.executor.clone();
+  binding.plugin = profile.plugin.clone();
+  binding.model_or_tool = profile.identity.clone();
+  binding.build_configuration = profile.build_configuration.clone();
+  binding.task_digest = profile.task_digest();
+  binding.result_output = profile.outputs[0].kind().clone();
+  let candidate = crate::factory_candidate_context_test_support::candidate_context_fixture_with_consumer(
+    crate::factory_candidate_context_test_support::ReadonlyCandidateFixtureProfile {
+      build_configuration: profile.build_configuration.clone(),
+      work,
+      permissions: profile.project_permissions.clone(),
+      toolchain: FactoryTaskToolchain {
+        plugin: profile.plugin.clone(),
+        executable: profile.executor.clone(),
+        model: profile.identity.clone(),
+      },
+      credentials: crate::factory::codex::tests::factory_codex_tests::credential_profiles(),
+      instructions: FactoryText::new("Only the declared retained candidate is selected.").unwrap(),
+    },
+    Some((FlowNodeKind::BuildCommand, binding)),
+  )
+  .await;
+  (profile, candidate)
+}
+
 #[test]
 fn retained_command_candidate_outputs_match_the_exact_persisted_source_and_compiler_inputs() {
   crate::factory::admission::tests::factory_admission_tests::run_ready(async {
-    let work = fixtures::work();
-    let (_, _, mut profile) = crate::factory::commands::tests::factory_command_tests::command_fixture();
-    configure_profile(&mut profile, &work);
-    profile.candidate_capture_tool = Some(fixtures::reference("git.capture"));
-    let mut binding = fixtures::binding(work.subject().project_id());
-    binding.tool = profile.executor.clone();
-    binding.plugin = profile.plugin.clone();
-    binding.model_or_tool = profile.identity.clone();
-    binding.build_configuration = profile.build_configuration.clone();
-    binding.task_digest = profile.task_digest();
-    binding.result_output = profile.outputs[0].kind().clone();
-    let candidate = crate::factory_candidate_context_test_support::candidate_context_fixture_with_consumer(
-      crate::factory_candidate_context_test_support::ReadonlyCandidateFixtureProfile {
-        build_configuration: profile.build_configuration.clone(),
-        work,
-        permissions: profile.project_permissions.clone(),
-        toolchain: FactoryTaskToolchain {
-          plugin: profile.plugin.clone(),
-          executable: profile.executor.clone(),
-          model: profile.identity.clone(),
-        },
-        credentials: crate::factory::codex::tests::factory_codex_tests::credential_profiles(),
-        instructions: FactoryText::new("Only the declared retained candidate is selected.").unwrap(),
-      },
-      Some((FlowNodeKind::BuildCommand, binding)),
-    )
-    .await;
+    let (profile, candidate) = retained_command_candidate_fixture(|_| {}).await;
     let source = Arc::new(FactoryStoredCandidateContextSource::new(
       candidate.runs.clone(),
       candidate.source.clone(),

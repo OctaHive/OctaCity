@@ -66,7 +66,7 @@ impl ImmutableReference {
 }
 
 /// Exact Project-owned Build Configuration version used by a Factory stage.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BuildConfigurationRef {
   id: BuildConfigurationId,

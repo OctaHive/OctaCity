@@ -287,6 +287,32 @@ fn secret_profile_outside_effective_policy_is_rejected_before_side_effects() {
 }
 
 #[test]
+fn ordinary_trigger_explains_that_a_prepared_environment_requires_factory() {
+  run(async {
+    let mut fixture = fixture();
+    fixture.context.configuration.definition.environment =
+      Some(serde_json::from_value(json!({"project_policy_version":1,"nodes":{"root":"checks"}})).unwrap());
+    let store = Arc::new(RecordingStore::default());
+    let resolver = Arc::new(RecordingResolver::succeed("unused"));
+    let service = ManualTriggerService::new(
+      store.clone(),
+      Arc::new(StaticContext(fixture.context)),
+      resolver.clone(),
+    );
+    let error = service
+      .accept_management(fixture.command, time(200), management_audit())
+      .await
+      .unwrap_err();
+    assert!(matches!(
+      error,
+      ManualTriggerError::Invalid(ManualTriggerInputError::FactoryEnvironmentRequired)
+    ));
+    assert!(resolver.requests.lock().unwrap().is_empty());
+    assert!(store.requests.lock().unwrap().is_empty());
+  });
+}
+
+#[test]
 fn provider_neutral_runtime_requires_an_exact_project_execution_target() {
   run(async {
     let mut fixture = fixture();

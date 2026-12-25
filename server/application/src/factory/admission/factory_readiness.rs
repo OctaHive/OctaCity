@@ -228,6 +228,7 @@ impl<S: FactoryConfigurationStore + FactoryRuntimeSettingsStore> ManagementQuery
         .ok_or_else(ApplicationError::invalid)?,
     )
     .map_err(|_| ApplicationError::invalid())?;
+    let mut placement_checks = None;
     let mut checks = vec![check(
       "configuration",
       if target.is_enabled() { Ready } else { Blocked },
@@ -352,23 +353,26 @@ impl<S: FactoryConfigurationStore + FactoryRuntimeSettingsStore> ManagementQuery
         .flat_map(|d| d.nodes())
         .any(|node| node.is_required() && node.build_bindings().next().is_some())
       {
-        checks.push(match &self.placement {
+        match &self.placement {
           Some(placement) => {
-            placement
-              .observe(placement::PlacementObservation {
-                context,
-                policy: self.policy.as_ref(),
-                target: &target,
-                repository: &repository,
-                now,
-                end,
-                maximum_age: self.maximum_age,
-                choices: installation.as_ref().ok(),
-              })
-              .await
+            placement_checks = Some((
+              checks.len(),
+              placement
+                .observe(placement::PlacementObservation {
+                  context,
+                  policy: self.policy.as_ref(),
+                  target: &target,
+                  repository: &repository,
+                  now,
+                  end,
+                  maximum_age: self.maximum_age,
+                  choices: installation.as_ref().ok(),
+                })
+                .await,
+            ));
           }
-          None => check("agent", Unknown, "qualification_unobserved", true, now, end),
-        });
+          None => checks.push(check("agent", Unknown, "qualification_unobserved", true, now, end)),
+        }
       }
       for definition in target.flow().closure.definitions() {
         for node in definition.nodes().iter().filter(|n| n.is_required()) {
@@ -498,6 +502,12 @@ impl<S: FactoryConfigurationStore + FactoryRuntimeSettingsStore> ManagementQuery
       }
     }
     checks.push(check("native_write", Unknown, "unverified", false, now, end));
+    if let Some((index, placement)) = placement_checks {
+      checks.splice(
+        index..index,
+        placement.visible_checks(context, self.policy.as_ref()).await,
+      );
+    }
     visible(ManagementResourceKind::Project, project.to_string()).await?;
     visible(ManagementResourceKind::FactoryConfiguration, query.id.to_string()).await?;
     visible(ManagementResourceKind::Repository, repository.id.to_string()).await?;
@@ -572,7 +582,7 @@ fn check(
 ) -> FactoryReadinessCheck {
   FactoryReadinessCheck {
     subject: None,
-    remediation: remediation(aspect).into(),
+    remediation: remediation(aspect, reason).into(),
     aspect: aspect.into(),
     reason: reason.into(),
     state,
@@ -605,6 +615,7 @@ fn observation_count(target: &FactoryConfiguration) -> usize {
     .flat_map(|definition| definition.nodes())
     .filter(|node| node.is_required())
   {
+    // At most one environment observation per required Build step.
     count = count.saturating_add(usize::from(node.build_bindings().next().is_some()));
     count = count.saturating_add(usize::from(node.action().is_some()));
     if let Some(context) = node.context_binding() {
@@ -620,13 +631,16 @@ fn observation_count(target: &FactoryConfiguration) -> usize {
   count
 }
 
-fn remediation(aspect: &str) -> &'static str {
+fn remediation(aspect: &str, reason: &str) -> &'static str {
   match aspect {
     "configuration" => "review_configuration",
     "repository" | "publication_target" => "review_repository",
     "installation" => "restore_runtime",
     "project_policies" => "review_project_policies",
     "agent" => "enroll_compatible_agent",
+    "environment" if reason == "dependency_adapter_unavailable" => "restore_dependency_preparation",
+    "environment" if reason == "dependency_source_denied" => "review_dependency_sources",
+    "environment" => "review_environment_binding",
     "context" => "retain_context",
     "model_authentication" => "review_model_credentials",
     "source" => "review_source",

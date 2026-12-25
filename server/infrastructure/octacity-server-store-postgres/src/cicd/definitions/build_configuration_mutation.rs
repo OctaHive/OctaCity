@@ -1,10 +1,11 @@
 use octacity_server_domain::{
   BuildConfigurationId, BuildConfigurationName, BuildConfigurationVersion, EntityKind, ProjectId,
 };
+use octacity_server_pipeline::PipelineDag;
 use octacity_server_store::{
   BuildConfigurationDefinition, BuildConfigurationMutationOutcome, CreateBuildConfiguration, MutationAuditContext,
-  MutationDisposition, PublishBuildConfigurationVersion, PublishedBuildConfiguration, RetryClass, StoreError,
-  StoreOperation,
+  MutationDisposition, ProjectEnvironmentBindings, PublishBuildConfigurationVersion, PublishedBuildConfiguration,
+  RetryClass, StoreError, StoreInputError, StoreOperation,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -235,6 +236,31 @@ async fn require_references(
   .map_err(unavailable)?;
   if !pipeline_exists {
     return Err(not_found(EntityKind::Pipeline));
+  }
+  if let Some(environment) = &definition.environment {
+    let policy_version = number(environment.project_policy_version.get(), operation)?;
+    let documents: Option<(Option<Json<ProjectEnvironmentBindings>>, Json<PipelineDag>)> = sqlx::query_as(
+      "SELECT policy.policy -> 'environment_bindings', pipeline.dag_snapshot \
+       FROM project_policy_versions AS policy \
+       JOIN pipeline_versions AS pipeline ON pipeline.pipeline_id = $3 AND pipeline.version = $4 \
+       WHERE policy.project_id = $1 AND policy.version = $2",
+    )
+    .bind(project_id.as_uuid())
+    .bind(policy_version)
+    .bind(definition.pipeline_id.as_uuid())
+    .bind(pipeline_version)
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(unavailable)?;
+    let Some((Some(Json(bindings)), Json(pipeline))) = documents else {
+      return Err(StoreError::InvalidInput {
+        operation,
+        source: StoreInputError::InvalidEnvironmentBinding,
+      });
+    };
+    definition
+      .validate_environment_bindings(&bindings, &pipeline)
+      .map_err(|source| StoreError::InvalidInput { operation, source })?;
   }
 
   let pool_ids: Vec<_> = definition.allowed_pools.iter().map(|pool| pool.as_uuid()).collect();

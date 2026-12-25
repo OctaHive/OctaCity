@@ -10,6 +10,8 @@ use crate::{BuildSourceSelection, EffectiveProjectPolicy, JobSpecToolchainPolicy
 pub(crate) struct BuildInputSnapshot {
   pub(crate) parameters: BTreeMap<String, Value>,
   pub(crate) source: BuildSourceSelection,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub(crate) environment: Option<crate::factory::execution::factory_environment_inputs::FactoryEnvironmentReceipt>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]

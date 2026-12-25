@@ -45,6 +45,7 @@ octacity-server-delivery = { path = "../infrastructure/octacity-server-delivery"
 octacity-webhook-provider-protocol = { path = "../protocols/octacity-webhook-provider-protocol" }
 serde.workspace = true
 serde_json.workspace = true
+reqwest.workspace = true
 sha2.workspace = true
 hex.workspace = true
 sqlx.workspace = true
@@ -68,7 +69,6 @@ octacity-server-pipeline = { path = "../core/octacity-server-pipeline" }
 octacity-server-orchestrator = { path = "../core/octacity-server-orchestrator" }
 octacity-server-artifacts = { path = "../core/octacity-server-artifacts" }
 octacity-server-store = { path = "../core/octacity-server-store", features = ["test-support"] }
-reqwest.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tower = { workspace = true, features = ["util"] }

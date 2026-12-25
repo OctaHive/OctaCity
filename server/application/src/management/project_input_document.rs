@@ -132,9 +132,9 @@ impl<S: ProjectTextInputStore + ProjectDocumentInputStore + 'static, B: Artifact
       .read_files(&repository, &selection.revision, &selection.paths, MAX_BYTES as u32)
       .await
       .map_err(|error| match error {
-        crate::RevisionResolutionError::NotFound | crate::RevisionResolutionError::Invalid => {
-          ApplicationError::invalid()
-        }
+        crate::RevisionResolutionError::NotFound
+        | crate::RevisionResolutionError::Invalid
+        | crate::RevisionResolutionError::ResourceLimit => ApplicationError::invalid(),
         _ => ApplicationError::unavailable(),
       })?;
     if files.len() != selection.paths.len() || selection.paths.iter().any(|path| !files.contains_key(path)) {

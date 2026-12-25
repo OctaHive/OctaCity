@@ -236,6 +236,17 @@ impl PipelineDiscoveryStore for PostgresStore {
 
 #[async_trait]
 impl ConfigurationStore for PostgresStore {
+  async fn project_environment_bindings(
+    &self,
+    project: octacity_server_domain::ProjectId,
+    version: octacity_server_domain::ProjectPolicyVersion,
+  ) -> Result<octacity_server_store::ProjectEnvironmentBindings, StoreError> {
+    let version = i64::try_from(version.get()).map_err(|_| StoreError::Unavailable)?;
+    crate::cicd::definitions::configuration_query::project_environment_bindings(self.pool(), project, &[version])
+      .await?
+      .remove(&version)
+      .ok_or(StoreError::Unavailable)
+  }
   async fn create_repository(
     &self,
     request: ManagementMutation<CreateRepository>,

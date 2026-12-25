@@ -80,6 +80,21 @@ impl InMemoryFactoryConfigurationStore {
     Ok(())
   }
 
+  /// Records a fixture's immutable Build environment independently of installed capabilities.
+  pub fn seed_factory_build_environment(
+    &self,
+    build: &octacity_server_factory::BuildConfigurationRef,
+    environment: octacity_server_factory::FlowEnvironmentPin,
+  ) -> Result<(), StoreError> {
+    self.lock()?.build_environments.push((build.clone(), environment));
+    Ok(())
+  }
+
+  /// Number of exact Build references read by admission's environment lookup.
+  pub fn factory_build_environment_read_count(&self) -> Result<usize, StoreError> {
+    Ok(self.lock()?.build_environment_reads)
+  }
+
   /// Enables Factory mode for one seeded Project with trusted exact choices.
   pub fn enable_project(&self, project_id: ProjectId, choices: FactoryConfigurationChoices) -> Result<(), StoreError> {
     let mut state = self.lock()?;
@@ -261,6 +276,11 @@ impl InMemoryFactoryConfigurationStore {
 
 #[derive(Default)]
 pub(crate) struct FactoryConfigurationMemoryState {
+  build_environment_reads: usize,
+  build_environments: Vec<(
+    octacity_server_factory::BuildConfigurationRef,
+    octacity_server_factory::FlowEnvironmentPin,
+  )>,
   pub(crate) runtime_settings:
     crate::factory::authoring::testing::factory_runtime_settings_testing::RuntimeSettingsMemoryState,
   pub(crate) role_invocations: BTreeMap<FactoryDigest, crate::RetainedFactoryRoleInvocation>,
@@ -349,6 +369,27 @@ impl ManagementAuditProbe for InMemoryFactoryConfigurationStore {
 
 #[async_trait]
 impl FactoryConfigurationStore for InMemoryFactoryConfigurationStore {
+  async fn factory_build_environments(
+    &self,
+    project: ProjectId,
+    builds: &[&octacity_server_factory::BuildConfigurationRef],
+  ) -> Result<Vec<Option<octacity_server_factory::FlowEnvironmentPin>>, StoreError> {
+    let mut state = self.lock()?;
+    state.build_environment_reads += builds.len();
+    Ok(
+      builds
+        .iter()
+        .map(|build| {
+          state
+            .build_environments
+            .iter()
+            .find(|(reference, _)| reference.project_id() == project && reference == *build)
+            .map(|(_, pin)| pin.clone())
+        })
+        .collect(),
+    )
+  }
+
   async fn replay_factory_configuration_mutation(
     &self,
     request: ManagementMutation<ReplayFactoryConfigurationMutation>,

@@ -81,6 +81,50 @@ adapter also fails the whole `read_files` request if any selected path is a
 symbolic link or another non-regular entry. A single `read_file` request can
 still return the stored link target for browsing.
 
+An adapter that also advertises `read_candidate_files` accepts `candidate`
+in `read_files`. The descriptor supplies `base_revision`, `parent_revision`,
+`size_bytes` and `sha256` for a retained Git bundle. The request's `revision`
+is the candidate commit. The verified host stages at most 64 MiB in the
+operation's private directory and supplies the bundle path through
+`OCTACITY_VCS_CANDIDATE_BUNDLE`.
+The protocol carries no filesystem path or bundle bytes. The Git adapter streams
+the staged file to verify its identity, checks its single advertised head, and
+verifies its prerequisites before importing into a disposable bare repository.
+It then checks that the advertised object is a commit, and verifies its parent
+and base ancestry before reading regular files. An object of another type,
+incompatible ancestry or explicit pack corruption returns the permanent
+`candidate_bundle_invalid` failure. An unresolved thin-pack delta also rejects
+the bundle when the verified clone has a complete object store. If the clone
+uses a promisor remote, an unresolved delta stays retryable because the missing
+object could still be unavailable from that remote. Temporary errors reading the
+staged bundle, validating against the local object store, or importing Git objects
+are retryable as `candidate_import_unavailable`. Repository and authentication
+failures are classified from Git's repository diagnostics. A local clone error
+keeps its retry classification even when its path contains those words.
+Adapters without this capability still serve ordinary `read_files` requests.
+
+The verified host offers a private `OCTACITY_VCS_SCRATCH_DIRECTORY`. An empty
+value means the workspace is unavailable. The adapter decides whether it needs
+one, and the host requires it for a staged bundle. A Git reference lookup can
+continue without scratch, while an operation requiring a bare clone returns a
+retryable storage error. The host owns the workspace through process cleanup,
+including after an adapter crash or a caller deadline. On Unix the host
+also sets the private launch variable `OCTACITY_VCS_HOST_CONTAINS_PROCESSES=1`.
+The Git adapter keeps its Git processes in the host's group so the host can
+terminate them even when the adapter crashes or cannot respond to cancellation.
+On Windows and when run standalone, the adapter uses a private process group
+for Git and its helpers. After Git exits, both streams share a five-second
+drain budget. The operation deadline still applies when the host runs the
+adapter. Git stdout limits apply to the requested data. While reading stderr,
+the adapter retains at most 64 KiB for classifying failures and drains excess
+diagnostics with a fixed-size read buffer. This limit also applies to standalone
+and Windows runs, independently of stdout. A drain timeout or truncation at the
+byte limit leaves only complete stderr lines for failure classification. A final
+line without a newline is used if stderr reached EOF within the limit, even if
+stdout is still open. A file read verifies the captured byte count against the
+Git tree entry and reports a retryable
+`git_blob_incomplete` failure if the counts differ.
+
 Reference and tree cursors are opaque. Clients must not parse them or construct
 new cursors from provider state. Pages contain at most 256 entries. One file
 fragment contains at most 1 MiB of decoded bytes and declares whether more data
@@ -142,9 +186,18 @@ the executable again. It starts one environment-cleared process, checks the
 digest a second time before writing the request, sends and receives one bounded
 newline-delimited frame, and requires a successful clean exit with no extra
 stdout or oversized stderr. Request correlation and operation-specific response
-semantics are checked by the protocol decoder. Timeout and caller cancellation
-first send a cooperative `cancel` command and then terminate the complete
-process group after a bounded grace period.
+semantics are checked by the protocol decoder. Workspace preparation, bundle
+staging and adapter execution share one operation deadline. The host gives the
+worker the bundle bytes when staging starts and cancels queued staging on
+timeout or caller cancellation. An in-flight filesystem call retains its
+workspace and can finish in the background. After the adapter stops, the host
+waits for workspace cleanup for up to the configured grace period, within the
+original deadline plus that grace. The cleanup worker continues past this wait
+if necessary, and the caller receives the recorded outcome. Once an adapter
+starts, a timeout or caller cancellation before a response frame sends a
+cooperative `cancel` command even if stdout has already closed. The host
+terminates the group after the bounded cleanup grace. After a response frame,
+stdin is closed and a timeout or cancellation stops the group directly.
 
 Host failures map to stable `invalid_request`, `unsupported`, `permanent`,
 `transient`, `cancelled`, and `protocol_fault` classes. Adapter failures retain

@@ -74,7 +74,10 @@ pub(super) fn validate_context_for(
       TriggerKind::Manual => ManualTriggerInputError::ManualTriggerNotAllowed,
     });
   }
-  crate::builds::build_configuration_policy::validate_configuration_policy(context).map_err(|error| {
+  if definition.environment.is_some() {
+    return Err(ManualTriggerInputError::FactoryEnvironmentRequired);
+  }
+  crate::builds::build_configuration_policy::validate_execution_policy(context).map_err(|error| {
     use crate::builds::build_configuration_policy::BuildConfigurationPolicyError as Policy;
     match error {
       Policy::RepositoryNotAllowed => ManualTriggerInputError::RepositoryNotAllowed,

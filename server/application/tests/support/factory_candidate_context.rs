@@ -18,6 +18,12 @@ fn time(value: i64) -> octacity_server_domain::Timestamp {
 pub(crate) struct CandidateFixtureBytes {
   values: std::collections::BTreeMap<octacity_server_domain::ArtifactId, Vec<u8>>,
   pub(crate) calls: std::sync::Mutex<Vec<octacity_server_domain::ArtifactId>>,
+  pub(crate) failure: std::sync::Mutex<
+    Option<(
+      octacity_server_domain::ArtifactId,
+      octacity_artifact_store::ArtifactStoreError,
+    )>,
+  >,
 }
 #[async_trait::async_trait]
 impl octacity_artifact_store::ArtifactByteReader for CandidateFixtureBytes {
@@ -27,6 +33,11 @@ impl octacity_artifact_store::ArtifactByteReader for CandidateFixtureBytes {
     _: u64,
   ) -> Result<Vec<u8>, octacity_artifact_store::ArtifactStoreError> {
     self.calls.lock().unwrap().push(object.artifact_id());
+    if let Some((id, error)) = *self.failure.lock().unwrap()
+      && id == object.artifact_id()
+    {
+      return Err(error);
+    }
     Ok(self.values[&object.artifact_id()].clone())
   }
 }
@@ -47,6 +58,11 @@ pub(crate) struct CandidateContextFixture {
   pub(crate) text: FactoryNodeBuildOutputDocument,
   pub(crate) calls: Vec<octacity_server_domain::ArtifactId>,
   pub(crate) bundle_id: octacity_server_domain::ArtifactId,
+  pub(crate) reader: std::sync::Arc<
+    FactoryArtifactReader<octacity_server_store::testing::InMemoryArtifactRecordStore, Builds, CandidateFixtureBytes>,
+  >,
+  pub(crate) bytes: std::sync::Arc<CandidateFixtureBytes>,
+  pub(crate) artifacts: std::sync::Arc<octacity_server_store::testing::InMemoryArtifactRecordStore>,
   pub(crate) manifest_id: octacity_server_domain::ArtifactId,
 }
 
@@ -647,8 +663,9 @@ pub(crate) async fn candidate_context_fixture_with_preparation(
       .map(|doc| (doc.record.identity().artifact_id, doc.bytes.clone()))
       .collect(),
     calls: Mutex::new(vec![]),
+    failure: Mutex::new(None),
   });
-  let mut reader = FactoryArtifactReader::new(artifacts, builds, bytes.clone());
+  let mut reader = FactoryArtifactReader::new(artifacts.clone(), builds, bytes.clone());
   if policy_selected {
     reader = reader.with_project_inputs(Arc::new(SelectedProjectInput(PublishedProjectInput {
       project_id: selected.subject().project_id(),
@@ -670,7 +687,7 @@ pub(crate) async fn candidate_context_fixture_with_preparation(
     })));
   }
   let reader = Arc::new(reader);
-  let source = Arc::new(FactoryCandidateContextSource::new(reader));
+  let source = Arc::new(FactoryCandidateContextSource::new(reader.clone()));
   let result = source
     .read(ReadFactoryCandidateContext {
       input: &selected,
@@ -694,5 +711,8 @@ pub(crate) async fn candidate_context_fixture_with_preparation(
     calls: bytes.calls.lock().unwrap().clone(),
     bundle_id: capture[0].record.identity().artifact_id,
     manifest_id: capture[1].record.identity().artifact_id,
+    reader,
+    bytes: bytes.clone(),
+    artifacts,
   }
 }
