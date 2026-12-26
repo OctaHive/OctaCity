@@ -270,20 +270,24 @@ async fn linked_with_priority(
     &configured.choices,
   )
   .unwrap();
-  store
-    .create_factory_configuration(management_mutation(CreateFactoryConfiguration {
-      idempotency_key: key("configuration"),
-      published_at: at(3),
-      intent: FactoryConfigurationMutationIntent::Create {
-        id: configuration.reference().id(),
-        project_id: project,
-        definition_digest: configuration.reference().definition_digest(),
-        draft: configured.draft,
-      },
-      configuration: configuration.clone(),
-    }))
-    .await
-    .unwrap();
+  if legacy {
+    support::legacy_factory_admission::seed_configuration(pool, &configuration).await;
+  } else {
+    store
+      .create_factory_configuration(management_mutation(CreateFactoryConfiguration {
+        idempotency_key: key("configuration"),
+        published_at: at(3),
+        intent: FactoryConfigurationMutationIntent::Create {
+          id: configuration.reference().id(),
+          project_id: project,
+          definition_digest: configuration.reference().definition_digest(),
+          draft: configured.draft,
+        },
+        configuration: configuration.clone(),
+      }))
+      .await
+      .unwrap();
+  }
   let mut requested = request(&issue);
   requested.intent.target.configuration_id = configuration.reference().id();
   requested.intent.target.repository_id = repository;

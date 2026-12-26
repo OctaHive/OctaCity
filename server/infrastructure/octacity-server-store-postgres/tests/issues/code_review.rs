@@ -93,6 +93,11 @@ async fn recent_pr_runs_seek_history_and_keep_the_active_run_first() {
     "CREATE TABLE delivery_pr_monitors (id bigint PRIMARY KEY, project_id bigint, issue_id bigint);
      CREATE TABLE factory_runs (id uuid PRIMARY KEY, state text, visible boolean, admitted_at timestamptz NOT NULL, hidden_at timestamptz);
      CREATE TABLE issue_work_associations (run_id uuid PRIMARY KEY, project_id bigint, issue_id bigint, document jsonb);
+     CREATE TABLE factory_execution_input_manifests (
+       operation_id bytea PRIMARY KEY, run_id uuid, dependency_cache_key bytea,
+       cleanup_due_at_millis bigint, cleanup_started boolean, expires_at_millis bigint
+     );
+     CREATE TABLE factory_execution_inputs (operation_id bytea, deleted_at_millis bigint);
      INSERT INTO delivery_pr_monitors VALUES (1, 21, 42), (2, 22, 43);
      INSERT INTO factory_runs
        SELECT lpad(n::text, 32, '0')::uuid, CASE WHEN n = 1 THEN 'stopped' ELSE 'completed' END,
@@ -100,7 +105,10 @@ async fn recent_pr_runs_seek_history_and_keep_the_active_run_first() {
        FROM generate_series(1, 8192) n;
      INSERT INTO issue_work_associations
        SELECT id, CASE WHEN ord > 4096 THEN 22 ELSE 21 END, CASE WHEN ord > 4096 THEN 43 ELSE 42 END, to_jsonb(ord)
-       FROM (SELECT id, row_number() OVER (ORDER BY id) AS ord FROM factory_runs) runs;",
+       FROM (SELECT id, row_number() OVER (ORDER BY id) AS ord FROM factory_runs) runs;
+     INSERT INTO factory_execution_input_manifests
+       SELECT int8send(n),lpad(n::text,32,'0')::uuid,sha256(int8send(n)),NULL,false,17 FROM (VALUES (1),(4097)) AS run(n);
+     INSERT INTO factory_execution_inputs SELECT operation_id,NULL FROM factory_execution_input_manifests;",
   )
   .execute(&mut *tx)
   .await
@@ -172,6 +180,13 @@ async fn recent_pr_runs_seek_history_and_keep_the_active_run_first() {
         .execute(&mut *tx)
         .await
         .unwrap();
+      let cleanup: Vec<(bool, Option<i64>)> = sqlx::query_as(
+        "SELECT dependency_cache_key IS NOT NULL,cleanup_due_at_millis FROM factory_execution_input_manifests ORDER BY run_id",
+      )
+      .fetch_all(&mut *tx)
+      .await
+      .unwrap();
+      assert_eq!(cleanup, [(false, Some(17)), (true, None)]);
     }
     if let Some(change) = change {
       sqlx::query(change).execute(&mut *tx).await.unwrap();

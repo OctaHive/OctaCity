@@ -1300,6 +1300,10 @@ fn installed_codex_materializer_publishes_selected_context_and_prepares_an_ordin
   struct Bytes(Mutex<BTreeMap<String, Vec<u8>>>);
   #[async_trait]
   impl ArtifactBytePublisher for Bytes {
+    async fn publish_compiler_input(&self, object: &ArtifactObject, bytes: Vec<u8>) -> Result<(), ArtifactStoreError> {
+      self.publish_verified(object, bytes).await
+    }
+
     async fn publish_verified(&self, object: &ArtifactObject, bytes: Vec<u8>) -> Result<(), ArtifactStoreError> {
       self.0.lock().unwrap().insert(object.artifact_id().to_string(), bytes);
       Ok(())
@@ -2194,6 +2198,10 @@ fn installed_readonly_codex_materializer_uses_verified_candidate_source_without_
   struct Bytes;
   #[async_trait]
   impl ArtifactBytePublisher for Bytes {
+    async fn publish_compiler_input(&self, object: &ArtifactObject, bytes: Vec<u8>) -> Result<(), ArtifactStoreError> {
+      self.publish_verified(object, bytes).await
+    }
+
     async fn publish_verified(&self, _: &ArtifactObject, _: Vec<u8>) -> Result<(), ArtifactStoreError> {
       Ok(())
     }

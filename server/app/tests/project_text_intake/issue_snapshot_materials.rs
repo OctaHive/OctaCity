@@ -277,7 +277,7 @@ async fn material_snapshot_recovers_frozen_sources_after_restart_and_content_ret
   );
   assert_eq!(
     FactoryExecutionInputRetentionWorker::new(restarted.clone(), bytes.clone())
-      .run_once(preparation.expires_at, 10)
+      .run_once(preparation.expires_at, at(preparation.expires_at.unix_millis() + 1), 10)
       .await
       .unwrap(),
     4

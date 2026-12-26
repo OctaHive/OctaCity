@@ -6,12 +6,16 @@ use std::{
 
 use octacity_observability::{ErrorClass, Outcome, TraceSpan, WorkerKind, record_worker_retries, record_worker_run};
 use octacity_server_application::{
-  BuildRetentionWorker, InternalTriggerWorker, LeaseExpiryWorker, LogIndexingWorker, ManagedWebhookRegistrationWorker,
-  ManualTriggerRetryWorker, ScheduleWorker, WebhookDeliveryWorker,
+  BuildRetentionWorker, FactoryDependencyCacheMaintenance, InternalTriggerWorker, LeaseExpiryWorker, LogIndexingWorker,
+  ManagedWebhookRegistrationWorker, ManualTriggerRetryWorker, ScheduleWorker, WebhookDeliveryWorker,
 };
 use octacity_server_domain::Timestamp;
-use octacity_server_store::{IssueContentRetentionStore, IssueLegacyStore, WorkerOwner};
-use octacity_server_store_postgres::{PostgresAuthoritativeStore, PostgresLogSearchIndex, PostgresStore};
+use octacity_server_store::{
+  FactoryExecutionInputRetentionScope, IssueContentRetentionStore, IssueLegacyStore, WorkerOwner,
+};
+use octacity_server_store_postgres::{
+  DependencyFetchLeaseSweep, PostgresAuthoritativeStore, PostgresLogSearchIndex, PostgresStore,
+};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument as _;
@@ -47,6 +51,7 @@ pub(super) struct DurableWorkers {
     octacity_artifact_s3::S3ArtifactStore,
   >,
   pub(super) input_retention_health: Arc<WorkerHealth>,
+  pub(super) dependency_maintenance: tokio::sync::mpsc::Receiver<FactoryDependencyCacheMaintenance>,
   pub(super) source_retention: octacity_server_application::FactorySourceInputRetentionWorker<
     PostgresStore,
     octacity_artifact_s3::S3ArtifactStore,
@@ -64,6 +69,8 @@ pub(super) const INTERNAL_TRIGGER_WORKER_NAME: &str = "internal-trigger-worker";
 pub(super) const LOG_INDEX_WORKER_NAME: &str = "log-index-worker";
 pub(super) const RETENTION_WORKER_NAME: &str = "build-retention-worker";
 pub(super) const INPUT_RETENTION_WORKER_NAME: &str = "factory-input-retention-worker";
+const PROJECT_INPUT_RETENTION_WORKER_NAME: &str = "project-input-retention-worker";
+const PROJECT_SKILL_RETENTION_WORKER_NAME: &str = "project-skill-retention-worker";
 pub(super) const MANAGED_WEBHOOK_WORKER_NAME: &str = "managed-webhook-worker";
 pub(super) const MANUAL_TRIGGER_RETRY_WORKER_NAME: &str = "manual-trigger-retry-worker";
 pub(super) const SCHEDULE_WORKER_NAME: &str = "schedule-worker";
@@ -130,12 +137,36 @@ pub(super) fn spawn_durable_workers(
     retention_policy.object_batch_size().min(64),
     cancellation.child_token(),
   );
+  let input_retention_worker = Arc::new(workers.input_retention);
   let input_retention = spawn_input_retention_worker(
-    workers.input_retention,
+    input_retention_worker.clone(),
+    FactoryExecutionInputRetentionScope::Compiler,
     workers.input_retention_health,
     retention_policy,
     config.factory(),
     cancellation.child_token(),
+  );
+  let maintenance = retention_policy.retrying().worker();
+  let project_retention = |scope, name| {
+    spawn_input_retention_worker(
+      input_retention_worker.clone(),
+      scope,
+      Arc::new(WorkerHealth::new(
+        name,
+        maintenance.poll_interval().saturating_add(maintenance.claim_lifetime()),
+      )),
+      retention_policy,
+      None,
+      cancellation.child_token(),
+    )
+  };
+  let project_input_retention = project_retention(
+    FactoryExecutionInputRetentionScope::ProjectText,
+    PROJECT_INPUT_RETENTION_WORKER_NAME,
+  );
+  let project_skill_retention = project_retention(
+    FactoryExecutionInputRetentionScope::ProjectSkill,
+    PROJECT_SKILL_RETENTION_WORKER_NAME,
   );
   let manual_trigger_retries = spawn_manual_trigger_retry_worker(
     workers.manual_trigger_retries,
@@ -208,6 +239,13 @@ pub(super) fn spawn_durable_workers(
     retention_policy,
     cancellation.child_token(),
   );
+  let dependency_maintenance = spawn_dependency_cache_maintenance(
+    workers.dependency_maintenance,
+    workers.legacy_issues.clone(),
+    retention_policy,
+    config.factory(),
+    cancellation.child_token(),
+  );
   let legacy = spawn_legacy_issue_worker(workers.legacy_issues, retention_policy, cancellation.child_token());
   let actions = spawn_action_projection_worker(workers.actions, retention_policy, cancellation.child_token());
   let mut tasks = vec![
@@ -220,6 +258,9 @@ pub(super) fn spawn_durable_workers(
     (LOG_INDEX_WORKER_NAME, log_indexing),
     (RETENTION_WORKER_NAME, retention),
     (INPUT_RETENTION_WORKER_NAME, input_retention),
+    (PROJECT_INPUT_RETENTION_WORKER_NAME, project_input_retention),
+    (PROJECT_SKILL_RETENTION_WORKER_NAME, project_skill_retention),
+    ("factory-dependency-cache-maintenance", dependency_maintenance),
     ("factory-source-retention", source_retention),
     (MANUAL_TRIGGER_RETRY_WORKER_NAME, manual_trigger_retries),
   ];
@@ -436,40 +477,104 @@ fn isolate_read_model_worker(mut task: JoinHandle<()>, cancellation: Cancellatio
   })
 }
 
+fn spawn_dependency_cache_maintenance(
+  mut queue: tokio::sync::mpsc::Receiver<FactoryDependencyCacheMaintenance>,
+  store: Arc<PostgresStore>,
+  retention: RetentionWorkerPolicy,
+  factory: Option<crate::FactoryRuntimeConfig>,
+  cancellation: CancellationToken,
+) -> JoinHandle<()> {
+  let (poll, budget, limit) = input_cleanup_budget(retention, factory);
+  tokio::spawn(async move {
+    let mut expiry = tokio::time::interval_at(tokio::time::Instant::now() + poll, poll);
+    expiry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut sweep = DependencyFetchLeaseSweep::default();
+    let mut queue_open = true;
+    loop {
+      let work = tokio::select! {
+        biased;
+        () = cancellation.cancelled() => return,
+        _ = expiry.tick() => None,
+        work = queue.recv(), if queue_open => match work {
+          Some(work) => Some(work),
+          None => {
+            queue_open = false;
+            continue;
+          }
+        },
+      };
+      let is_expiry = work.is_none();
+      let operation = async {
+        match work {
+          Some(work) => work.apply(store.as_ref()).await,
+          None => store.expire_factory_dependency_fetch_leases(&mut sweep, limit).await,
+        }
+      };
+      let result = tokio::select! {
+        biased;
+        () = cancellation.cancelled() => return,
+        result = tokio::time::timeout(budget, operation) => result,
+      };
+      if is_expiry {
+        expiry.reset();
+        if !matches!(result, Ok(Ok(()))) {
+          warn!("dependency fetch lease cleanup did not complete");
+        }
+      }
+    }
+  })
+}
+
+fn input_cleanup_budget(
+  retention: RetentionWorkerPolicy,
+  factory: Option<crate::FactoryRuntimeConfig>,
+) -> (Duration, Duration, u16) {
+  let ordinary = retention.retrying().worker();
+  (
+    factory.map_or(ordinary.poll_interval(), |policy| policy.poll_interval()),
+    factory.map_or(ordinary.claim_lifetime(), |policy| policy.claim_lifetime()),
+    factory
+      .map_or(retention.object_batch_size(), |policy| policy.batch_size())
+      .min(octacity_server_store::MAX_ARTIFACT_PAGE_SIZE),
+  )
+}
+
 fn spawn_input_retention_worker(
-  worker: octacity_server_application::FactoryExecutionInputRetentionWorker<
-    PostgresStore,
-    octacity_artifact_s3::S3ArtifactStore,
+  worker: Arc<
+    octacity_server_application::FactoryExecutionInputRetentionWorker<
+      PostgresStore,
+      octacity_artifact_s3::S3ArtifactStore,
+    >,
   >,
+  scope: FactoryExecutionInputRetentionScope,
   health: Arc<WorkerHealth>,
   retention: RetentionWorkerPolicy,
   factory: Option<crate::FactoryRuntimeConfig>,
   cancellation: CancellationToken,
 ) -> JoinHandle<()> {
-  let ordinary = retention.retrying().worker();
-  let poll = factory.map_or(ordinary.poll_interval(), |policy| policy.poll_interval());
-  let claim = factory.map_or(ordinary.claim_lifetime(), |policy| policy.claim_lifetime());
-  let limit = factory
-    .map_or(retention.object_batch_size(), |policy| policy.batch_size())
-    .min(octacity_server_store::MAX_ARTIFACT_PAGE_SIZE);
-  let mut identity = WorkerIdentity::new(INPUT_RETENTION_WORKER_NAME, WorkerKind::Factory);
+  let (poll, claim, limit) = input_cleanup_budget(retention, factory);
+  let (name, kind) = match scope {
+    FactoryExecutionInputRetentionScope::Compiler => (INPUT_RETENTION_WORKER_NAME, WorkerKind::Factory),
+    FactoryExecutionInputRetentionScope::ProjectText => (PROJECT_INPUT_RETENTION_WORKER_NAME, WorkerKind::Retention),
+    FactoryExecutionInputRetentionScope::ProjectSkill => (PROJECT_SKILL_RETENTION_WORKER_NAME, WorkerKind::Retention),
+  };
+  let mut identity = WorkerIdentity::new(name, kind);
   if let Some(policy) = factory {
     identity = identity.with_retry(policy.retry_policy());
   }
-  let worker = Arc::new(worker);
   spawn_worker_loop(
     identity,
     health,
     poll,
     claim,
     cancellation,
-    move |at, _| {
+    move |at, retry_at| {
       let worker = worker.clone();
-      async move { worker.run_once(at, limit).await }
+      async move { worker.run_scope_once(at, retry_at, limit, scope).await }
     },
-    |completed| {
+    move |completed| {
       if *completed > 0 {
-        info!(completed, "expired Factory execution inputs deleted");
+        info!(worker = name, completed, "expired private inputs deleted");
       }
     },
   )

@@ -47,6 +47,7 @@ pub(in crate::runtime) fn resources() -> FactoryRuntimeResources {
     toolchain,
     revisions: Arc::new(ExactRevisionResolver),
     dependency_fetcher: None,
+    dependency_cache: Default::default(),
   }
 }
 

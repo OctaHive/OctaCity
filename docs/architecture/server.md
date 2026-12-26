@@ -573,7 +573,8 @@ owner. Invalid installation/configuration still fails startup. Installing missin
 material in this initial-degradation state currently requires a server restart.
 Disabled mode neither invokes installation nor probes its dependency readiness.
 Enabled mode tracks both the supervised owner's health and installed capability
-readiness, including every installed outbox dispatcher's health. The
+readiness, including every installed outbox dispatcher's health and conditional
+object writes for the native compiler. The
 `/health/factory` endpoint reports `disabled` (200), `ready` (200), or
 `unavailable` (503). Factory dependency failures leave ordinary `/health/ready`
 independent; failures of shared server dependencies still make Factory
@@ -723,7 +724,40 @@ create no new objects. Preparation separates staging from the final metadata
 commit. A timeout during that commit leaves the acknowledgement uncertain and
 the same operation retryable under its original deadline. Preparation restores
 packages by operation and exact publication identity and rechecks the approved
-source policy. A new publication charges the encoded private receipt and any
+source policy. For fresh operations, Command and Codex share a bounded,
+process-local cache of complete verified packages. It coordinates downloads by
+Project, reviewed environment pin, and lockfile digests. Each Build checks
+current origins and publishes its own protected inputs and source receipt.
+A memory miss pages through matching publications from visible Runs in the same
+Project. PostgreSQL assigns an indexed revision under a transaction lock for
+that cache scope. This makes revision order match commit order even when Server
+clocks differ. The first lookup walks retained history. Subsequent polls seek
+past the latest observed revision, including when another fetch holds the lease.
+Replicas acquire the lease before downloading. The request's monotonic deadline
+is converted to a conservative database cutoff using the transaction start time
+and its remaining budget. A contender crossing that cutoff rolls back any
+uncommitted claim. The adapter returns a conservative local cutoff for registry
+I/O and caps the acquisition statement while preserving a stricter session limit.
+Acquisition, release, cache invalidation, write authorization, and input
+publication use the same cancellation-safe checkout. Cancellation closes the
+connection so the pool stays available while PostgreSQL waits on a lock. Run
+transactions, lease releases and cache invalidations enable local disconnect
+polling, with a lock timeout on PostgreSQL builds that cannot poll. Ending an
+abandoned transaction stops its server-side wait and releases any Run lock.
+The dependency cache maintenance task uses one index page per lease-expiry
+tick. The cursor keeps its cutoff and expiry position as typed PostgreSQL
+timestamps with microsecond precision, independently of session date formats.
+Cleanup locks only that page's leases while checking their expiry again. One
+statement sends the locked tuple identities to PostgreSQL, where scalar tuple
+deletes preserve the point lookup plan in the same transaction. The expiry
+task runs independently of Compiler retention,
+including while Factory is disabled. The fetch owner's completed publication
+and lease release become visible together. Failed preparations and invalid
+cache hints enqueue bounded, best-effort maintenance. Readers can move to the
+next copy immediately. The
+lease deadline and verification on every durable cache hit remain authoritative
+if maintenance is lost. Cache hints confer no ownership or download authority.
+A new publication charges the encoded private receipt and any
 package payloads to the Project storage budget. The preparation deadline bounds
 receipt publication even for an empty dependency set. Command and Codex
 recover the candidate through the same retained lineage and ownership gates.
@@ -738,10 +772,53 @@ operation deadlines; the S3 reader also binds GET to the inspected generation.
 Protected transfer accepts either ordinary published Artifacts or these private
 execution inputs and independently verifies the object before issuing a download.
 The capability cannot outlive its Lease or input expiration. The independently
-supervised input retention worker deletes expired objects before acknowledging
-cleanup, including reservations left by failed compilation. This maintenance
-continues with Factory disabled using only ordinary database and object-store
-credentials; it does not enable Factory or affect ordinary readiness. Run metadata
+supervised input retention worker scans an indexed queue of due manifests. It
+claims the manifest under the Run lock before deleting bytes and acknowledges
+deletion afterward. Retained publications of visible Runs remain outside this
+queue, including older environment receipts. Publication rejects a manifest
+already claimed for cleanup. Byte storage must enforce retirement at write time
+to support compiler inputs. Both compiler operations fail for adapters that lack
+this capability. The S3 adapter uses the published object prefix and key layout
+to qualify conditional creation, unconditional replacement with the retirement
+marker and rejection of a subsequent conditional publication. It also checks
+deletion at the legacy staging prefix using the retirement path's DELETE. This capability
+is cached separately from ordinary artifact health. Each capability has a
+separate probe lock. Failed operations invalidate only their capability with
+an atomic generation, so completion at the deadline does not wait for a probe.
+S3 compiler writes use an
+atomic conditional PUT against the published key. Cleanup replaces that key with a zero-byte retirement
+marker before acknowledging deletion, fencing writes whose network call started
+before the database claim. Ordinary deletion requires a positive Project claim,
+so a stale candidate after Run metadata cleanup leaves the marker in place.
+Published keys and receipt formats remain compatible with earlier Builds.
+Compiler retirement, Project text deletion and abandoned Project skill cleanup
+have independent supervised passes, bounded pages and retry schedules. The
+selected queue owns byte deletion authorization and acknowledgement. Each
+failed object gets its own retry time while later objects continue. Candidate
+selection skips contended Run and Build locks. Before the object store is called,
+the Project adapter rechecks the exact stored file identity, publication fence
+and retry time under nonwaiting row locks. A different replica can advance the
+retry after selection without allowing deletion based on the earlier page.
+A lock collision leaves the item due and does not count
+as a failed pass or an acknowledged deletion. Repeating an acknowledgement
+after Run metadata retention is also a no-op. Each queue
+selects a bounded index page before locking any candidate. Each worker
+continues from its own keyset position with a fixed due-time cutoff for the
+duration of a sweep. After reaching that cutoff it starts again at the oldest
+due entries. Project text lock and hold checks seek to the owning Run's Build
+links through the indexed Factory origin, including links not yet journaled.
+The hold check uses a fresh snapshot after locking the linked Builds. The
+compiler manifest index tracks the earliest due input, and pending skill
+objects have a separate index on their next due time. A skill page locks each
+selected import once and records the publication fence for newly claimed imports.
+Selection, deletion acknowledgements and retries resolve the per-file identity
+from the queue row. Published skill transfers use the same row after checking
+Job authority and publication state. The staging deadline applies to pending
+imports. Migration backfills the per-file identity from saved import documents.
+The workers remain active with Factory disabled and use the configured
+database and object store. Immutable
+S3 log and cache operations use one timeout across the request, response body
+and any verification readback. Run metadata
 retention waits for physical cleanup before removing the input journal references.
 Reservation, publication and deletion audit facts share their metadata transaction.
 

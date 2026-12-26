@@ -331,6 +331,8 @@ async fn missing_execution_checkpoint_survives_restart_and_reaches_run_summary()
   let artifact = octacity_server_domain::ArtifactId::generate();
   let upload = octacity_server_domain::ArtifactUploadId::generate();
   let publication = PublishFactoryExecutionInputs {
+    dependency_cache_key: None,
+    dependency_fetch_owner: None,
     intent: intent.clone(),
     ownership: octacity_server_factory::FactoryClaimOwnership::new(claim.owner.clone(), claim.claim),
     inputs: vec![FactoryExecutionInputPublication {

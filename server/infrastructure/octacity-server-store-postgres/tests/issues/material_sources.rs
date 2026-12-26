@@ -216,10 +216,13 @@ async fn issue_materials_validate_source_pins_and_replay_without_restoring_expir
   }
   for source in store.expired_factory_execution_inputs(deadline, 10).await.unwrap() {
     store
-      .complete_factory_execution_input_deletion(CompleteFactoryExecutionInputDeletion {
-        expected: source,
-        deleted_at: deadline,
-      })
+      .complete_factory_execution_input_deletion(
+        CompleteFactoryExecutionInputDeletion {
+          expected: source,
+          deleted_at: deadline,
+        },
+        FactoryExecutionInputRetentionScope::ProjectText,
+      )
       .await
       .unwrap();
   }

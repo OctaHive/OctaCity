@@ -669,6 +669,123 @@ and requires read-only protected inputs. Checks consume these files in their
 existing isolated environment. The server fetcher handles immutable files and
 does not execute package installers or unpack archives.
 
+Command and Codex Builds reuse complete, verified package sets for the same
+Project, pinned preparation contract and exact
+lockfile contents. The contract identity includes the image, platform, adapter,
+and reviewed policy. Builds on different commits can reuse a set when the
+declared lockfiles match byte for byte. Each Build still reads its exact source
+and publishes its own receipt and protected Job inputs. A hit is subject to the
+current package-origin allowlist and to the Build's preparation limits.
+
+Concurrent requests in one Server process share one download and verification.
+Across replicas, a Project-scoped PostgreSQL lease coordinates a cold download.
+Waiting counts toward each request's deadline. A replica waiting for a peer
+can reuse a new verified copy while another fetch still owns the lease.
+The database assigns publication revisions in commit order for each cache key.
+After the first lookup through existing copies, a replica checks only revisions
+after its latest observation. A temporarily unreadable copy stays indexed for
+a later request. The fetch owner releases its lease in the transaction that
+publishes the verified inputs. Reuse from cache and late publication by a
+previous owner leave the current owner's lease in place. The lease deadline is
+fixed before waiting on a database lock. A contender whose preparation window
+expires while waiting leaves the lease available. The Server limits registry
+reads to a local cutoff no later than the lease's database expiration. A stalled
+download is canceled at that cutoff. PostgreSQL bounds lease acquisition queries
+by their remaining budget and preserves a stricter configured timeout. When a
+caller cancels acquisition, release, cache invalidation, write authorization, or
+publication, the Server closes that checkout so the pool can serve other
+requests. Write authorization, publication, lease release and cache invalidation
+use transaction-local disconnect polling so PostgreSQL stops abandoned lock
+waits and releases any Run lock. PostgreSQL builds without disconnect polling
+use a bounded lock wait. Both policies preserve stricter database settings.
+Retrying publication after a lost response
+uses the original Build input identities. The cleanup pass uses the statement start
+time as the index boundary for expired leases. The process
+keeps up to 64 sets and 64 MiB of package bytes and discards the oldest completed
+sets when it needs space.
+
+After an eviction or restart, the Server pages through matching publications
+owned by visible Runs in the same Project within the preparation deadline. The
+index seeks to the previous page's publication revision. Existing cache hints
+keep their lookup order when upgraded, and the published inputs and receipts of
+saved Runs keep their original identities. The Server verifies each package
+against the current Build's lockfiles. If a copy is missing a package or fails
+verification, preparation continues to the next copy. A bounded background queue
+removes the invalid lookup hint and releases leases from failed preparations.
+The maintenance queue has its own capacity of 100 items per Server. A full
+queue or database outage can delay maintenance. Subsequent requests
+reverify remaining hints, and abandoned leases expire automatically. Temporary
+read failures keep their hints. When no verified copy is available, the Server
+uses the approved source. Successful publication records the new lookup entry
+and releases its own fetch lease in the same transaction.
+
+Each Build owns its published inputs and receipts. They remain available while
+the owning Run is visible, including Runs created before durable cache lookup
+was added. Run retention releases them after the Run is hidden and the
+original input deadline passes. Job download grants still expire at the
+original deadline. Compiler cleanup claims due inputs under the Run lock used
+by publication. It replaces the payload at its final address with an empty S3
+retirement marker and deletes any legacy upload staging object. The marker
+prevents a late conditional PUT from restoring the payload after retirement.
+
+The S3 compiler probe uses the same configured `objects/` prefix and key layout
+as publication. It creates a payload with a conditional PUT, replaces it
+with the same unconditional marker write used by retirement, and requires
+`PreconditionFailed` when attempting to publish the payload again. It verifies
+the marker, checks DELETE on the matching probe key under `uploads/`, removes
+the published probe and caches the result for the configured recheck interval.
+A gateway that ignores the condition on published objects or denies deletion
+under `uploads/` makes `/health/factory` unavailable. Retirement requires
+deletion under `uploads/` to clean up staging left by older writers. Ordinary
+artifact readiness and retained input reads use separate state. The configured S3 operation
+timeout covers the full immutable log or cache response body, including any
+readback required by the same write.
+
+Compiler inputs, Project text and abandoned skill imports have independent
+retention workers and bounded batches. Project workers use the ordinary
+retention schedule. The compiler worker uses the Factory policy when enabled.
+A failed object is deferred using the worker's claim window. Candidate selection
+skips contended Run and Build rows. Before deleting Project text or skill bytes,
+the worker checks the current retry time and the full file identity under the
+owner and object locks. A candidate from an earlier page cannot bypass a retry
+scheduled by another Server. A mismatched upload ID, size, digest, media type or
+expiry denies deletion before the object store is called.
+If a row becomes busy after selection or during acknowledgement, the object
+remains due without making the worker unhealthy. A second worker finishing after
+metadata retention skips the acknowledgement without counting another deletion.
+The compiler, Project text and Project Skill workers each examine at most two
+queue keys per configured object slot and resume from their own last visited
+key. Claims, acknowledgements and retries use the queue that selected the
+object. Each sweep keeps the due-time cutoff from its first pass, so new
+due work cannot keep workers from returning to earlier skipped entries. An
+empty final page also resets the cursor. An index on the Factory origin's Run
+ID gives Project text cleanup direct access to linked Builds, including Builds
+accepted before their execution journal entry was written.
+The skill queue uses an index on its next cleanup time so each pass can seek to
+due objects. Cleanup and download authorization read the immutable upload ID,
+length and digest from the same file row. These fields are backfilled from
+existing import documents on upgrade. A download still requires a published
+import and the consuming Job's authority. The staging deadline applies to
+abandoned imports. Each import is locked once per cleanup page and gets one
+publication fence. Successful Project cleanup schedules a recheck for late writes.
+The dependency cache maintenance task expires leases separately from Compiler
+retention and Factory readiness, including when Factory is disabled. It scans
+at most one configured batch of lease keys per tick, keeps the due-time cutoff
+from its first page and skips renewed or contended leases. The cursor preserves
+PostgreSQL timestamp precision across session date formats. The worker sends all
+locked rows in one deletion statement. PostgreSQL uses a point lookup for each
+tuple in the same transaction, so network latency adds a single round trip for
+deletion regardless of page size.
+Treat current retirement markers as part of
+the storage fence and retain them in lifecycle policies and backups. For
+versioned buckets, configure expiry of noncurrent versions to reclaim old
+payload bytes. A worker holding an old cleanup page skips a compiler input
+whose metadata another replica has already purged. Ordinary deletion requires
+a recorded cleanup claim for a Project text or skill input. Quiesce older
+Server writers before upgrading this path so that all replicas use the
+conditional PUT. The new Server also reads and cleans up compiler inputs stored
+by earlier releases.
+
 Run details distinguish denied origins and redirects, unavailable adapters and
 sources, invalid manifests, mismatched sizes or digests, interrupted downloads,
 timeouts, incompatible managed tasks and exhausted resource limits. A preparation
@@ -706,7 +823,7 @@ failure during cloning, import or validation remains retryable on the same
 operation. An unresolved thin-pack delta rejects the bundle if the clone's object
 store is complete. If the clone uses a promisor remote, the missing object can still be a source availability
 issue and the operation remains retryable. Replay still applies the current
-source policy. Cross-Build reuse uses a separate cache contract.
+source policy.
 
 ### Pipeline goals and process criteria
 
@@ -1415,7 +1532,7 @@ versions; reimport does not overwrite an earlier bundle. Their bytes keep the ex
 Artifact object owner, and abandoned staging uses the existing private-input cleanup.
 Published role compiler inputs follow Run retention, which is already scheduled after
 the linked ordinary Build retention deadlines and respects Build Result holds.
-The shared cleanup worker deletes their objects after the Run becomes hidden, then
+The compiler input cleanup worker deletes their objects after the Run becomes hidden, then
 bounded Run metadata cleanup releases the snapshot. A hold accepted before hiding
 preserves the package; a late hold cannot revive released package bytes. Failed,
 unpublished object writes still use the original node cleanup deadline. Storage

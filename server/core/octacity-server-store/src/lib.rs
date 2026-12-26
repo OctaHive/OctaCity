@@ -390,9 +390,12 @@ pub use factory::authoring::factory_flow_definition::{
 pub use factory::execution::factory_phase_discovery::{ListPhaseReadyEntries, PhaseReadyPage, PhaseReadyPagePosition};
 
 pub use factory::execution::factory_execution_input::{
-  CompleteFactoryExecutionInputDeletion, FACTORY_ENVIRONMENT_INPUT_MEDIA_TYPE, FactoryExecutionInputDisposition,
-  FactoryExecutionInputPublication, FactoryExecutionInputRetentionStore, FactoryExecutionInputStore,
-  FactoryRoleInvocationStore, PublishFactoryExecutionInputs, PublishedExecutionInput, RetainedFactoryRoleInvocation,
+  CompleteFactoryExecutionInputDeletion, FACTORY_DEPENDENCY_CACHE_PAGE_SIZE, FACTORY_ENVIRONMENT_INPUT_MEDIA_TYPE,
+  FactoryDependencyCacheCandidate, FactoryDependencyCachePage, FactoryDependencyCacheScope,
+  FactoryExecutionInputDeletion, FactoryExecutionInputDeletionCompletion, FactoryExecutionInputDisposition,
+  FactoryExecutionInputPublication, FactoryExecutionInputRetentionScope, FactoryExecutionInputRetentionStore,
+  FactoryExecutionInputStore, FactoryInputCleanupCursor, FactoryInputCleanupPage, FactoryRoleInvocationStore,
+  PublishFactoryExecutionInputs, PublishedExecutionInput, RetainedFactoryRoleInvocation,
 };
 
 pub use factory::execution::factory_signal_receipt::{

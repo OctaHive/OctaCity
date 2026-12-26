@@ -15,6 +15,7 @@ test-support = ["octacity-server-store/test-support"]
 image.workspace = true
 async-trait.workspace = true
 base64.workspace = true
+futures-util.workspace = true
 octacity-artifact-store = { path = "../core/octacity-artifact-store" }
 octacity-observability = { path = "../../shared/octacity-observability" }
 octacity-protocol = { path = "../../shared/octacity-protocol" }

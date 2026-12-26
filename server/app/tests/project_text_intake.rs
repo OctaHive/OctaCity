@@ -110,13 +110,18 @@ async fn setup_with_flow(
   store: &PostgresStore,
   flow: Option<FactoryFlowConfiguration>,
 ) -> (IssueRevision, ProjectTextSubmission) {
-  setup_target(store, flow, true).await
+  let (issue, submission, request) = setup_target(store, flow, true).await;
+  store
+    .create_factory_configuration(management_mutation(request))
+    .await
+    .unwrap();
+  (issue, submission)
 }
 async fn setup_target(
   store: &PostgresStore,
   flow: Option<FactoryFlowConfiguration>,
   project_policies: bool,
-) -> (IssueRevision, ProjectTextSubmission) {
+) -> (IssueRevision, ProjectTextSubmission, CreateFactoryConfiguration) {
   let project = ProjectId::generate();
   store
     .create_project(management_mutation(CreateProject {
@@ -204,20 +209,17 @@ async fn setup_target(
     &f.choices,
   )
   .unwrap();
-  store
-    .create_factory_configuration(management_mutation(CreateFactoryConfiguration {
-      configuration,
-      intent: FactoryConfigurationMutationIntent::Create {
-        id,
-        project_id: project,
-        definition_digest: digest,
-        draft: f.draft,
-      },
-      idempotency_key: key("config"),
-      published_at: at(2),
-    }))
-    .await
-    .unwrap();
+  let request = CreateFactoryConfiguration {
+    configuration,
+    intent: FactoryConfigurationMutationIntent::Create {
+      id,
+      project_id: project,
+      definition_digest: digest,
+      draft: f.draft,
+    },
+    idempotency_key: key("config"),
+    published_at: at(2),
+  };
   let submission = ProjectTextSubmission {
     intent: ProjectTextIntent {
       snapshot_digest: None,
@@ -238,7 +240,7 @@ async fn setup_target(
     },
     documents: ProjectTextDocuments::try_new("Задача\r\n", " критерии\n").unwrap(),
   };
-  (issue, submission)
+  (issue, submission, request)
 }
 #[tokio::test]
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
@@ -681,6 +683,7 @@ async fn native_resources_publish_and_read_project_inputs_through_the_shared_mec
     objects: objects.clone(),
     revisions: Arc::new(Resolver(AtomicUsize::new(0))),
     dependency_fetcher: None,
+    dependency_cache: Default::default(),
     toolchain: JobSpecToolchainPolicy {
       source: octacity_server_job::SourcePluginPolicy::new("git", "0.1.0", spec.source.plugin_sha256, "url").unwrap(),
       octa: spec.octa,
@@ -789,6 +792,620 @@ impl octacity_artifact_store::ArtifactStore for Bytes {
     }
   }
 }
+async fn seed_expired_compiler_input(pool: &sqlx::PgPool, run: uuid::Uuid, expires_at: i64) -> ArtifactId {
+  let attempt = uuid::Uuid::new_v4();
+  let operation = FactoryDigest::content_sha256(attempt.as_bytes());
+  let artifact = ArtifactId::generate();
+  let input = FactoryDigest::content_sha256(&operation.as_bytes());
+  let mut tx = pool.begin().await.unwrap();
+  sqlx::query(
+    "INSERT INTO factory_node_attempts
+    (id,run_id,flow_run_id,workflow_cycle_id,node_key,attempt_number,node_kind,input_digest,node_attempt,created_at)
+    VALUES ($1,$2,$2,$2,$4,1,'build_command',$3,'{}',to_timestamp(0))",
+  )
+  .bind(attempt)
+  .bind(run)
+  .bind(input.as_bytes().as_slice())
+  .bind(format!("test.command.{attempt}"))
+  .execute(&mut *tx)
+  .await
+  .unwrap();
+  sqlx::query(
+    "INSERT INTO factory_flow_inputs
+    (run_id,id,flow_run_id,cycle_id,generation,schema_reference,document) VALUES ($1,$2,$1,$1,0,'{}','{}')",
+  )
+  .bind(run)
+  .bind(input.as_bytes().as_slice())
+  .execute(&mut *tx)
+  .await
+  .unwrap();
+  sqlx::query(
+    "INSERT INTO factory_flow_build_intents (run_id,node_attempt_id,operation_id,input_digest,document)
+    VALUES ($1,$2,$3,$4,'{}')",
+  )
+  .bind(run)
+  .bind(attempt)
+  .bind(operation.as_bytes().as_slice())
+  .bind(input.as_bytes().as_slice())
+  .execute(&mut *tx)
+  .await
+  .unwrap();
+  sqlx::query(
+    "INSERT INTO factory_execution_input_manifests
+    (operation_id,run_id,manifest_digest,reserved_at_millis,expires_at_millis,cleanup_due_at_millis)
+    VALUES ($1,$2,$1,0,$3,$3)",
+  )
+  .bind(operation.as_bytes().as_slice())
+  .bind(run)
+  .bind(expires_at)
+  .execute(&mut *tx)
+  .await
+  .unwrap();
+  let body = b"hello";
+  sqlx::query(
+    "INSERT INTO factory_execution_inputs
+     (artifact_id,upload_id,operation_id,size_bytes,content_digest,media_type)
+     VALUES ($1,$2,$3,$4,$5,'application/octet-stream')",
+  )
+  .bind(artifact.as_uuid())
+  .bind(ArtifactUploadId::generate().as_uuid())
+  .bind(operation.as_bytes().as_slice())
+  .bind(body.len() as i64)
+  .bind(FactoryDigest::content_sha256(body).as_bytes().as_slice())
+  .execute(&mut *tx)
+  .await
+  .unwrap();
+  tx.commit().await.unwrap();
+
+  artifact
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn compiler_cleanup_skips_a_locked_run_even_when_the_batch_has_one_slot() {
+  let database = postgres::TestDatabase::migrated().await;
+  let store = Arc::new(PostgresStore::new(database.pool.clone()));
+  let (_, first) = setup(&store).await;
+  let mut second = first.clone();
+  second.intent.idempotency_key = key("unlocked-input");
+  second.intent.external_identity = ExternalWorkIdentity::new("unlocked-input").unwrap();
+  let admit = async |submission| {
+    ProjectTextIntake::new(
+      store.clone(),
+      Arc::new(Bytes::new()),
+      Arc::new(Resolver(AtomicUsize::new(0))),
+      Arc::new(TrustedNetworkManagementPolicy),
+      Arc::new(Clock(AtomicI64::new(20))),
+    )
+    .submit(&context(), submission)
+    .await
+    .unwrap()
+    .admission
+  };
+  let first = admit(first).await;
+  let second = admit(second).await;
+  let locked_run = first.run.id().as_uuid();
+  let locked = seed_expired_compiler_input(&database.pool, locked_run, 1).await;
+  for expires in 2..=4 {
+    seed_expired_compiler_input(&database.pool, locked_run, expires).await;
+  }
+  seed_expired_compiler_input(&database.pool, second.run.id().as_uuid(), 5).await;
+  let observed_at = at(6);
+  let outstanding = store
+    .expired_execution_inputs(observed_at, 2, FactoryExecutionInputRetentionScope::Compiler)
+    .await
+    .unwrap();
+  assert_eq!(outstanding[0].artifact_id, locked);
+  assert_eq!(
+    store
+      .begin_factory_execution_input_deletion(
+        &outstanding[0],
+        observed_at,
+        FactoryExecutionInputRetentionScope::Compiler
+      )
+      .await
+      .unwrap(),
+    Some(FactoryExecutionInputDeletion::RetireCompilerInput),
+  );
+
+  let mut blocker = database.pool.begin().await.unwrap();
+  sqlx::query("SELECT id FROM factory_runs WHERE id=$1 FOR UPDATE")
+    .bind(locked_run)
+    .execute(&mut *blocker)
+    .await
+    .unwrap();
+  let worker = FactoryExecutionInputRetentionWorker::new(store.clone(), protected_input_transfer::retention_bytes());
+  let lock_deadline = std::time::Duration::from_secs(2);
+  let collect = || {
+    tokio::time::timeout(
+      lock_deadline,
+      worker.run_scope_once(observed_at, at(20), 1, FactoryExecutionInputRetentionScope::Compiler),
+    )
+  };
+  let first = collect().await;
+  let second = collect().await;
+  let third = collect().await;
+  let stale_page = tokio::time::timeout(
+    lock_deadline,
+    store.begin_factory_execution_input_deletion(
+      &outstanding[0],
+      observed_at,
+      FactoryExecutionInputRetentionScope::Compiler,
+    ),
+  )
+  .await;
+  let acknowledgement = tokio::time::timeout(
+    lock_deadline,
+    store.complete_factory_execution_input_deletion(
+      CompleteFactoryExecutionInputDeletion {
+        expected: outstanding[0].clone(),
+        deleted_at: observed_at,
+      },
+      FactoryExecutionInputRetentionScope::Compiler,
+    ),
+  )
+  .await;
+  blocker.rollback().await.unwrap();
+  assert_eq!(
+    first.expect("the first pass must not wait on locked Runs").unwrap(),
+    0,
+    "one slot must not scan past its manifest page"
+  );
+  assert_eq!(
+    second.expect("the second pass must not wait on locked Runs").unwrap(),
+    0,
+    "the second bounded page contains only locked manifests"
+  );
+  assert_eq!(third.expect("the third pass must reach the available Run").unwrap(), 1);
+  assert_eq!(
+    stale_page
+      .expect("a stale page must not wait on a Run acquired later")
+      .unwrap(),
+    None,
+    "contention after selection must not fail the pass",
+  );
+  assert_eq!(
+    acknowledgement
+      .expect("acknowledging a contended input must not wait")
+      .unwrap(),
+    FactoryExecutionInputDeletionCompletion::Contended,
+    "contention leaves the input due without failing the pass",
+  );
+  let remaining = store
+    .expired_execution_inputs(observed_at, 4, FactoryExecutionInputRetentionScope::Compiler)
+    .await
+    .unwrap();
+  assert_eq!(remaining.len(), 4);
+  assert_eq!(remaining[0].artifact_id, locked);
+  assert_eq!(
+    worker
+      .run_scope_once(observed_at, at(20), 1, FactoryExecutionInputRetentionScope::Compiler)
+      .await
+      .unwrap(),
+    1,
+    "the pending acknowledgement must succeed on an ordinary retry",
+  );
+  database.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn compiler_cleanup_finishes_while_other_retention_tables_are_locked() {
+  let database = postgres::TestDatabase::migrated().await;
+  let store = Arc::new(PostgresStore::new(database.pool.clone()));
+  let (_, submission) = setup(&store).await;
+  let admitted = ProjectTextIntake::new(
+    store.clone(),
+    Arc::new(Bytes::new()),
+    Arc::new(Resolver(AtomicUsize::new(0))),
+    Arc::new(TrustedNetworkManagementPolicy),
+    Arc::new(Clock(AtomicI64::new(20))),
+  )
+  .submit(&context(), submission)
+  .await
+  .unwrap()
+  .admission;
+  for expires in 1..=2 {
+    seed_expired_compiler_input(&database.pool, admitted.run.id().as_uuid(), expires).await;
+  }
+  let worker = FactoryExecutionInputRetentionWorker::new(store.clone(), protected_input_transfer::retention_bytes());
+  let mut passes = Vec::new();
+  for lock in [
+    "LOCK TABLE factory_dependency_fetch_leases IN ACCESS EXCLUSIVE MODE",
+    "LOCK TABLE project_skill_imports, project_text_preparations IN ACCESS EXCLUSIVE MODE",
+  ] {
+    let mut blocker = database.pool.begin().await.unwrap();
+    sqlx::query(lock).execute(&mut *blocker).await.unwrap();
+    let pass = tokio::time::timeout(
+      std::time::Duration::from_secs(2),
+      worker.run_scope_once(at(3), at(4), 1, FactoryExecutionInputRetentionScope::Compiler),
+    )
+    .await;
+    blocker.rollback().await.unwrap();
+    passes.push(pass.map(|result| result.unwrap()).ok());
+  }
+  assert_eq!(
+    passes,
+    [Some(1), Some(1)],
+    "Compiler must acknowledge its own inputs independently"
+  );
+  database.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn project_inputs_are_cleaned_when_a_failing_compiler_input_fills_the_batch() {
+  let database = postgres::TestDatabase::migrated().await;
+  let store = Arc::new(PostgresStore::new(database.pool.clone()));
+  let (issue, submission) = setup(&store).await;
+  let bytes = Arc::new(Bytes::new());
+  let admitted = ProjectTextIntake::new(
+    store.clone(),
+    bytes.clone(),
+    Arc::new(Resolver(AtomicUsize::new(0))),
+    Arc::new(TrustedNetworkManagementPolicy),
+    Arc::new(Clock(AtomicI64::new(20))),
+  )
+  .submit(&context(), submission)
+  .await
+  .unwrap()
+  .admission;
+  let task = admitted.work.artifacts().task().artifact_id();
+  let expiry = store.published_execution_input(task).await.unwrap().expires_at.unwrap();
+  let run = admitted.run.id().as_uuid();
+  let artifact = seed_expired_compiler_input(&database.pool, run, 1).await;
+
+  // The byte-store fixture supports ordinary Project deletion and rejects compiler retirement.
+  let worker = FactoryExecutionInputRetentionWorker::new(store.clone(), bytes);
+  let deadline = at(expiry.unix_millis() + 1);
+  let retry_at = at(deadline.unix_millis() + 30);
+  assert!(worker.run_once(deadline, retry_at, 1).await.is_err());
+  assert_eq!(worker.run_once(deadline, retry_at, 1).await.unwrap(), 1);
+  assert!(
+    store
+      .project_input_artifact(issue.project_id, task)
+      .await
+      .unwrap()
+      .is_none(),
+    "a full compiler batch must not consume the Project cleanup budget"
+  );
+  let remaining = store.expired_factory_execution_inputs(retry_at, 10).await.unwrap();
+  assert_eq!(
+    remaining.iter().map(|input| input.artifact_id).collect::<Vec<_>>(),
+    vec![artifact]
+  );
+  database.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn project_cleanup_rechecks_exact_identity_and_retry_time_before_deletion() {
+  use FactoryExecutionInputRetentionScope::{ProjectSkill, ProjectText};
+
+  let database = postgres::TestDatabase::migrated().await;
+  let store = Arc::new(PostgresStore::new(database.pool.clone()));
+  let replica = PostgresStore::new(database.pool.clone());
+  let (issue, submission) = setup(&store).await;
+  let admitted = ProjectTextIntake::new(
+    store.clone(),
+    Arc::new(Bytes::new()),
+    Arc::new(Resolver(AtomicUsize::new(0))),
+    Arc::new(TrustedNetworkManagementPolicy),
+    Arc::new(Clock(AtomicI64::new(20))),
+  )
+  .submit(&context(), submission)
+  .await
+  .unwrap()
+  .admission;
+  let text = store
+    .published_execution_input(admitted.work.artifacts().task().artifact_id())
+    .await
+    .unwrap();
+  let skill = store
+    .reserve_project_skill_import(management_mutation(
+      octacity_server_store::testing::skill_import_contract_request(issue.project_id),
+    ))
+    .await
+    .unwrap();
+  let observed_at = text.expires_at.unwrap().max(skill.staging_until);
+  let retry_at = at(observed_at.unix_millis() + 30);
+
+  for (scope, artifact) in [
+    (ProjectText, text.artifact_id),
+    (ProjectSkill, skill.inputs().unwrap()[0].artifact_id),
+  ] {
+    let selected = store.expired_execution_inputs(observed_at, 10, scope).await.unwrap();
+    let input = selected.iter().find(|input| input.artifact_id == artifact).unwrap();
+    assert_eq!(
+      replica
+        .begin_factory_execution_input_deletion(input, observed_at, scope)
+        .await
+        .unwrap(),
+      Some(FactoryExecutionInputDeletion::DeleteProjectInput)
+    );
+    for (field, wrong) in [
+      (
+        "upload ID",
+        PublishedExecutionInput {
+          upload_id: ArtifactUploadId::generate(),
+          ..input.clone()
+        },
+      ),
+      (
+        "size",
+        PublishedExecutionInput {
+          size_bytes: input.size_bytes + 1,
+          ..input.clone()
+        },
+      ),
+      (
+        "digest",
+        PublishedExecutionInput {
+          digest: ArtifactContentDigest::from_bytes([0; 32]),
+          ..input.clone()
+        },
+      ),
+      (
+        "media type",
+        PublishedExecutionInput {
+          media_type: ArtifactMediaType::new("application/x-unrelated").unwrap(),
+          ..input.clone()
+        },
+      ),
+      (
+        "expiry",
+        PublishedExecutionInput {
+          expires_at: None,
+          ..input.clone()
+        },
+      ),
+    ] {
+      assert_eq!(
+        store
+          .begin_factory_execution_input_deletion(&wrong, observed_at, scope)
+          .await
+          .unwrap(),
+        None,
+        "{scope:?} must reject the wrong {field} before starting byte deletion"
+      );
+    }
+    replica
+      .defer_execution_input_deletion(input, observed_at, retry_at, scope)
+      .await
+      .unwrap();
+    assert_eq!(
+      store
+        .begin_factory_execution_input_deletion(input, observed_at, scope)
+        .await
+        .unwrap(),
+      None,
+      "{scope:?} must leave a deferred object alone even from an older page"
+    );
+    assert_eq!(
+      store
+        .begin_factory_execution_input_deletion(input, retry_at, scope)
+        .await
+        .unwrap(),
+      Some(FactoryExecutionInputDeletion::DeleteProjectInput)
+    );
+  }
+  database.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn abandoned_skills_make_progress_with_a_full_text_cleanup_batch() {
+  let database = postgres::TestDatabase::migrated().await;
+  let store = Arc::new(PostgresStore::new(database.pool.clone()));
+  let (issue, submission) = setup(&store).await;
+  let bytes = Arc::new(Bytes::new());
+  let admitted = ProjectTextIntake::new(
+    store.clone(),
+    bytes.clone(),
+    Arc::new(Resolver(AtomicUsize::new(0))),
+    Arc::new(TrustedNetworkManagementPolicy),
+    Arc::new(Clock(AtomicI64::new(20))),
+  )
+  .submit(&context(), submission)
+  .await
+  .unwrap()
+  .admission;
+  let expiry = store
+    .published_execution_input(admitted.work.artifacts().task().artifact_id())
+    .await
+    .unwrap()
+    .expires_at
+    .unwrap();
+  let skill = store
+    .reserve_project_skill_import(management_mutation(
+      octacity_server_store::testing::skill_import_contract_request(issue.project_id),
+    ))
+    .await
+    .unwrap();
+  let observed_at = expiry.max(skill.staging_until);
+  let worker = FactoryExecutionInputRetentionWorker::new(store.clone(), bytes);
+
+  assert_eq!(
+    worker
+      .run_once(observed_at, at(observed_at.unix_millis() + 1), 1)
+      .await
+      .unwrap(),
+    2
+  );
+  assert!(
+    store
+      .expired_factory_execution_inputs(observed_at, 10)
+      .await
+      .unwrap()
+      .iter()
+      .all(|input| !skill.intent.uploads.contains_key(&input.artifact_id)),
+    "the skill queue must have its own budget even while another text object is due",
+  );
+  database.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn project_skill_cleanup_bounds_busy_pages_and_reaches_the_available_import() {
+  let database = postgres::TestDatabase::migrated().await;
+  let store = Arc::new(PostgresStore::new(database.pool.clone()));
+  let (issue, _) = setup(&store).await;
+  let mut imports = Vec::new();
+  for index in 1..=5 {
+    let mut request = octacity_server_store::testing::skill_import_contract_request(issue.project_id);
+    request.intent.idempotency_key = key(&format!("skill-cleanup-{index}"));
+    request.now = at(20 + index);
+    imports.push(
+      store
+        .reserve_project_skill_import(management_mutation(request))
+        .await
+        .unwrap(),
+    );
+  }
+  let available = &imports[4];
+  let observed_at = available.staging_until;
+  let mut blocker = database.pool.begin().await.unwrap();
+  sqlx::query("SELECT id FROM project_skill_imports WHERE replay_key <> $1 FOR UPDATE")
+    .bind(available.intent.idempotency_key.as_str())
+    .execute(&mut *blocker)
+    .await
+    .unwrap();
+  let worker = FactoryExecutionInputRetentionWorker::new(store.clone(), Arc::new(Bytes::new()));
+  let collect = async || {
+    tokio::time::timeout(
+      std::time::Duration::from_secs(2),
+      worker.run_scope_once(
+        observed_at,
+        at(observed_at.unix_millis() + 1),
+        1,
+        FactoryExecutionInputRetentionScope::ProjectSkill,
+      ),
+    )
+    .await
+    .expect("Project Skill cleanup must not wait on locked imports")
+    .unwrap()
+  };
+  let passes = [collect().await, collect().await, collect().await];
+  blocker.rollback().await.unwrap();
+  assert_eq!(
+    passes,
+    [0, 0, 1],
+    "the available skill must wait for its own bounded page"
+  );
+  assert_eq!(collect().await, 1, "the next sweep must revisit the unlocked entries");
+  database.cleanup().await;
+}
+
+async fn link_fixture_build(pool: &sqlx::PgPool, run: FactoryRunId) -> BuildId {
+  // A genuinely accepted ordinary Build is linked by its immutable Factory origin,
+  // including the lost-acknowledgement case before execution receipt publication.
+  let fixture = octacity_server_store::testing::authoritative_store_contract_fixture();
+  authoritative_fixture::seed_authoritative_prerequisites(pool, &fixture)
+    .await
+    .unwrap();
+  PostgresAuthoritativeStore::new(pool.clone(), postgres::test_signer())
+    .accept_trigger(fixture.request.clone())
+    .await
+    .unwrap();
+  sqlx::query("UPDATE builds SET trigger_occurrence_id=NULL,factory_origin=$2,factory_materialization_digest=decode(repeat('41',32),'hex'),factory_permission_digest=decode(repeat('42',32),'hex') WHERE id=$1")
+ .bind(fixture.request.build.id.as_uuid()).bind(sqlx::types::Json(serde_json::json!({"operation_id":"33".repeat(32),"run_id":run,"node_attempt_id":uuid::Uuid::new_v4().to_string(),"input_digest":"32".repeat(32)}))).execute(pool).await.unwrap();
+  fixture.request.build.id
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn project_text_cleanup_bounds_busy_pages_and_reaches_the_available_preparation() {
+  let database = postgres::TestDatabase::migrated().await;
+  let store = Arc::new(PostgresStore::new(database.pool.clone()));
+  let (_, submission) = setup(&store).await;
+  let bytes = Arc::new(Bytes::new());
+  let admitted = ProjectTextIntake::new(
+    store.clone(),
+    bytes.clone(),
+    Arc::new(Resolver(AtomicUsize::new(0))),
+    Arc::new(TrustedNetworkManagementPolicy),
+    Arc::new(Clock(AtomicI64::new(20))),
+  )
+  .submit(&context(), submission.clone())
+  .await
+  .unwrap()
+  .admission;
+  let build = link_fixture_build(&database.pool, admitted.run.id()).await;
+  let reserve = async |offset: i64| {
+    let identity = format!("retention-page-{offset}");
+    let mut submission = submission.clone();
+    submission.intent.idempotency_key = key(&identity);
+    submission.intent.external_identity = ExternalWorkIdentity::new(&identity).unwrap();
+    store
+      .reserve_project_text(management_mutation(ReserveProjectText {
+        submission,
+        now: at(20 + offset),
+      }))
+      .await
+      .unwrap()
+  };
+  for offset in 1..5 {
+    let pending = reserve(offset).await;
+    sqlx::query("UPDATE project_text_preparations SET document=jsonb_set(document,'{admission}',$1) WHERE id=$2")
+      .bind(sqlx::types::Json(&admitted))
+      .bind(pending.id.as_bytes().as_slice())
+      .execute(&database.pool)
+      .await
+      .unwrap();
+  }
+  let available = reserve(5).await;
+  let now = available.expires_at;
+  let mut blocker = database.pool.begin().await.unwrap();
+  sqlx::query("SELECT id FROM builds WHERE id=$1 FOR UPDATE")
+    .bind(build.as_uuid())
+    .execute(&mut *blocker)
+    .await
+    .unwrap();
+  let worker = FactoryExecutionInputRetentionWorker::new(store.clone(), bytes.clone());
+  let collect = async |observed_at: Timestamp| {
+    tokio::time::timeout(
+      std::time::Duration::from_secs(2),
+      worker.run_scope_once(
+        observed_at,
+        at(observed_at.unix_millis() + 1),
+        1,
+        FactoryExecutionInputRetentionScope::ProjectText,
+      ),
+    )
+    .await
+    .expect("Project Text cleanup must not wait on locked Builds")
+    .unwrap()
+  };
+  let first = collect(now).await;
+  let second = collect(now).await;
+  // Keep the tail full while the oldest preparation is locked. The newly
+  // expired preparations never published any bytes.
+  reserve(6).await;
+  let later = reserve(7).await.expires_at;
+  let third = collect(later).await;
+  blocker.rollback().await.unwrap();
+  assert_eq!(
+    first, 0,
+    "a pass may examine only two preparations for one cleanup slot"
+  );
+  assert_eq!(
+    second, 0,
+    "the second pass must resume beyond the first two busy preparations"
+  );
+  assert_eq!(third, 1, "the third pass must reach the available preparation");
+  let original_objects = std::fs::read_dir(&bytes.root).unwrap().count();
+  assert!(original_objects > 0);
+  if collect(later).await == 0 {
+    assert_eq!(collect(later).await, 1, "an empty final page must reset the cursor");
+  }
+  assert_eq!(
+    std::fs::read_dir(&bytes.root).unwrap().count(),
+    original_objects - 1,
+    "a growing tail must not keep the worker from revisiting the oldest preparation",
+  );
+  database.cleanup().await;
+}
+
 #[tokio::test]
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn shared_input_retention_cleans_abandoned_bytes_honors_build_holds_and_prevents_resurrection() {
@@ -834,19 +1451,8 @@ async fn shared_input_retention_cleans_abandoned_bytes_honors_build_holds_and_pr
       .unwrap()
       .is_empty()
   );
-  // A genuinely accepted ordinary Build is linked by its immutable Factory origin,
-  // including the lost-acknowledgement case before execution receipt publication.
-  let fixture = octacity_server_store::testing::authoritative_store_contract_fixture();
-  authoritative_fixture::seed_authoritative_prerequisites(&database.pool, &fixture)
-    .await
-    .unwrap();
-  PostgresAuthoritativeStore::new(database.pool.clone(), postgres::test_signer())
-    .accept_trigger(fixture.request.clone())
-    .await
-    .unwrap();
-  sqlx::query("UPDATE builds SET trigger_occurrence_id=NULL,factory_origin=$2,factory_materialization_digest=decode(repeat('41',32),'hex'),factory_permission_digest=decode(repeat('42',32),'hex') WHERE id=$1")
- .bind(fixture.request.build.id.as_uuid()).bind(sqlx::types::Json(serde_json::json!({"operation_id":"33".repeat(32),"run_id":admitted.run.id(),"node_attempt_id":uuid::Uuid::new_v4().to_string(),"input_digest":"32".repeat(32)}))).execute(&database.pool).await.unwrap();
-  sqlx::query("INSERT INTO build_result_retention_holds(build_id,version,reason,created_at,actor_kind,request_identity) VALUES($1,1,'Investigation',to_timestamp(0),'system','hold')").bind(fixture.request.build.id.as_uuid()).execute(&database.pool).await.unwrap();
+  let build = link_fixture_build(&database.pool, admitted.run.id()).await;
+  sqlx::query("INSERT INTO build_result_retention_holds(build_id,version,reason,created_at,actor_kind,request_identity) VALUES($1,1,'Investigation',to_timestamp(0),'system','hold')").bind(build.as_uuid()).execute(&database.pool).await.unwrap();
   assert_eq!(
     store.expired_factory_execution_inputs(expires, 1).await.unwrap().len(),
     1,
@@ -864,14 +1470,37 @@ async fn shared_input_retention_cleans_abandoned_bytes_honors_build_holds_and_pr
       .iter()
       .any(|o| o.artifact.artifact_id() == e.artifact_id)
   }));
-  sqlx::query("UPDATE build_result_retention_holds SET released_at=to_timestamp($2::double precision/1000.0),release_actor_kind='system',release_request_identity='release' WHERE build_id=$1").bind(fixture.request.build.id.as_uuid()).bind(expires.unix_millis()).execute(&database.pool).await.unwrap();
+  sqlx::query("UPDATE build_result_retention_holds SET released_at=to_timestamp($2::double precision/1000.0),release_actor_kind='system',release_request_identity='release' WHERE build_id=$1").bind(build.as_uuid()).bind(expires.unix_millis()).execute(&database.pool).await.unwrap();
+  let mut busy = database.pool.begin().await.unwrap();
+  sqlx::query("SELECT id FROM builds WHERE id=$1 FOR UPDATE")
+    .bind(build.as_uuid())
+    .execute(&mut *busy)
+    .await
+    .unwrap();
+  let while_busy = tokio::time::timeout(
+    std::time::Duration::from_secs(2),
+    store.expired_execution_inputs(expires, 1, FactoryExecutionInputRetentionScope::ProjectText),
+  )
+  .await;
+  busy.rollback().await.unwrap();
+  let while_busy = while_busy
+    .expect("a locked Build must not stall cleanup for other Project text")
+    .unwrap();
+  assert_eq!(while_busy.len(), 1);
+  assert!(
+    abandoned
+      .objects
+      .iter()
+      .any(|object| object.artifact.artifact_id() == while_busy[0].artifact_id)
+  );
+
   let expired = store.expired_factory_execution_inputs(expires, 10).await.unwrap();
   assert_eq!(expired.len(), 4);
   assert!(
     matches!(
       store
         .place_build_result_hold(management_mutation(PlaceBuildResultHold {
-          build_id: fixture.request.build.id,
+          build_id: build,
           reason: RetentionHoldReason::new("Late investigation").unwrap(),
           expires_at: None,
           idempotency_key: key("late-hold"),
@@ -886,12 +1515,20 @@ async fn shared_input_retention_cleans_abandoned_bytes_honors_build_holds_and_pr
   );
   bytes.fail_delete.store(true, Ordering::SeqCst);
   let worker = FactoryExecutionInputRetentionWorker::new(store.clone(), bytes.clone());
-  assert!(worker.run_once(expires, 10).await.is_err());
+  let retry_at = at(expires.unix_millis() + 30);
+  assert!(worker.run_once(expires, retry_at, 10).await.is_err());
   assert_eq!(
     store.expired_factory_execution_inputs(expires, 10).await.unwrap().len(),
-    4
+    0,
+    "one failed delete must defer that item and allow the remaining objects to finish"
   );
-  assert_eq!(worker.run_once(expires, 10).await.unwrap(), 4);
+  assert_eq!(
+    worker
+      .run_once(retry_at, at(retry_at.unix_millis() + 30), 10)
+      .await
+      .unwrap(),
+    1
+  );
   assert!(
     store
       .project_input_artifact(issue.project_id, admitted.work.artifacts().task().artifact_id())
@@ -950,7 +1587,11 @@ async fn shared_input_retention_cleans_abandoned_bytes_honors_build_holds_and_pr
   std::fs::write(bytes.root.join(object.upload_id.to_string()), b"late bytes").unwrap();
   assert_eq!(
     worker
-      .run_once(at(expires.unix_millis() + 3_600_000), 10)
+      .run_once(
+        at(retry_at.unix_millis() + 3_600_000),
+        at(retry_at.unix_millis() + 3_600_030),
+        10
+      )
       .await
       .unwrap(),
     4
@@ -1075,7 +1716,7 @@ async fn completed_issue_replay_survives_private_cleanup_without_restoring_bodie
   clock.0.store(original.expires_at.unix_millis(), Ordering::SeqCst);
   assert_eq!(
     FactoryExecutionInputRetentionWorker::new(store.clone(), bytes.clone())
-      .run_once(original.expires_at, 10)
+      .run_once(original.expires_at, at(original.expires_at.unix_millis() + 1), 10)
       .await
       .unwrap(),
     2
@@ -1175,7 +1816,7 @@ async fn admitted_pending_issue_association_recovers_after_private_body_cleanup(
   clock.0.store(original.expires_at.unix_millis(), Ordering::SeqCst);
   assert_eq!(
     FactoryExecutionInputRetentionWorker::new(store.clone(), bytes.clone())
-      .run_once(original.expires_at, 10)
+      .run_once(original.expires_at, at(original.expires_at.unix_millis() + 1), 10)
       .await
       .unwrap(),
     2
@@ -1425,7 +2066,11 @@ async fn issue_execution_http_resumes_original_inputs_after_runtime_restart() {
   let cleanup = FactoryExecutionInputRetentionWorker::new(Arc::new(PostgresStore::new(database.pool.clone())), objects);
   assert!(
     cleanup
-      .run_once(at(input.expires_at.unwrap().unix_millis() + 1), 100)
+      .run_once(
+        at(input.expires_at.unwrap().unix_millis() + 1),
+        at(input.expires_at.unwrap().unix_millis() + 2),
+        100
+      )
       .await
       .unwrap()
       >= 2
@@ -1481,8 +2126,8 @@ async fn issue_execution_http_resumes_original_inputs_after_runtime_restart() {
 async fn runtime_backfills_only_upgrade_work_without_factory_or_provider() {
   let database = postgres::TestDatabase::before_issue_backfill().await;
   let store = Arc::new(PostgresStore::new(database.pool.clone()));
-  let (draft, submission) = setup_target(&store, None, false).await;
-  let original = legacy::admit(&database.pool, &store, &submission).await;
+  let (draft, submission, request) = setup_target(&store, None, false).await;
+  let original = legacy::admit(&database.pool, &store, &request.configuration, &submission).await;
   let intake = ProjectTextIntake::new(
     store.clone(),
     Arc::new(Bytes::new()),
@@ -1555,10 +2200,10 @@ async fn runtime_backfills_only_upgrade_work_without_factory_or_provider() {
   let run: serde_json::Value = run.json().await.unwrap();
   assert_eq!(run["issue_association"]["issue_id"], association.issue_id.to_string());
 
-  assert_eq!(
-    store.factory_run_snapshot(original.run.id()).await.unwrap().work,
-    original.work
-  );
+  let restored = store.factory_run_snapshot(original.run.id()).await.unwrap();
+  assert_eq!(restored.work, original.work);
+  assert_eq!(restored.run, original.run);
+  assert_eq!(restored.admitted_flow, original.flow);
   assert_eq!(association.run_id, original.run.id());
   assert_eq!(association.requirements_version, None);
   assert_eq!(intake.submit(&context(), submission).await.unwrap().admission, original);

@@ -18,46 +18,43 @@ impl LogChunkStore for S3ArtifactStore {
   ) -> Result<LogChunkWrite, LogChunkStoreError> {
     manifest.verify(&bytes).map_err(|_| LogChunkStoreError::Integrity)?;
     let key = self.log_chunk_key(manifest);
-    let result = tokio::time::timeout(
-      self.operation_timeout,
-      self
-        .client
-        .put_object()
-        .bucket(&self.bucket)
-        .key(&key)
-        .if_none_match("*")
-        .content_length(manifest.byte_length() as i64)
-        .content_type("text/plain; charset=utf-8")
-        .checksum_sha256(STANDARD.encode(manifest.digest().as_bytes()))
-        .metadata(SHA256_METADATA, manifest.digest().to_string())
-        .metadata(SIZE_METADATA, manifest.byte_length().to_string())
-        .body(ByteStream::from(bytes.clone()))
-        .send(),
-    )
-    .await
-    .map_err(|_| LogChunkStoreError::Unavailable)?;
-    let disposition = match result {
-      Ok(_) => LogChunkWrite::Written,
-      Err(error) if is_conditional_conflict(&error) => LogChunkWrite::AlreadyPresent,
-      Err(_) => {
-        self.invalidate_capabilities().await;
-        return Err(LogChunkStoreError::Unavailable);
-      }
-    };
-    let stored = self.read_verified(manifest).await?;
-    if stored != bytes {
-      return Err(LogChunkStoreError::Integrity);
-    }
-    Ok(disposition)
+    self
+      .immutable_operation(LogChunkStoreError::Unavailable, async {
+        let result = self
+          .client
+          .put_object()
+          .bucket(&self.bucket)
+          .key(&key)
+          .if_none_match("*")
+          .content_length(manifest.byte_length() as i64)
+          .content_type("text/plain; charset=utf-8")
+          .checksum_sha256(STANDARD.encode(manifest.digest().as_bytes()))
+          .metadata(SHA256_METADATA, manifest.digest().to_string())
+          .metadata(SIZE_METADATA, manifest.byte_length().to_string())
+          .body(ByteStream::from(bytes.clone()))
+          .send()
+          .await;
+        let disposition = match result {
+          Ok(_) => LogChunkWrite::Written,
+          Err(error) if is_conditional_conflict(&error) => LogChunkWrite::AlreadyPresent,
+          Err(_) => {
+            self.artifact_capabilities.invalidate();
+            return Err(LogChunkStoreError::Unavailable);
+          }
+        };
+        let stored = self.read_verified_chunk(manifest).await?;
+        if stored != bytes {
+          return Err(LogChunkStoreError::Integrity);
+        }
+        Ok(disposition)
+      })
+      .await
   }
 
   async fn read_verified(&self, manifest: &LogChunkManifest) -> Result<Vec<u8>, LogChunkStoreError> {
-    let bytes = self
-      .read_immutable(self.log_chunk_key(manifest))
+    self
+      .immutable_operation(LogChunkStoreError::Unavailable, self.read_verified_chunk(manifest))
       .await
-      .map_err(map_error)?;
-    manifest.verify(&bytes).map_err(|_| LogChunkStoreError::Integrity)?;
-    Ok(bytes)
   }
 
   async fn delete_chunk(&self, manifest: &LogChunkManifest) -> Result<(), LogChunkStoreError> {
@@ -65,6 +62,17 @@ impl LogChunkStore for S3ArtifactStore {
       .delete_immutable(self.log_chunk_key(manifest))
       .await
       .map_err(map_error)
+  }
+}
+
+impl S3ArtifactStore {
+  async fn read_verified_chunk(&self, manifest: &LogChunkManifest) -> Result<Vec<u8>, LogChunkStoreError> {
+    let bytes = self
+      .read_immutable(self.log_chunk_key(manifest))
+      .await
+      .map_err(map_error)?;
+    manifest.verify(&bytes).map_err(|_| LogChunkStoreError::Integrity)?;
+    Ok(bytes)
   }
 }
 

@@ -192,6 +192,14 @@ async fn role_package_inputs_outlive_download_deadlines_until_run_retention_rele
   struct Bytes;
   #[async_trait]
   impl octacity_artifact_store::ArtifactBytePublisher for Bytes {
+    async fn publish_compiler_input(
+      &self,
+      object: &octacity_artifact_store::ArtifactObject,
+      bytes: Vec<u8>,
+    ) -> Result<(), octacity_artifact_store::ArtifactStoreError> {
+      self.publish_verified(object, bytes).await
+    }
+
     async fn publish_verified(
       &self,
       _: &octacity_artifact_store::ArtifactObject,
@@ -238,22 +246,26 @@ async fn role_package_inputs_outlive_download_deadlines_until_run_retention_rele
       .await
       .is_err()
   );
-  // Fixture represents the existing retention worker's irreversible hidden phase.
-  sqlx::query("UPDATE factory_runs SET visible=false,hidden_at=to_timestamp(1) WHERE id=$1")
-    .bind(build.intent.input().factory_run_id().as_uuid())
-    .execute(&database.pool)
-    .await
-    .unwrap();
+  hide_factory_run_for_retention(
+    &database.pool,
+    &store,
+    build.intent.input().factory_run_id(),
+    build.intent.node().deadline(),
+  )
+  .await;
   let expired = store
     .expired_factory_execution_inputs(build.intent.node().deadline(), 10)
     .await
     .unwrap();
   assert_eq!(expired, vec![published.clone()]);
   store
-    .complete_factory_execution_input_deletion(CompleteFactoryExecutionInputDeletion {
-      expected: published,
-      deleted_at: build.intent.node().deadline(),
-    })
+    .complete_factory_execution_input_deletion(
+      CompleteFactoryExecutionInputDeletion {
+        expected: published,
+        deleted_at: build.intent.node().deadline(),
+      },
+      FactoryExecutionInputRetentionScope::Compiler,
+    )
     .await
     .unwrap();
   assert!(

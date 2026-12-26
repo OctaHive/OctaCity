@@ -23,8 +23,9 @@ use aws_sdk_s3::{
 };
 use octacity_artifact_s3::{S3ArtifactStore, S3ArtifactStoreConfig};
 use octacity_artifact_store::{
-  ArtifactId, ArtifactIntegrityError, ArtifactObject, ArtifactStore, ArtifactStoreError, ArtifactStoreOperation,
-  ArtifactUploadId, LogChunkStore, LogChunkStoreError, LogChunkWrite, UploadAuthorization,
+  ArtifactBytePublisher, ArtifactByteReader, ArtifactId, ArtifactIntegrityError, ArtifactObject, ArtifactStore,
+  ArtifactStoreError, ArtifactStoreOperation, ArtifactUploadId, LogChunkStore, LogChunkStoreError, LogChunkWrite,
+  UploadAuthorization,
 };
 use octacity_server_artifacts::{BuildLogStream, LogChunkManifest};
 use octacity_server_cache::{
@@ -38,6 +39,45 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 const TEST_PREFIX: &str = "artifact-contract";
+
+async fn verify_compiler_input_retirement(store: &S3ArtifactStore, client: &Client, bucket: &str) {
+  let bytes = b"private compiler bytes";
+  let reserved = object(bytes);
+  let published = object(bytes);
+  let empty = object(b"");
+  // Established publications keep the same storage identity.
+  store.publish_verified(&published, bytes.to_vec()).await.unwrap();
+  store.publish_compiler_input(&published, bytes.to_vec()).await.unwrap();
+  assert_eq!(store.read_published(&published, 64).await.unwrap(), bytes);
+  store.publish_compiler_input(&empty, Vec::new()).await.unwrap();
+  assert!(store.read_published(&empty, 64).await.unwrap().is_empty());
+
+  // Writers can have passed the database fence before the cleanup claim.
+  // Execute their delayed writes after the worker has released the bytes.
+  let mut outcomes = Vec::new();
+  for (input, content) in [
+    (&reserved, bytes.as_slice()),
+    (&published, bytes.as_slice()),
+    (&empty, b""),
+  ] {
+    store.retire_compiler_input(input).await.unwrap();
+    let write = store.publish_compiler_input(input, content.to_vec()).await;
+    let read = store.read_published(input, 64).await;
+    outcomes.push((write, read));
+  }
+  let listed = client.list_objects_v2().bucket(bucket).send().await.unwrap();
+  let retained_bytes = listed
+    .contents()
+    .iter()
+    .map(|object| object.size().unwrap())
+    .sum::<i64>();
+
+  for (write, read) in outcomes {
+    assert!(matches!(write, Err(ArtifactStoreError::NotFound)), "{write:?}");
+    assert!(matches!(read, Err(ArtifactStoreError::NotFound)), "{read:?}");
+  }
+  assert_eq!(retained_bytes, 0, "cleanup must remove the compiler payloads");
+}
 
 #[tokio::test]
 #[ignore = "requires an explicitly configured MinIO service"]
@@ -66,6 +106,7 @@ async fn s3_store_satisfies_the_minio_contract() {
   store.health_check().await.unwrap();
   store.health_check().await.unwrap();
 
+  verify_compiler_input_retirement(&store, &client, &bucket).await;
   verify_upload_download_and_delete(&store).await;
   verify_trusted_input_publication(&store).await;
   verify_cache_blob_contract(&store).await;

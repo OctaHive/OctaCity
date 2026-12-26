@@ -208,6 +208,14 @@ impl octacity_server_store::FactoryExecutionInputStore for Inputs {
 struct Bytes(std::sync::Mutex<Vec<Vec<u8>>>);
 #[async_trait::async_trait]
 impl octacity_artifact_store::ArtifactBytePublisher for Bytes {
+  async fn publish_compiler_input(
+    &self,
+    object: &octacity_artifact_store::ArtifactObject,
+    bytes: Vec<u8>,
+  ) -> Result<(), octacity_artifact_store::ArtifactStoreError> {
+    self.publish_verified(object, bytes).await
+  }
+
   async fn publish_verified(
     &self,
     _: &octacity_artifact_store::ArtifactObject,

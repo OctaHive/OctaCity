@@ -18,7 +18,8 @@ use crate::{
 };
 use async_trait::async_trait;
 use octacity_artifact_store::{
-  ArtifactIntegrityError, ArtifactObject, ArtifactStore, ArtifactStoreError, DownloadAuthorization, UploadAuthorization,
+  ArtifactBytePublisher, ArtifactIntegrityError, ArtifactObject, ArtifactStore, ArtifactStoreError,
+  ArtifactStoreOperation, DownloadAuthorization, UploadAuthorization,
 };
 use octacity_protocol::{
   AgentCredentialToken, BeginOutputUploadRequest, COORDINATOR_PROTOCOL_VERSION, CompleteOutputUploadRequest,
@@ -112,6 +113,38 @@ impl ArtifactStore for ByteStoreStub {
   async fn delete(&self, _object: &ArtifactObject) -> Result<(), ArtifactStoreError> {
     Ok(())
   }
+}
+
+#[async_trait]
+impl ArtifactBytePublisher for ByteStoreStub {
+  async fn publish_verified(&self, _object: &ArtifactObject, _bytes: Vec<u8>) -> Result<(), ArtifactStoreError> {
+    Ok(())
+  }
+}
+
+#[test]
+fn ordinary_artifact_storage_cannot_publish_or_retire_compiler_inputs() {
+  let bytes = ByteStoreStub {
+    reject_integrity: Arc::new(AtomicBool::new(false)),
+    authorized: Mutex::new(Vec::new()),
+  };
+  let object = ArtifactObject::new(id(1), id(2), 0, "a".repeat(64), "application/octet-stream").unwrap();
+  assert!(run_ready(bytes.publish_verified(&object, Vec::new())).is_ok());
+  assert!(run_ready(bytes.delete(&object)).is_ok());
+  assert_eq!(
+    (
+      run_ready(bytes.publish_compiler_input(&object, Vec::new())),
+      run_ready(bytes.retire_compiler_input(&object)),
+    ),
+    (
+      Err(ArtifactStoreError::Backend {
+        operation: ArtifactStoreOperation::PublishVerified
+      }),
+      Err(ArtifactStoreError::Backend {
+        operation: ArtifactStoreOperation::Delete
+      }),
+    )
+  );
 }
 
 #[test]

@@ -111,7 +111,7 @@ async fn snapshot_policy_replay_keeps_scheduling_after_issue_edits_and_body_reti
     .unwrap();
   assert_eq!(
     FactoryExecutionInputRetentionWorker::new(restarted.clone(), bytes.clone())
-      .run_once(preparation.expires_at, 10)
+      .run_once(preparation.expires_at, at(preparation.expires_at.unix_millis() + 1), 10)
       .await
       .unwrap(),
     2

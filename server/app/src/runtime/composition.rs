@@ -9,13 +9,15 @@ use octacity_server_api_webhook::{WebhookApplication, webhook_router};
 use octacity_server_application::{
   AgentExecutionService, AgentHeartbeatService, AgentLeaseService, AgentRegistrationService, AgentTelemetryService,
   ArtifactHandlers, BuildRetentionWorker, CacheDataPlaneService, CacheSessionHandlers, DurableRetryPolicy,
-  InternalTriggerWorker, LeaseExpiryWorker, LogIndexingWorker, ManagedWebhookRegistrationWorker,
-  ManagementOperationalMetadataProjection, RevisionResolver, ScheduleWorker, WebhookDeliveryWorker,
+  FactoryDependencyCacheMaintenance, InternalTriggerWorker, LeaseExpiryWorker, LogIndexingWorker,
+  ManagedWebhookRegistrationWorker, ManagementOperationalMetadataProjection, RevisionResolver, ScheduleWorker,
+  WebhookDeliveryWorker,
 };
 use octacity_server_store::WorkerOwner;
 use octacity_server_store_postgres::{PostgresAuthoritativeStore, PostgresLogSearchIndex};
 use octacity_server_vcs::VcsAdapterRegistry;
 use octacity_server_webhook::WebhookAdapterRegistry;
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -32,6 +34,16 @@ use super::{
   },
 };
 use crate::{ServerConfig, readiness::WorkerHealth};
+
+// A full queue drops best-effort maintenance without delaying Build preparation.
+const DEPENDENCY_MAINTENANCE_QUEUE_CAPACITY: usize = 100;
+
+fn dependency_maintenance_channel() -> (
+  mpsc::Sender<FactoryDependencyCacheMaintenance>,
+  mpsc::Receiver<FactoryDependencyCacheMaintenance>,
+) {
+  mpsc::channel(DEPENDENCY_MAINTENANCE_QUEUE_CAPACITY)
+}
 
 impl ServerRuntime {
   /// Binds the listener and starts supervised work from validated configuration.
@@ -112,6 +124,11 @@ impl ServerRuntime {
       config.factory_dependency_hosts(),
       cancellation.child_token(),
     )?;
+    let (dependency_maintenance_sender, dependency_maintenance) = dependency_maintenance_channel();
+    let dependency_cache =
+      octacity_server_application::FactoryPreparedDependencyCache::default().with_maintenance(move |work| {
+        let _ = dependency_maintenance_sender.try_send(work);
+      });
     let mut factory_installation = super::factory::prepare(
       &config,
       &mut resources,
@@ -119,6 +136,7 @@ impl ServerRuntime {
       installer,
       revision_resolver.clone(),
       dependency_fetcher.clone(),
+      dependency_cache,
     )
     .await?;
     // Source services use the same database owner; finalize the immutable Factory inventory
@@ -542,6 +560,7 @@ impl ServerRuntime {
             resources.object_storage.clone(),
           ),
           input_retention_health,
+          dependency_maintenance,
           source_retention: octacity_server_application::FactorySourceInputRetentionWorker::new(
             registration_store.clone(),
             resources.object_storage.clone(),
@@ -590,4 +609,35 @@ pub(super) async fn configured_factory_installer(
     None => None,
   };
   Ok(installer)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn dependency_maintenance_has_a_bounded_queue_with_its_own_capacity() {
+    use octacity_server_domain::ProjectId;
+    use octacity_server_factory::FactoryDigest;
+    use octacity_server_store::FactoryDependencyCacheScope;
+
+    let (sender, mut receiver) = dependency_maintenance_channel();
+    let scope = FactoryDependencyCacheScope {
+      project_id: ProjectId::generate(),
+      key: FactoryDigest::content_sha256(b"dependency cache"),
+    };
+    let work = || FactoryDependencyCacheMaintenance::Release {
+      scope,
+      owner: uuid::Uuid::new_v4(),
+    };
+    for _ in 0..100 {
+      assert!(sender.try_send(work()).is_ok());
+    }
+    assert!(matches!(
+      sender.try_send(work()),
+      Err(tokio::sync::mpsc::error::TrySendError::Full(_))
+    ));
+    assert!(receiver.try_recv().is_ok());
+    assert!(sender.try_send(work()).is_ok());
+  }
 }

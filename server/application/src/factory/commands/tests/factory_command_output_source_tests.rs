@@ -84,6 +84,10 @@ impl BuildQueryStore for Queries {
 struct Bytes(Mutex<BTreeMap<ArtifactId, Vec<u8>>>);
 #[async_trait]
 impl ArtifactBytePublisher for Bytes {
+  async fn publish_compiler_input(&self, object: &ArtifactObject, bytes: Vec<u8>) -> Result<(), ArtifactStoreError> {
+    self.publish_verified(object, bytes).await
+  }
+
   async fn publish_verified(&self, object: &ArtifactObject, bytes: Vec<u8>) -> Result<(), ArtifactStoreError> {
     self.0.lock().unwrap().insert(object.artifact_id(), bytes);
     Ok(())
@@ -685,6 +689,7 @@ struct FixtureAdmission<'a> {
   code: FixtureCode,
   author: Option<&'a RetainedAuthorFixture>,
   execution_contract: Option<FactoryExecutionContractRef>,
+  work: Option<WorkEnvelope>,
 }
 
 async fn prepared_scoped_report(
@@ -699,8 +704,9 @@ async fn prepared_scoped_report(
     code,
     author,
     execution_contract,
+    work,
   } = admission;
-  let work = author.map_or_else(fixtures::work, |author| author.work.clone());
+  let work = work.unwrap_or_else(|| author.map_or_else(fixtures::work, |author| author.work.clone()));
   let work = if matches!(code, FixtureCode::SourceFree) {
     crate::factory_node_test_support::repository_free_work(&work)
   } else {

@@ -255,6 +255,15 @@ pub trait ArtifactStore: Send + Sync {
   /// Adapters that physically deduplicate content must reference-count inside
   /// the adapter and remove shared bytes only after the final logical release.
   async fn delete(&self, object: &ArtifactObject) -> Result<(), ArtifactStoreError>;
+
+  /// Releases a compiler input and prevents an already authorized late write
+  /// from recreating it. The storage identity must remain retired even if a
+  /// writer starts after retirement. Adapters without this guarantee fail closed.
+  async fn retire_compiler_input(&self, _object: &ArtifactObject) -> Result<(), ArtifactStoreError> {
+    Err(ArtifactStoreError::Backend {
+      operation: ArtifactStoreOperation::Delete,
+    })
+  }
 }
 
 /// Hard per-read memory ceiling for trusted retained-input and result verification.
@@ -276,6 +285,15 @@ pub trait ArtifactBytePublisher: Send + Sync {
   /// Verifies bytes against the bounded immutable identity before any write.
   /// An identical retry recovers publication; substitution never overwrites it.
   async fn publish_verified(&self, object: &ArtifactObject, bytes: Vec<u8>) -> Result<(), ArtifactStoreError>;
+
+  /// Publishes an exact compiler input only while its storage identity has
+  /// not been retired. The adapter must enforce this at the write boundary,
+  /// including after caller cancellation. Adapters without this guarantee fail closed.
+  async fn publish_compiler_input(&self, _object: &ArtifactObject, _bytes: Vec<u8>) -> Result<(), ArtifactStoreError> {
+    Err(ArtifactStoreError::Backend {
+      operation: ArtifactStoreOperation::PublishVerified,
+    })
+  }
 }
 
 /// Result of an idempotent immutable log-chunk write.

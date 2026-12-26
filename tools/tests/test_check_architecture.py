@@ -208,6 +208,21 @@ class ArchitecturePolicyTests(unittest.TestCase):
                     ARCHITECTURE.Graph(packages=(package,), edges=())
                 )], expected)
 
+    def test_dependency_cache_synchronization_does_not_allow_an_application_runtime(self):
+        for name, dependency, expected in (
+            ("octacity-server-application", "futures-util", []),
+            ("another-application", "futures-util", ["ARCH010_LAYER_IMPLEMENTATION_DEPENDENCY"]),
+            ("octacity-server-application", "tokio", ["ARCH010_LAYER_IMPLEMENTATION_DEPENDENCY"]),
+        ):
+            with self.subTest(package=name, dependency=dependency):
+                package = package_fixture(
+                    name, REPOSITORY / "server/application/Cargo.toml",
+                    external_dependencies=(dependency,),
+                )
+                self.assertEqual([v.code for v in ARCHITECTURE.check(
+                    ARCHITECTURE.Graph(packages=(package,), edges=())
+                )], expected)
+
     def test_github_sdk_is_confined_to_the_single_provider_plugin(self):
         from dataclasses import replace
 

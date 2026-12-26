@@ -1,5 +1,6 @@
+use crate::database::cap_abandoned_lock_wait;
 use sqlx::{
-  PgConnection, PgPool,
+  PgPool,
   migrate::{MigrateError, Migrator},
 };
 
@@ -45,34 +46,8 @@ pub async fn migrate(pool: &PgPool) -> Result<(), MigrateError> {
 pub async fn run_migrator(pool: &PgPool, migrator: &Migrator) -> Result<(), MigrateError> {
   let mut connection = pool.acquire().await?;
   connection.close_on_drop();
-  if let Err(error) = cap_migration_timeout(&mut connection, "client_connection_check_interval", 1_000).await {
-    // PostgreSQL rejects a valid, nonzero interval with invalid_parameter_value
-    // on platforms that cannot poll for disconnects. Bound lock waits there.
-    if error.as_database_error().and_then(|error| error.code()).as_deref() != Some("22023") {
-      return Err(error.into());
-    }
-    cap_migration_timeout(&mut connection, "lock_timeout", 3_000).await?;
-  }
+  cap_abandoned_lock_wait(&mut connection, false).await?;
   migrator.run_direct(None, &mut *connection, false).await
-}
-
-async fn cap_migration_timeout(
-  connection: &mut PgConnection,
-  name: &str,
-  ceiling_millis: i32,
-) -> Result<(), sqlx::Error> {
-  // Both parameters are reported in milliseconds by pg_settings. A zero
-  // setting disables the check or timeout, so use the cap in that case too.
-  sqlx::query(
-    "SELECT CASE WHEN setting::integer NOT BETWEEN 1 AND $2::integer
-            THEN pg_catalog.set_config(name, $2::integer::text, false) END
-     FROM pg_catalog.pg_settings WHERE name = $1",
-  )
-  .bind(name)
-  .bind(ceiling_millis)
-  .fetch_one(connection)
-  .await?;
-  Ok(())
 }
 
 /// Read-only compatibility and completion state of database migration.

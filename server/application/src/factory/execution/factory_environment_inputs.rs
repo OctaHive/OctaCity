@@ -15,20 +15,24 @@ use crate::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use octacity_artifact_store::{ArtifactByteReader, MAX_ARTIFACT_READ_BYTES};
-use octacity_server_domain::{ImmutableRevision, PipelineNodeId, Timestamp};
+use octacity_server_domain::{ImmutableRevision, PipelineNodeId, ProjectId, Timestamp};
 use octacity_server_factory::{
   AdmittedFlow, FactoryDigest, FactoryKey, FactoryRepositoryPath, FlowBuildIntent, FlowEnvironmentPin,
   FlowPreparationFailure,
 };
 use octacity_server_store::{
   ArtifactRecordStore, BuildEnvironmentSelection, BuildQueryStore, ConfigurationStore,
-  FACTORY_ENVIRONMENT_INPUT_MEDIA_TYPE, FactoryExecutionInputStore, ProjectEnvironmentBindings, PublishedRepository,
+  FACTORY_DEPENDENCY_CACHE_PAGE_SIZE, FACTORY_ENVIRONMENT_INPUT_MEDIA_TYPE, FactoryDependencyCachePage,
+  FactoryDependencyCacheScope, FactoryExecutionInputStore, ProjectEnvironmentBindings, PublishedRepository,
 };
 use serde::{Deserialize, Serialize};
 
-use super::factory_dependency_preparation::{
-  DependencyCapacity, DependencyPlan, FactoryDependencyFetcher, LockedDependency, VerifiedDependency,
-  dependency_data_limit, download_dependency, matches_dependency_invocation, plan_dependencies,
+use super::{
+  factory_dependency_cache::{FactoryDependencyCacheMaintenance, FactoryPreparedDependencyCache, VerifiedDependencies},
+  factory_dependency_preparation::{
+    DependencyCapacity, DependencyPlan, FactoryDependencyFetcher, LockedDependency, dependency_data_limit,
+    download_dependency, matches_dependency_invocation, plan_dependencies, qualify_dependency_contract,
+  },
 };
 use crate::factory::artifacts::{
   factory_artifact_reader::ArtifactReadError,
@@ -48,6 +52,8 @@ const DEPENDENCY_INPUT_DIRECTORY: &str = "environment-dependencies";
 const DEPENDENCY_MEDIA_TYPE: &str = "application/octet-stream";
 /// Maximum portion of a claim reserved for persisting an observed failure.
 const MAX_PREPARATION_REPORT_MILLIS: i64 = 1_000;
+/// Delay between lease checks while a peer prepares the same inputs.
+const DEPENDENCY_FETCH_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 pub(super) async fn read_environment_files(
   revisions: &dyn RevisionResolver,
@@ -122,6 +128,7 @@ pub struct FactoryEnvironmentInputPreparer<S, A, Q, B> {
   revisions: Arc<dyn RevisionResolver>,
   artifacts: Arc<FactoryArtifactReader<A, Q, B>>,
   fetcher: Option<Arc<dyn FactoryDependencyFetcher>>,
+  dependency_cache: FactoryPreparedDependencyCache,
   timer: PreparationTimer,
 }
 
@@ -138,6 +145,7 @@ impl<S, A, Q, B> FactoryEnvironmentInputPreparer<S, A, Q, B> {
       revisions,
       artifacts,
       fetcher: None,
+      dependency_cache: FactoryPreparedDependencyCache::default(),
       timer,
     }
   }
@@ -147,6 +155,12 @@ impl<S, A, Q, B> FactoryEnvironmentInputPreparer<S, A, Q, B> {
     self.fetcher = fetcher;
     self
   }
+
+  /// Shares verified preparations with other compilers in the same runtime.
+  pub fn with_dependency_cache(mut self, cache: FactoryPreparedDependencyCache) -> Self {
+    self.dependency_cache = cache;
+    self
+  }
 }
 
 /// Verified lockfile receipt and its private content, qualified for one exact step.
@@ -154,8 +168,17 @@ pub struct PreparedFactoryEnvironment {
   receipt: FactoryEnvironmentReceipt,
   document: FactoryExecutionDocument,
   dependencies: Vec<FactoryExecutionDocument>,
+  dependency_cache_key: Option<FactoryDigest>,
+  fetch_lease: Option<DependencyFetchLease>,
+  dependency_cache: FactoryPreparedDependencyCache,
   deadline: Instant,
   timer: PreparationTimer,
+}
+
+#[derive(Clone, Copy)]
+struct DependencyFetchLease {
+  scope: FactoryDependencyCacheScope,
+  owner: uuid::Uuid,
 }
 
 /// Build snapshot provenance for an immutable environment input selection.
@@ -169,6 +192,19 @@ pub struct FactoryEnvironmentReceipt {
   inputs: BTreeMap<FactoryRepositoryPath, FactoryDigest>,
   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
   dependencies: BTreeMap<PipelineNodeId, BTreeMap<FactoryKey, FactoryDigest>>,
+}
+
+impl FactoryEnvironmentReceipt {
+  fn dependency_cache_key(&self, project: ProjectId) -> Result<FactoryDigest, OrdinaryBuildApplicationError> {
+    // The pinned contract includes the platform, image, adapter and reviewed
+    // authority. The Build receipt separately retains its own source revision.
+    let inputs = serde_json::to_vec(&(project, &self.binding, &self.inputs))
+      .map_err(|_| OrdinaryBuildApplicationError::Invalid)?;
+    Ok(FactoryDigest::sha256(
+      "octacity.factory.prepared-dependencies.v1",
+      &[&inputs],
+    ))
+  }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -506,19 +542,187 @@ impl<
     )
     .map_err(OrdinaryBuildApplicationError::PreparationRejected)?;
     request.validate_destinations(&existing, &plan)?;
+    let scope = if !replay && plan.values().any(|packages| !packages.is_empty()) {
+      let project_id = request.context.configuration.project_id;
+      Some(FactoryDependencyCacheScope {
+        project_id,
+        key: receipt.dependency_cache_key(project_id)?,
+      })
+    } else {
+      None
+    };
+    let mut fetch_lease = None;
+    let dependencies = if let Some(scope) = scope {
+      let verified = self
+        .dependency_cache
+        .prepare(
+          scope.key,
+          self.recover_or_download_dependencies(scope, &plan, deadline, &mut fetch_lease),
+        )
+        .await?;
+      // Another Build may have provided the set while this request was waiting.
+      // Confirm its approved origins against the current operator allowlist.
+      for contract in selection.contracts(bindings) {
+        let (_, _, contract) = contract.map_err(|_| Invalid)?;
+        qualify_dependency_contract(contract, self.fetcher.as_deref())
+          .map_err(OrdinaryBuildApplicationError::PreparationRejected)?;
+      }
+      (*verified).clone()
+    } else {
+      let source = if replay {
+        DependencySource::Published(operation, Some(request))
+      } else {
+        DependencySource::Registry
+      };
+      self.verify_dependencies(source, &plan, deadline).await?
+    };
+    let mut prepared = PreparedFactoryEnvironment::new(receipt, document, dependencies, deadline, self.timer)?;
+    prepared.dependency_cache_key = scope.map(|scope| scope.key);
+    prepared.fetch_lease = fetch_lease;
+    prepared.dependency_cache = self.dependency_cache.clone();
+    Ok(prepared)
+  }
+
+  async fn recover_or_download_dependencies(
+    &self,
+    scope: FactoryDependencyCacheScope,
+    plan: &DependencyPlan,
+    deadline: Instant,
+    fetch_lease: &mut Option<DependencyFetchLease>,
+  ) -> Result<VerifiedDependencies, OrdinaryBuildApplicationError> {
+    let owner = uuid::Uuid::new_v4();
+    let mut latest = 0;
+    let mut page = FactoryDependencyCachePage::History(None);
+    let lease_until = loop {
+      if let Some(verified) = self
+        .recover_dependencies(scope, plan, deadline, page, &mut latest)
+        .await?
+      {
+        return Ok(verified);
+      }
+      if let Some(lease_until) = self
+        .store
+        .try_acquire_factory_dependency_fetch(scope, owner, deadline)
+        .await
+        .map_err(|_| OrdinaryBuildApplicationError::Unavailable)?
+      {
+        break lease_until;
+      }
+      let remaining = preparation_time_remaining(deadline)?;
+      (self.timer)(remaining.min(DEPENDENCY_FETCH_POLL_INTERVAL)).await;
+      page = FactoryDependencyCachePage::After(latest);
+    };
+
+    // A peer may have published between the first lookup and lease acquisition.
+    // Successful downloads keep the lease until fenced input publication.
+    let outcome = match self
+      .recover_dependencies(
+        scope,
+        plan,
+        deadline,
+        FactoryDependencyCachePage::After(latest),
+        &mut latest,
+      )
+      .await
+    {
+      Ok(None) => match within_preparation(
+        self.timer,
+        lease_until,
+        self.verify_dependencies(DependencySource::Registry, plan, lease_until),
+      )
+      .await
+      {
+        Ok(verified) => {
+          *fetch_lease = Some(DependencyFetchLease { scope, owner });
+          return Ok(verified);
+        }
+        Err(error) => Err(error),
+      },
+      Ok(Some(verified)) => Ok(verified),
+      Err(error) => Err(error),
+    };
+    // A dropped request or failed release is recovered by the lease's deadline.
+    self
+      .dependency_cache
+      .schedule(FactoryDependencyCacheMaintenance::Release { scope, owner });
+    outcome
+  }
+
+  async fn recover_dependencies(
+    &self,
+    scope: FactoryDependencyCacheScope,
+    plan: &DependencyPlan,
+    deadline: Instant,
+    mut page: FactoryDependencyCachePage,
+    latest: &mut i64,
+  ) -> Result<Option<VerifiedDependencies>, OrdinaryBuildApplicationError> {
+    use FlowPreparationFailure::{
+      DependencyDownloadUnavailable, DependencyIntegrityMismatch, DependencyPreparationTimeout,
+    };
+    use OrdinaryBuildApplicationError::{PreparationRejected, Unavailable};
+    loop {
+      preparation_time_remaining(deadline)?;
+      let candidates = self
+        .store
+        .factory_dependency_cache_candidates(scope, page)
+        .await
+        .map_err(|_| Unavailable)?;
+      for candidate in &candidates {
+        *latest = (*latest).max(candidate.revision);
+        preparation_time_remaining(deadline)?;
+        match self
+          .verify_dependencies(DependencySource::Published(candidate.operation, None), plan, deadline)
+          .await
+        {
+          Ok(verified) => return Ok(Some(verified)),
+          Err(PreparationRejected(DependencyDownloadUnavailable | DependencyIntegrityMismatch)) => {
+            self
+              .dependency_cache
+              .schedule(FactoryDependencyCacheMaintenance::Forget {
+                scope,
+                operation: candidate.operation,
+              });
+          }
+          // Keep the hint for a later request. This request's cursor advances
+          // past the copy regardless of whether it could read it.
+          Err(Unavailable | PreparationRejected(DependencyPreparationTimeout)) => {}
+          Err(error) => return Err(error),
+        }
+      }
+      if candidates.len() < FACTORY_DEPENDENCY_CACHE_PAGE_SIZE {
+        return Ok(None);
+      }
+      page = match page {
+        FactoryDependencyCachePage::History(_) => {
+          FactoryDependencyCachePage::History(candidates.last().map(|candidate| candidate.revision))
+        }
+        FactoryDependencyCachePage::After(_) => FactoryDependencyCachePage::After(*latest),
+      };
+    }
+  }
+
+  async fn verify_dependencies(
+    &self,
+    source: DependencySource<'_>,
+    plan: &DependencyPlan,
+    deadline: Instant,
+  ) -> Result<VerifiedDependencies, OrdinaryBuildApplicationError> {
     let mut dependencies = BTreeMap::new();
     for (node, packages) in plan {
       let mut verified = Vec::with_capacity(packages.len());
       for (name, file) in packages {
-        let bytes = if replay {
-          self
-            .restore_dependency(operation, dependency_destination(&node, &name), &file, request)
-            .await?
-        } else {
-          let fetcher = self.fetcher.as_deref().ok_or(Invalid)?;
-          download_dependency(fetcher, &file, deadline)
-            .await
-            .map_err(OrdinaryBuildApplicationError::PreparationRejected)?
+        let bytes = match source {
+          DependencySource::Published(operation, retained_for) => {
+            self
+              .restore_dependency(operation, dependency_destination(node, name), file, retained_for)
+              .await?
+          }
+          DependencySource::Registry => {
+            let fetcher = self.fetcher.as_deref().ok_or(OrdinaryBuildApplicationError::Invalid)?;
+            download_dependency(fetcher, file, deadline)
+              .await
+              .map_err(OrdinaryBuildApplicationError::PreparationRejected)?
+          }
         };
         verified.push(
           file
@@ -526,10 +730,27 @@ impl<
             .map_err(OrdinaryBuildApplicationError::PreparationRejected)?,
         );
       }
-      dependencies.insert(node, verified);
+      dependencies.insert(node.clone(), verified);
     }
-    PreparedFactoryEnvironment::new(receipt, document, dependencies, deadline, self.timer)
+    Ok(dependencies)
   }
+}
+
+fn preparation_time_remaining(deadline: Instant) -> Result<Duration, OrdinaryBuildApplicationError> {
+  let remaining = deadline.saturating_duration_since(Instant::now());
+  if remaining.is_zero() {
+    return Err(OrdinaryBuildApplicationError::PreparationRejected(
+      FlowPreparationFailure::DependencyPreparationTimeout,
+    ));
+  }
+  Ok(remaining)
+}
+
+#[derive(Clone, Copy)]
+enum DependencySource<'a> {
+  Registry,
+  // An exact Build replay still requires its original Job input coverage.
+  Published(FactoryDigest, Option<&'a PrepareFactoryEnvironment<'a>>),
 }
 
 impl<S: FactoryExecutionInputStore, A: ArtifactRecordStore, Q: BuildQueryStore, B: ArtifactByteReader>
@@ -540,7 +761,7 @@ impl<S: FactoryExecutionInputStore, A: ArtifactRecordStore, Q: BuildQueryStore, 
     operation: FactoryDigest,
     destination: String,
     file: &LockedDependency,
-    request: &PrepareFactoryEnvironment<'_>,
+    retained_for: Option<&PrepareFactoryEnvironment<'_>>,
   ) -> Result<Vec<u8>, OrdinaryBuildApplicationError> {
     use OrdinaryBuildApplicationError::{Invalid, PreparationRejected, Unavailable};
     let expected = execution_input_publication(
@@ -568,7 +789,9 @@ impl<S: FactoryExecutionInputStore, A: ArtifactRecordStore, Q: BuildQueryStore, 
     {
       return Err(PreparationRejected(FlowPreparationFailure::DependencyIntegrityMismatch));
     }
-    request.require_retained(retained.expires_at)?;
+    if let Some(request) = retained_for {
+      request.require_retained(retained.expires_at)?;
+    }
     self
       .artifacts
       .read_published_execution_input(&retained)
@@ -738,7 +961,7 @@ impl PreparedFactoryEnvironment {
   fn new(
     mut receipt: FactoryEnvironmentReceipt,
     bytes: Vec<u8>,
-    dependencies: BTreeMap<PipelineNodeId, Vec<VerifiedDependency>>,
+    dependencies: VerifiedDependencies,
     deadline: Instant,
     timer: PreparationTimer,
   ) -> Result<Self, OrdinaryBuildApplicationError> {
@@ -756,7 +979,7 @@ impl PreparedFactoryEnvironment {
           FactoryExecutionDocument::new(
             dependency_destination(&node, &file.name),
             DEPENDENCY_MEDIA_TYPE,
-            file.bytes,
+            file.bytes.into_vec(),
           )
           .map_err(|_| OrdinaryBuildApplicationError::Invalid)?,
         );
@@ -768,6 +991,9 @@ impl PreparedFactoryEnvironment {
       receipt,
       document,
       dependencies: documents,
+      dependency_cache_key: None,
+      fetch_lease: None,
+      dependency_cache: FactoryPreparedDependencyCache::default(),
       deadline,
       timer,
     })
@@ -892,68 +1118,71 @@ pub(crate) async fn publish_with_environment<
   ),
   OrdinaryBuildApplicationError,
 > {
-  let retained = match environment {
-    Some(environment) => {
-      let operation = intent
-        .operation_id()
-        .map_err(|_| OrdinaryBuildApplicationError::Invalid)?;
-      let private_lockfile = environment
-        .document
-        .publication(operation)
-        .map_err(|_| OrdinaryBuildApplicationError::Invalid)?
-        .input;
-      documents.push(environment.document);
-      documents.extend(environment.dependencies);
-      Some((
-        environment.receipt,
-        operation,
-        private_lockfile,
-        environment.deadline,
-        environment.timer,
-      ))
-    }
-    None => None,
+  let Some(environment) = environment else {
+    let manifest = publisher
+      .publish(intent, ownership, documents)
+      .await
+      .map_err(|_| OrdinaryBuildApplicationError::Unavailable)?;
+    return Ok((manifest, None));
   };
-  if retained.is_some() && documents.len() > octacity_protocol::MAX_PROTECTED_INPUTS {
+  let operation = intent
+    .operation_id()
+    .map_err(|_| OrdinaryBuildApplicationError::Invalid)?;
+  let private_lockfile = environment
+    .document
+    .publication(operation)
+    .map_err(|_| OrdinaryBuildApplicationError::Invalid)?
+    .input;
+  documents.push(environment.document);
+  documents.extend(environment.dependencies);
+  if documents.len() > octacity_protocol::MAX_PROTECTED_INPUTS {
     return Err(OrdinaryBuildApplicationError::PreparationRejected(
       FlowPreparationFailure::DependencyResourceLimit,
     ));
   }
-  let mut manifest = match &retained {
-    Some((_, _, _, deadline, timer)) => {
-      let staged = within_preparation(*timer, *deadline, async {
-        publisher
-          .stage(intent, ownership, documents)
-          .await
-          .map_err(|error| match error {
-            ExecutionInputStageError::Bytes(error) => {
-              preparation_input_read_failure(&ArtifactReadError::Storage(error))
-            }
-            ExecutionInputStageError::Application(_) => OrdinaryBuildApplicationError::Unavailable,
-          })
+  let published = within_preparation(environment.timer, environment.deadline, async {
+    publisher
+      .stage(
+        intent,
+        ownership,
+        documents,
+        environment.dependency_cache_key,
+        environment.fetch_lease.as_ref().map(|lease| lease.owner),
+      )
+      .await
+      .map_err(|error| match error {
+        ExecutionInputStageError::Bytes(error) => preparation_input_read_failure(&ArtifactReadError::Storage(error)),
+        ExecutionInputStageError::Application(_) => OrdinaryBuildApplicationError::Unavailable,
       })
-      .await?;
+  })
+  .await;
+  let published = match published {
+    Ok(staged) => {
       // The store may have committed even if its acknowledgement missed the deadline.
-      within_preparation(*timer, *deadline, async {
+      within_preparation(environment.timer, environment.deadline, async {
         publisher
           .commit(staged)
           .await
           .map_err(|_| OrdinaryBuildApplicationError::Unavailable)
       })
       .await
-      .map_err(|_| OrdinaryBuildApplicationError::Unavailable)?
+      .map_err(|_| OrdinaryBuildApplicationError::Unavailable)
     }
-    None => publisher
-      .publish(intent, ownership, documents)
-      .await
-      .map_err(|_| OrdinaryBuildApplicationError::Unavailable)?,
+    Err(error) => Err(error),
   };
-  let environment = retained
-    .map(|(receipt, operation, lockfile, _, _)| {
-      separate_published_environment(&mut manifest, receipt, operation, &lockfile)
-    })
-    .transpose()?;
-  Ok((manifest, environment))
+  if published.is_err()
+    && let Some(lease) = environment.fetch_lease
+  {
+    environment
+      .dependency_cache
+      .schedule(FactoryDependencyCacheMaintenance::Release {
+        scope: lease.scope,
+        owner: lease.owner,
+      });
+  }
+  let mut manifest = published?;
+  let environment = separate_published_environment(&mut manifest, environment.receipt, operation, &private_lockfile)?;
+  Ok((manifest, Some(environment)))
 }
 
 #[cfg(test)]

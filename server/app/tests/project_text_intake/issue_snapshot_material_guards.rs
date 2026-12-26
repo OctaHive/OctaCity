@@ -210,7 +210,7 @@ async fn assert_admission(kind: Source, change: Change) {
     Change::RetireDocument => {
       assert_eq!(
         FactoryExecutionInputRetentionWorker::new(store.clone(), source_bytes)
-          .run_once(expires.unwrap(), 10)
+          .run_once(expires.unwrap(), at(expires.unwrap().unix_millis() + 1), 10)
           .await
           .unwrap(),
         1

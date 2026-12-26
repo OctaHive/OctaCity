@@ -56,6 +56,26 @@ pub(crate) async fn retain(
   if let Some(previous) = read(&mut *tx, operation).await? {
     return if previous == document { Ok(()) } else { Err(conflict()) };
   }
+  // The Run lock also fences cleanup. Normal role publication precedes the
+  // input manifest, while a late attachment must protect any published inputs.
+  let cleanup_started: Option<bool> =
+    sqlx::query_scalar("SELECT cleanup_started FROM factory_execution_input_manifests WHERE operation_id=$1")
+      .bind(operation.as_bytes().as_slice())
+      .fetch_optional(&mut *tx)
+      .await
+      .map_err(unavailable)?;
+  if cleanup_started == Some(true) {
+    return Err(conflict());
+  }
+  sqlx::query(
+    "UPDATE factory_execution_input_manifests manifest SET cleanup_due_at_millis=NULL
+     FROM factory_runs run WHERE manifest.operation_id=$1 AND run.id=manifest.run_id
+       AND run.visible AND manifest.published_at_millis IS NOT NULL",
+  )
+  .bind(operation.as_bytes().as_slice())
+  .execute(&mut *tx)
+  .await
+  .map_err(unavailable)?;
   let selected = document.package.inputs();
   let role = selected.role.reference();
   let profile = selected.profile.reference();

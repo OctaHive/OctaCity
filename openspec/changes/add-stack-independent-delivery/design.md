@@ -53,6 +53,82 @@ The built-in HTTPS SHA-256 adapter interprets reviewed versioned manifests of im
 
 Key reuse by the authorized scope, environment and platform identity, preparation contract version and canonical digests of the declared dependency inputs. Save the exact source revision separately in each Build's provenance so equivalent dependency sets can be reused across commits. Coordinate identical misses and publish a complete immutable entry atomically. Use current authorization on cache hits, and retain sufficient provenance and recovery inputs for older Runs. The Octa action cache keeps its existing authority and semantics.
 
+Command and Codex share a bounded cache of verified package bytes within one Server process. Its key combines the owning Project, reviewed environment pin, and ordered lockfile digests. Each Build qualifies the contract, reads its own exact lockfiles and checks input budgets before looking for a hit. It checks allowed origins again before mounting the result. The ordinary fenced Build publication still owns its protected inputs, including on a cache hit. Discarding an in-memory set or restarting the Server leaves saved Build inputs available through their existing recovery path.
+
+Record the private cache key and revision in the same transaction that publishes
+the complete Build input manifest. Allocate the revision under a lock for the
+cache scope so readers see revisions in commit order. On a memory miss, page
+through visible publications in the same Project. Use the latest observed
+revision to seek while waiting for a peer and after acquiring the lease. Verify
+each package against the new Build's exact plan. Queue invalid keys for removal
+and remember the latest revision so a blocked invalidation cannot delay the
+next copy. Keep hints on temporary read failures.
+
+Replicas acquire a PostgreSQL lease before downloading. The transaction start
+time and remaining local budget fix its cutoff before lock waits. A conservative
+local cutoff bounds registry I/O. Acquisition, release, invalidation, write
+authorization and publication use cancellation-safe checkouts. Transactions
+that lock the Run, release a lease or invalidate a hint enable local PostgreSQL
+disconnect polling and cap lock waits on builds without polling. Both paths
+preserve stricter session settings. Successful input publication releases its
+owner's lease in the same transaction. Releases after failure use bounded
+background maintenance and have the lease deadline as a fallback. The per-Server
+maintenance queue has its own capacity independent of artifact pagination.
+The cache maintenance task expires leases independently of Compiler readiness.
+It scans one index page per tick with a fixed PostgreSQL cutoff during a sweep
+and locks only those keys. It batches the locked tuple identities in one
+statement in the same transaction. Point lookups run in PostgreSQL and avoid a
+database round trip per lease. The cursor retains native PostgreSQL timestamps and their full
+microsecond precision across database sessions. Renewed or busy leases remain
+for later passes.
+Existing lookup hints retain their order during migration. Build input
+identities and Run snapshots remain compatible.
+
+Hiding a Run removes its keys. The indexed compiler queue tracks the next
+eligible input for each manifest. Visible Runs retain published inputs, including
+earlier environment receipts without a cache key. The worker claims a manifest
+under the Run lock before deleting bytes. Compiler inputs, Project text and
+abandoned skill imports each have an independent retention budget. On failure
+the worker defers that object and continues with the remaining batch. Select a
+bounded Compiler, Project text or Project Skill index page before taking locks.
+Keep each queue's last visited key and the original due-time cutoff for the current
+sweep. This moves past a busy head and revisits it even as new work becomes
+due. Index Build origins by Run for Project text cleanup, preserving both links
+already journaled and Builds accepted before their execution receipt. Recheck
+current holds after acquiring the linked Build locks. Skip contended Run and
+Build and import rows during selection and use nonwaiting locks for retirement updates.
+The selected queue owns authorization, acknowledgement and retry. Before giving
+permission to delete Project bytes, check the exact file identity, existing
+publication fence and current retry timestamp under nonwaiting locks, including
+candidates from earlier pages.
+A lock conflict leaves the exact input due without changing worker health. A
+late acknowledgement after metadata retention also succeeds without recording
+another deletion. Index the next due time of abandoned skill objects and
+preserve their previous recheck time on upgrade. Within an indexed page, lock
+each selected skill import once and retain its durable publication fence. Keep
+the exact immutable upload ID, size and digest on each skill queue row for
+selection, acknowledgement and published file transfer. Keep the Job and
+publication checks for downloads and apply the staging deadline to pending
+imports. Backfill the per-file identity from retained import documents without
+changing them. Resolve the selected files in their original page order.
+
+Compiler publication and retirement require storage to enforce retirement at
+write time. At a probe key in the published object prefix S3 qualifies
+conditional creation, unconditional replacement with a retirement marker and
+rejection of a new conditional publication. It verifies that the marker is
+unchanged and checks deletion at the matching probe key under the legacy
+staging prefix. Native Factory readiness checks these capabilities independently
+of ordinary artifact health. Failures invalidate their own
+qualification without extending the deadline. Immutable S3 operations include
+the response body and any verification readback in the same timeout.
+
+Compiler cleanup replaces a payload with an empty S3 retirement marker at its
+final address. A conditional PUT at that address cannot restore the retired
+payload, even if the request outlives its caller. Ordinary deletion requires a
+recorded Project claim so a stale compiler candidate leaves the marker in place
+after Run metadata is purged. Job capability expiry remains independent of
+physical retention.
+
 A package download in each test command would repeat work and tie a protected verification result to mutable registry state. A dedicated preparation phase also lets the existing Run details distinguish a denied source, unavailable image, integrity failure or preparation timeout from an actual test failure.
 
 ### Recover runtime images where execution needs them

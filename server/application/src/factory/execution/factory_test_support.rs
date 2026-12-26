@@ -30,6 +30,10 @@ pub struct InMemoryArtifactBytes(
 );
 #[async_trait::async_trait]
 impl ArtifactBytePublisher for InMemoryArtifactBytes {
+  async fn publish_compiler_input(&self, object: &ArtifactObject, bytes: Vec<u8>) -> Result<(), ArtifactStoreError> {
+    self.publish_verified(object, bytes).await
+  }
+
   async fn publish_verified(&self, object: &ArtifactObject, bytes: Vec<u8>) -> Result<(), ArtifactStoreError> {
     self.0.lock().unwrap().insert(object.artifact_id(), bytes);
     if self.1.swap(false, Ordering::SeqCst) {

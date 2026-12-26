@@ -45,6 +45,9 @@ impl ArtifactStore for Bytes {
     assert_eq!(object.size_bytes(), 5);
     Ok(())
   }
+  async fn retire_compiler_input(&self, object: &ArtifactObject) -> Result<(), ArtifactStoreError> {
+    self.delete(object).await
+  }
 }
 pub fn retention_bytes() -> Arc<dyn ArtifactStore> {
   Arc::new(Bytes)

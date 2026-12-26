@@ -95,9 +95,14 @@ impl crate::runtime::FactoryRuntimeReadiness for NativeProfileReadiness {
         return false;
       }
     }
-    self.objects.health_check().await.is_ok()
+    self.objects.compiler_input_health().await.is_ok()
   }
 }
+
+#[cfg(test)]
+#[path = "factory_profile_readiness_tests.rs"]
+mod readiness_tests;
+
 #[async_trait::async_trait]
 impl crate::runtime::FactoryRuntimeInstaller for FileProfileInstaller {
   async fn install(

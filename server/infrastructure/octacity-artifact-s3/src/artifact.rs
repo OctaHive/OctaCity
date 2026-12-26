@@ -2,7 +2,10 @@ use std::{future::Future, time::Duration};
 
 use async_trait::async_trait;
 use aws_sdk_s3::{
-  error::SdkError, operation::head_object::HeadObjectError, presigning::PresigningConfig, types::ChecksumMode,
+  error::SdkError,
+  operation::{head_object::HeadObjectError, put_object::builders::PutObjectFluentBuilder},
+  presigning::PresigningConfig,
+  types::ChecksumMode,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use octacity_artifact_store::{
@@ -11,9 +14,22 @@ use octacity_artifact_store::{
 };
 use sha2::{Digest as _, Sha256};
 
+use super::health::CapabilityState;
 use super::{MAX_PRESIGNED_LIFETIME, MAX_SINGLE_OBJECT_BYTES, S3ArtifactStore, SHA256_METADATA, SIZE_METADATA};
 
+pub(super) const RETIRED_COMPILER_INPUT: &str = "octacity-retired-compiler-input";
+
 impl S3ArtifactStore {
+  pub(super) fn compiler_retirement_marker(&self, key: &str) -> PutObjectFluentBuilder {
+    self
+      .client
+      .put_object()
+      .bucket(&self.bucket)
+      .key(key)
+      .content_length(0)
+      .metadata(RETIRED_COMPILER_INPUT, "true")
+  }
+
   pub(super) async fn verified_etag(
     &self,
     key: &str,
@@ -30,6 +46,12 @@ impl S3ArtifactStore {
       .send()
       .await
       .map_err(|source| map_head_error(source, operation))?;
+    if head
+      .metadata()
+      .is_some_and(|metadata| metadata.contains_key(RETIRED_COMPILER_INPUT))
+    {
+      return Err(ArtifactStoreError::NotFound);
+    }
     let head_etag = head
       .e_tag()
       .ok_or(ArtifactStoreError::Integrity {
@@ -88,6 +110,17 @@ impl S3ArtifactStore {
     operation: ArtifactStoreOperation,
     future: impl Future<Output = Result<T, ArtifactStoreError>>,
   ) -> Result<T, ArtifactStoreError> {
+    self
+      .within_capability_operation(&self.artifact_capabilities, operation, future)
+      .await
+  }
+
+  async fn within_capability_operation<T>(
+    &self,
+    capabilities: &CapabilityState,
+    operation: ArtifactStoreOperation,
+    future: impl Future<Output = Result<T, ArtifactStoreError>>,
+  ) -> Result<T, ArtifactStoreError> {
     let result = match tokio::time::timeout(self.operation_timeout, future).await {
       Ok(result) => result,
       Err(_) => Err(ArtifactStoreError::TimedOut { operation }),
@@ -96,7 +129,7 @@ impl S3ArtifactStore {
       result,
       Err(ArtifactStoreError::Backend { .. } | ArtifactStoreError::TimedOut { .. })
     ) {
-      self.invalidate_capabilities().await;
+      capabilities.invalidate();
     }
     result
   }
@@ -140,7 +173,7 @@ impl S3ArtifactStore {
     }
   }
 
-  async fn delete_pending(
+  pub(super) async fn delete_pending(
     &self,
     object: &ArtifactObject,
     operation: ArtifactStoreOperation,
@@ -154,6 +187,36 @@ impl S3ArtifactStore {
       .await
       .map_err(|source| backend(operation, source))?;
     Ok(())
+  }
+
+  pub(super) fn verified_create(&self, key: &str, object: &ArtifactObject, bytes: Vec<u8>) -> PutObjectFluentBuilder {
+    self
+      .client
+      .put_object()
+      .bucket(&self.bucket)
+      .key(key)
+      .if_none_match("*")
+      .content_length(object.size_bytes() as i64)
+      .content_type(object.content_type())
+      .checksum_sha256(STANDARD.encode(object.sha256_bytes()))
+      .metadata(SHA256_METADATA, object.sha256())
+      .metadata(SIZE_METADATA, object.size_bytes().to_string())
+      .body(aws_sdk_s3::primitives::ByteStream::from(bytes))
+  }
+
+  async fn put_verified_if_absent(
+    &self,
+    key: &str,
+    object: &ArtifactObject,
+    bytes: Vec<u8>,
+    operation: ArtifactStoreOperation,
+  ) -> Result<(), ArtifactStoreError> {
+    let result = self.verified_create(key, object, bytes).send().await;
+    match result {
+      Ok(_) => Ok(()),
+      Err(error) if super::immutable::is_conditional_conflict(&error) => Ok(()),
+      Err(error) => Err(backend(operation, error)),
+    }
   }
 }
 
@@ -363,6 +426,25 @@ impl ArtifactStore for S3ArtifactStore {
       })
       .await
   }
+
+  async fn retire_compiler_input(&self, object: &ArtifactObject) -> Result<(), ArtifactStoreError> {
+    let operation = ArtifactStoreOperation::Delete;
+    self
+      .within_capability_operation(&self.compiler_capabilities, operation, async {
+        validate_s3_object(object)?;
+        self.require_compiler_fence(operation).await?;
+        // Keep the address occupied so even a PUT accepted before this call
+        // cannot restore its payload after retirement.
+        self
+          .compiler_retirement_marker(&self.published_key(object))
+          .send()
+          .await
+          .map_err(|source| backend(operation, source))?;
+        // Older compiler inputs used the normal staging path.
+        self.delete_pending(object, operation).await
+      })
+      .await
+  }
 }
 
 #[async_trait]
@@ -436,14 +518,7 @@ pub(super) fn backend(operation: ArtifactStoreOperation, _source: impl std::erro
 impl octacity_artifact_store::ArtifactBytePublisher for S3ArtifactStore {
   async fn publish_verified(&self, object: &ArtifactObject, bytes: Vec<u8>) -> Result<(), ArtifactStoreError> {
     let operation = ArtifactStoreOperation::PublishVerified;
-    if object.size_bytes() > octacity_artifact_store::MAX_ARTIFACT_READ_BYTES {
-      return Err(ArtifactStoreError::Invalid {
-        reason: InvalidArtifactStoreRequest::UnsupportedObjectSize,
-      });
-    }
-    let mut verifier = BodyVerifier::new(object);
-    verifier.update(&bytes)?;
-    verifier.finish()?;
+    verify_publisher_input(object, &bytes)?;
     self
       .within_operation(operation, async {
         match self.verified_etag(&self.published_key(object), object, operation).await {
@@ -451,29 +526,39 @@ impl octacity_artifact_store::ArtifactBytePublisher for S3ArtifactStore {
           Err(ArtifactStoreError::NotFound) => {}
           Err(error) => return Err(error),
         }
-        let result = self
-          .client
-          .put_object()
-          .bucket(&self.bucket)
-          .key(self.pending_key(object))
-          .if_none_match("*")
-          .content_length(object.size_bytes() as i64)
-          .content_type(object.content_type())
-          .checksum_sha256(STANDARD.encode(object.sha256_bytes()))
-          .metadata(SHA256_METADATA, object.sha256())
-          .metadata(SIZE_METADATA, object.size_bytes().to_string())
-          .body(aws_sdk_s3::primitives::ByteStream::from(bytes))
-          .send()
-          .await;
-        match result {
-          Ok(_) => {}
-          Err(error) if super::immutable::is_conditional_conflict(&error) => {}
-          Err(error) => return Err(backend(operation, error)),
-        }
+        self
+          .put_verified_if_absent(&self.pending_key(object), object, bytes, operation)
+          .await?;
         // Both a fresh PUT and an ambiguous/competing PUT are verified against
         // one frozen generation by the existing idempotent publication boundary.
         self.complete_upload(object).await
       })
       .await
   }
+
+  async fn publish_compiler_input(&self, object: &ArtifactObject, bytes: Vec<u8>) -> Result<(), ArtifactStoreError> {
+    let operation = ArtifactStoreOperation::PublishVerified;
+    verify_publisher_input(object, &bytes)?;
+    self
+      .within_capability_operation(&self.compiler_capabilities, operation, async {
+        self.require_compiler_fence(operation).await?;
+        let key = self.published_key(object);
+        // One destination-side conditional PUT excludes retirement even when
+        // the application timed out and S3 is still processing the request.
+        self.put_verified_if_absent(&key, object, bytes, operation).await?;
+        self.verified_etag(&key, object, operation).await.map(|_| ())
+      })
+      .await
+  }
+}
+
+fn verify_publisher_input(object: &ArtifactObject, bytes: &[u8]) -> Result<(), ArtifactStoreError> {
+  if object.size_bytes() > octacity_artifact_store::MAX_ARTIFACT_READ_BYTES {
+    return Err(ArtifactStoreError::Invalid {
+      reason: InvalidArtifactStoreRequest::UnsupportedObjectSize,
+    });
+  }
+  let mut verifier = BodyVerifier::new(object);
+  verifier.update(bytes)?;
+  verifier.finish()
 }

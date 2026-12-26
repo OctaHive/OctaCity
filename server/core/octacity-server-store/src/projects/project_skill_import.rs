@@ -5,6 +5,9 @@ use octacity_server_factory::{FactoryRoleSkillBundle, ImmutableReference};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Byte media type for an imported skill file in protected execution and cleanup.
+pub const PROJECT_SKILL_INPUT_MEDIA_TYPE: &str = "application/octet-stream";
+
 /// Reviewed metadata only; private bytes remain in the existing object store.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -57,7 +60,7 @@ impl ProjectSkillImportRecord {
             .ok_or_else(skill_import_invalid)?,
           size_bytes: file.encoded_size(),
           digest: ArtifactContentDigest::from_bytes(file.content_digest().as_bytes()),
-          media_type: ArtifactMediaType::new("application/octet-stream").map_err(|_| skill_import_invalid())?,
+          media_type: ArtifactMediaType::new(PROJECT_SKILL_INPUT_MEDIA_TYPE).map_err(|_| skill_import_invalid())?,
           expires_at: self.published_at.is_none().then_some(self.staging_until),
         })
       })

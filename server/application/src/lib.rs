@@ -155,6 +155,9 @@ pub use factory::execution::factory_decision_signal_node::{
   FactoryDecisionSignalNodeProfile,
 };
 pub use factory::execution::factory_decision_signal_plan::FactoryDecisionSignalRequestPlan;
+pub use factory::execution::factory_dependency_cache::{
+  FactoryDependencyCacheMaintenance, FactoryPreparedDependencyCache,
+};
 pub use factory::execution::factory_dependency_preparation::{
   DependencyFetchError, FactoryDependencyFetcher, dependency_https_host, https_dependency_adapter,
 };

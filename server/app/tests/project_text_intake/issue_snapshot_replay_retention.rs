@@ -133,7 +133,7 @@ async fn snapshot_admitted_restart_recovers_after_private_cleanup_without_resurr
     let bytes = Arc::new(Bytes::shared(directory.path().into(), 0));
     assert_eq!(
       FactoryExecutionInputRetentionWorker::new(store.clone(), bytes.clone())
-        .run_once(retained.expires_at, 10)
+        .run_once(retained.expires_at, at(retained.expires_at.unix_millis() + 1), 10)
         .await
         .unwrap(),
       2

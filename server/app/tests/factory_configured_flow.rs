@@ -19,6 +19,8 @@ mod flow_contract;
 use flow_contract as factory_flow_tests;
 #[path = "support/decision_signal.rs"]
 mod decision_signal_fixture;
+#[path = "factory_configured_flow/dependency_cache.rs"]
+mod dependency_cache;
 #[path = "support/factory_observability.rs"]
 mod factory_observability;
 #[path = "support/factory_signal_lease_guard.rs"]
@@ -43,6 +45,35 @@ fn key(value: &str) -> FactoryKey {
 fn at(value: i64) -> Timestamp {
   Timestamp::from_unix_millis(value).unwrap()
 }
+async fn hide_factory_run_for_retention(
+  pool: &sqlx::PgPool,
+  store: &PostgresStore,
+  run: FactoryRunId,
+  deadline: Timestamp,
+) {
+  sqlx::query("UPDATE factory_runs SET state='completed' WHERE id=$1")
+    .bind(run.as_uuid())
+    .execute(pool)
+    .await
+    .unwrap();
+  sqlx::query("INSERT INTO factory_retention_work (run_id,available_at) VALUES ($1,to_timestamp(0))")
+    .bind(run.as_uuid())
+    .execute(pool)
+    .await
+    .unwrap();
+  let owner = WorkerOwner::new("factory-input-retention-test").unwrap();
+  store
+    .claim_factory_retention_work(
+      ClaimFactoryRetentionWork::new(owner.clone(), deadline, at(deadline.unix_millis() + 10), 1).unwrap(),
+    )
+    .await
+    .unwrap();
+  store
+    .advance_factory_retention_work(AdvanceFactoryRetentionWork::new(run, owner, deadline, 10).unwrap())
+    .await
+    .unwrap();
+}
+
 struct Seeder {
   pool: sqlx::PgPool,
   seeded: Mutex<std::collections::BTreeSet<BuildId>>,
@@ -2202,6 +2233,14 @@ async fn compiler_input_publication_recovers_failed_io_from_durable_private_rese
   }
   #[async_trait]
   impl octacity_artifact_store::ArtifactBytePublisher for Writer {
+    async fn publish_compiler_input(
+      &self,
+      object: &octacity_artifact_store::ArtifactObject,
+      bytes: Vec<u8>,
+    ) -> Result<(), octacity_artifact_store::ArtifactStoreError> {
+      self.publish_verified(object, bytes).await
+    }
+
     async fn publish_verified(
       &self,
       object: &octacity_artifact_store::ArtifactObject,
@@ -2283,6 +2322,8 @@ async fn disabled_factory_runtime_cleans_previous_private_inputs_without_factory
     .reserve_factory_execution_inputs(PublishFactoryExecutionInputs {
       intent: build.intent.clone(),
       ownership: build.ownership.clone(),
+      dependency_cache_key: None,
+      dependency_fetch_owner: None,
       published_at: at(12),
       inputs: vec![FactoryExecutionInputPublication {
         upload_id: ArtifactUploadId::generate(),
@@ -2297,6 +2338,25 @@ async fn disabled_factory_runtime_cleans_previous_private_inputs_without_factory
     })
     .await
     .unwrap();
+  sqlx::query(
+    "INSERT INTO factory_dependency_fetch_leases (project_id,cache_key,owner,expires_at)
+     SELECT $1,decode(lpad(to_hex(n),64,'0'),'hex'),$2,
+       CASE WHEN n = 4 THEN statement_timestamp() + INTERVAL '1 day'
+            ELSE statement_timestamp() - INTERVAL '1 day' + n * INTERVAL '1 microsecond' END
+     FROM generate_series(1,4) n",
+  )
+  .bind(build.build.project_id.as_uuid())
+  .bind(uuid::Uuid::new_v4())
+  .execute(&database.pool)
+  .await
+  .unwrap();
+  let mut busy = database.pool.begin().await.unwrap();
+  sqlx::query(
+    "SELECT owner FROM factory_dependency_fetch_leases WHERE cache_key < decode(lpad('3',64,'0'),'hex') FOR UPDATE",
+  )
+  .execute(&mut *busy)
+  .await
+  .unwrap();
   let directory = tempfile::tempdir().unwrap();
   let mut url = url::Url::parse(&std::env::var("OCTACITY_POSTGRES_URL").unwrap()).unwrap();
   url.set_path(&database.name);
@@ -2306,8 +2366,10 @@ async fn disabled_factory_runtime_cleans_previous_private_inputs_without_factory
     &std::env::var("OCTACITY_MINIO_ENDPOINT").unwrap(),
     "",
   );
-  let config =
-    octacity_server::ServerConfig::parse_toml(&format!("retention_poll_interval_milliseconds=50\n{source}")).unwrap();
+  let config = octacity_server::ServerConfig::parse_toml(&format!(
+    "retention_poll_interval_milliseconds=50\nretention_object_batch_size=1\n{source}"
+  ))
+  .unwrap();
   std::fs::write(
     directory.path().join("object-access-key"),
     std::env::var("OCTACITY_MINIO_ACCESS_KEY").unwrap(),
@@ -2328,6 +2390,12 @@ async fn disabled_factory_runtime_cleans_previous_private_inputs_without_factory
         .await
         .unwrap()
         .is_empty()
+        && !sqlx::query_scalar::<_, bool>(
+          "SELECT EXISTS(SELECT 1 FROM factory_dependency_fetch_leases WHERE cache_key = decode(lpad('3',64,'0'),'hex'))",
+        )
+        .fetch_one(&database.pool)
+        .await
+        .unwrap()
         && client
           .get(format!("{origin}/health/ready"))
           .send()
@@ -2336,6 +2404,21 @@ async fn disabled_factory_runtime_cleans_previous_private_inputs_without_factory
           .status()
           .is_success()
       {
+        break;
+      }
+      tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+  })
+  .await;
+  busy.rollback().await.unwrap();
+  let leases_cleaned = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    loop {
+      let owners: Vec<String> =
+        sqlx::query_scalar("SELECT encode(cache_key,'hex') FROM factory_dependency_fetch_leases ORDER BY cache_key")
+          .fetch_all(&database.pool)
+          .await
+          .unwrap();
+      if owners == [format!("{:064x}", 4)] {
         break;
       }
       tokio::time::sleep(std::time::Duration::from_millis(25)).await;
@@ -2357,7 +2440,11 @@ async fn disabled_factory_runtime_cleans_previous_private_inputs_without_factory
   database.cleanup().await;
   assert!(
     cleaned.is_ok(),
-    "expired durable reservations must be cleaned even after disabling Factory"
+    "disabled Factory must clean reservations and reach leases behind a busy page"
+  );
+  assert!(
+    leases_cleaned.is_ok(),
+    "later sweeps must revisit released locks and retain the live lease"
   );
 }
 
@@ -2376,6 +2463,8 @@ async fn protected_factory_documents_publish_before_build_without_fabricated_age
   let request = PublishFactoryExecutionInputs {
     intent: build.intent.clone(),
     ownership: build.ownership.clone(),
+    dependency_cache_key: None,
+    dependency_fetch_owner: None,
     inputs: vec![FactoryExecutionInputPublication {
       input: input.clone(),
       upload_id: ArtifactUploadId::generate(),
@@ -2493,19 +2582,21 @@ async fn protected_factory_documents_publish_before_build_without_fabricated_age
       .unwrap()
       .is_empty()
   );
-  assert_eq!(
-    restarted
-      .expired_factory_execution_inputs(build.intent.node().deadline(), 10)
-      .await
-      .unwrap(),
-    vec![published.clone()]
-  );
+  // A second replica may retain this page while the first replica cleans up.
+  let stale_page = restarted
+    .expired_factory_execution_inputs(build.intent.node().deadline(), 10)
+    .await
+    .unwrap();
+  assert_eq!(stale_page, vec![published.clone()]);
   assert!(
     restarted
-      .complete_factory_execution_input_deletion(CompleteFactoryExecutionInputDeletion {
-        expected: published.clone(),
-        deleted_at: at(13)
-      })
+      .complete_factory_execution_input_deletion(
+        CompleteFactoryExecutionInputDeletion {
+          expected: published.clone(),
+          deleted_at: at(13)
+        },
+        FactoryExecutionInputRetentionScope::Compiler
+      )
       .await
       .is_err()
   );
@@ -2564,14 +2655,36 @@ async fn protected_factory_documents_publish_before_build_without_fabricated_age
     Arc::new(PostgresStore::new(database.pool.clone())),
     protected_input_transfer::retention_bytes(),
   );
-  assert_eq!(cleanup.run_once(at(13), 10).await.unwrap(), 0);
-  assert_eq!(cleanup.run_once(build.intent.node().deadline(), 10).await.unwrap(), 1);
+  assert_eq!(cleanup.run_once(at(13), at(14), 10).await.unwrap(), 0);
+  assert_eq!(
+    restarted
+      .begin_factory_execution_input_deletion(
+        &deletion.expected,
+        deletion.deleted_at,
+        FactoryExecutionInputRetentionScope::Compiler
+      )
+      .await
+      .unwrap(),
+    Some(FactoryExecutionInputDeletion::RetireCompilerInput),
+    "a second replica may already be retiring the same exact input",
+  );
+  assert_eq!(
+    cleanup
+      .run_once(
+        build.intent.node().deadline(),
+        at(build.intent.node().deadline().unix_millis() + 1),
+        10
+      )
+      .await
+      .unwrap(),
+    1
+  );
   restarted
-    .complete_factory_execution_input_deletion(deletion.clone())
+    .complete_factory_execution_input_deletion(deletion.clone(), FactoryExecutionInputRetentionScope::Compiler)
     .await
     .unwrap();
   restarted
-    .complete_factory_execution_input_deletion(deletion)
+    .complete_factory_execution_input_deletion(deletion.clone(), FactoryExecutionInputRetentionScope::Compiler)
     .await
     .unwrap();
   assert!(restarted.published_execution_input(artifact_id).await.is_err());
@@ -2603,6 +2716,26 @@ async fn protected_factory_documents_publish_before_build_without_fabricated_age
   assert!(
     completed,
     "deleted private inputs must not block bounded Flow metadata retention"
+  );
+  assert_eq!(
+    restarted
+      .complete_factory_execution_input_deletion(deletion, FactoryExecutionInputRetentionScope::Compiler)
+      .await
+      .unwrap(),
+    FactoryExecutionInputDeletionCompletion::NoLongerTracked,
+    "a second replica finishing after metadata retention must not fail the pass",
+  );
+  assert!(
+    restarted
+      .begin_factory_execution_input_deletion(
+        &stale_page[0],
+        at(1_000_040),
+        FactoryExecutionInputRetentionScope::Compiler
+      )
+      .await
+      .unwrap()
+      .is_none(),
+    "a stale compiler candidate must never authorize an ordinary DELETE of its retirement marker"
   );
   assert!(
     restarted

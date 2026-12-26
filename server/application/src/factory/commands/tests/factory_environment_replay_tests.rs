@@ -1,13 +1,23 @@
 use super::*;
 use octacity_server_domain::NetworkHost;
 use std::{
+  future::{Future, poll_fn},
+  pin::Pin,
   sync::atomic::{AtomicBool, AtomicUsize, Ordering},
-  time::Duration,
+  task::{Context as PollContext, Poll, Waker},
+  time::{Duration, Instant},
 };
 
 struct EnvironmentStore {
   bindings: ProjectEnvironmentBindings,
   publication: Mutex<Option<PublishFactoryExecutionInputs>>,
+  retained_publications: Mutex<Vec<PublishFactoryExecutionInputs>>,
+  fetch_leases: Arc<Mutex<BTreeMap<FactoryDigest, uuid::Uuid>>>,
+  fetch_lease_window: Option<Duration>,
+  delay_cleanup: bool,
+  cache_lookups: AtomicUsize,
+  unavailable_dependency_operation: Option<FactoryDigest>,
+  unavailable_dependency_reads: AtomicUsize,
   lose_reply: AtomicBool,
   delay_reply: AtomicBool,
   reservations: AtomicUsize,
@@ -22,9 +32,11 @@ impl EnvironmentStore {
     select: impl Fn(&octacity_protocol::ProtectedInputV3) -> bool,
   ) -> Option<PublishedExecutionInput> {
     let publication = self.publication.lock().unwrap();
+    let retained = self.retained_publications.lock().unwrap();
     let publication = publication
-      .as_ref()
-      .filter(|row| row.intent.operation_id() == Ok(operation))?;
+      .iter()
+      .chain(retained.iter())
+      .find(|row| row.intent.operation_id() == Ok(operation))?;
     let entry = publication.inputs.iter().find(|entry| select(&entry.input))?;
     Some(PublishedExecutionInput {
       artifact_id: entry.input.artifact_id.parse().unwrap(),
@@ -84,6 +96,85 @@ impl ConfigurationStore for EnvironmentStore {
 
 #[async_trait]
 impl FactoryExecutionInputStore for EnvironmentStore {
+  async fn try_acquire_factory_dependency_fetch(
+    &self,
+    scope: FactoryDependencyCacheScope,
+    owner: uuid::Uuid,
+    deadline: Instant,
+  ) -> Result<Option<Instant>, StoreError> {
+    let deadline = self
+      .fetch_lease_window
+      .map_or(deadline, |window| deadline.min(Instant::now() + window));
+    if Instant::now() >= deadline {
+      return Ok(None);
+    }
+    let mut leases = self.fetch_leases.lock().unwrap();
+    if let std::collections::btree_map::Entry::Vacant(entry) = leases.entry(scope.key) {
+      entry.insert(owner);
+      return Ok(Some(deadline));
+    }
+    Ok(None)
+  }
+  async fn release_factory_dependency_fetch(
+    &self,
+    scope: FactoryDependencyCacheScope,
+    owner: uuid::Uuid,
+  ) -> Result<(), StoreError> {
+    if self.delay_cleanup {
+      std::future::pending::<()>().await;
+    }
+    let mut leases = self.fetch_leases.lock().unwrap();
+    if leases.get(&scope.key) == Some(&owner) {
+      leases.remove(&scope.key);
+    }
+    Ok(())
+  }
+  async fn factory_dependency_cache_candidates(
+    &self,
+    scope: FactoryDependencyCacheScope,
+    page: FactoryDependencyCachePage,
+  ) -> Result<Vec<FactoryDependencyCacheCandidate>, StoreError> {
+    self.cache_lookups.fetch_add(1, Ordering::SeqCst);
+    let retained = self.retained_publications.lock().unwrap();
+    let mut candidates = retained
+      .iter()
+      .enumerate()
+      .filter(|(_, row)| {
+        row.intent.input().subject().project_id() == scope.project_id && row.dependency_cache_key == Some(scope.key)
+      })
+      .map(|(index, row)| FactoryDependencyCacheCandidate {
+        operation: row.intent.operation_id().unwrap(),
+        revision: index as i64 + 1,
+      })
+      .filter(|candidate| match page {
+        FactoryDependencyCachePage::History(before) => before.is_none_or(|revision| candidate.revision < revision),
+        FactoryDependencyCachePage::After(revision) => candidate.revision > revision,
+      })
+      .collect::<Vec<_>>();
+    if matches!(page, FactoryDependencyCachePage::History(_)) {
+      candidates.reverse();
+    }
+    candidates.truncate(FACTORY_DEPENDENCY_CACHE_PAGE_SIZE);
+    Ok(candidates)
+  }
+  async fn forget_factory_dependency_cache_candidate(
+    &self,
+    scope: FactoryDependencyCacheScope,
+    operation: FactoryDigest,
+  ) -> Result<(), StoreError> {
+    if self.delay_cleanup {
+      std::future::pending::<()>().await;
+    }
+    for row in self.retained_publications.lock().unwrap().iter_mut() {
+      if row.intent.operation_id() == Ok(operation)
+        && row.intent.input().subject().project_id() == scope.project_id
+        && row.dependency_cache_key == Some(scope.key)
+      {
+        row.dependency_cache_key = None;
+      }
+    }
+    Ok(())
+  }
   async fn published_factory_environment_input(
     &self,
     operation: FactoryDigest,
@@ -97,6 +188,10 @@ impl FactoryExecutionInputStore for EnvironmentStore {
     operation: FactoryDigest,
     artifact: ArtifactId,
   ) -> Result<Option<PublishedExecutionInput>, StoreError> {
+    if self.unavailable_dependency_operation == Some(operation) {
+      self.unavailable_dependency_reads.fetch_add(1, Ordering::SeqCst);
+      return Err(StoreError::Unavailable);
+    }
     Ok(self.published_input(operation, |input| input.artifact_id == artifact.to_string()))
   }
   async fn reserve_factory_execution_inputs(
@@ -119,7 +214,14 @@ impl FactoryExecutionInputStore for EnvironmentStore {
   }
   async fn publish_factory_execution_inputs(&self, request: PublishFactoryExecutionInputs) -> Result<(), StoreError> {
     request.validate()?;
+    let lease = request.dependency_cache_key.zip(request.dependency_fetch_owner);
+    let project_id = request.intent.input().subject().project_id();
     assert!(self.publication.lock().unwrap().replace(request).is_none());
+    if let Some((key, owner)) = lease {
+      self
+        .release_factory_dependency_fetch(FactoryDependencyCacheScope { project_id, key }, owner)
+        .await?;
+    }
     if self.delay_reply.swap(false, Ordering::SeqCst) {
       std::future::pending::<()>().await;
     }
@@ -149,6 +251,11 @@ struct PackageSource {
   disk_limit: Option<u64>,
   elapsed_limit: Option<u64>,
   manifest_bytes: Option<usize>,
+  architecture: Option<octacity_protocol::PlatformArchitecture>,
+  image: Option<String>,
+  pause_downloads: AtomicBool,
+  maximum_fetch_budget: Option<Duration>,
+  interrupted_download: Option<usize>,
   stall_git: bool,
   git_error: Option<RevisionResolutionError>,
   git_byte_limit: AtomicUsize,
@@ -214,8 +321,25 @@ impl FactoryDependencyFetcher for PackageSource {
   fn allows(&self, host: &NetworkHost) -> bool {
     host.as_str() == "packages.example" && !self.revoked.load(Ordering::SeqCst)
   }
-  async fn fetch(&self, _: &url::Url, _: usize, _: Duration) -> Result<Vec<u8>, DependencyFetchError> {
-    self.downloads.fetch_add(1, Ordering::SeqCst);
+  async fn fetch(&self, _: &url::Url, _: usize, budget: Duration) -> Result<Vec<u8>, DependencyFetchError> {
+    if let Some(maximum) = self.maximum_fetch_budget {
+      assert!(
+        budget <= maximum,
+        "the registry must receive only the fetch lease budget, got {budget:?}"
+      );
+    }
+    let download = self.downloads.fetch_add(1, Ordering::SeqCst) + 1;
+    poll_fn(|_| {
+      if self.pause_downloads.load(Ordering::SeqCst) {
+        Poll::Pending
+      } else {
+        Poll::Ready(())
+      }
+    })
+    .await;
+    if self.interrupted_download == Some(download) {
+      return Err(DependencyFetchError::Interrupted);
+    }
     if self.offline.load(Ordering::SeqCst) {
       return Err(DependencyFetchError::Unavailable);
     }
@@ -256,7 +380,13 @@ fn environment(
   )
   .unwrap()
   .into_dag();
-  let runtime = &context.configuration.definition.runtime;
+  let runtime = &mut context.configuration.definition.runtime;
+  if let Some(architecture) = source.architecture {
+    runtime.architecture = architecture;
+  }
+  if let Some(image) = &source.image {
+    runtime.immutable_image = Some(image.clone());
+  }
   let mut contract = serde_json::json!({
     "version":"v1", "execution":execution, "base_image":runtime.immutable_image,
     "platform":{"os":runtime.operating_system,"architecture":runtime.architecture},
@@ -311,6 +441,20 @@ struct ReplayBytes {
   write_failure: Option<ArtifactStoreError>,
 }
 
+impl ReplayBytes {
+  fn available(fixture: &Fixture) -> Arc<Self> {
+    Arc::new(Self {
+      bytes: fixture.bytes.clone(),
+      failure: None,
+      write_failure: None,
+    })
+  }
+}
+
+type TestPreparer =
+  FactoryEnvironmentInputPreparer<EnvironmentStore, InMemoryArtifactRecordStore, Queries, ReplayBytes>;
+type TestTimer = fn(Duration) -> Pin<Box<dyn Future<Output = ()> + Send>>;
+
 #[async_trait]
 impl ArtifactByteReader for ReplayBytes {
   async fn read_published(&self, object: &ArtifactObject, maximum: u64) -> Result<Vec<u8>, ArtifactStoreError> {
@@ -325,6 +469,10 @@ impl ArtifactByteReader for ReplayBytes {
 }
 #[async_trait]
 impl ArtifactBytePublisher for ReplayBytes {
+  async fn publish_compiler_input(&self, object: &ArtifactObject, bytes: Vec<u8>) -> Result<(), ArtifactStoreError> {
+    self.publish_verified(object, bytes).await
+  }
+
   async fn publish_verified(&self, object: &ArtifactObject, bytes: Vec<u8>) -> Result<(), ArtifactStoreError> {
     if let Some(error) = self
       .write_failure
@@ -362,6 +510,13 @@ impl EnvironmentHarness {
       inputs: Arc::new(EnvironmentStore {
         bindings,
         publication: Mutex::new(None),
+        retained_publications: Mutex::new(Vec::new()),
+        fetch_leases: Arc::default(),
+        fetch_lease_window: None,
+        delay_cleanup: false,
+        cache_lookups: AtomicUsize::new(0),
+        unavailable_dependency_operation: None,
+        unavailable_dependency_reads: AtomicUsize::new(0),
         lose_reply: AtomicBool::new(false),
         delay_reply: AtomicBool::new(false),
         reservations: AtomicUsize::new(0),
@@ -389,21 +544,41 @@ impl EnvironmentHarness {
     failure: Option<ArtifactStoreError>,
     write_failure: Option<ArtifactStoreError>,
   ) -> Result<AcceptFactoryBuild, OrdinaryBuildApplicationError> {
-    let clock = Arc::new(ReadClock(7));
     let bytes = Arc::new(ReplayBytes {
       bytes: fixture.bytes.clone(),
       failure,
       write_failure,
     });
+    let preparer = self.preparer(fixture, bytes.clone(), |_| Box::pin(std::future::ready(())));
+    self.materialize_using(fixture, bytes, Arc::new(preparer)).await
+  }
+
+  fn preparer(&self, fixture: &Fixture, bytes: Arc<ReplayBytes>, timer: TestTimer) -> TestPreparer {
     let artifacts = Arc::new(FactoryArtifactReader::new(
       fixture.artifacts.clone(),
       Arc::new(fixture.query.clone()),
-      bytes.clone(),
+      bytes,
     ));
-    let preparer = FactoryEnvironmentInputPreparer::new(self.inputs.clone(), self.source.clone(), artifacts, |_| {
-      Box::pin(std::future::ready(()))
+    FactoryEnvironmentInputPreparer::new(self.inputs.clone(), self.source.clone(), artifacts, timer)
+      .with_dependency_fetcher(Some(self.source.clone()))
+      .with_dependency_cache(self.cache_with_maintenance(FactoryPreparedDependencyCache::default()))
+  }
+
+  fn cache_with_maintenance(&self, cache: FactoryPreparedDependencyCache) -> FactoryPreparedDependencyCache {
+    use futures_util::FutureExt as _;
+    let store = self.inputs.clone();
+    cache.with_maintenance(move |work| {
+      let _ = work.apply(store.as_ref()).now_or_never();
     })
-    .with_dependency_fetcher(Some(self.source.clone()));
+  }
+
+  async fn materialize_using(
+    &self,
+    fixture: &Fixture,
+    bytes: Arc<ReplayBytes>,
+    preparer: Arc<dyn FactoryEnvironmentInputSource>,
+  ) -> Result<AcceptFactoryBuild, OrdinaryBuildApplicationError> {
+    let clock = Arc::new(ReadClock(7));
     let compiler = FactoryCommandBuildMaterializer::new(
       Arc::new(Context(self.context.clone())),
       Arc::new(FactoryExecutionInputPublisher::new(
@@ -415,12 +590,618 @@ impl EnvironmentHarness {
       clock,
     )
     .unwrap()
-    .with_environment_inputs(Arc::new(preparer));
+    .with_environment_inputs(preparer);
     let ownership = FactoryClaimOwnership::new(fixture.intent.node().owner().clone(), fixture.intent.node().claim());
     compiler
       .materialize(&fixture.intent, &self.admitted, ownership, at(7))
       .await
   }
+}
+
+async fn at_revision(work: &WorkEnvelope, revision: &str) -> Fixture {
+  let (_, _, profile) = super::super::factory_command_tests::command_fixture();
+  let exact = work.subject().repository().unwrap();
+  let work = WorkEnvelope::new(
+    WorkEnvelopeId::generate(),
+    work.configuration().clone(),
+    work.external_identity().clone(),
+    ExactSubject::new(
+      exact.project_id(),
+      exact.repository_id(),
+      ImmutableRevision::new(revision).unwrap(),
+    ),
+    work.artifacts().clone(),
+    WorkClassification::new(work.priority(), work.risk(), work.metadata().clone()),
+  )
+  .unwrap();
+  prepared_scoped_report(
+    profile,
+    "application/json",
+    None,
+    count_report,
+    short_job,
+    FixtureAdmission {
+      work: Some(work),
+      ..Default::default()
+    },
+  )
+  .await
+}
+
+async fn cache_build(work: &WorkEnvelope, revision: char, source: PackageSource) -> (Fixture, EnvironmentHarness) {
+  let fixture = at_revision(work, &revision.to_string().repeat(40)).await;
+  let harness = EnvironmentHarness::new(&fixture, &fixture.profile.program.tasks, true, source).await;
+  (fixture, harness)
+}
+
+#[test]
+fn equivalent_build_revisions_reuse_verified_dependencies_with_separate_provenance() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let work = fixtures::work();
+    let (first, baseline) = cache_build(&work, 'a', PackageSource::default()).await;
+    let (second, next) = cache_build(&work, 'b', PackageSource::default()).await;
+    let cache = FactoryPreparedDependencyCache::default();
+    let original = baseline
+      .materialize_using(
+        &first,
+        ReplayBytes::available(&first),
+        shared_preparer(&baseline, &first, &cache),
+      )
+      .await
+      .unwrap();
+    next.source.offline.store(true, Ordering::SeqCst);
+    let reused = next
+      .materialize_using(
+        &second,
+        ReplayBytes::available(&second),
+        shared_preparer(&next, &second, &cache),
+      )
+      .await
+      .unwrap();
+    for build in [&original, &reused] {
+      build.validate_fresh().unwrap();
+    }
+    let receipt = |build: &AcceptFactoryBuild| build.build.input_snapshot["environment"].clone();
+    assert_eq!(receipt(&original)["revision"], "a".repeat(40));
+    assert_eq!(receipt(&reused)["revision"], "b".repeat(40));
+    assert_eq!(receipt(&original)["dependencies"], receipt(&reused)["dependencies"]);
+    assert_ne!(
+      original.intent.operation_id().unwrap(),
+      reused.intent.operation_id().unwrap()
+    );
+    assert_eq!(baseline.source.downloads.load(Ordering::SeqCst), 1);
+    assert_eq!(next.source.downloads.load(Ordering::SeqCst), 0);
+  });
+}
+
+#[test]
+fn dependency_cache_recovers_a_published_set_after_server_restart() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let work = fixtures::work();
+    let (first, original) = cache_build(&work, 'a', PackageSource::default()).await;
+    original.materialize(&first).await.unwrap();
+
+    let (second, restarted) = cache_build(&work, 'b', PackageSource::default()).await;
+    restarted
+      .inputs
+      .retained_publications
+      .lock()
+      .unwrap()
+      .extend(original.inputs.publication.lock().unwrap().clone());
+    restarted.source.offline.store(true, Ordering::SeqCst);
+    let preparer = restarted.preparer(&second, ReplayBytes::available(&first), |_| {
+      Box::pin(std::future::ready(()))
+    });
+    let build = restarted
+      .materialize_using(&second, ReplayBytes::available(&second), Arc::new(preparer))
+      .await
+      .unwrap();
+    build.validate_fresh().unwrap();
+    assert_eq!(build.build.input_snapshot["environment"]["revision"], "b".repeat(40));
+    assert_eq!(restarted.source.downloads.load(Ordering::SeqCst), 0);
+    assert!(
+      restarted
+        .inputs
+        .published_factory_environment_input(first.intent.operation_id().unwrap())
+        .await
+        .unwrap()
+        .is_some()
+    );
+  });
+}
+
+#[test]
+fn dependency_recovery_reaches_the_next_page_when_the_registry_is_offline() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let work = fixtures::work();
+    let (first, original) = cache_build(&work, 'a', PackageSource::default()).await;
+    original.materialize(&first).await.unwrap();
+    let good = original.inputs.publication.lock().unwrap().clone().unwrap();
+    let mut donors = vec![good.clone()];
+    for revision in ['b', 'c', 'd', 'e'] {
+      let fixture = at_revision(&work, &revision.to_string().repeat(40)).await;
+      let mut incomplete = good.clone();
+      incomplete.intent = fixture.intent;
+      incomplete
+        .inputs
+        .retain(|entry| entry.input.media_type == FACTORY_ENVIRONMENT_INPUT_MEDIA_TYPE);
+      donors.push(incomplete);
+    }
+    let (next, mut restarted) = cache_build(&work, 'f', PackageSource::default()).await;
+    Arc::get_mut(&mut restarted.inputs).unwrap().delay_cleanup = true;
+    *restarted.inputs.retained_publications.lock().unwrap() = donors;
+    restarted.source.offline.store(true, Ordering::SeqCst);
+    let preparer = restarted.preparer(&next, ReplayBytes::available(&first), |_| {
+      Box::pin(std::future::ready(()))
+    });
+    restarted
+      .materialize_using(&next, ReplayBytes::available(&next), Arc::new(preparer))
+      .await
+      .unwrap()
+      .validate_fresh()
+      .unwrap();
+    assert_eq!(restarted.source.downloads.load(Ordering::SeqCst), 0);
+  });
+}
+
+#[test]
+fn dependency_cache_forgets_partial_or_corrupt_sets_without_releasing_run_inputs() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let work = fixtures::work();
+    let source = || PackageSource {
+      count: Some(2),
+      ..Default::default()
+    };
+    let (first, original) = cache_build(&work, 'a', source()).await;
+    original.materialize(&first).await.unwrap();
+    let retained = original.inputs.publication.lock().unwrap().clone().unwrap();
+    let suspect = retained
+      .inputs
+      .iter()
+      .find(|entry| entry.input.destination.ends_with("/pkg-library-1.bin"))
+      .unwrap()
+      .input
+      .artifact_id
+      .parse()
+      .unwrap();
+    for (revision, damaged_bytes) in [('b', None), ('c', Some(b"corrupt".as_slice()))] {
+      let (fixture, restarted) = cache_build(&work, revision, source()).await;
+      restarted
+        .inputs
+        .retained_publications
+        .lock()
+        .unwrap()
+        .push(retained.clone());
+      let mut objects = first.bytes.0.lock().unwrap().clone();
+      if let Some(bytes) = damaged_bytes {
+        objects.insert(suspect, bytes.to_vec());
+      } else {
+        objects.remove(&suspect);
+      }
+      let bytes = Arc::new(ReplayBytes {
+        bytes: Arc::new(Bytes(Mutex::new(objects))),
+        failure: None,
+        write_failure: None,
+      });
+      let preparer = restarted.preparer(&fixture, bytes.clone(), |_| Box::pin(std::future::ready(())));
+      restarted
+        .materialize_using(&fixture, ReplayBytes::available(&fixture), Arc::new(preparer))
+        .await
+        .unwrap()
+        .validate_fresh()
+        .unwrap();
+      assert_eq!(restarted.source.downloads.load(Ordering::SeqCst), 2);
+      let publication = &restarted.inputs.retained_publications.lock().unwrap()[0];
+      assert!(publication.dependency_cache_key.is_none());
+      assert!(
+        publication.inputs == retained.inputs,
+        "eviction may only discard the cache hint"
+      );
+      assert_eq!(
+        bytes.bytes.0.lock().unwrap().get(&suspect).map(Vec::as_slice),
+        damaged_bytes,
+      );
+    }
+  });
+}
+
+#[test]
+fn a_revoked_dependency_origin_blocks_a_durable_cache_hit() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let work = fixtures::work();
+    let (first, original) = cache_build(&work, 'a', PackageSource::default()).await;
+    original.materialize(&first).await.unwrap();
+    let (second, restarted) = cache_build(
+      &work,
+      'b',
+      PackageSource {
+        revoked: AtomicBool::new(true),
+        ..Default::default()
+      },
+    )
+    .await;
+    restarted
+      .inputs
+      .retained_publications
+      .lock()
+      .unwrap()
+      .extend(original.inputs.publication.lock().unwrap().clone());
+    let preparer = restarted.preparer(&second, ReplayBytes::available(&first), |_| {
+      Box::pin(std::future::ready(()))
+    });
+    assert_eq!(
+      restarted
+        .materialize_using(&second, ReplayBytes::available(&second), Arc::new(preparer))
+        .await
+        .unwrap_err(),
+      OrdinaryBuildApplicationError::PreparationRejected(FlowPreparationFailure::DependencySourceDenied),
+    );
+    assert_eq!(restarted.inputs.cache_lookups.load(Ordering::SeqCst), 0);
+    assert_eq!(restarted.source.downloads.load(Ordering::SeqCst), 0);
+  });
+}
+
+fn shared_preparer(
+  harness: &EnvironmentHarness,
+  fixture: &Fixture,
+  cache: &FactoryPreparedDependencyCache,
+) -> Arc<dyn FactoryEnvironmentInputSource> {
+  Arc::new(
+    harness
+      .preparer(fixture, ReplayBytes::available(fixture), |_| {
+        Box::pin(std::future::pending())
+      })
+      .with_dependency_cache(harness.cache_with_maintenance(cache.clone())),
+  )
+}
+
+#[test]
+fn concurrent_equivalent_builds_share_only_complete_verified_dependencies() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let work = fixtures::work();
+    let (first, leader) = cache_build(&work, 'a', PackageSource::default()).await;
+    let (second, follower) = cache_build(&work, 'b', PackageSource::default()).await;
+    let cache = FactoryPreparedDependencyCache::default();
+    leader.source.pause_downloads.store(true, Ordering::SeqCst);
+    let mut leading = std::pin::pin!(leader.materialize_using(
+      &first,
+      ReplayBytes::available(&first),
+      shared_preparer(&leader, &first, &cache),
+    ));
+    let mut following = std::pin::pin!(follower.materialize_using(
+      &second,
+      ReplayBytes::available(&second),
+      shared_preparer(&follower, &second, &cache),
+    ));
+    let mut context = PollContext::from_waker(Waker::noop());
+    assert!(leading.as_mut().poll(&mut context).is_pending());
+    assert!(following.as_mut().poll(&mut context).is_pending());
+    assert!(leader.inputs.publication.lock().unwrap().is_none());
+    assert!(follower.inputs.publication.lock().unwrap().is_none());
+    assert_eq!(leader.source.downloads.load(Ordering::SeqCst), 1);
+    assert_eq!(follower.source.downloads.load(Ordering::SeqCst), 0);
+    leader.source.pause_downloads.store(false, Ordering::SeqCst);
+    leading.await.unwrap().validate_fresh().unwrap();
+    following.await.unwrap().validate_fresh().unwrap();
+    assert_eq!(follower.source.downloads.load(Ordering::SeqCst), 0);
+  });
+}
+
+fn peer_poll(window: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+  if window > Duration::from_millis(100) {
+    return Box::pin(std::future::pending());
+  }
+  let mut waited = false;
+  Box::pin(poll_fn(move |_| {
+    if std::mem::replace(&mut waited, true) {
+      Poll::Ready(())
+    } else {
+      Poll::Pending
+    }
+  }))
+}
+
+#[test]
+fn cold_replicas_wait_without_rereading_an_unavailable_copy() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let work = fixtures::work();
+    let (archived, archive) = cache_build(&work, 'c', PackageSource::default()).await;
+    archive.materialize(&archived).await.unwrap();
+    let (first, leader) = cache_build(&work, 'a', PackageSource::default()).await;
+    let (second, mut follower) = cache_build(&work, 'b', PackageSource::default()).await;
+    let store = Arc::get_mut(&mut follower.inputs).unwrap();
+    store.fetch_leases = leader.inputs.fetch_leases.clone();
+    store.unavailable_dependency_operation = Some(archived.intent.operation_id().unwrap());
+    store
+      .retained_publications
+      .lock()
+      .unwrap()
+      .extend(archive.inputs.publication.lock().unwrap().clone());
+    leader.source.pause_downloads.store(true, Ordering::SeqCst);
+    let mut leading = std::pin::pin!(leader.materialize_using(
+      &first,
+      ReplayBytes::available(&first),
+      shared_preparer(&leader, &first, &FactoryPreparedDependencyCache::default()),
+    ));
+    let peer = Arc::new(follower.preparer(&second, ReplayBytes::available(&first), peer_poll));
+    let mut following = std::pin::pin!(follower.materialize_using(&second, ReplayBytes::available(&second), peer));
+    let mut context = PollContext::from_waker(Waker::noop());
+    assert!(leading.as_mut().poll(&mut context).is_pending());
+    assert!(following.as_mut().poll(&mut context).is_pending());
+    assert!(following.as_mut().poll(&mut context).is_pending());
+    assert_eq!(follower.inputs.unavailable_dependency_reads.load(Ordering::SeqCst), 1);
+    assert_eq!(leader.source.downloads.load(Ordering::SeqCst), 1);
+    assert_eq!(follower.source.downloads.load(Ordering::SeqCst), 0);
+
+    leader.source.pause_downloads.store(false, Ordering::SeqCst);
+    leading.await.unwrap().validate_fresh().unwrap();
+    follower
+      .inputs
+      .retained_publications
+      .lock()
+      .unwrap()
+      .extend(leader.inputs.publication.lock().unwrap().clone());
+    following.await.unwrap().validate_fresh().unwrap();
+    assert_eq!(follower.source.downloads.load(Ordering::SeqCst), 0);
+    assert_eq!(follower.inputs.unavailable_dependency_reads.load(Ordering::SeqCst), 1);
+  });
+}
+
+#[test]
+fn a_waiter_reuses_a_new_copy_without_taking_over_the_active_fetch() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let work = fixtures::work();
+    let (first, warm) = cache_build(&work, 'a', PackageSource::default()).await;
+    warm.materialize(&first).await.unwrap();
+    let publication = warm.inputs.publication.lock().unwrap().clone().unwrap();
+    let key = publication.dependency_cache_key.unwrap();
+
+    let (next, follower) = cache_build(&work, 'b', PackageSource::default()).await;
+    follower.source.offline.store(true, Ordering::SeqCst);
+    let owner = uuid::Uuid::new_v4();
+    follower.inputs.fetch_leases.lock().unwrap().insert(key, owner);
+    let peer = Arc::new(follower.preparer(&next, ReplayBytes::available(&first), peer_poll));
+    let mut preparing = std::pin::pin!(follower.materialize_using(&next, ReplayBytes::available(&next), peer));
+    let mut context = PollContext::from_waker(Waker::noop());
+    assert!(preparing.as_mut().poll(&mut context).is_pending());
+
+    // A cached result becomes available while another replica still owns the
+    // registry fetch. Its publication does not release that replica's lease.
+    follower.inputs.retained_publications.lock().unwrap().push(publication);
+    let Poll::Ready(build) = preparing.as_mut().poll(&mut context) else {
+      panic!("a visible verified copy should unblock preparation before the active fetch finishes");
+    };
+    build.unwrap().validate_fresh().unwrap();
+    assert_eq!(follower.source.downloads.load(Ordering::SeqCst), 0);
+    assert_eq!(follower.inputs.fetch_leases.lock().unwrap().get(&key), Some(&owner));
+  });
+}
+
+#[test]
+fn a_short_fetch_lease_bounds_and_cancels_the_registry_read() {
+  const LEASE_WINDOW: Duration = Duration::from_millis(100);
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let work = fixtures::work();
+    let (build, mut harness) = cache_build(
+      &work,
+      'a',
+      PackageSource {
+        pause_downloads: AtomicBool::new(true),
+        maximum_fetch_budget: Some(LEASE_WINDOW),
+        ..Default::default()
+      },
+    )
+    .await;
+    Arc::get_mut(&mut harness.inputs).unwrap().fetch_lease_window = Some(LEASE_WINDOW);
+    let preparer = harness.preparer(&build, ReplayBytes::available(&build), |remaining| {
+      if remaining <= LEASE_WINDOW {
+        Box::pin(std::future::ready(()))
+      } else {
+        Box::pin(std::future::pending())
+      }
+    });
+
+    assert_eq!(
+      harness
+        .materialize_using(&build, ReplayBytes::available(&build), Arc::new(preparer))
+        .await
+        .unwrap_err(),
+      OrdinaryBuildApplicationError::PreparationRejected(FlowPreparationFailure::DependencyPreparationTimeout)
+    );
+    assert_eq!(harness.source.downloads.load(Ordering::SeqCst), 1);
+    assert!(harness.inputs.publication.lock().unwrap().is_none());
+    assert!(harness.inputs.fetch_leases.lock().unwrap().is_empty());
+  });
+}
+
+#[test]
+fn a_blocked_lease_release_does_not_hide_the_download_error() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let (build, mut harness) = cache_build(
+      &fixtures::work(),
+      'a',
+      PackageSource {
+        interrupted_download: Some(1),
+        ..Default::default()
+      },
+    )
+    .await;
+    Arc::get_mut(&mut harness.inputs).unwrap().delay_cleanup = true;
+    let result = harness.materialize(&build).await;
+    assert_eq!(
+      result.unwrap_err(),
+      OrdinaryBuildApplicationError::PreparationRejected(FlowPreparationFailure::DependencyDownloadInterrupted)
+    );
+  });
+}
+
+#[test]
+fn interrupted_download_does_not_publish_a_partially_verified_set() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let work = fixtures::work();
+    let (first, leader) = cache_build(
+      &work,
+      'a',
+      PackageSource {
+        count: Some(2),
+        interrupted_download: Some(2),
+        ..Default::default()
+      },
+    )
+    .await;
+    let (second, next) = cache_build(
+      &work,
+      'b',
+      PackageSource {
+        count: Some(2),
+        ..Default::default()
+      },
+    )
+    .await;
+    let cache = FactoryPreparedDependencyCache::default();
+    assert_eq!(
+      leader
+        .materialize_using(
+          &first,
+          ReplayBytes::available(&first),
+          shared_preparer(&leader, &first, &cache)
+        )
+        .await
+        .unwrap_err(),
+      OrdinaryBuildApplicationError::PreparationRejected(FlowPreparationFailure::DependencyDownloadInterrupted)
+    );
+    assert!(leader.inputs.publication.lock().unwrap().is_none());
+    next
+      .materialize_using(
+        &second,
+        ReplayBytes::available(&second),
+        shared_preparer(&next, &second, &cache),
+      )
+      .await
+      .unwrap()
+      .validate_fresh()
+      .unwrap();
+    assert_eq!(next.source.downloads.load(Ordering::SeqCst), 2);
+  });
+}
+
+#[test]
+fn reuse_requires_the_exact_project_environment_and_lockfiles() {
+  use crate::factory::execution::factory_environment_inputs::{FactoryEnvironmentInvocation, prepare_environment};
+  use octacity_protocol::PlatformArchitecture::{Amd64, Arm64};
+
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let work = fixtures::work();
+    let other_project = fixtures::work();
+    let (first, original) = cache_build(&work, 'a', PackageSource::default()).await;
+    let cache = FactoryPreparedDependencyCache::default();
+    original
+      .materialize_using(
+        &first,
+        ReplayBytes::available(&first),
+        shared_preparer(&original, &first, &cache),
+      )
+      .await
+      .unwrap();
+    let architecture = match original.context.configuration.definition.runtime.architecture {
+      Amd64 => Arm64,
+      Arm64 => Amd64,
+    };
+    for (change, work, source, failure, downloads) in [
+      (
+        "Project",
+        &other_project,
+        PackageSource::default(),
+        FlowPreparationFailure::DependencyDownloadUnavailable,
+        1,
+      ),
+      (
+        "platform",
+        &work,
+        PackageSource {
+          architecture: Some(architecture),
+          ..Default::default()
+        },
+        FlowPreparationFailure::DependencyDownloadUnavailable,
+        1,
+      ),
+      (
+        "image",
+        &work,
+        PackageSource {
+          image: Some(format!("registry.example/changed@sha256:{}", "9".repeat(64))),
+          ..Default::default()
+        },
+        FlowPreparationFailure::DependencyDownloadUnavailable,
+        1,
+      ),
+      (
+        "contract",
+        &work,
+        PackageSource {
+          elapsed_limit: Some(900),
+          ..Default::default()
+        },
+        FlowPreparationFailure::DependencyDownloadUnavailable,
+        1,
+      ),
+      (
+        "lockfile",
+        &work,
+        PackageSource {
+          manifest_bytes: Some(4096),
+          ..Default::default()
+        },
+        FlowPreparationFailure::DependencyDownloadUnavailable,
+        1,
+      ),
+      (
+        "revoked origin",
+        &work,
+        PackageSource {
+          revoked: AtomicBool::new(true),
+          ..Default::default()
+        },
+        FlowPreparationFailure::DependencySourceDenied,
+        0,
+      ),
+    ] {
+      let (fixture, harness) = cache_build(work, 'b', source).await;
+      harness.source.offline.store(true, Ordering::SeqCst);
+      let preparer = shared_preparer(&harness, &fixture, &cache);
+      let ownership = FactoryClaimOwnership::new(fixture.intent.node().owner().clone(), fixture.intent.node().claim());
+      let tasks = fixture
+        .profile
+        .program
+        .tasks
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+      let result = prepare_environment(
+        Some(preparer.as_ref()),
+        &harness.context,
+        &fixture.intent,
+        &harness.admitted,
+        FactoryEnvironmentInvocation {
+          task_digest: fixture.profile.task_digest(),
+          tasks: &tasks,
+          candidate: None,
+          documents: &[],
+          additional_inputs: &[],
+          work_inputs: &[],
+        },
+        &ownership,
+        &ReadClock(7),
+      )
+      .await;
+      assert_eq!(
+        result.err(),
+        Some(OrdinaryBuildApplicationError::PreparationRejected(failure)),
+        "{change}",
+      );
+      assert_eq!(harness.source.downloads.load(Ordering::SeqCst), downloads, "{change}");
+    }
+  });
 }
 
 #[test]

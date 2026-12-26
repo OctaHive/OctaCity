@@ -11,6 +11,7 @@ mod cicd;
 mod database;
 mod discovery;
 mod factory;
+mod input_retention;
 mod integrations;
 mod issues;
 mod migration;
@@ -24,6 +25,7 @@ mod telemetry;
 use sqlx::PgPool;
 
 pub use cicd::builds::ready_queue_notification::ready_job_count;
+pub use factory::execution::factory_execution_input::dependency_fetch::DependencyFetchLeaseSweep;
 pub use migration::{
   MIGRATOR, MigrationStatus, PREVIOUS_BINARY_SCHEMA_VERSION, current_schema_version, migrate, migration_status,
   run_migrator,

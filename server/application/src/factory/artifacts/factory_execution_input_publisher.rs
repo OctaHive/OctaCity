@@ -169,7 +169,7 @@ impl<S: FactoryExecutionInputStore, B: ArtifactBytePublisher> FactoryExecutionIn
     documents: Vec<FactoryExecutionDocument>,
   ) -> Result<ProtectedInputManifestV3, ApplicationError> {
     let staged = self
-      .stage(intent, ownership, documents)
+      .stage(intent, ownership, documents, None, None)
       .await
       .map_err(ExecutionInputStageError::into_application)?;
     self.commit(staged).await
@@ -180,6 +180,8 @@ impl<S: FactoryExecutionInputStore, B: ArtifactBytePublisher> FactoryExecutionIn
     intent: &FlowBuildIntent,
     ownership: &FactoryClaimOwnership,
     documents: Vec<FactoryExecutionDocument>,
+    dependency_cache_key: Option<FactoryDigest>,
+    dependency_fetch_owner: Option<Uuid>,
   ) -> Result<StagedFactoryExecutionInputs, ExecutionInputStageError> {
     let operation = intent.operation_id().map_err(|_| ApplicationError::invalid())?;
     let mut pending = documents
@@ -195,6 +197,8 @@ impl<S: FactoryExecutionInputStore, B: ArtifactBytePublisher> FactoryExecutionIn
       intent: intent.clone(),
       ownership: ownership.clone(),
       inputs: pending.iter().map(|(entry, _)| entry.clone()).collect(),
+      dependency_cache_key,
+      dependency_fetch_owner,
       published_at: self.clock.now()?,
     };
     if self
@@ -237,7 +241,7 @@ impl<S: FactoryExecutionInputStore, B: ArtifactBytePublisher> FactoryExecutionIn
       }
       self
         .bytes
-        .publish_verified(&object, bytes)
+        .publish_compiler_input(&object, bytes)
         .await
         .map_err(ExecutionInputStageError::Bytes)?;
     }

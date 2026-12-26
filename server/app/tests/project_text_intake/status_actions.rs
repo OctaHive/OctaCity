@@ -234,6 +234,7 @@ fn resources(store: Arc<PostgresStore>, pool: sqlx::PgPool) -> octacity_server::
     objects: Arc::new(objects),
     revisions: Arc::new(Resolver(AtomicUsize::new(0))),
     dependency_fetcher: None,
+    dependency_cache: Default::default(),
     toolchain: JobSpecToolchainPolicy {
       source: octacity_server_job::SourcePluginPolicy::new("git", "0.1.0", spec.source.plugin_sha256, "url").unwrap(),
       octa: spec.octa,

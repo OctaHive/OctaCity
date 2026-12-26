@@ -117,8 +117,10 @@ PACKAGE_ALLOWED_EXTERNAL_DEPENDENCIES = {
     # grants no filesystem, network, provider or execution authority.
     # The private verification publisher parses bounded Octafile bytes in memory
     # to reject references outside the frozen file selection.
+    # Dependency preparation uses the executor-independent futures mutex to
+    # coordinate identical downloads without acquiring a runtime dependency.
     "octacity-server-application": frozenset({
-        "base64", "image", "serde_path_to_error", "serde-saphyr", "url", "zeroize",
+        "base64", "futures-util", "image", "serde_path_to_error", "serde-saphyr", "url", "zeroize",
     }),
     # Cache namespace syntax follows Octa's public protocol while HMAC protects
     # the server-private credential derivation boundary.

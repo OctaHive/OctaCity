@@ -12,13 +12,14 @@
 
 #![warn(missing_docs)]
 
+use sha2::Digest as _;
 use std::{sync::Arc, time::Duration};
 
 use aws_sdk_s3::{
   Client,
   config::{BehaviorVersion, Credentials, Region},
 };
-use octacity_artifact_store::ArtifactObject;
+use octacity_artifact_store::{ArtifactId, ArtifactObject, ArtifactUploadId};
 use octacity_server_artifacts::LogChunkManifest;
 use octacity_server_cache::CacheBlobObject;
 
@@ -46,9 +47,11 @@ pub struct S3ArtifactStore {
   bucket: String,
   prefix: String,
   health_probe_prefix: String,
+  compiler_probe: ArtifactObject,
   operation_timeout: Duration,
   capability_recheck_interval: Duration,
-  capability_state: Arc<tokio::sync::Mutex<health::CapabilityState>>,
+  artifact_capabilities: Arc<health::CapabilityState>,
+  compiler_capabilities: Arc<health::CapabilityState>,
 }
 
 impl S3ArtifactStore {
@@ -73,14 +76,24 @@ impl S3ArtifactStore {
       &config.prefix,
       &format!("health/readiness-{}", uuid::Uuid::new_v4().simple()),
     );
+    let compiler_probe = ArtifactObject::new(
+      ArtifactId::generate(),
+      ArtifactUploadId::generate(),
+      health::COMPILER_PROBE_BYTES.len() as u64,
+      hex::encode(sha2::Sha256::digest(health::COMPILER_PROBE_BYTES)),
+      "application/octet-stream",
+    )
+    .expect("the generated compiler probe is a valid artifact");
     Ok(Self {
       client: Client::from_conf(sdk_config),
       bucket: config.bucket,
       prefix: config.prefix,
       health_probe_prefix,
+      compiler_probe,
       operation_timeout: config.operation_timeout,
       capability_recheck_interval: config.capability_recheck_interval,
-      capability_state: Arc::new(tokio::sync::Mutex::new(health::CapabilityState::default())),
+      artifact_capabilities: Arc::default(),
+      compiler_capabilities: Arc::default(),
     })
   }
 
@@ -89,7 +102,7 @@ impl S3ArtifactStore {
   }
 
   fn published_key(&self, object: &ArtifactObject) -> String {
-    self.key(&format!("objects/{}/{}", object.artifact_id(), object.sha256()))
+    published_key(&self.prefix, object.artifact_id(), object.sha256())
   }
 
   fn cache_key(&self, object: &CacheBlobObject) -> String {
@@ -115,6 +128,10 @@ impl S3ArtifactStore {
   fn key(&self, suffix: &str) -> String {
     physical_key(&self.prefix, suffix)
   }
+}
+
+fn published_key(prefix: &str, artifact: impl std::fmt::Display, digest: &str) -> String {
+  physical_key(prefix, &format!("objects/{artifact}/{digest}"))
 }
 
 fn physical_key(prefix: &str, suffix: &str) -> String {

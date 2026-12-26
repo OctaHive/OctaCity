@@ -286,7 +286,7 @@ async fn completed_issue_publication_recovery_does_not_read_history_on_readiness
 const SNAPSHOT_PROJECT_ID: &str = "0199a6f4-d56c-7440-9aa2-6a320f862795";
 const LEGACY_IDEMPOTENCY_SCOPE: &str = "schema-rehearsal";
 const LEGACY_IDEMPOTENCY_KEY: &str = "legacy-writer";
-const FACTORY_TABLES: [&str; 57] = [
+const FACTORY_TABLES: [&str; 58] = [
   "factory_roles",
   "factory_runtime_settings",
   "factory_project_policies",
@@ -342,6 +342,7 @@ const FACTORY_TABLES: [&str; 57] = [
   "factory_workflow_cycles",
   "factory_execution_input_manifests",
   "factory_execution_inputs",
+  "factory_dependency_fetch_leases",
   "factory_decision_signal_requests",
   "factory_decision_signal_receipts",
 ];
@@ -848,32 +849,36 @@ async fn verify_migration(pool: &sqlx::PgPool) -> Result<(), Box<dyn std::error:
     );
   }
 
-  let application_triggers: i64 = sqlx::query_scalar(
-    "SELECT COUNT(*) \
+  // Migration 0155 copies the Run's immutable order for legacy inserts into
+  // PR rework history. Keep that exception explicit in the schema contract.
+  let application_triggers: Vec<String> = sqlx::query_scalar(
+    "SELECT format('%s.%s -> %s', relation.relname, trigger.tgname, trigger.tgfoid::regprocedure) \
      FROM pg_trigger AS trigger \
      JOIN pg_class AS relation ON relation.oid = trigger.tgrelid \
      JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace \
      WHERE namespace.nspname = 'public' AND NOT trigger.tgisinternal",
   )
-  .fetch_one(pool)
+  .fetch_all(pool)
   .await?;
   assert_eq!(
-    application_triggers, 0,
-    "business behavior must not be implemented by triggers"
+    application_triggers,
+    ["delivery_pr_rework_intents.delivery_pr_rework_set_admitted_at -> delivery_pr_rework_set_admitted_at()"],
+    "only the legacy PR rework admission-order projection may use a trigger"
   );
 
-  let stored_business_routines: i64 = sqlx::query_scalar(
-    "SELECT COUNT(*) \
+  let plpgsql_routines: Vec<String> = sqlx::query_scalar(
+    "SELECT format('%s -> %s', routine.oid::regprocedure, routine.prorettype::regtype) \
      FROM pg_proc AS routine \
      JOIN pg_namespace AS namespace ON namespace.oid = routine.pronamespace \
      JOIN pg_language AS language ON language.oid = routine.prolang \
      WHERE namespace.nspname = 'public' AND language.lanname = 'plpgsql'",
   )
-  .fetch_one(pool)
+  .fetch_all(pool)
   .await?;
   assert_eq!(
-    stored_business_routines, 0,
-    "business behavior must not be implemented by stored PL/pgSQL routines"
+    plpgsql_routines,
+    ["delivery_pr_rework_set_admitted_at() -> trigger"],
+    "only the legacy PR rework projection may use a stored PL/pgSQL routine"
   );
   verify_security_scoped_idempotency(pool).await?;
   verify_definition_discovery_indexes(pool).await?;
@@ -1081,19 +1086,24 @@ async fn verify_factory_schema(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
   .await?;
   assert_eq!(missing_primary_keys, 0, "every Factory record needs a stable identity");
 
-  let cascading_foreign_keys: i64 = sqlx::query_scalar(
-    "SELECT COUNT(*) FROM pg_constraint AS table_constraint \
+  let cascading_foreign_keys: Vec<(String, String)> = sqlx::query_as(
+    "SELECT relation.relname, pg_get_constraintdef(table_constraint.oid) \
+     FROM pg_constraint AS table_constraint \
      JOIN pg_class AS relation ON relation.oid = table_constraint.conrelid \
      JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace \
      WHERE namespace.nspname = 'public' AND relation.relname LIKE 'factory_%' \
        AND table_constraint.contype = 'f' \
        AND (table_constraint.confupdtype <> 'a' OR table_constraint.confdeltype <> 'a')",
   )
-  .fetch_one(pool)
+  .fetch_all(pool)
   .await?;
   assert_eq!(
-    cascading_foreign_keys, 0,
-    "immutable Factory history must never cascade updates or deletes"
+    cascading_foreign_keys,
+    [(
+      "factory_dependency_fetch_leases".to_owned(),
+      "FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE".to_owned(),
+    )],
+    "only temporary fetch leases can cascade with their owning Project"
   );
 
   // Views derive projections and have no column constraints. Retained documents
@@ -1153,6 +1163,7 @@ async fn verify_factory_schema(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
       "factory_outbox_due_idx",
       "factory_outbox_operation_history_idx",
       "factory_run_claims_history_idx",
+      "builds_factory_origin_run_idx",
       "factory_runs_configuration_discovery_idx",
       "factory_runs_project_discovery_idx",
       "factory_runs_reconciliation_idx",
@@ -1166,7 +1177,7 @@ async fn verify_factory_schema(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
   .await?
   .into_iter()
   .collect();
-  assert_eq!(indexes.len(), 14);
+  assert_eq!(indexes.len(), 15);
   Ok(())
 }
 

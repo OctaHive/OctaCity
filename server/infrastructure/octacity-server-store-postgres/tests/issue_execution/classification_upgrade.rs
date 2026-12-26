@@ -9,7 +9,7 @@ async fn classification_metadata_upgrade_keeps_committed_and_rejected_legacy_rec
   let database = TestDatabase::empty().await;
   MIGRATOR.run_to(115, &database.pool).await.unwrap();
   let store = PostgresStore::new(database.pool.clone());
-  let (original, association) = linked(&store, &database.pool).await;
+  let (original, association) = linked_at_schema(&store, &database.pool, true).await;
   let catalog = store
     .publish_issue_properties(management_mutation(PublishIssueProperties {
       intent: PublishIssuePropertiesIntent {
@@ -26,7 +26,14 @@ async fn classification_metadata_upgrade_keeps_committed_and_rejected_legacy_rec
     .await
     .unwrap()
     .resource;
-  let work = store.factory_run_snapshot(association.run_id).await.unwrap().work;
+  // Capture the original envelope through its legacy row shape. The current
+  // snapshot reader is exercised below, after the schema has been upgraded.
+  let sqlx::types::Json(work): sqlx::types::Json<WorkEnvelope> =
+    sqlx::query_scalar("SELECT envelope FROM factory_work_envelopes WHERE id=$1")
+      .bind(association.work_id.as_uuid())
+      .fetch_one(&database.pool)
+      .await
+      .unwrap();
   let accepted = ApplyIssueClassification {
     fields: None,
     association: association.clone(),

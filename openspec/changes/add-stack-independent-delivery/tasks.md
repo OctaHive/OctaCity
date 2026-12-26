@@ -11,8 +11,8 @@
 
 ## 3. Reuse prepared content safely
 
-- [ ] 3.1 Publish and reuse verified preparation results by authorized scope and exact inputs. Test concurrent equivalent requests, reuse across commits with identical dependency inputs and misses after a platform, image, contract or lockfile change.
-- [ ] 3.2 Integrate cache recovery and retention with existing storage ownership. Test corrupted and partial entries, access revocation, Project isolation and eviction that preserves in-use content and the sole retained recovery copy.
+- [x] 3.1 Publish and reuse verified preparation results by authorized scope and exact inputs. Test concurrent equivalent requests, reuse across commits with identical dependency inputs and misses after a platform, image, contract or lockfile change.
+- [x] 3.2 Integrate cache recovery and retention with existing storage ownership. Test corrupted and partial entries, access revocation, Project isolation and eviction that preserves in-use content and the sole retained recovery copy.
 
 ## 4. Qualify Delivery across stacks
 

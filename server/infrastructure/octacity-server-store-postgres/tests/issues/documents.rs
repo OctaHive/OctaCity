@@ -563,10 +563,13 @@ async fn issue_documents_recovery_retains_original_objects_actor_and_cleanup_tom
     .find(|object| object.artifact_id == document.artifact.artifact_id())
     .unwrap();
   restarted
-    .complete_factory_execution_input_deletion(CompleteFactoryExecutionInputDeletion {
-      expected: expired,
-      deleted_at: document.expires_at,
-    })
+    .complete_factory_execution_input_deletion(
+      CompleteFactoryExecutionInputDeletion {
+        expected: expired,
+        deleted_at: document.expires_at,
+      },
+      FactoryExecutionInputRetentionScope::ProjectText,
+    )
     .await
     .unwrap();
   assert!(

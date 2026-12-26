@@ -639,10 +639,13 @@ async fn cleanup_schedule_is_indexed_and_tracks_original_expiry_and_rechecks() {
       .unwrap();
     assert_eq!(expired.len(), 1);
     store
-      .complete_factory_execution_input_deletion(CompleteFactoryExecutionInputDeletion {
-        expected: expired.into_iter().next().unwrap(),
-        deleted_at: reserved.expires_at,
-      })
+      .complete_factory_execution_input_deletion(
+        CompleteFactoryExecutionInputDeletion {
+          expected: expired.into_iter().next().unwrap(),
+          deleted_at: reserved.expires_at,
+        },
+        FactoryExecutionInputRetentionScope::ProjectText,
+      )
       .await
       .unwrap();
   }

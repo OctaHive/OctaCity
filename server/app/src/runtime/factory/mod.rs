@@ -41,6 +41,8 @@ pub struct FactoryRuntimeResources {
   pub revisions: Arc<dyn octacity_server_application::RevisionResolver>,
   /// Operator-approved HTTPS package origins for isolated preparation.
   pub dependency_fetcher: Option<Arc<dyn octacity_server_application::FactoryDependencyFetcher>>,
+  /// Complete verified dependency sets shared by the installed compilers.
+  pub dependency_cache: octacity_server_application::FactoryPreparedDependencyCache,
 }
 
 impl FactoryRuntimeResources {
@@ -151,7 +153,8 @@ impl FactoryRuntimeResources {
         self.retained_artifact_reader(),
         |window| Box::pin(tokio::time::sleep(window)),
       )
-      .with_dependency_fetcher(self.dependency_fetcher.clone()),
+      .with_dependency_fetcher(self.dependency_fetcher.clone())
+      .with_dependency_cache(self.dependency_cache.clone()),
     )
   }
   /// Shares the same provider-independent publication service with every text ingress.
@@ -804,6 +807,7 @@ pub(super) async fn prepare(
   installer: Option<Arc<dyn FactoryRuntimeInstaller>>,
   revisions: Arc<dyn octacity_server_application::RevisionResolver>,
   dependency_fetcher: Option<Arc<dyn octacity_server_application::FactoryDependencyFetcher>>,
+  dependency_cache: octacity_server_application::FactoryPreparedDependencyCache,
 ) -> Result<Option<FactoryRuntimeInstallation>, super::ServerRuntimeError> {
   use super::ServerRuntimeError;
   let installed = match (config.factory(), installer) {
@@ -828,6 +832,7 @@ pub(super) async fn prepare(
         toolchain: resources.job_spec_toolchain.clone(),
         revisions,
         dependency_fetcher,
+        dependency_cache,
       }),
     )
     .await

@@ -126,11 +126,12 @@ fn decode_uri<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<url::
   url::Url::parse(&String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
 }
 
+#[derive(Clone)]
 #[cfg_attr(test, derive(Debug))]
 pub(super) struct VerifiedDependency {
   pub name: FactoryKey,
   pub digest: FactoryDigest,
-  pub bytes: Vec<u8>,
+  pub bytes: Box<[u8]>,
 }
 
 fn read_manifest(
@@ -182,7 +183,7 @@ pub(super) async fn download_dependency(
 }
 
 impl LockedDependency {
-  pub(super) fn verify(self, bytes: Vec<u8>, deadline: Instant) -> Result<VerifiedDependency, FlowPreparationFailure> {
+  pub(super) fn verify(&self, bytes: Vec<u8>, deadline: Instant) -> Result<VerifiedDependency, FlowPreparationFailure> {
     use FlowPreparationFailure::*;
     if bytes.len() != self.size_bytes || FactoryDigest::content_sha256(&bytes) != self.sha256 {
       return Err(DependencyIntegrityMismatch);
@@ -191,9 +192,9 @@ impl LockedDependency {
       return Err(DependencyPreparationTimeout);
     }
     Ok(VerifiedDependency {
-      name: self.name,
+      name: self.name.clone(),
       digest: self.sha256,
-      bytes,
+      bytes: bytes.into_boxed_slice(),
     })
   }
 }
@@ -368,7 +369,7 @@ mod tests {
           prepare_dependency_manifest(&fetcher, &origin, &lock, 100, Duration::from_secs(3)).await,
           reason,
         ) {
-          (Ok(files), None) => assert_eq!(files[0].bytes, b"locked"),
+          (Ok(files), None) => assert_eq!(files[0].bytes.as_ref(), b"locked"),
           (Err(actual), Some(expected)) => assert_eq!(actual, expected),
           (actual, expected) => panic!("unexpected preparation result {actual:?}, expected error {expected:?}"),
         }

@@ -5,14 +5,11 @@ use super::*;
 pub(super) async fn admit(
   pool: &sqlx::PgPool,
   store: &PostgresStore,
+  configuration: &FactoryConfiguration,
   submission: &ProjectTextSubmission,
 ) -> PublishedFactoryAdmission {
   let selected = submission.intent.target;
-  let configuration = store
-    .factory_configuration_version(selected.configuration_id, selected.configuration_version)
-    .await
-    .unwrap()
-    .configuration;
+  postgres::legacy_factory_admission::seed_configuration(pool, configuration).await;
   let retained = store
     .reserve_project_text(management_mutation(ReserveProjectText {
       submission: submission.clone(),
@@ -37,7 +34,7 @@ pub(super) async fn admit(
   )
   .unwrap();
   let run = FactoryRun::admitted(FactoryRunId::generate(), &work);
-  let flow = AdmittedFlow::from_configuration(&configuration, &run).unwrap();
+  let flow = AdmittedFlow::from_configuration(configuration, &run).unwrap();
   let admission = postgres::legacy_factory_admission::seed(
     pool,
     AdmitFactoryWork {

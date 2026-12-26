@@ -10,6 +10,7 @@ description = "PostgreSQL adapter for OctaCity server persistence ports"
 
 [dependencies]
 async-trait.workspace = true
+chrono.workspace = true
 futures-util.workspace = true
 octacity-observability = { path = "../../../shared/octacity-observability" }
 octacity-protocol = { path = "../../../shared/octacity-protocol" }
@@ -24,7 +25,7 @@ octacity-server-store = { path = "../../core/octacity-server-store" }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-sqlx.workspace = true
+sqlx = { workspace = true, features = ["chrono"] }
 tracing.workspace = true
 uuid.workspace = true
 
