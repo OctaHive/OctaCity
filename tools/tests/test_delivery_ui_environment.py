@@ -10,6 +10,7 @@ import unittest
 
 
 PREPARER = Path(__file__).resolve().parents[2] / "deployment/local-stand/delivery-ui-environment.mjs"
+CARGO_FAILURE = PREPARER.with_name("delivery-cargo-failure.mjs")
 REGISTRY_PACKER = PREPARER.with_name("pack-cargo-registry.py")
 
 
@@ -472,6 +473,7 @@ writeFileSync('.generated/api/constraints.ts', `export const version = ${schema.
             source, tools, protected = (root / name for name in ("source", "tools", "protected"))
             stage_fixture(source, tools)
             shutil.copyfile(PREPARER, tools / "prepare.mjs")
+            shutil.copyfile(CARGO_FAILURE, tools / CARGO_FAILURE.name)
             (tools / "rust/bin").mkdir(parents=True)
             (tools / "cargo/registry/cache").mkdir(parents=True)
             (tools / "cargo/registry/index").mkdir()
@@ -511,6 +513,7 @@ exit 1
                 "--mount", f"type=bind,source={tools},target=/opt/api-tools,readonly",
                 "--mount", f"type=bind,source={protected},target=/octacity/protected,readonly",
                 "--mount", f"type=bind,source={PREPARER.with_name('delivery-test-command.mjs')},target=/runner.mjs,readonly",
+                "--mount", f"type=bind,source={CARGO_FAILURE},target=/{CARGO_FAILURE.name},readonly",
                 "--tmpfs", "/workspace/output:rw,size=4m,mode=1777", "--tmpfs", "/workspace/scratch:rw,exec,size=16m,mode=1777",
                 "--entrypoint", "/bin/sh", os.environ["OCTACITY_TEST_DELIVERY_UI_IMAGE"], "-c",
                 'node /runner.mjs baseline "$1" /octacity/protected /workspace/source /workspace/output && '
@@ -563,6 +566,7 @@ exit 1
                         "--mount", f"type=bind,source={source},target=/workspace/source,readonly",
                         "--mount", f"type=bind,source={protected},target=/octacity/protected,readonly",
                         "--mount", f"type=bind,source={PREPARER.with_name('delivery-test-command.mjs')},target=/runner.mjs,readonly",
+                        "--mount", f"type=bind,source={CARGO_FAILURE},target=/{CARGO_FAILURE.name},readonly",
                         "--tmpfs", "/workspace/output:rw,size=4m,mode=1777", "--tmpfs", "/workspace/scratch:rw,size=4m,mode=1777",
                         "--entrypoint", "/bin/sh", os.environ["OCTACITY_TEST_DELIVERY_UI_IMAGE"], "-c", command,
                         "check", mode, json.dumps(policy), filename], capture_output=True, text=True, timeout=30)
@@ -632,6 +636,7 @@ exit 1
             source, tools, protected = (root / name for name in ("source", "tools", "protected"))
             stage_fixture(source, tools)
             shutil.copyfile(PREPARER, tools / "prepare.mjs")
+            shutil.copyfile(CARGO_FAILURE, tools / CARGO_FAILURE.name)
             subprocess.run(["node", str(PREPARER), "freeze", str(tools), str(source)], check=True)
             (protected / "tests").mkdir(parents=True)
             (protected / "command-input.json").write_text(json.dumps({"node": {"input_digest": "a" * 64},
@@ -919,6 +924,7 @@ if (React.createElement && ISSUE_CONSTRAINTS) document.body.dataset.ready = 'yes
                     "--mount", f"type=bind,source={source},target=/workspace/source,readonly",
                     "--mount", f"type=bind,source={protected},target=/octacity/protected,readonly",
                     "--mount", f"type=bind,source={PREPARER.with_name('delivery-test-command.mjs')},target=/runner.mjs,readonly",
+                    "--mount", f"type=bind,source={CARGO_FAILURE},target=/{CARGO_FAILURE.name},readonly",
                     "--tmpfs", "/workspace/output:rw,size=64m", "--tmpfs", "/workspace/scratch:rw,size=256m",
                     "--entrypoint", "/bin/sh", os.environ["OCTACITY_TEST_DELIVERY_UI_IMAGE"], "-c",
                     'node /runner.mjs baseline "$1" /octacity/protected /workspace/source /workspace/output && cat /workspace/output/baseline.json',
@@ -986,6 +992,7 @@ JS
                         "--mount", f"type=bind,source={source},target=/workspace/source,readonly",
                         "--mount", f"type=bind,source={protected},target=/octacity/protected,readonly",
                         "--mount", f"type=bind,source={PREPARER.with_name('delivery-test-command.mjs')},target=/runner.mjs,readonly",
+                        "--mount", f"type=bind,source={CARGO_FAILURE},target=/{CARGO_FAILURE.name},readonly",
                         "--tmpfs", "/workspace/output:rw,size=64m,mode=1777", "--tmpfs", "/workspace/scratch:rw,size=256m,mode=1777",
                         "--entrypoint", "/bin/sh", os.environ["OCTACITY_TEST_DELIVERY_UI_IMAGE"], "-c",
                         'node /runner.mjs baseline "$1" /octacity/protected /workspace/source /workspace/output && cat /workspace/output/baseline.json',
@@ -1006,6 +1013,7 @@ JS
             source, tools, output, protected = (root / name for name in ("source", "tools", "output", "protected"))
             stage_fixture(source, tools)
             shutil.copyfile(PREPARER, tools / "prepare.mjs")
+            shutil.copyfile(CARGO_FAILURE, tools / CARGO_FAILURE.name)
             subprocess.run(["node", str(PREPARER), "freeze", str(tools), str(source)], check=True)
             output.mkdir()
             (protected / "tests").mkdir(parents=True)
@@ -1054,6 +1062,7 @@ JS
             source, tools, output, protected = (root / name for name in ("source", "tools", "output", "protected"))
             stage_fixture(source, tools)
             shutil.copyfile(PREPARER, tools / "prepare.mjs")
+            shutil.copyfile(CARGO_FAILURE, tools / CARGO_FAILURE.name)
             subprocess.run(["node", str(PREPARER), "freeze", str(tools), str(source)], check=True)
             output.mkdir(); (protected / "tests").mkdir(parents=True)
             program = b"exit 0\n"

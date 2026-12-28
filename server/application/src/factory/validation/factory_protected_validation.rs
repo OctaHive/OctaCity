@@ -1,6 +1,7 @@
 //! Trusted deterministic validation over two explicitly selected immutable inputs.
 use crate::factory::execution::factory_code_sources::{
-  RepositoryCheck, parse_repository_checks, requires_repository_targets, uses_repository_check_plan,
+  RepositoryCheck, combined_verification_classes, parse_project_checks, parse_repository_checks,
+  requires_repository_targets, uses_project_check_plan, uses_repository_check_plan,
 };
 use crate::{ApplicationError, FactoryCandidateMaterialization, factory_node_candidate_materialization};
 use octacity_protocol::{ChangeSetMaterializationV3, ProtectedInputManifestV3, ProtectedInputV3};
@@ -82,21 +83,14 @@ fn repository_checks(input: &FlowNodeInput) -> Result<Vec<RepositoryCheck>, Appl
     .payload()
     .value()
     .get("repository_checks")
-    .and_then(|value| parse_repository_checks(value, requires_repository_targets(schema)))
+    .and_then(|value| {
+      if uses_project_check_plan(schema) {
+        parse_project_checks(value)
+      } else {
+        parse_repository_checks(value, requires_repository_targets(schema))
+      }
+    })
     .ok_or_else(ApplicationError::invalid)
-}
-
-fn expected_classes(
-  protected: &[FactoryKey],
-  repository: &[RepositoryCheck],
-) -> Result<Vec<FactoryKey>, ApplicationError> {
-  let mut classes = protected.to_vec();
-  classes.extend(repository.iter().map(|check| check.class.clone()));
-  classes.sort();
-  if classes.len() > octacity_server_factory::MAX_TASK_ARTIFACTS || classes.windows(2).any(|p| p[0] == p[1]) {
-    return Err(ApplicationError::invalid());
-  }
-  Ok(classes)
 }
 
 fn report_has_expected_classes(
@@ -105,7 +99,7 @@ fn report_has_expected_classes(
   repository: &[RepositoryCheck],
   require_targets: bool,
 ) -> bool {
-  expected_classes(protected, repository).is_ok_and(|expected| {
+  combined_verification_classes(protected, repository).is_ok_and(|expected| {
     report.classes.iter().map(|item| &item.class).eq(&expected)
       && report.classes.iter().all(|item| {
         item.diagnostics_are_valid()
@@ -215,6 +209,7 @@ pub(crate) struct VerifiedFactoryValidation {
   report: FactoryProtectedValidationReport,
   repository: Vec<RepositoryCheck>,
   require_targets: bool,
+  project_plan: bool,
 }
 
 impl VerifiedFactoryValidation {
@@ -230,6 +225,8 @@ impl VerifiedFactoryValidation {
           .filter_map(|check| self.report.classes.iter().find(|class| class.class == check.class))
           .flat_map(|class| class.repository_targets.iter().map(|result| result.target.clone()))
           .collect()
+      } else if self.project_plan {
+        self.repository.iter().map(|check| check.class.to_string()).collect()
       } else {
         Vec::new()
       },
@@ -262,6 +259,7 @@ pub(crate) fn verify_factory_validation(
     report,
     repository,
     require_targets,
+    project_plan: uses_project_check_plan(record.input().payload().schema()),
   })
 }
 
@@ -339,7 +337,7 @@ pub(super) fn materialize_with_verified_tests(
     .validate()
     .map_err(|_| invalid())?;
   let repository_checks = repository_checks(request.intent.input())?;
-  expected_classes(request.tests.plan().classes(), &repository_checks)?;
+  combined_verification_classes(request.tests.plan().classes(), &repository_checks)?;
   let materialized = FactoryProtectedValidationMaterialization {
     input: request.intent.input().clone(),
     candidate: request.candidate.clone(),

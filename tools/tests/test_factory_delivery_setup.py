@@ -59,6 +59,7 @@ def fixture_delivery_schemas():
                  "5020c3222d16244e37a239a804faaa3fea4a7ad5d9e07cdd2ae792cb43fe972e"),
                 ("repository_check_report", report, "v3",
                  "3ccc4595c80796accaf490a8439b08141be86ea4c20b1956f0a2b8eb76a38629"),
+                ("project_check_report", report, "v5", "5" * 64),
                 ("pull_request_receipt", "factory.ticket-delivery.pull-request-receipt", "v1",
                  "a885b63cd4cd64186c464073e95ced23477cfa15d2e614edccdc7cafa8d11976"),
                 ("test_observation", "delivery-test-observation", "v1",
@@ -73,6 +74,11 @@ def fixture_delivery_schemas():
 def fixture_packaged_server(subcommand, payload):
     if subcommand == "factory-delivery-schemas":
         return fixture_delivery_schemas()
+    if subcommand == "factory-project-verifiers":
+        # This fixture varies only the exact Build version. The Rust probe owns
+        # normalization of the installed programs for all other comparisons.
+        return [f"{profile['build_configuration']['id']}:{profile['build_configuration']['version']}"
+                for profile in json.loads(payload)]
     if subcommand == "factory-repository-verifiers":
         import hashlib
         import shlex
@@ -137,11 +143,12 @@ def repository_verifier_installation():
     author = next(row for row in catalog["codex"] if row.get("protected_tests"))
     plugins = [toolchain["plugin"], setup.triage._reference("shell")]
 
-    def install(plan=None, *, verification=None):
+    def install(plan=None, *, verification=None, **options):
         if plan is not None:
             verification = setup.resolve_repository_verification(plan)
         setup.install_test_commands(catalog, project, worker, plugins, capture, None, author=author,
-                                    ui_environment=True, precise_candidate=True, repository_verification=verification)
+                                    ui_environment=True, precise_candidate=True, repository_verification=verification,
+                                    **options)
 
     return catalog, project, install
 
@@ -205,6 +212,13 @@ def occupy_repository_verifier_alias(catalog, project, field):
 
 
 class FactoryDeliverySetupTests(unittest.TestCase):
+    def test_project_verifiers_refuse_a_class_owned_by_protected_tests_before_installation(self):
+        catalog, _, install = repository_verifier_installation()
+        retained = copy.deepcopy(catalog)
+        with self.assertRaisesRegex(ValueError, "Project check class conflicts with protected test classes: acceptance"):
+            install(project_environment=True, project_checks=[{"class": "acceptance", "argv": ["make", "verify"]}])
+        self.assertEqual(catalog, retained)
+
     def test_public_check_workspace_capacity_upgrades_additively_for_writable_and_readonly_delivery(self):
         import tempfile
         from unittest import mock
@@ -595,7 +609,15 @@ class FactoryDeliverySetupTests(unittest.TestCase):
     def test_staged_coder_resources_reach_build_agent_and_project_ceiling(self):
         self.assert_staged_delivery_resources()
 
-    def assert_staged_delivery_resources(self, observe_verifier=None):
+    @unittest.skipUnless(os.name == "posix", "private stand installation requires POSIX ownership")
+    def test_project_verifiers_install_the_snapshot_plan_and_keep_the_manual_timeout(self):
+        self.assert_staged_delivery_resources(project_snapshot=True)
+
+    @unittest.skipUnless(os.name == "posix", "private stand installation requires POSIX ownership")
+    def test_installer_rejects_reuse_of_incompatible_project_verifiers(self):
+        self.assert_staged_delivery_resources(project_snapshot=True, check_pair_reuse=True)
+
+    def assert_staged_delivery_resources(self, observe_verifier=None, *, project_snapshot=False, check_pair_reuse=False):
         import bootstrap_local_stand as bootstrap
         from test_bootstrap_local_stand import ENROLLMENT
         import tempfile
@@ -637,7 +659,9 @@ class FactoryDeliverySetupTests(unittest.TestCase):
                 "report_count": 4, "report_bytes": 33554432, "single_output_bytes": 33554432}}
         namespace = uuid.UUID(project_id)
         definitions = {}
+        pipelines = {}
         policies = []
+        locator = factory_stand_policy.delivery_check_source(factory_stand_policy.load_delivery_check_plan())
         class Client:
             def get(self, path):
                 if path == f"/api/v1/projects/{project_id}/policy":
@@ -646,13 +670,30 @@ class FactoryDeliverySetupTests(unittest.TestCase):
                         "effective": {"sources": [{"project_id": project_id, "version": len(policies) + 1}],
                             "policy": {"artifacts": copy.deepcopy(policies[-1]["artifacts"]["value"])}}}
                 if path.startswith("/api/v1/repositories/"):
-                    return {"version": 1}
+                    return {"version": 1, "definition": {"repository_locator": locator,
+                        "selection": {"allowed_references": ["refs/heads/main"]}}}
                 if path.startswith("/api/v1/build-configurations/"):
                     identity = path.split("/")[4]
                     if identity in definitions:
                         return {"definition": copy.deepcopy(definitions[identity])}
+                if path.startswith("/api/v1/pipelines/"):
+                    result = copy.deepcopy(pipelines[path])
+                    for node in result["dag"]["nodes"]:
+                        execution = node["execution"]
+                        if not execution.get("arguments"):
+                            execution.pop("arguments", None)
+                        if execution.get("concurrency") is None:
+                            execution.pop("concurrency", None)
+                    return result
+                if path.startswith(f"/api/v1/projects/{project_id}/policy-versions/"):
+                    version = int(path.split("/")[-2])
+                    return copy.deepcopy(policies[version - 2].get("environment_bindings", {}))
                 return {"definition": copy.deepcopy(original)}
             def post(self, path, key, body, **kwargs):
+                if path == "/api/v1/pipelines":
+                    resource = {"id": str(uuid.uuid5(namespace, key)), "version": 1, **copy.deepcopy(body)}
+                    pipelines[f"/api/v1/pipelines/{resource['id']}/versions/{resource['version']}"] = resource
+                    return {"resource": resource}
                 if path == bootstrap.POOL_PATH:
                     return {"resource": {"id": "66666666-6666-4666-8666-666666666666", "version": 1, **body}}
                 if path == bootstrap.ENROLLMENT_PATH:
@@ -680,6 +721,101 @@ class FactoryDeliverySetupTests(unittest.TestCase):
             local_policy = json.loads(setup.POLICY.read_text())
             local_policy["ui_verification_timeout_millis"] = 420000
             policy_path = root / "delivery-policy.json"
+            if project_snapshot:
+                from local_stand_build_inputs import BuildSnapshot
+                from stand_git_fixture import git, init_git_repository
+                import shlex
+
+                original["runtime"].update(operating_system="linux", architecture="arm64")
+                committed_checks = [{"class": "repository.snapshot", "argv": ["make", "verify"]}]
+                committed_policy = {**local_policy, "ui_verification_timeout_millis": 300000,
+                    "octacity_verification_checks": committed_checks, "octacity_verification_environment": "reviewed"}
+                policy_path.write_text(json.dumps(committed_policy), encoding="utf-8")
+                example, plan = root / "example.json", root / "check-plan.json"
+                example.write_bytes(factory_stand_policy.DELIVERY_EXAMPLE.read_bytes())
+                plan.write_bytes(factory_stand_policy.DELIVERY_CHECK_PLAN.read_bytes())
+                runner = root / "deployment/local-stand/delivery-test-command.mjs"
+                runner.parent.mkdir(parents=True)
+                shutil.copyfile(setup.REPOSITORY / "deployment/local-stand/delivery-test-command.mjs", runner)
+                classifier = runner.with_name("delivery-cargo-failure.mjs")
+                shutil.copyfile(setup.REPOSITORY / classifier.relative_to(root), classifier)
+                init_git_repository(root)
+                git(root, "add", policy_path.name, example.name, plan.name,
+                    str(runner.relative_to(root)), str(classifier.relative_to(root)))
+                git(root, "commit", "-qm", "reviewed verifier settings")
+                snapshot = BuildSnapshot.capture(root)
+                policy_path.write_text(json.dumps({**local_policy, "octacity_verification_environment": "dirty",
+                    "octacity_verification_checks": [{"class": "repository.dirty", "argv": ["false"]}]}), encoding="utf-8")
+                with mock.patch.object(setup, "POLICY", policy_path), mock.patch.object(setup, "REPOSITORY", root), \
+                        mock.patch.object(factory_stand_policy, "DELIVERY_EXAMPLE", example), \
+                        mock.patch.object(factory_stand_policy, "DELIVERY_CHECK_PLAN", plan), \
+                        mock.patch("factory_delivery_ui.read_target_locks", return_value=()), \
+                        mock.patch.object(setup.triage, "prepare_guest_image", return_value="qualified-guest"), \
+                        mock.patch.object(setup, "install_controller"), \
+                        mock.patch.object(setup, "_capture_policy", return_value=capture), \
+                        mock.patch("configure_local_stand_agent.read_factory_agent_profile", return_value=agent_policy):
+                    result = setup.stage(root, output, {"factory_profiles": path,
+                        "factory_agent_profile": root / "agent.toml"}, project_id, "repository", namespace,
+                        native, Client(), [], ["ui"], repository_locator=locator, snapshot=snapshot)
+                installed = json.loads(result["factory_profiles"].read_text(encoding="utf-8"))
+                verifiers, verifier_profiles = {}, {}
+                for record in installed["protected_validation"]:
+                    profile, = record["profiles"]
+                    task = json.loads(profile["program"]["octafile"])["tasks"]["test"]
+                    args = shlex.split(task["shell"].partition(" <<")[0])
+                    parameters = json.loads(args[4])
+                    if "project_checks" in parameters:
+                        verifiers[args[3]] = parameters
+                        verifier_profiles[args[3]] = profile
+                self.assertEqual(set(verifiers), {"baseline", "candidate"})
+                for parameters in verifiers.values():
+                    self.assertEqual(parameters["project_checks"], committed_checks)
+                    self.assertEqual(parameters["timeout"], 420000)
+                bindings = [name for policy in policies for name in policy.get("environment_bindings", {})]
+                self.assertTrue(bindings and all(name.startswith("reviewed-") for name in bindings))
+                if check_pair_reuse:
+                    candidate = verifier_profiles["candidate"]
+                    record = next(row for row in installed["protected_validation"] if candidate in row["profiles"])
+                    model = setup._verifier_scope(record)["inputs"]["author_profile"]
+
+                    def current():
+                        with mock.patch.object(setup, "REPOSITORY", root):
+                            return setup._standard_verifiers_current(installed, project_id, model, Client(),
+                                stand_policy=local_policy, snapshot=snapshot, precise_candidate=True,
+                                project_environment="reviewed", project_checks=committed_checks)
+
+                    self.assertTrue(current())
+                    configured = definitions[candidate["build_configuration"]["id"]]
+                    for enabled_network in ({"mode": "unrestricted"},
+                                            {"mode": "restricted", "allowed_hosts": ["packages.example"]}):
+                        with self.subTest(network=enabled_network["mode"]), \
+                                mock.patch.dict(configured["runtime"], network=enabled_network):
+                            self.assertFalse(current(), "an offline verifier Build must have networking disabled")
+                    pipeline = pipelines[f"/api/v1/pipelines/{configured['pipeline_id']}/versions/{configured['pipeline_version']}"]
+                    pipeline["dag"]["nodes"].append({**pipeline["dag"]["nodes"][0], "id": "package"})
+                    self.assertFalse(current(), "the installed verifier Pipeline must contain only its selected node")
+                    pipeline["dag"]["nodes"].pop()
+                    node = pipeline["dag"]["nodes"][0]
+                    binding = configured["environment"]["nodes"][candidate["pipeline_node"]]
+                    pinned_policy = policies[configured["environment"]["project_policy_version"] - 2]
+                    environment = pinned_policy["environment_bindings"][binding]
+                    wrong_execution = {**node["execution"], "commands": ["package"]}
+                    with mock.patch.dict(node, execution=wrong_execution), \
+                            mock.patch.dict(environment, execution=wrong_execution):
+                        self.assertFalse(current(), "the selected task must match the pinned environment and Pipeline")
+                    with mock.patch.dict(environment, managed_task_digest="a" * 64):
+                        self.assertFalse(current(), "an unrelated managed task must not be used by the verifier")
+                    policies.append({**policies[-1], "environment_bindings": {}})
+                    self.assertTrue(current(), "a compatible original Build and policy must remain reusable")
+                    schema = record["report"]["schema"]
+                    with mock.patch.dict(record["report"], {"schema": {**schema, "digest": "0" * 64}}):
+                        self.assertFalse(current(), "the installed candidate report must match the v17 schema digest")
+                    candidate["build_configuration"]["version"] += 1
+                    for row in installed["execution_contracts"]:
+                        if row["tool"] == candidate["executor"]:
+                            row["build_configuration"] = copy.deepcopy(candidate["build_configuration"])
+                    self.assertFalse(current(), "the installed baseline and candidate must select the same Build")
+                return
             policy_path.write_text(json.dumps(local_policy))
             with mock.patch.object(setup, "POLICY", policy_path), \
                     mock.patch.object(setup.triage, "prepare_guest_image", return_value="qualified-guest"), \

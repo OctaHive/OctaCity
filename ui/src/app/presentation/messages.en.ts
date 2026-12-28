@@ -2341,6 +2341,8 @@ export const enMessages = {
     'Installed verification tools are missing or damaged. Reinstall them and select the updated commands.',
   'factory.octaLockMissing': 'Octa source from Cargo.lock is missing in the image.',
   'factory.apiExportFailed': 'Offline OpenAPI export failed.',
+  'factory.verificationSourceRejected':
+    'Offline OpenAPI preparation rejected the checked source. Verification checks did not start.',
   'factory.checkProcessDenied':
     'The sandbox denied starting a subprocess (EPERM/EACCES). Check the executor policy.',
   'factory.checkExecutionFailed':

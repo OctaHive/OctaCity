@@ -350,6 +350,7 @@ pub(crate) fn validate_verification_capabilities(
       let Some(Author {
         result_output,
         inventory,
+        ..
       }) = choices
         .build_pipeline_contract(binding)
         .and_then(|contract| contract.protected_tests.as_ref())

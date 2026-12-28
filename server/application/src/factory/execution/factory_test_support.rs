@@ -733,6 +733,23 @@ impl ReadinessExecutionFixture {
     self.context.configuration.definition.environment = Some(selection);
     self
   }
+  #[cfg(test)]
+  pub(crate) fn with_offline_verification(mut self, node: &str, image: String) -> Self {
+    use octacity_server_pipeline::*;
+    self.context.configuration.definition.runtime.immutable_image = Some(image);
+    let node = PipelineNode::new(
+      node.parse().unwrap(),
+      node.parse().unwrap(),
+      DependencyPolicy::AllSucceeded,
+      vec![],
+      serde_json::json!({"commands":["test"]}),
+    )
+    .unwrap();
+    self.context.pipeline.dag = PublishablePipelineDag::new(vec![node], vec![], &CapabilityCatalog::new([]))
+      .unwrap()
+      .into_dag();
+    self
+  }
   /// Models a worker without a Repository; only an explicit source-free mode makes it valid.
   pub fn without_repository(mut self, source: Option<octacity_server_domain::BuildSourceMode>) -> Self {
     self.context.repository = None;

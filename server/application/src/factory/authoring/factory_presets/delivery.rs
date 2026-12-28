@@ -1,6 +1,298 @@
 //! Compiles declared example dependencies using ordinary Flow inputs, commands and actions.
 use super::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+const BASELINE_COMMAND: &str = "tests_on_base";
+const CANDIDATE_VERIFIER_COMMAND: &str = "protected.validation";
+
+fn is_verifier_alias(alias: &FactoryKey) -> bool {
+  matches!(alias.as_str(), BASELINE_COMMAND | CANDIDATE_VERIFIER_COMMAND)
+}
+
+/// Carries the release's requirement into the editable and published node.
+pub(super) fn require_project_environments(template: &mut FlowDefinitionTemplate) {
+  for node in &mut template.nodes {
+    if node.build_profile.as_ref().is_some_and(is_verifier_alias) {
+      node.requires_project_environment = true;
+    }
+  }
+}
+
+/// Loads each immutable Build environment once. The reproduction pack keeps
+/// its own Build, outside the two verifier commands selected here.
+pub(super) async fn incompatible_project_environment<'a>(
+  catalog: &dyn FactoryConfigurationStore,
+  policy: &dyn ManagementAuthorizationPolicy,
+  context: &ManagementRequestContext,
+  project: ProjectId,
+  commands: &'a BTreeMap<FactoryKey, FactoryPresetCommandSelection>,
+  choices: &FactoryConfigurationChoices,
+) -> Result<Option<&'a FactoryKey>, ApplicationError> {
+  use crate::factory::authoring::factory_configuration_choices::require_visible_reference;
+  use crate::factory::execution::factory_dependency_preparation::qualifies_project_verifier_environment;
+
+  let verifiers: Vec<_> = commands.iter().filter(|(alias, _)| is_verifier_alias(alias)).collect();
+  let builds: BTreeSet<_> = verifiers
+    .iter()
+    .map(|(_, selected)| &selected.build.build_configuration)
+    .collect();
+  let builds: Vec<_> = builds.into_iter().collect();
+  let environments = catalog.factory_build_environments(project, &builds).await?;
+  if environments.len() != builds.len() {
+    return Err(octacity_server_store::StoreError::Unavailable.into());
+  }
+  let environments: BTreeMap<_, _> = builds.into_iter().zip(environments).collect();
+  let mut visible_pipelines = BTreeSet::new();
+  for (alias, selected) in verifiers {
+    let Some(native) = choices.build_pipeline_contract(&selected.build) else {
+      return Ok(Some(alias));
+    };
+    let Some(command) = &native.command else {
+      return Ok(Some(alias));
+    };
+    let Some(environment) = environments
+      .get(&selected.build.build_configuration)
+      .and_then(Option::as_ref)
+    else {
+      return Ok(Some(alias));
+    };
+    let Some(pipeline) = &environment.pipeline else {
+      return Ok(Some(alias));
+    };
+    if visible_pipelines.insert(pipeline.id)
+      && require_visible_reference(policy, context, ManagementResourceKind::Pipeline, pipeline.id)
+        .await
+        .is_err()
+    {
+      return Ok(Some(alias));
+    }
+    if !qualifies_project_verifier_environment(
+      environment.verifier_contract(&native.pipeline_node),
+      command.task_digest,
+      &command.tasks,
+      |host| catalog.factory_dependency_source(host),
+    ) {
+      return Ok(Some(alias));
+    }
+  }
+  Ok(None)
+}
+
+/// Uses the existing validation report and rework routes with a Project-selected
+/// plan in place of the repository-specific example's fixed commands.
+pub(super) fn configure_project_checks(template: &mut FlowDefinitionTemplate) -> Result<(), ApplicationError> {
+  let key = |name| FactoryKey::new(name).expect("preset field");
+  let schema = template
+    .schemas
+    .get_mut(&key("protected_validation_input"))
+    .ok_or_else(ApplicationError::invalid)?;
+  let FlowValueSchema::Object { fields } = &mut schema.shape else {
+    return Err(ApplicationError::invalid());
+  };
+  fields.remove(&key("repository_check_source"));
+  schema.version = key("v4");
+  let baseline = template
+    .nodes
+    .iter_mut()
+    .find(|node| node.key == key("tests_on_base"))
+    .ok_or_else(ApplicationError::invalid)?;
+  let baseline_schema = template
+    .schemas
+    .get(&baseline.input_schema)
+    .ok_or_else(ApplicationError::invalid)?;
+  let alias = key("project_baseline_input");
+  template.schemas.insert(
+    alias.clone(),
+    FlowTemplateSchema {
+      identity: key(crate::factory::execution::factory_code_sources::PROJECT_BASELINE_INPUT),
+      version: key("v1"),
+      shape: baseline_schema.shape.clone(),
+    },
+  );
+  baseline.input_schema = alias;
+  let classes = template
+    .schemas
+    .get_mut(&key("validation_class_result"))
+    .ok_or_else(ApplicationError::invalid)?;
+  let FlowValueSchema::Object { fields } = &mut classes.shape else {
+    return Err(ApplicationError::invalid());
+  };
+  let reason = fields
+    .get_mut(&key("preparation_failure"))
+    .ok_or_else(ApplicationError::invalid)?;
+  let FlowValueSchema::Enum { mut values } = reason.value().clone() else {
+    return Err(ApplicationError::invalid());
+  };
+  values.push(serde_json::json!(CommandPreparationFailure::SourcePreparationRejected));
+  *reason = FlowFieldSchema::optional(FlowValueSchema::Enum { values });
+  classes.version = key("v5");
+  template
+    .schemas
+    .get_mut(&key("protected_validation_report"))
+    .ok_or_else(ApplicationError::invalid)?
+    .version = key("v5");
+  let verifier = template
+    .nodes
+    .iter_mut()
+    .find(|node| node.key == key("protected_validation"))
+    .ok_or_else(ApplicationError::invalid)?;
+  let FlowValueMapping::Object { mut fields } = verifier.input_binding.mapping().value().clone() else {
+    return Err(ApplicationError::invalid());
+  };
+  fields.remove(&key("repository_check_source"));
+  fields.insert(
+    key("repository_checks"),
+    FlowValueMapping::Constant {
+      value: serde_json::json!([]),
+    },
+  );
+  verifier.input_binding = FlowInputBinding::new(
+    verifier.input_binding.sources().clone(),
+    FlowDataMapping::new(FlowValueMapping::Object { fields }).map_err(|_| ApplicationError::invalid())?,
+  )
+  .map_err(|_| ApplicationError::invalid())?;
+  let publisher = template
+    .nodes
+    .iter_mut()
+    .find(|node| node.key == key("publish_pull_request"))
+    .ok_or_else(ApplicationError::invalid)?;
+  let action = publisher.action.as_ref().ok_or_else(ApplicationError::invalid)?;
+  let mut parameters = action.parameters().clone();
+  parameters["require_project_checks"] = true.into();
+  publisher.action = Some(
+    FlowActionBinding::new(action.plugin().clone(), action.action().clone(), parameters)
+      .map_err(|_| ApplicationError::invalid())?,
+  );
+  // A preflight rejection can identify a defect before any checks could run.
+  // Preserve the indeterminate check outcomes when routing that rejection.
+  for (node, outcome, classes, classification) in [
+    ("validation_failure_gate", "classify", "/classes", None),
+    (
+      "validation_classification_gate",
+      "implementation_rework",
+      "/request/classes",
+      Some(FlowPredicate::Compare {
+        left: FlowOperand::Path {
+          path: "/classification/classification".into(),
+        },
+        comparison: FlowComparison::Equal,
+        right: FlowOperand::Literal {
+          value: "implementation_defect".into(),
+        },
+      }),
+    ),
+  ] {
+    let preflight = FlowPredicate::ForEach {
+      collection: FlowOperand::Path { path: classes.into() },
+      quantifier: FlowQuantifier::Every,
+      predicate: Box::new(FlowPredicate::Compare {
+        left: FlowOperand::Item {
+          path: "/preparation_failure".into(),
+        },
+        comparison: FlowComparison::Equal,
+        right: FlowOperand::Literal {
+          value: serde_json::json!(CommandPreparationFailure::SourcePreparationRejected),
+        },
+      }),
+    };
+    let rules = [preflight, confirmed_project_failure(classes)]
+      .into_iter()
+      .map(|predicate| {
+        let when = if let Some(classification) = &classification {
+          FlowPredicate::All {
+            predicates: vec![classification.clone(), predicate],
+          }
+        } else {
+          predicate
+        };
+        FlowGateRule {
+          when,
+          outcome: key(outcome),
+        }
+      })
+      .collect();
+    let gate = template
+      .nodes
+      .iter_mut()
+      .find(|candidate| candidate.key == key(node))
+      .and_then(|node| node.gate.as_mut())
+      .ok_or_else(ApplicationError::invalid)?;
+    *gate = gate
+      .clone()
+      .with_priority_rules(rules)
+      .map_err(|_| ApplicationError::invalid())?;
+  }
+  Ok(())
+}
+
+fn confirmed_project_failure(classes: &str) -> FlowPredicate {
+  let any_with_field = |field: &str| FlowPredicate::ForEach {
+    collection: FlowOperand::Path { path: classes.into() },
+    quantifier: FlowQuantifier::Any,
+    predicate: Box::new(FlowPredicate::Compare {
+      left: FlowOperand::Item { path: String::new() },
+      comparison: FlowComparison::HasKey,
+      right: FlowOperand::Literal { value: field.into() },
+    }),
+  };
+  FlowPredicate::All {
+    predicates: vec![
+      any_with_field("repository_failure"),
+      FlowPredicate::Not {
+        predicate: Box::new(any_with_field("preparation_failure")),
+      },
+    ],
+  }
+}
+
+pub(super) fn bind_project_check_plan(
+  template: &mut FlowDefinitionTemplate,
+  commands: &BTreeMap<FactoryKey, FactoryPresetCommandSelection>,
+  choices: &FactoryConfigurationChoices,
+) -> Result<(), String> {
+  let plan = |alias: &str, baseline| {
+    let path = || format!("/commands/{alias}/checks");
+    let (_, command) = commands
+      .iter()
+      .find(|(key, _)| key.as_str() == alias)
+      .ok_or_else(path)?;
+    let native = choices.build_pipeline_contract(&command.build).ok_or_else(path)?;
+    let plan = native
+      .command
+      .as_ref()
+      .and_then(|command| command.project_verification.as_ref())
+      .filter(|plan| plan.baseline == baseline && plan.supports_current_report)
+      .ok_or_else(path)?;
+    Ok::<_, String>((plan, native))
+  };
+  let (candidate, candidate_build) = plan(CANDIDATE_VERIFIER_COMMAND, false)?;
+  let (_, baseline_build) = plan(BASELINE_COMMAND, true)?;
+  let pair_key = candidate_build.project_verifier_pair_key();
+  if pair_key.is_none() || pair_key != baseline_build.project_verifier_pair_key() {
+    return Err("/commands/tests_on_base/checks".into());
+  }
+  let path = || "/commands/protected.validation/checks".to_owned();
+  let verifier = template
+    .nodes
+    .iter_mut()
+    .find(|node| node.key.as_str() == "protected_validation")
+    .ok_or_else(path)?;
+  let FlowValueMapping::Object { mut fields } = verifier.input_binding.mapping().value().clone() else {
+    return Err(path());
+  };
+  fields.insert(
+    "repository_checks".parse().expect("preset field"),
+    FlowValueMapping::Constant {
+      value: candidate.checks.clone(),
+    },
+  );
+  verifier.input_binding = FlowInputBinding::new(
+    verifier.input_binding.sources().clone(),
+    FlowDataMapping::new(FlowValueMapping::Object { fields }).map_err(|_| path())?,
+  )
+  .map_err(|_| path())?;
+  Ok(())
+}
 
 /// Adds the optional exact PR input ahead of the unchanged initial Delivery route.
 pub(super) fn add_rework_entry(template: &mut FlowDefinitionTemplate, bytes: &[u8]) -> Result<(), ApplicationError> {

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use octacity_protocol::PlatformSpec;
-use octacity_server_domain::{NetworkHost, PipelineNodeId, ProjectPolicyVersion};
+use octacity_server_domain::{NetworkHost, PipelineId, PipelineNodeId, ProjectPolicyVersion};
 use octacity_server_factory::{
   FactoryDigest, FactoryKey, FactoryRepositoryPath, FactoryResourceLimits, FlowEnvironmentPin, ImmutableReference,
 };
@@ -142,18 +142,61 @@ impl ProjectEnvironmentBindings {
     Ok(())
   }
 
-  /// Validates this policy once and pins the supplied Build selections in order.
+  /// Validates this policy once and resolves the supplied Build selections in order.
   /// The caller loads this policy by the immutable version shared by the selections.
-  pub fn pin_builds<'a>(
+  pub fn resolve_builds<'a>(
     &self,
     selections: impl IntoIterator<Item = &'a BuildEnvironmentSelection>,
-  ) -> Result<Vec<FlowEnvironmentPin>, StoreInputError> {
+  ) -> Result<Vec<FactoryBuildEnvironment>, StoreInputError> {
     self.validate()?;
     selections
       .into_iter()
-      .map(|selection| selection.pin_validated_policy(self))
+      .map(|selection| {
+        Ok(FactoryBuildEnvironment {
+          pin: selection.pin_validated_policy(self)?,
+          pipeline: None,
+          contracts: selection
+            .contracts(self)
+            .map(|contract| {
+              let (node, _, contract) = contract?;
+              Ok((node.clone(), contract.clone()))
+            })
+            .collect::<Result<_, StoreInputError>>()?,
+        })
+      })
       .collect()
   }
+}
+
+/// Reviewed environment facts for an exact Build. Only the pin is retained in a Run.
+#[derive(Clone, Debug)]
+pub struct FactoryBuildEnvironment {
+  /// Identity of the complete reviewed selection.
+  pub pin: FlowEnvironmentPin,
+  /// Metadata of the immutable Pipeline version selected by a stored Build.
+  pub pipeline: Option<FactoryBuildEnvironmentPipeline>,
+  /// Preparation contract selected for each opted-in Pipeline node.
+  pub contracts: BTreeMap<PipelineNodeId, EnvironmentPreparationContract>,
+}
+
+impl FactoryBuildEnvironment {
+  /// Finds the contract only when the requested node is the entire pinned Pipeline.
+  pub fn verifier_contract(&self, node: &PipelineNodeId) -> Option<&EnvironmentPreparationContract> {
+    let pipeline = self.pipeline.as_ref()?;
+    if !octacity_server_factory::FactoryBuildPipelineContract::matches_pipeline_node(node, pipeline.nodes.iter()) {
+      return None;
+    }
+    self.contracts.get(node)
+  }
+}
+
+/// Placement metadata read from the exact Pipeline version selected by a Build.
+#[derive(Clone, Debug)]
+pub struct FactoryBuildEnvironmentPipeline {
+  /// Pipeline identity used for the visibility check.
+  pub id: PipelineId,
+  /// All nodes in the selected Pipeline version.
+  pub nodes: Vec<PipelineNodeId>,
 }
 
 /// A Build Configuration's exact selections from its own Project policy version.

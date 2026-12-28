@@ -55,6 +55,10 @@ struct ReporterCapabilities {
 }
 #[async_trait::async_trait]
 impl FactoryCapabilitySource for ReporterCapabilities {
+  fn factory_dependency_source(&self, host: &octacity_server_domain::NetworkHost) -> Option<bool> {
+    self.base.factory_dependency_source(host)
+  }
+
   async fn availability(&self, project: ProjectId) -> Result<FactoryConfigurationAvailability, StoreError> {
     let available = self.base.availability(project).await?;
     let FactoryConfigurationAvailability::Available(mut choices) = available else {

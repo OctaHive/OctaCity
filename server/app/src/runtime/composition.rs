@@ -263,6 +263,7 @@ impl ServerRuntime {
           resources.object_storage.clone(),
           revision_resolver.clone(),
           principal,
+          registration_store.clone(),
         )
       })
       .transpose()
@@ -271,8 +272,13 @@ impl ServerRuntime {
     let management_policy = crate::runtime::integrations::integration_management::management_policy(
       config.integration_management().map(|local| local.principal.as_str()),
     );
-    let pr_monitor =
-      pr_monitor.map(|monitor| monitor.with_admission(revision_resolver.clone(), management_policy.clone()));
+    let pr_monitor = pr_monitor.map(|monitor| {
+      monitor.with_admission(
+        revision_resolver.clone(),
+        management_policy.clone(),
+        registration_store.clone(),
+      )
+    });
     let ApplicationComponents {
       management: management_application,
       trigger_service,

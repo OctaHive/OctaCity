@@ -527,6 +527,10 @@ it.each([
   ['toolchain_unavailable', /installed verification tools are missing or damaged/i],
   ['octa_source_unavailable', /Octa source from Cargo.lock is missing in the image/i],
   ['api_export_failed', /offline OpenAPI export failed/i],
+  [
+    'source_preparation_rejected',
+    /offline OpenAPI preparation rejected the checked source.*checks did not start/i,
+  ],
   ['preparation_timed_out', /preparing the verification environment exceeded its time limit/i],
   ['check_execution_failed', /verification could not produce a trustworthy test result/i],
   ['check_timed_out', /running the verification exceeded its time limit/i],
@@ -543,9 +547,9 @@ it.each([
   ],
 ] as const)('explains the safe preparation failure %s', (reason, explanation) => {
   const original = runFixture();
-  const run = {
+  const run: ReturnType<typeof runFixture> = {
     ...original,
-    state: 'completed' as const,
+    state: 'completed',
     diagnostics: {
       ...original.diagnostics,
       completion: {
@@ -553,8 +557,9 @@ it.each([
         node_attempt_id: 'baseline-attempt',
         node: 'baseline_result',
         outcome: 'blocked',
-        kind: 'failure' as const,
-        command_status: 'environment_unavailable' as const,
+        kind: 'failure',
+        command_status:
+          reason === 'source_preparation_rejected' ? 'needs_input' : 'environment_unavailable',
         preparation_failure: reason,
       },
     },

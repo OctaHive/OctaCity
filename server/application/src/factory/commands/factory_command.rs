@@ -92,6 +92,100 @@ impl FactoryCommandProgram {
   /// Qualifies the installed standalone candidate verifier with isolation enabled.
   /// Stand preflight and dispatch read the same legacy invocation format.
   pub fn repository_verifier(&self) -> Option<FactoryRepositoryVerifierProgram> {
+    let (baseline, program, _) = self.verifier_program()?;
+    (!baseline).then_some(program)
+  }
+
+  /// Exposes the pinned plan independently of its eligibility for new selections.
+  pub fn project_verification(
+    &self,
+    observation: Option<&crate::FactoryCommandObservationContract>,
+  ) -> Option<octacity_server_factory::FactoryProjectVerification> {
+    self.installed_project_verification(observation).1
+  }
+
+  fn installed_project_verification(
+    &self,
+    observation: Option<&crate::FactoryCommandObservationContract>,
+  ) -> (bool, Option<octacity_server_factory::FactoryProjectVerification>) {
+    let Some((baseline, program, octafile)) = self.verifier_program() else {
+      return (false, None);
+    };
+    // The older offline verifier uses the same Project environment without a
+    // repository check list. Its installed policy still identifies it.
+    let offline = program.policy["offline_rust"] == true;
+    let plan = self.qualify_project_checks(baseline, program, octafile, observation);
+    (offline || plan.is_some(), plan)
+  }
+
+  fn qualify_project_checks(
+    &self,
+    baseline: bool,
+    program: FactoryRepositoryVerifierProgram,
+    mut octafile: serde_json::Value,
+    observation: Option<&crate::FactoryCommandObservationContract>,
+  ) -> Option<octacity_server_factory::FactoryProjectVerification> {
+    use crate::factory::execution::factory_code_sources::parse_project_checks;
+    let mut policy = program.policy;
+    let fields = policy.as_object_mut()?;
+    let prepares_ui_baseline = baseline
+      && fields
+        .get("ui_environment")
+        .and_then(serde_json::Value::as_str)
+        .is_some();
+    let mut checks = fields.remove("project_checks")?;
+    let declared = parse_project_checks(&checks)?;
+    if let Some(overrides) = fields.remove("check_failure_exit_codes") {
+      let mut overrides = BTreeMap::<FactoryKey, Vec<u8>>::deserialize(overrides).ok()?;
+      for (class, codes) in &mut overrides {
+        if codes.is_empty()
+          || codes.iter().any(|code| !(1..=125).contains(code))
+          || !declared.iter().any(|check| &check.class == class)
+        {
+          return None;
+        }
+        codes.sort_unstable();
+        codes.dedup();
+      }
+      overrides.retain(|_, codes| codes.as_slice() != [1]);
+      if !overrides.is_empty() {
+        fields.insert("check_failure_exit_codes".into(), serde_json::to_value(overrides).ok()?);
+      }
+    }
+    // These fields only label the observation or shape the report. Include
+    // all other settings so a new execution policy is compared by default.
+    for field in ["environment", "criterion", "precise_candidate_diagnostics"] {
+      fields.remove(field);
+    }
+    // The shell has already been split into the isolated runner and its
+    // policy. Output collection differs by role; execution directives
+    // anywhere in the Octafile still apply to the selected task.
+    let task = octafile["tasks"][&self.tasks[0]].as_object_mut()?;
+    for field in ["shell", "reports", "artifacts"] {
+      task.remove(field);
+    }
+    octafile.sort_all_objects();
+    policy.sort_all_objects();
+    checks.sort_all_objects();
+    let execution = serde_json::to_vec(&(
+      program.runner_digest,
+      policy,
+      octafile,
+      &self.tasks,
+      &self.workspace_root,
+      &self.credential_profile,
+    ))
+    .ok()?;
+    Some(octacity_server_factory::FactoryProjectVerification {
+      baseline,
+      execution: FactoryDigest::content_sha256(&execution),
+      checks,
+      supports_current_report: !prepares_ui_baseline
+        || observation.is_some_and(|report| report.report_version == crate::FactoryCommandObservationReportVersion::V5),
+    })
+  }
+
+  fn verifier_program(&self) -> Option<(bool, FactoryRepositoryVerifierProgram, serde_json::Value)> {
     let [task] = self.tasks.as_slice() else {
       return None;
     };
@@ -104,11 +198,13 @@ impl FactoryCommandProgram {
     }
     let (command, argument) = invocation.split_once('\'')?;
     let (quoted, paths) = argument.rsplit_once('\'')?;
+    let mut argv = command.split_ascii_whitespace();
     if !command.ends_with([' ', '\t'])
       || !paths.starts_with([' ', '\t'])
-      || !command
-        .split_ascii_whitespace()
-        .eq(["/usr/local/bin/node", "--input-type=module", "-", "candidate"])
+      || !argv
+        .by_ref()
+        .take(3)
+        .eq(["/usr/local/bin/node", "--input-type=module", "-"])
       || !paths.split_ascii_whitespace().eq([
         octacity_protocol::PROTECTED_INPUT_ROOT,
         octacity_protocol::FACTORY_SOURCE_ROOT,
@@ -117,16 +213,26 @@ impl FactoryCommandProgram {
     {
       return None;
     }
+    let baseline = match argv.next() {
+      Some("baseline") => true,
+      Some("candidate") => false,
+      _ => return None,
+    };
+    if argv.next().is_some() {
+      return None;
+    }
     const ESCAPED_QUOTE: &str = "'\"'\"'";
     let declaration = quoted.replace(ESCAPED_QUOTE, "'");
     if declaration.replace('\'', ESCAPED_QUOTE) != quoted {
       return None;
     }
     let policy: serde_json::Value = serde_json::from_str(&declaration).ok()?;
-    (policy["isolate_checks"] == true).then(|| FactoryRepositoryVerifierProgram {
-      runner_digest: FactoryDigest::content_sha256(runner.as_bytes()),
-      policy,
-    })
+    let runner_digest = FactoryDigest::content_sha256(runner.as_bytes());
+    (policy["isolate_checks"] == true).then_some((
+      baseline,
+      FactoryRepositoryVerifierProgram { runner_digest, policy },
+      octafile,
+    ))
   }
 }
 
@@ -173,11 +279,15 @@ impl FactoryCommandBuildProfile {
       model_or_tool: self.identity.clone(),
       pipeline_node: self.pipeline_node.clone(),
       compilation: None,
-      command: self
-        .observation_bindings()
-        .ok()
-        .map(|_| octacity_server_factory::FactoryBuildCommandContract {
+      command: self.observation_bindings().ok().map(|_| {
+        let (requires_project_environment, project_verification) = self
+          .program
+          .installed_project_verification(self.observation_contract.as_ref());
+        octacity_server_factory::FactoryBuildCommandContract {
           task_digest: self.task_digest(),
+          tasks: self.program.tasks.clone(),
+          requires_project_environment,
+          project_verification,
           outputs: self.outputs.clone(),
           observation_schema: self
             .observation_contract
@@ -185,7 +295,8 @@ impl FactoryCommandBuildProfile {
             .and_then(|contract| contract.report_schema().ok()),
           permissions: self.project_permissions.clone(),
           local_elapsed_limit_millis: Some(self.local_permissions.grants().resources().elapsed_millis()),
-        }),
+        }
+      }),
     }
   }
 

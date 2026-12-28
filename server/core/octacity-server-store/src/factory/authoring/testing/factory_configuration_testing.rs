@@ -68,6 +68,12 @@ impl InMemoryFactoryConfigurationStore {
     Self::default()
   }
 
+  /// Simulates unavailable exact Configuration reads while the current version is observable.
+  pub fn set_configuration_history_unavailable_fixture(&self) -> Result<(), StoreError> {
+    self.lock()?.configuration_history_unavailable = true;
+    Ok(())
+  }
+
   /// Installs the same runtime inventory port used by persistent composition.
   pub fn with_factory_capabilities(mut self, source: std::sync::Arc<dyn crate::FactoryCapabilitySource>) -> Self {
     self.capabilities = Some(source);
@@ -86,7 +92,23 @@ impl InMemoryFactoryConfigurationStore {
     build: &octacity_server_factory::BuildConfigurationRef,
     environment: octacity_server_factory::FlowEnvironmentPin,
   ) -> Result<(), StoreError> {
-    self.lock()?.build_environments.push((build.clone(), environment));
+    self.seed_factory_build_environment_contracts(
+      build,
+      crate::FactoryBuildEnvironment {
+        pin: environment,
+        pipeline: None,
+        contracts: BTreeMap::new(),
+      },
+    )
+  }
+
+  /// Seeds the exact reviewed Pipeline contracts as well as their Run pin.
+  pub fn seed_factory_build_environment_contracts(
+    &self,
+    build: &octacity_server_factory::BuildConfigurationRef,
+    environment: crate::FactoryBuildEnvironment,
+  ) -> Result<(), StoreError> {
+    self.lock()?.build_environments.insert(build.clone(), environment);
     Ok(())
   }
 
@@ -277,10 +299,7 @@ impl InMemoryFactoryConfigurationStore {
 #[derive(Default)]
 pub(crate) struct FactoryConfigurationMemoryState {
   build_environment_reads: usize,
-  build_environments: Vec<(
-    octacity_server_factory::BuildConfigurationRef,
-    octacity_server_factory::FlowEnvironmentPin,
-  )>,
+  build_environments: BTreeMap<octacity_server_factory::BuildConfigurationRef, crate::FactoryBuildEnvironment>,
   pub(crate) runtime_settings:
     crate::factory::authoring::testing::factory_runtime_settings_testing::RuntimeSettingsMemoryState,
   pub(crate) role_invocations: BTreeMap<FactoryDigest, crate::RetainedFactoryRoleInvocation>,
@@ -293,6 +312,7 @@ pub(crate) struct FactoryConfigurationMemoryState {
   pub(crate) choices: BTreeMap<ProjectId, FactoryConfigurationChoices>,
   current_versions: BTreeMap<FactoryConfigurationId, FactoryConfigurationVersion>,
   pub(crate) versions: BTreeMap<(FactoryConfigurationId, FactoryConfigurationVersion), PublishedFactoryConfiguration>,
+  configuration_history_unavailable: bool,
   project_policies:
     BTreeMap<(FactoryConfigurationId, FactoryConfigurationVersion), Box<crate::FactoryResolvedConfigurationPolicies>>,
   pub(crate) repositories: BTreeMap<
@@ -369,22 +389,24 @@ impl ManagementAuditProbe for InMemoryFactoryConfigurationStore {
 
 #[async_trait]
 impl FactoryConfigurationStore for InMemoryFactoryConfigurationStore {
+  fn factory_dependency_source(&self, host: &octacity_server_domain::NetworkHost) -> Option<bool> {
+    self.capabilities.as_ref()?.factory_dependency_source(host)
+  }
+
   async fn factory_build_environments(
     &self,
     project: ProjectId,
     builds: &[&octacity_server_factory::BuildConfigurationRef],
-  ) -> Result<Vec<Option<octacity_server_factory::FlowEnvironmentPin>>, StoreError> {
+  ) -> Result<Vec<Option<crate::FactoryBuildEnvironment>>, StoreError> {
     let mut state = self.lock()?;
     state.build_environment_reads += builds.len();
     Ok(
       builds
         .iter()
         .map(|build| {
-          state
-            .build_environments
-            .iter()
-            .find(|(reference, _)| reference.project_id() == project && reference == *build)
-            .map(|(_, pin)| pin.clone())
+          (build.project_id() == project)
+            .then(|| state.build_environments.get(*build).cloned())
+            .flatten()
         })
         .collect(),
     )
@@ -577,8 +599,11 @@ impl FactoryConfigurationStore for InMemoryFactoryConfigurationStore {
     id: FactoryConfigurationId,
     version: FactoryConfigurationVersion,
   ) -> Result<PublishedFactoryConfiguration, StoreError> {
-    self
-      .lock()?
+    let state = self.lock()?;
+    if state.configuration_history_unavailable {
+      return Err(StoreError::Unavailable);
+    }
+    state
       .versions
       .get(&(id, version))
       .cloned()

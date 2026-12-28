@@ -42,6 +42,9 @@ fn implementation(project: ProjectId, contract: FactoryExecutionContract, task: 
     compilation: None,
     protected_tests: None,
     command: Some(FactoryBuildCommandContract {
+      tasks: vec!["test".into()],
+      requires_project_environment: false,
+      project_verification: None,
       task_digest: FactoryDigest::from_bytes([task; 32]),
       outputs: contract.definition().outputs.clone(),
       observation_schema: None,

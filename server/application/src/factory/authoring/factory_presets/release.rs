@@ -132,6 +132,8 @@ pub(super) const TRIAGE: Release = Release {
   rework_entry: None,
   execute_rework: false,
   publish_rework: false,
+  require_project_environments: false,
+  require_project_checks: false,
 };
 const TRIAGE_RETRY_SEARCH: Release = Release {
   version: "v5",
@@ -150,6 +152,8 @@ pub(super) const TICKET_DELIVERY: Release = Release {
   rework_entry: None,
   execute_rework: false,
   publish_rework: false,
+  require_project_environments: false,
+  require_project_checks: false,
 };
 
 const ISSUE_DELIVERY: Release = Release {
@@ -164,6 +168,8 @@ const ISSUE_DELIVERY: Release = Release {
   rework_entry: None,
   execute_rework: false,
   publish_rework: false,
+  require_project_environments: false,
+  require_project_checks: false,
 };
 
 const PREDECESSOR_DELIVERY_DIAGNOSTICS: Release = Release {
@@ -254,6 +260,21 @@ pub(super) const OCTACITY_DELIVERY_REWORK_PUBLICATION: Release = Release {
   ..OCTACITY_DELIVERY_REWORK_EXECUTION
 };
 
+const PROJECT_ENVIRONMENT_DELIVERY: Release = Release {
+  version: "v16",
+  name: Some("Ticket delivery · Project environments"),
+  require_project_environments: true,
+  ..REPOSITORY_NEUTRAL_DELIVERY_REWORK_PUBLICATION
+};
+
+pub(super) const PROJECT_CHECK_DELIVERY: Release = Release {
+  version: "v17",
+  name: Some("Ticket delivery · Project checks"),
+  require_project_environments: true,
+  require_project_checks: true,
+  ..OCTACITY_DELIVERY_REWORK_PUBLICATION
+};
+
 #[derive(Clone, Copy)]
 pub(super) struct Release {
   identity: &'static str,
@@ -267,6 +288,8 @@ pub(super) struct Release {
   rework_entry: Option<(&'static str, &'static [u8])>,
   execute_rework: bool,
   publish_rework: bool,
+  pub(super) require_project_environments: bool,
+  pub(super) require_project_checks: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -328,7 +351,7 @@ pub(super) struct Incoming {
 }
 
 // Two explicit consumer input modes and one selected-field producer example.
-pub(super) const RELEASES: [Release; 17] = [
+pub(super) const RELEASES: [Release; 19] = [
   TICKET_DELIVERY,
   ISSUE_DELIVERY,
   PREDECESSOR_DELIVERY_DIAGNOSTICS,
@@ -344,12 +367,14 @@ pub(super) const RELEASES: [Release; 17] = [
   OCTACITY_DELIVERY_REWORK_EXECUTION,
   REPOSITORY_NEUTRAL_DELIVERY_REWORK_PUBLICATION,
   OCTACITY_DELIVERY_REWORK_PUBLICATION,
+  PROJECT_ENVIRONMENT_DELIVERY,
+  PROJECT_CHECK_DELIVERY,
   TRIAGE,
   TRIAGE_RETRY_SEARCH,
 ];
 
 /// Resolves installation contracts with the same manifest expansion and digest as preset authoring.
-/// The three report shapes are kept separate for legacy, diagnostic and repository-check commands.
+/// Each published report shape keeps its exact schema and digest across installations.
 pub fn delivery_installation_schemas() -> Result<BTreeMap<&'static str, FlowDataSchema>, ApplicationError> {
   let load = |release: Release| {
     let (template, _) = release.load()?;
@@ -358,6 +383,7 @@ pub fn delivery_installation_schemas() -> Result<BTreeMap<&'static str, FlowData
   let legacy = load(TICKET_DELIVERY)?;
   let diagnostics = load(ISSUE_DELIVERY_VALIDATION_DIAGNOSTICS)?;
   let current = load(ISSUE_DELIVERY_GATE_BUDGET)?;
+  let project_checks = load(PROJECT_CHECK_DELIVERY)?;
   let key = |value| FactoryKey::new(value).map_err(|_| ApplicationError::invalid());
   let mut schemas = [
     ("candidate_capture_facts", "candidate_capture_facts", &current),
@@ -370,6 +396,7 @@ pub fn delivery_installation_schemas() -> Result<BTreeMap<&'static str, FlowData
       &diagnostics,
     ),
     ("repository_check_report", "protected_validation_report", &current),
+    ("project_check_report", "protected_validation_report", &project_checks),
     ("pull_request_receipt", "pull_request_receipt", &current),
   ]
   .into_iter()
@@ -417,6 +444,9 @@ impl Release {
     if self.execute_rework {
       super::rework::bind_execution(&mut template, self.publish_rework).map_err(|_| ApplicationError::invalid())?;
     }
+    if self.require_project_checks {
+      super::delivery::configure_project_checks(&mut template)?;
+    }
     if let Some((_, bytes)) = self.elapsed_limit {
       // Apply the release's elapsed-time adjustment before hashing the expanded template.
       let limit: ElapsedLimit = serde_json::from_slice(bytes).map_err(|_| ApplicationError::invalid())?;
@@ -451,12 +481,20 @@ impl Release {
     if let Some(name) = self.name {
       content["name"] = name.into();
     }
+    if self.require_project_environments {
+      content["require_project_environments"] = true.into();
+    }
     let bytes = serde_json::to_vec(&content).map_err(|_| ApplicationError::invalid())?;
     let reference = ImmutableReference::new(
       self.identity.parse().map_err(|_| ApplicationError::invalid())?,
       self.version.parse().map_err(|_| ApplicationError::invalid())?,
       FactoryDigest::content_sha256(&bytes),
     );
+    if self.require_project_environments && !self.require_project_checks {
+      // The release digest already covers the requirement. Carry it into the
+      // v16 graph without changing the preset reference saved by operators.
+      super::delivery::require_project_environments(&mut template);
+    }
     Ok((template, reference))
   }
 

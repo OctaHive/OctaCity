@@ -6,7 +6,7 @@ use std::{
 use async_trait::async_trait;
 use octacity_server_domain::{
   BuildConfigurationId, BuildConfigurationName, BuildConfigurationVersion, EntityKind, PipelineId, PipelineVersion,
-  PoolId, ProjectId, RepositoryId, RepositoryName, RepositoryVersion,
+  PoolId, ProjectId, ProjectPolicyVersion, RepositoryId, RepositoryName, RepositoryVersion,
 };
 
 use crate::pagination::finish_bounded_page;
@@ -59,6 +59,26 @@ impl InMemoryConfigurationStore {
     Ok(())
   }
 
+  /// Seeds an exact published Build for read-only qualification tests.
+  pub fn seed_build_version(&self, build: PublishedBuildConfiguration) -> Result<(), StoreError> {
+    self
+      .lock()?
+      .configuration_versions
+      .insert((build.id, build.version), build);
+    Ok(())
+  }
+
+  /// Seeds the reviewed environment portion of one immutable Project policy.
+  pub fn seed_project_environment_bindings(
+    &self,
+    project: ProjectId,
+    version: ProjectPolicyVersion,
+    bindings: crate::ProjectEnvironmentBindings,
+  ) -> Result<(), StoreError> {
+    self.lock()?.environment_bindings.insert((project, version), bindings);
+    Ok(())
+  }
+
   fn lock(&self) -> Result<MutexGuard<'_, ConfigurationMemoryState>, StoreError> {
     self.state.lock().map_err(|_| StoreError::Unavailable)
   }
@@ -67,6 +87,7 @@ impl InMemoryConfigurationStore {
 #[derive(Default)]
 struct ConfigurationMemoryState {
   projects: BTreeSet<ProjectId>,
+  environment_bindings: BTreeMap<(ProjectId, ProjectPolicyVersion), crate::ProjectEnvironmentBindings>,
   pipelines: BTreeMap<(PipelineId, PipelineVersion), ProjectId>,
   pools: BTreeSet<PoolId>,
   repositories: BTreeMap<RepositoryId, RepositoryMetadata>,
@@ -264,6 +285,21 @@ impl ConfigurationDiscoveryStore for InMemoryConfigurationStore {
 
 #[async_trait]
 impl ConfigurationStore for InMemoryConfigurationStore {
+  async fn project_environment_bindings(
+    &self,
+    project: ProjectId,
+    version: ProjectPolicyVersion,
+  ) -> Result<crate::ProjectEnvironmentBindings, StoreError> {
+    self
+      .lock()?
+      .environment_bindings
+      .get(&(project, version))
+      .cloned()
+      .ok_or(StoreError::NotFound {
+        entity: octacity_server_domain::EntityKind::Project,
+      })
+  }
+
   async fn create_repository(
     &self,
     request: ManagementMutation<CreateRepository>,

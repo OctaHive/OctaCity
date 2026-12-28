@@ -121,6 +121,45 @@ impl FactoryCommandCatalog {
     admitted: &AdmittedFlow,
   ) -> Result<CompiledFactoryCommandTask, OrdinaryBuildApplicationError> {
     let base = self.profile(intent)?;
+    let input = intent.input().payload();
+    use crate::factory::execution::factory_code_sources::{
+      frozen_repository_checks, is_project_baseline, uses_project_check_plan,
+    };
+    let requires_checks = uses_project_check_plan(input.schema());
+    let baseline = is_project_baseline(input.schema());
+    let plan = base.program.project_verification(base.observation_contract.as_ref());
+    if requires_checks || baseline || plan.is_some() {
+      let compatible = plan.is_some_and(|plan| {
+        if requires_checks {
+          !plan.baseline && input.value().get("repository_checks") == Some(&plan.checks)
+        } else {
+          baseline
+            && plan.baseline
+            && base.requires_protected_tests()
+            && admitted
+              .closure()
+              .definition(intent.input().definition())
+              .is_some_and(|definition| {
+                definition
+                  .nodes()
+                  .iter()
+                  .filter(|node| node.input_schema().is_some_and(uses_project_check_plan))
+                  .any(|node| {
+                    admitted
+                      .execution_binding(definition.reference(), node.key(), None)
+                      .is_ok_and(|build| build.build_configuration == base.build_configuration)
+                      && node.input_binding().and_then(frozen_repository_checks) == Some(&plan.checks)
+                  })
+              })
+        }
+      }) && crate::factory::execution::factory_environment_inputs::environment_pin(admitted, intent)
+        .is_some();
+      if !compatible {
+        return Err(OrdinaryBuildApplicationError::PreparationRejected(
+          octacity_server_factory::FlowPreparationFailure::DependencyInvocationMismatch,
+        ));
+      }
+    }
     match self {
       Self::Builtin(_) => compile_factory_command_task(intent, admitted, base),
       Self::Promotion(_) => compile_factory_command_task(intent, admitted, base)?.with_promotion(

@@ -45,6 +45,138 @@ fn retained_command_fixture(logical: bool) -> (FlowBuildIntent, AdmittedFlow, Fa
 }
 
 #[test]
+fn project_baseline_dispatch_uses_the_retained_build_of_both_verifiers() {
+  use super::super::factory_command_catalog::FactoryCommandCatalog;
+  use crate::factory::execution::tests::factory_requirements_tests::ticket_delivery::project_delivery_template;
+  use crate::factory_node_test_support::{fixtures, probe_observation_contract};
+
+  let mut template = project_delivery_template();
+  let mut observation = probe_observation_contract();
+  observation.report_version = FactoryCommandObservationReportVersion::V4;
+  observation.requires_protected_tests = true;
+  let report = observation.report_schema().unwrap();
+  template
+    .schemas
+    .get_mut(&fixtures::key("baseline_report"))
+    .unwrap()
+    .shape = report.shape().clone();
+  template
+    .nodes
+    .iter_mut()
+    .find(|node| node.key.as_str() == "protected_tests")
+    .unwrap()
+    .pool = None;
+  let work = fixtures::work();
+  let project = work.subject().project_id();
+  let original = fixtures::binding(project).build_configuration;
+  let installed = BuildConfigurationRef::new(
+    original.id(),
+    BuildConfigurationVersion::new(2).unwrap(),
+    project,
+    FactoryDigest::from_bytes([93; 32]),
+  );
+  let (previous, _, mut profile) = super::factory_command_tests::command_fixture();
+  let (admission, _) = crate::factory_flow_tests::configured_fixture_with_profiles(template, work, |node, binding| {
+    if matches!(node.key.as_str(), "tests_on_base" | "protected_validation") {
+      binding.build_configuration = original.clone();
+      binding.execution_contract = Some(FactoryExecutionContractRef {
+        identity: node.key.clone(),
+        major: std::num::NonZeroU16::new(1).unwrap(),
+        digest: FactoryDigest::content_sha256(node.key.as_str().as_bytes()),
+      });
+    }
+    if node.key.as_str() == "tests_on_base" {
+      node.context_binding = None;
+      profile.identity = binding.model_or_tool.clone();
+      profile.plugin = binding.plugin.clone();
+      profile.executor = binding.tool.clone();
+      profile.build_configuration = installed.clone();
+      profile.observation_contract = Some(observation.clone());
+      profile.outputs = vec![EvidenceRequirement::new(
+        binding.result_output.clone(),
+        binding.result_output_kind,
+        report.reference().clone(),
+        binding.result_tool().clone(),
+        binding.plugin.clone(),
+      )];
+      let policy = serde_json::json!({"isolate_checks":true,
+        "project_checks":[{"class":"repository.required","argv":["cargo","test","--locked","--offline"]}]});
+      let shell = format!(
+        "/usr/local/bin/node --input-type=module - baseline '{policy}' {} {} {} <<'DELIVERY_COMMAND'\nreviewed runner\nDELIVERY_COMMAND",
+        octacity_protocol::PROTECTED_INPUT_ROOT,
+        octacity_protocol::FACTORY_SOURCE_ROOT,
+        octacity_protocol::FACTORY_OUTPUT_ROOT,
+      );
+      profile.program.octafile =
+        FactoryCommandOctafile::new(serde_json::json!({"tasks":{"observe":{"shell":shell}}}).to_string()).unwrap();
+    }
+  });
+  let mut pins = admission.flow.execution_requirements();
+  for pin in &mut pins {
+    pin.binding = pin
+      .binding
+      .with_execution_implementation(installed.clone(), pin.binding.tool.clone())
+      .unwrap();
+    pin.environment = Some(FlowEnvironmentPin {
+      project_policy_version: ProjectPolicyVersion::INITIAL,
+      contracts_digest: FactoryDigest::from_bytes([94; 32]),
+    });
+    if pin.node.as_str() == "tests_on_base" {
+      pin.binding.task_digest = profile.task_digest();
+    }
+  }
+  let admitted = admission.flow.with_execution_bindings(pins).unwrap();
+  let definition = admitted.closure().definition(admitted.closure().root()).unwrap();
+  let baseline = definition.node(&fixtures::key("tests_on_base")).unwrap();
+  let schema = admitted.data_schema(baseline.input_schema().unwrap()).unwrap();
+  let inventory =
+    FactoryArtifactReference::new(ArtifactId::generate(), FactoryDigest::from_bytes([95; 32]), 12).unwrap();
+  let input = FlowNodeInput::new(
+    &admission.work,
+    &admitted,
+    admitted.root_run(),
+    admitted.initial_cycle(),
+    baseline.key().clone(),
+    FlowPayload::new(schema, serde_json::to_value(inventory).unwrap()).unwrap(),
+  )
+  .unwrap();
+  let context = ContextManifest::new(
+    ContextManifestId::generate(),
+    input.task_subject().unwrap(),
+    FactoryDigest::from_bytes([96; 32]),
+    vec![],
+  )
+  .unwrap();
+  let input = input.with_context(context, vec![]).unwrap();
+  let previous = previous.node();
+  let node = NodeAttempt::new(
+    admitted.root_run(),
+    admitted.initial_cycle(),
+    definition,
+    NodeAttemptInput {
+      id: previous.id(),
+      node_key: baseline.key().clone(),
+      node_kind: baseline.kind(),
+      number: previous.number(),
+      input_digest: input.digest().unwrap(),
+      budget: baseline.budget(),
+      started_at: previous.started_at(),
+      deadline: previous.deadline(),
+      execution: NodeExecutionIdentity::External(profile.executor.clone()),
+      ownership: FactoryClaimOwnership::new(previous.owner().clone(), previous.claim()),
+    },
+  )
+  .unwrap();
+  let intent = FlowBuildIntent::new(input, &admitted, node, Default::default(), 0).unwrap();
+  assert_eq!(intent.profile().build_configuration, installed);
+  let compiled = FactoryCommandCatalog::builtin(vec![profile])
+    .unwrap()
+    .compile(&intent, &admitted)
+    .expect("both verifiers are pinned to the same replacement Build");
+  assert_eq!(compiled.documents().len(), 2);
+}
+
+#[test]
 fn command_compilation_uses_the_admitted_rebuild_without_republishing_the_flow() {
   let (original_intent, original_flow, original_profile) = retained_command_fixture(true);
   let mut rebuilt = original_profile.clone();

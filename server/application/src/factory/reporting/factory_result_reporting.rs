@@ -194,6 +194,7 @@ impl FactoryResultReportingDraft {
         input_binding: binding,
         context_binding: None,
         build_profile: None,
+        requires_project_environment: false,
         task: None,
         profile_selection: None,
         capture_write_paths: None,

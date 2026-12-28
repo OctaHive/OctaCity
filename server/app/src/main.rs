@@ -32,6 +32,8 @@ enum Command {
   FactoryCommandSelections,
   /// Qualify installed repository verifier programs from JSON on stdin, without runtime services.
   FactoryRepositoryVerifiers,
+  /// Resolve installed Project verifier pair keys from JSON on stdin, without runtime services.
+  FactoryProjectVerifiers,
   /// Resolve canonical command-observation report references from a JSON array on stdin, without runtime services.
   FactoryObservationSchemas,
   /// Export the bundled Delivery installation schemas, without runtime services.
@@ -83,6 +85,7 @@ fn main() -> ExitCode {
     Command::FactoryArchiveRecords
       | Command::FactoryCommandSelections
       | Command::FactoryRepositoryVerifiers
+      | Command::FactoryProjectVerifiers
       | Command::FactoryObservationSchemas
       | Command::FactoryDeliverySchemas
   );
@@ -99,6 +102,9 @@ fn main() -> ExitCode {
     }
     Command::FactoryRepositoryVerifiers => {
       factory_archive_records::repository_verifiers(std::io::stdin().lock(), std::io::stdout().lock())
+    }
+    Command::FactoryProjectVerifiers => {
+      factory_archive_records::project_verifiers(std::io::stdin().lock(), std::io::stdout().lock())
     }
     Command::FactoryObservationSchemas => {
       factory_observation_schemas::resolve(std::io::stdin().lock(), std::io::stdout().lock())

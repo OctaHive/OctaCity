@@ -37,6 +37,30 @@ async fn delivery_fixture() -> DeliveryFixture {
 }
 
 async fn delivery_fixture_for(delivery: release::Release) -> DeliveryFixture {
+  delivery_fixture_with_baseline_policy(delivery, serde_json::json!({})).await
+}
+
+async fn delivery_fixture_with_baseline_policy(
+  delivery: release::Release,
+  baseline_policy: serde_json::Value,
+) -> DeliveryFixture {
+  delivery_fixture_with_verifier_settings(
+    delivery,
+    baseline_policy,
+    key("acceptance"),
+    serde_json::json!({}),
+    None,
+  )
+  .await
+}
+
+async fn delivery_fixture_with_verifier_settings(
+  delivery: release::Release,
+  baseline_policy: serde_json::Value,
+  protected_class: FactoryKey,
+  baseline_task: serde_json::Value,
+  ui_report_version: Option<crate::FactoryCommandObservationReportVersion>,
+) -> DeliveryFixture {
   let project = ProjectId::generate();
   let store = Arc::new(InMemoryFactoryConfigurationStore::new());
   store.seed_project(project).unwrap();
@@ -63,6 +87,28 @@ async fn delivery_fixture_for(delivery: release::Release) -> DeliveryFixture {
   )
   .unwrap();
   let (installed, definition) = installed_preset_choices(project);
+  let reproduction_build = BuildConfigurationRef::new(
+    octacity_server_domain::BuildConfigurationId::generate(),
+    definition.build_configuration.version(),
+    project,
+    FactoryDigest::content_sha256(b"stand reproduction Build"),
+  );
+  let installed = if delivery.require_project_checks {
+    let mut entries = installed.entries();
+    entries
+      .build_configurations
+      .push((key("reproduction"), reproduction_build.clone()));
+    installed.role_profile_capabilities().iter().fold(
+      FactoryConfigurationChoices::try_new(entries).unwrap(),
+      |choices, (alias, role)| {
+        choices
+          .with_role_profile_capability(alias.clone(), role.clone())
+          .unwrap()
+      },
+    )
+  } else {
+    installed
+  };
   let build = FlowBuildBinding {
     execution_contract: None,
     execution_permissions: None,
@@ -135,10 +181,23 @@ async fn delivery_fixture_for(delivery: release::Release) -> DeliveryFixture {
   ));
   let receipt_schema = schemas[&key("pull_request_receipt")].clone();
   let target = ImmutableReference::new(key("review"), key("v1"), FactoryDigest::from_bytes([44; 32]));
+  let inventory = EvidenceRequirement::new(
+    key("protected_inventory"),
+    EvidenceOutputKind::Artifact,
+    ImmutableReference::new(key("fixture.inventory"), key("v1"), FactoryDigest::from_bytes([45; 32])),
+    build.tool.clone(),
+    build.plugin.clone(),
+  );
   let mut installed = installed
     .with_build_pipeline_contract(FactoryBuildPipelineContract {
       execution_contract: None,
-      protected_tests: None,
+      protected_tests: delivery
+        .require_project_checks
+        .then(|| FactoryProtectedTestBuildContract::Author {
+          result_output: build.result_output.clone(),
+          inventory: inventory.clone(),
+          classes: vec![protected_class],
+        }),
       command: None,
       build_configuration: build.build_configuration.clone(),
       tool: build.tool.clone(),
@@ -183,11 +242,25 @@ async fn delivery_fixture_for(delivery: release::Release) -> DeliveryFixture {
   for node in template.nodes.iter().filter(|node| node.build_profile.is_some()) {
     let alias = node.build_profile.clone().unwrap();
     if node.kind == FlowNodeKind::BuildCommand {
+      let mut observation = probe_observation_contract();
+      if node.key == key("tests_on_base")
+        && let Some(version) = ui_report_version
+      {
+        observation.report_version = version;
+      }
       let result = schemas
         .get(&node.outcomes[0].schema)
         .cloned()
-        .unwrap_or_else(|| probe_observation_contract().report_schema().unwrap());
+        .unwrap_or_else(|| observation.report_schema().unwrap());
       let mut command = build.clone();
+      let project_verifier =
+        delivery.require_project_checks && matches!(node.key.as_str(), "tests_on_base" | "protected_validation");
+      if project_verifier {
+        command.task_digest = FactoryDigest::sha256("fixture verifier task", &[alias.as_str().as_bytes()]);
+      }
+      if delivery.require_project_checks && alias == key("reproduction") {
+        command.build_configuration = reproduction_build.clone();
+      }
       if node.key == key("protected_validation") {
         command.evidence.push(EvidenceRequirement::new(
           key("validation_facts"),
@@ -211,8 +284,42 @@ async fn delivery_fixture_for(delivery: release::Release) -> DeliveryFixture {
         .unwrap()
         .with_build_pipeline_contract(FactoryBuildPipelineContract {
           execution_contract: None,
-          protected_tests: None,
+          protected_tests: project_verifier.then(|| FactoryProtectedTestBuildContract::Verifier {
+            author_profile: build.model_or_tool.clone(), inventory: inventory.clone(), accepts_supplement: false,
+          }),
           command: Some(FactoryBuildCommandContract {
+            tasks: vec!["test".into()],
+            // v16 also supports installed verifiers that do not use the OctaCity runner.
+            requires_project_environment: project_verifier,
+            project_verification: project_verifier.then(|| {
+              use crate::factory::commands::factory_command::{FactoryCommandOctafile, FactoryCommandProgram};
+              let baseline = node.key == key("tests_on_base");
+              let mode = if baseline { "baseline" } else { "candidate" };
+              let mut policy = serde_json::json!({
+                "isolate_checks": true, "offline_rust": true,
+                "project_checks": [{"class":"repository.fixture","argv":["make","check"]}],
+              });
+              if ui_report_version.is_some() {
+                policy["ui_environment"] = "/opt/octacity/ui-verification".into();
+              }
+              if baseline {
+                policy.as_object_mut().unwrap().extend(baseline_policy.as_object().unwrap().clone());
+                policy["criterion"] = "baseline-only envelope field".into();
+              } else {
+                policy["precise_candidate_diagnostics"] = true.into();
+              }
+              let shell = format!(
+                "/usr/local/bin/node --input-type=module - {mode} '{policy}' {} {} {} <<'DELIVERY_COMMAND'\nreviewed fixture verifier\nDELIVERY_COMMAND",
+                octacity_protocol::PROTECTED_INPUT_ROOT, octacity_protocol::FACTORY_SOURCE_ROOT,
+                octacity_protocol::FACTORY_OUTPUT_ROOT,
+              );
+              let mut task = if baseline { baseline_task.clone() } else { serde_json::json!({}) };
+              task["shell"] = shell.into();
+              FactoryCommandProgram {
+                octafile: FactoryCommandOctafile::new(serde_json::json!({"tasks":{"test":task}}).to_string()).unwrap(),
+                tasks: vec!["test".into()], workspace_root: None, credential_profile: None,
+              }.project_verification(baseline.then_some(&observation))
+            }).flatten(),
             task_digest: command.task_digest,
             outputs: std::iter::once(EvidenceRequirement::new(
               command.result_output.clone(),
@@ -1410,6 +1517,8 @@ fn preset_discovery_retains_versions_with_lossless_pagination() {
       ("ticket-delivery", "v13"),
       ("ticket-delivery", "v14"),
       ("ticket-delivery", "v15"),
+      ("ticket-delivery", "v16"),
+      ("ticket-delivery", "v17"),
       ("triage", "v4"),
       ("triage", "v5"),
     ];

@@ -104,6 +104,8 @@ pub struct FlowNodeDefinition {
   context_binding: Option<crate::FlowContextBinding>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   build: Option<crate::FlowBuildBinding>,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  requires_project_environment: bool,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   profile_selection: Option<crate::FlowProfileSelectionBinding>,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -145,6 +147,8 @@ struct FlowNodeDefinitionWire {
   context_binding: Option<crate::FlowContextBinding>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   build: Option<crate::FlowBuildBinding>,
+  #[serde(default)]
+  requires_project_environment: bool,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   profile_selection: Option<crate::FlowProfileSelectionBinding>,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -164,6 +168,11 @@ impl<'de> Deserialize<'de> for FlowNodeDefinition {
 
 impl FlowNodeDefinition {
   fn validate_declaration(&self) -> Result<(), FactoryError> {
+    if self.requires_project_environment && self.kind != FlowNodeKind::BuildCommand {
+      return Err(FactoryError::InvalidConfiguration {
+        field: "Flow Project environment requirement",
+      });
+    }
     if self.scoped_validation_runner.is_some() && self.kind != FlowNodeKind::Reasoning {
       return Err(invalid_scoped_validation_runner());
     }
@@ -223,6 +232,7 @@ impl FlowNodeDefinition {
       input_binding: None,
       context_binding: None,
       build: None,
+      requires_project_environment: false,
       profile_selection: None,
       accepted_work_outcomes: vec![],
       max_execution_retries: 0,
@@ -339,6 +349,19 @@ impl FlowNodeDefinition {
   #[must_use]
   pub const fn build(&self) -> Option<&crate::FlowBuildBinding> {
     self.build.as_ref()
+  }
+
+  /// Requires a reviewed environment on the selected Build command's single Pipeline node.
+  pub fn with_required_project_environment(mut self) -> Result<Self, FactoryError> {
+    self.requires_project_environment = true;
+    self.validate_declaration()?;
+    Ok(self)
+  }
+
+  /// Whether this node requires a Project environment independently of the installed command.
+  #[must_use]
+  pub const fn requires_project_environment(&self) -> bool {
+    self.requires_project_environment
   }
 
   /// Enumerates ordinary execution contracts for common publication checks and diagnostics.

@@ -2137,6 +2137,269 @@ fn ticket_delivery_v7_reports_a_baseline_failure_without_reworking_the_candidate
   });
 }
 
+pub(crate) fn project_delivery_template() -> FlowDefinitionTemplate {
+  project_delivery_template_with_checks(
+    json!([{"class":"repository.required","argv":["cargo","test","--locked","--offline"]}]),
+  )
+}
+
+fn project_delivery_template_with_checks(checks: Value) -> FlowDefinitionTemplate {
+  let (mut template, _, _) = publication_permissions(crate::delivery_v17_template_fixture());
+  let verifier = verifier_fixture_node(&mut template.nodes, "protected_validation");
+  edit_verifier_fixture_binding(verifier, |_, fields| {
+    fields.insert(key("repository_checks"), FlowValueMapping::Constant { value: checks });
+  });
+  bind_baseline_observation_schema(&mut template);
+  template
+}
+
+fn project_delivery_publisher() -> Arc<Publisher> {
+  Arc::new(Publisher {
+    behavior: PublicationCase::Normal,
+    lost: AtomicBool::new(false),
+    lose_first_recovery_probe: AtomicBool::new(false),
+    writes: Mutex::default(),
+    requests: Mutex::default(),
+  })
+}
+
+pub(crate) fn project_verifier_environment_fixture(
+  node: &str,
+  managed_task_digest: Option<FactoryDigest>,
+) -> octacity_server_store::FactoryBuildEnvironment {
+  let mut contract = json!({
+    "version": "v1", "execution": {"commands":["test"]},
+    "base_image": format!("fixture/image@sha256:{}", "a".repeat(64)),
+    "platform": {"os":"linux","architecture":"amd64"},
+    "dependency_inputs": [], "allowed_sources": [],
+    "limits": {"cpu_millis":1000,"memory_bytes":1073741824,"disk_bytes":1073741824,"elapsed_millis":90000}
+  });
+  if let Some(task) = managed_task_digest {
+    contract["managed_task_digest"] = json!(task);
+  }
+  let bindings: octacity_server_store::ProjectEnvironmentBindings =
+    serde_json::from_value(json!({"checks":contract})).unwrap();
+  let selection = octacity_server_store::BuildEnvironmentSelection {
+    project_policy_version: octacity_server_domain::ProjectPolicyVersion::INITIAL,
+    nodes: [(node.parse().unwrap(), key("checks"))].into(),
+  };
+  let mut environment = bindings.resolve_builds([&selection]).unwrap().pop().unwrap();
+  environment.pipeline = Some(octacity_server_store::FactoryBuildEnvironmentPipeline {
+    id: octacity_server_domain::PipelineId::generate(),
+    nodes: vec![node.parse().unwrap()],
+  });
+  environment
+}
+
+#[test]
+fn published_project_delivery_uses_the_selected_plan_for_each_stack() {
+  crate::factory_flow_tests::run_ready(async {
+    let installed: Value = serde_json::from_str(include_str!(
+      "../../../../../../../deployment/local-stand/factory-delivery.json"
+    ))
+    .unwrap();
+    for (checks, expected) in [
+      (
+        installed["octacity_verification_checks"].clone(),
+        vec!["repository.rust", "repository.ui"],
+      ),
+      (
+        json!([{"class":"repository.node","argv":["node","--test","./contract.test.mjs"]}]),
+        vec!["repository.node"],
+      ),
+    ] {
+      let publisher = project_delivery_publisher();
+      let (snapshot, terminal, _) = run_development(
+        project_delivery_template_with_checks(checks.clone()),
+        TicketDeliveryChecks::passing(),
+        Some(publisher.clone()),
+        None,
+        0,
+        DevelopmentInput::ProjectCheckIssue,
+        true,
+      )
+      .await;
+      assert_eq!(terminal, key("delivered_for_review"));
+      let requests = publisher.requests.lock().unwrap();
+      let [publication] = requests.as_slice() else {
+        panic!("expected one publication for the selected plan");
+      };
+      let (_, report) = octacity_server_store::PrReworkMaterial::from_publication(&snapshot, publication.operation_id)
+        .unwrap()
+        .expect("the published candidate retains its selected verifier record");
+      assert_eq!(report.input().payload().value()["repository_checks"], checks);
+      let classes = report.payload().value()["classes"].as_array().unwrap();
+      let project_classes: Vec<_> = classes
+        .iter()
+        .filter_map(|row| row["class"].as_str())
+        .filter(|class| expected.contains(class))
+        .collect();
+      assert_eq!(project_classes, expected);
+      assert!(classes.iter().all(|row| row["outcome"] == "passed"));
+    }
+  });
+}
+
+#[test]
+fn project_delivery_classifies_confirmed_source_failure_with_unexecuted_protected_checks() {
+  crate::factory_flow_tests::run_ready(async {
+    let publisher = project_delivery_publisher();
+    let (snapshot, terminal, _) = run_development(
+      project_delivery_template(),
+      TicketDeliveryChecks {
+        repository: ["source_rejected", "passed"],
+        ..TicketDeliveryChecks::passing()
+      },
+      Some(publisher.clone()),
+      None,
+      0,
+      DevelopmentInput::ProjectCheckIssue,
+      true,
+    )
+    .await;
+    assert_eq!(terminal, key("delivered_for_review"));
+    let classification = snapshot
+      .flow
+      .data
+      .inputs
+      .iter()
+      .find(|input| input.node() == &key("validation_classification"))
+      .unwrap();
+    let classes = classification.payload().value()["request"]["classes"]
+      .as_array()
+      .unwrap();
+    assert!(classes.iter().all(|row| row["outcome"] == "indeterminate"
+      && row["preparation_failure"] == "source_preparation_rejected"
+      && row.get("repository_failure").is_none()));
+    assert_eq!(publisher.requests.lock().unwrap().len(), 1);
+  });
+}
+
+#[test]
+fn project_delivery_blocks_publication_without_the_admitted_verification_environment() {
+  crate::factory_flow_tests::run_ready(async {
+    let publisher = project_delivery_publisher();
+    let (snapshot, terminal, _) = run_development(
+      project_delivery_template(),
+      TicketDeliveryChecks {
+        review: ["satisfied"; 2],
+        repository: ["passed"; 2],
+        candidates: Mutex::default(),
+        review_ttl_millis: None,
+        validation_ttl_millis: None,
+      },
+      Some(publisher.clone()),
+      None,
+      0,
+      DevelopmentInput::IssueSize("small"),
+      true,
+    )
+    .await;
+    assert!(
+      snapshot
+        .flow
+        .data
+        .records
+        .iter()
+        .any(|record| record.input().node() == &key("publish_pull_request"))
+    );
+    assert_eq!(terminal, key("publication_blocked"));
+    assert!(publisher.writes.lock().unwrap().is_empty());
+  });
+}
+
+#[test]
+fn project_delivery_rework_updates_the_pr_only_after_its_own_required_checks() {
+  crate::factory_flow_tests::run_ready(async {
+    let (origin, terminal, store) = run_development(
+      project_delivery_template(),
+      TicketDeliveryChecks::passing(),
+      Some(project_delivery_publisher()),
+      None,
+      0,
+      DevelopmentInput::ProjectCheckIssue,
+      true,
+    )
+    .await;
+    assert_eq!(terminal, key("delivered_for_review"));
+    let (_, original) = origin.resolved_terminal_result().unwrap().unwrap();
+    let receipt: FactoryDigest = serde_json::from_value(original.payload().value()["receipt"].clone()).unwrap();
+    let (material, _) = octacity_server_store::PrReworkMaterial::from_publication(&origin, receipt)
+      .unwrap()
+      .unwrap();
+    let original_candidate = original.discovery().unwrap().published_candidate().unwrap();
+    let exact = original_candidate.exact();
+    let head = original_candidate.candidate_revision();
+    let branch = &original.payload().value()["external"]["branch_reference"];
+    let payload = json!({
+      "branch":branch, "native_repository":"417", "origin_run":origin.run.id(), "publication":receipt,
+      "triggers":[FactoryDigest::from_bytes([99;32])], "remediation":["Address the authorized findings."],
+      "material":material,
+    });
+    for (outcome, terminal, identity) in [
+      ("check_timed_out", "validation_needs_human_input", "blocked-rework"),
+      ("passed", "pull_request_updated", "approved-rework"),
+    ] {
+      let work = WorkEnvelope::new(
+        WorkEnvelopeId::generate(),
+        origin.work.configuration().clone(),
+        identity.parse().unwrap(),
+        ExactSubject::new(exact.project_id(), exact.repository_id(), head.clone()),
+        origin.work.artifacts().clone(),
+        WorkClassification::new(
+          origin.work.priority(),
+          origin.work.risk(),
+          origin.work.metadata().clone(),
+        ),
+      )
+      .unwrap();
+      let publisher = project_delivery_publisher();
+      let (rework, settled, _) = run_development(
+        project_delivery_template(),
+        TicketDeliveryChecks {
+          repository: [outcome; 2],
+          ..TicketDeliveryChecks::passing()
+        },
+        Some(publisher.clone()),
+        None,
+        0,
+        DevelopmentInput::AdmittedPullRequest {
+          payload: payload.clone(),
+          work: Box::new(work),
+          store: store.clone(),
+          project_environments: true,
+        },
+        true,
+      )
+      .await;
+      assert_eq!(settled, key(terminal));
+      let validation = rework
+        .flow
+        .data
+        .build_intents
+        .iter()
+        .find(|row| row.input().node() == &key("protected_validation"))
+        .unwrap();
+      assert_eq!(
+        validation.input().payload().value()["repository_checks"][0]["class"],
+        "repository.required"
+      );
+      assert_eq!(validation.input().exact_resource().unwrap().base_revision(), head);
+      let requests = publisher.requests.lock().unwrap();
+      if outcome == "passed" {
+        let [update] = requests.as_slice() else {
+          panic!("exactly one PR update")
+        };
+        assert_eq!(update.rework.as_ref().unwrap().head, *head);
+        assert_ne!(update.candidate.candidate_revision(), head);
+      } else {
+        assert!(requests.is_empty());
+        assert!(publisher.writes.lock().unwrap().is_empty());
+      }
+    }
+  });
+}
+
 #[test]
 fn ticket_delivery_v7_publishes_only_the_verified_candidate() {
   crate::factory_flow_tests::run_ready(assert_v7_repository_check_journey(
@@ -3031,6 +3294,9 @@ impl FactoryTestOutputBuilder for TicketDeliveryChecks {
           reason @ ("octa_source_unavailable" | "repository_check_plan_mismatch" | "check_timed_out") => {
             json!({"class":"repository.checks","outcome":"indeterminate","preparation_failure":reason})
           }
+          "source_rejected" => {
+            json!({"class":"repository.checks","outcome":"indeterminate","preparation_failure":"source_preparation_rejected"})
+          }
           "failed" => {
             json!({"class":"repository.checks","outcome":"failed","assertions":[{"acceptance_line":2,"comparison":"equal","expected":1,"actual":0}]})
           }
@@ -3074,6 +3340,12 @@ impl FactoryTestOutputBuilder for TicketDeliveryChecks {
               );
             }
             classes.push(required);
+          }
+          if status == "source_rejected" {
+            for class in &mut classes {
+              *class = json!({"class":class["class"],"outcome":"indeterminate",
+                "preparation_failure":"source_preparation_rejected"});
+            }
           }
           json!(classes)
         } else {
@@ -3190,11 +3462,13 @@ async fn ticket_delivery_development_after_wait(
 
 enum DevelopmentInput<'a> {
   IssueSize(&'a str),
+  ProjectCheckIssue,
   PullRequest(Value),
   AdmittedPullRequest {
     payload: Value,
     work: Box<WorkEnvelope>,
     store: Arc<testing::InMemoryFactoryConfigurationStore>,
+    project_environments: bool,
   },
 }
 
@@ -3232,7 +3506,17 @@ pub(crate) fn configure_delivery_development(
     summary["research_accepted"] = json!(false);
     json!({"summary":summary,"priority_assessment":50})
   };
+  let project_verifier_build = template
+    .schemas
+    .get(&key("protected_validation_input"))
+    .filter(|schema| schema.version == key("v4"))
+    .map(|_| crate::factory_node_test_support::fixtures::binding(work.subject().project_id()).build_configuration);
   let configure = |node: &mut FlowTemplateNode, profile: &mut FlowBuildBinding| {
+    if let Some(build) = &project_verifier_build
+      && matches!(node.key.as_str(), "tests_on_base" | "protected_validation")
+    {
+      profile.build_configuration = build.clone();
+    }
     if node.key == key("replacement") {
       let schemas = crate::factory_node_test_support::fixtures::supplied_base_flow_template()
         .data_schemas()
@@ -3350,15 +3634,32 @@ async fn run_development(
   FactoryKey,
   Arc<testing::InMemoryFactoryConfigurationStore>,
 ) {
-  let (size, rework, rework_work, existing_store) = match input {
-    DevelopmentInput::IssueSize(size) => (size, None, None, None),
-    DevelopmentInput::PullRequest(payload) => ("small", Some(payload), None, None),
-    DevelopmentInput::AdmittedPullRequest { payload, work, store } => {
-      ("small", Some(payload), Some(*work), Some(store))
-    }
+  let (size, rework, rework_work, existing_store, project_environments) = match input {
+    DevelopmentInput::IssueSize(size) => (size, None, None, None, false),
+    DevelopmentInput::ProjectCheckIssue => ("small", None, None, None, true),
+    DevelopmentInput::PullRequest(payload) => ("small", Some(payload), None, None, false),
+    DevelopmentInput::AdmittedPullRequest {
+      payload,
+      work,
+      store,
+      project_environments,
+    } => ("small", Some(payload), Some(*work), Some(store), project_environments),
   };
   let work = rework_work.unwrap_or_else(|| testing::factory_node_journal_contract_fixture().admission.work);
-  let (admission, execution) = configure_delivery_development(template, size, work, rework.is_some());
+  let (mut admission, execution) = configure_delivery_development(template, size, work, rework.is_some());
+  if project_environments {
+    let mut bindings = admission.flow.execution_bindings().to_vec();
+    for mut pin in admission
+      .flow
+      .execution_slots()
+      .into_iter()
+      .filter(|pin| matches!(pin.node.as_str(), "tests_on_base" | "protected_validation"))
+    {
+      pin.environment = Some(project_verifier_environment_fixture("test", None).pin);
+      bindings.push(pin);
+    }
+    admission.flow = admission.flow.with_execution_bindings(bindings).unwrap();
+  }
   let mut execution = Arc::try_unwrap(execution).ok().unwrap();
   execution.output_builder = Some(Arc::new(outputs));
   let exact = admission.work.subject().repository().unwrap();
@@ -4021,7 +4322,15 @@ pub(crate) fn publication_permissions(
 
 pub(crate) fn delivery_admission_choices(
   admission: &PublishedFactoryAdmission,
+  entries: FactoryConfigurationChoiceEntries,
+) -> FactoryConfigurationChoices {
+  delivery_admission_choices_with_report(admission, entries, true)
+}
+
+pub(crate) fn delivery_admission_choices_with_report(
+  admission: &PublishedFactoryAdmission,
   mut entries: FactoryConfigurationChoiceEntries,
+  current_baseline_report: bool,
 ) -> FactoryConfigurationChoices {
   let admitted = &admission.flow;
   let root = admitted.closure().definition(admitted.closure().root()).unwrap();
@@ -4113,6 +4422,56 @@ pub(crate) fn delivery_admission_choices(
       .with_role_profile_capability(alias.clone(), capability.clone())
       .unwrap();
   }
+  let verifier = root.node(&key("protected_validation")).unwrap();
+  if verifier.input_schema().is_some_and(|schema| {
+    schema.identity().as_str() == "factory.base.protected_validation_input" && schema.version().as_str() == "v4"
+  }) {
+    let FlowValueMapping::Object { fields } = verifier.input_binding().unwrap().mapping().value() else {
+      panic!("Project verifier input has an installed plan");
+    };
+    let FlowValueMapping::Constant { value: checks } = &fields[&key("repository_checks")] else {
+      panic!("the installed Project plan is a constant");
+    };
+    for (node, baseline) in [(root.node(&key("tests_on_base")).unwrap(), true), (verifier, false)] {
+      let binding = node.build().unwrap();
+      let output = node.outcome(&binding.result_outcome).unwrap().schema();
+      choices = choices
+        .with_build_pipeline_contract(FactoryBuildPipelineContract {
+          execution_contract: None,
+          build_configuration: binding.build_configuration.clone(),
+          tool: binding.tool.clone(),
+          plugin: binding.plugin.clone(),
+          model_or_tool: binding.model_or_tool.clone(),
+          pipeline_node: "test".parse().unwrap(),
+          compilation: None,
+          command: Some(FactoryBuildCommandContract {
+            task_digest: binding.task_digest,
+            tasks: vec!["test".into()],
+            requires_project_environment: true,
+            project_verification: Some(FactoryProjectVerification {
+              baseline,
+              execution: FactoryDigest::content_sha256(b"reviewed offline fixture"),
+              checks: checks.clone(),
+              supports_current_report: !baseline || current_baseline_report,
+            }),
+            outputs: std::iter::once(EvidenceRequirement::new(
+              binding.result_output.clone(),
+              binding.result_output_kind,
+              output.clone(),
+              binding.result_tool().clone(),
+              binding.plugin.clone(),
+            ))
+            .chain(binding.evidence.iter().cloned())
+            .collect(),
+            observation_schema: None,
+            permissions: root.execution().permissions().clone(),
+            local_elapsed_limit_millis: None,
+          }),
+          protected_tests: None,
+        })
+        .unwrap();
+    }
+  }
   choices
 }
 
@@ -4152,14 +4511,24 @@ async fn publish_manual_delivery_configuration(
       .await
       .unwrap();
   }
+  let mut publication = PublicationChoices::for_publication(choices.clone());
+  if let Some(baseline) = root.node(&key("tests_on_base"))
+    && baseline
+      .input_schema()
+      .is_some_and(|schema| schema.identity().as_str() == "factory.ticket-delivery.project-baseline")
+  {
+    let build = &baseline.build().unwrap().build_configuration;
+    let environment = project_verifier_environment_fixture("test", None);
+    store
+      .seed_factory_build_environment_contracts(build, environment.clone())
+      .unwrap();
+    publication = publication.with_build_environment(build.clone(), environment);
+  }
   let authoring = AuthorizedCommandHandler::new(
     policy.clone(),
     Arc::new(
-      FactoryFlowDefinitionHandlers::new(
-        Arc::new(PublicationChoices::for_publication(choices.clone())),
-        policy.clone(),
-      )
-      .with_repositories(repository_store.clone()),
+      FactoryFlowDefinitionHandlers::new(Arc::new(publication), policy.clone())
+        .with_repositories(repository_store.clone()),
     ),
   );
   let mut wire = serde_json::to_value(root).unwrap();
@@ -5091,6 +5460,7 @@ fn assert_v15_summary_recovery(scenario: SummaryRecoveryCase) {
         payload,
         work: Box::new(work),
         store,
+        project_environments: false,
       },
       true,
     )

@@ -59,6 +59,8 @@ pub enum FactoryProtectedTestBuildContract {
     result_output: crate::FactoryKey,
     /// Exact private inventory output.
     inventory: crate::EvidenceRequirement,
+    /// Exact class names reserved by this installed author's coverage policy.
+    classes: Vec<crate::FactoryKey>,
   },
   /// Verifies an inventory produced by the exact author configuration.
   Verifier {
@@ -75,6 +77,12 @@ pub enum FactoryProtectedTestBuildContract {
 pub struct FactoryBuildCommandContract {
   /// Digest of the installed invocation.
   pub task_digest: crate::FactoryDigest,
+  /// Exact Octafile task selection, qualified against Project environments.
+  pub tasks: Vec<String>,
+  /// The installed verifier needs a reviewed Project environment even without a check plan.
+  pub requires_project_environment: bool,
+  /// Reviewed Project checks exposed by the exact installed verifier.
+  pub project_verification: Option<FactoryProjectVerification>,
   /// Configured outputs; selecting one leaves the others as required evidence.
   pub outputs: Vec<crate::EvidenceRequirement>,
   /// Canonical observation report shape where the command owns it.
@@ -84,6 +92,51 @@ pub struct FactoryBuildCommandContract {
   /// Local backend time ceiling, independent of the logical Project contract.
   pub local_elapsed_limit_millis: Option<u64>,
 }
+/// Trusted installation facts for the two invocations of a check plan.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FactoryProjectVerification {
+  /// Baseline commands observe the base before implementation.
+  pub baseline: bool,
+  /// Fingerprint of the isolated runner and normalized execution settings shared by both modes.
+  pub execution: crate::FactoryDigest,
+  /// Approved command arguments in execution order.
+  pub checks: serde_json::Value,
+  /// The installed report satisfies current authoring rules. Published Flows
+  /// keep the original report contract and exact invocation.
+  pub supports_current_report: bool,
+}
+
+impl FactoryProjectVerification {
+  /// Same qualified plan, runner and placement for both installed command modes.
+  /// Shared with the offline installer. The role and report schema may differ.
+  pub fn pair_key(
+    &self,
+    build: &BuildConfigurationRef,
+    node: &PipelineNodeId,
+    plugin: &ImmutableReference,
+    author: Option<&ImmutableReference>,
+  ) -> Option<crate::FactoryDigest> {
+    let bytes = serde_json::to_vec(&(build, node, plugin, author, self.execution, &self.checks)).ok()?;
+    Some(crate::FactoryDigest::content_sha256(&bytes))
+  }
+}
+
+impl FactoryBuildPipelineContract {
+  /// Key used wherever a Project verifier pair is selected.
+  pub fn project_verifier_pair_key(&self) -> Option<crate::FactoryDigest> {
+    let author = match &self.protected_tests {
+      Some(FactoryProtectedTestBuildContract::Verifier { author_profile, .. }) => Some(author_profile),
+      _ => None,
+    };
+    self.command.as_ref()?.project_verification.as_ref()?.pair_key(
+      &self.build_configuration,
+      &self.pipeline_node,
+      &self.plugin,
+      author,
+    )
+  }
+}
+
 impl FactoryBuildCommandContract {
   /// Shortest installed time allowance that a fresh admission can freeze.
   pub fn elapsed_limit_millis(&self) -> u64 {
@@ -263,8 +316,16 @@ impl FactoryBuildPipelineContract {
     (&self.build_configuration, &self.tool, &self.plugin, &self.model_or_tool)
   }
   /// Pure shape check used before metadata readiness and before actual materialization.
-  pub fn matches_nodes<'a>(&self, mut nodes: impl Iterator<Item = &'a PipelineNodeId>) -> bool {
-    nodes.next() == Some(&self.pipeline_node) && nodes.next().is_none()
+  pub fn matches_nodes<'a>(&self, nodes: impl Iterator<Item = &'a PipelineNodeId>) -> bool {
+    Self::matches_pipeline_node(&self.pipeline_node, nodes)
+  }
+
+  /// Requires the pinned node to be the entire Pipeline for a Factory command.
+  pub fn matches_pipeline_node<'a>(
+    expected: &PipelineNodeId,
+    mut nodes: impl Iterator<Item = &'a PipelineNodeId>,
+  ) -> bool {
+    nodes.next() == Some(expected) && nodes.next().is_none()
   }
 }
 

@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
 
 use octacity_server_domain::{
-  BuildConfigurationId, BuildConfigurationVersion, EntityKind, ProjectId, RepositoryId, RepositoryVersion,
+  BuildConfigurationId, BuildConfigurationVersion, EntityKind, PipelineId, PipelineNodeId, ProjectId, RepositoryId,
+  RepositoryVersion,
 };
-use octacity_server_factory::{BuildConfigurationRef, FlowEnvironmentPin};
+use octacity_server_factory::BuildConfigurationRef;
 use octacity_server_store::{
-  BuildEnvironmentSelection, ProjectEnvironmentBindings, PublishedBuildConfiguration, PublishedRepository, StoreError,
-  StoreOperation,
+  BuildEnvironmentSelection, FactoryBuildEnvironment, FactoryBuildEnvironmentPipeline, ProjectEnvironmentBindings,
+  PublishedBuildConfiguration, PublishedRepository, StoreError, StoreOperation,
 };
 use sqlx::types::Json;
 
@@ -71,7 +72,7 @@ pub(crate) async fn factory_build_environments(
   pool: &sqlx::PgPool,
   project: ProjectId,
   builds: &[&BuildConfigurationRef],
-) -> Result<Vec<Option<FlowEnvironmentPin>>, StoreError> {
+) -> Result<Vec<Option<FactoryBuildEnvironment>>, StoreError> {
   let operation = StoreOperation::ReadBuildConfigurationVersion;
   let ids = builds
     .iter()
@@ -87,12 +88,22 @@ pub(crate) async fn factory_build_environments(
       source: octacity_server_store::StoreInputError::InvalidEnvironmentBinding,
     });
   }
-  let selections: Vec<Option<Json<BuildEnvironmentSelection>>> = sqlx::query_scalar(
-    "SELECT NULLIF(version.configuration_snapshot -> 'environment', 'null'::jsonb) \
+  #[derive(sqlx::FromRow)]
+  struct Selection {
+    environment: Option<Json<BuildEnvironmentSelection>>,
+    pipeline_id: Option<uuid::Uuid>,
+    pipeline_nodes: Option<Json<Vec<PipelineNodeId>>>,
+  }
+  let selections: Vec<Selection> = sqlx::query_as(
+    "SELECT NULLIF(version.configuration_snapshot -> 'environment', 'null'::jsonb) AS environment, \
+         pipeline.pipeline_id, jsonb_path_query_array(pipeline.dag_snapshot, '$.nodes[*].id') AS pipeline_nodes \
      FROM unnest($2::uuid[], $3::bigint[]) WITH ORDINALITY AS requested(id, version, position) \
      LEFT JOIN build_configurations AS config ON config.id = requested.id AND config.project_id = $1 \
      LEFT JOIN build_configuration_versions AS version \
        ON version.build_configuration_id = config.id AND version.version = requested.version \
+     LEFT JOIN pipeline_versions AS pipeline \
+       ON pipeline.pipeline_id = version.pipeline_id AND pipeline.version = version.pipeline_version \
+       AND NULLIF(version.configuration_snapshot -> 'environment', 'null'::jsonb) IS NOT NULL \
      ORDER BY requested.position",
   )
   .bind(project.as_uuid())
@@ -102,10 +113,16 @@ pub(crate) async fn factory_build_environments(
   .await
   .map_err(unavailable)?;
   let mut by_version: BTreeMap<_, Vec<_>> = BTreeMap::new();
-  for (position, selection) in selections.into_iter().enumerate() {
-    if let Some(Json(selection)) = selection {
+  for (position, row) in selections.into_iter().enumerate() {
+    if let Some(Json(selection)) = row.environment {
       let version = number(selection.project_policy_version.get(), operation)?;
-      by_version.entry(version).or_default().push((position, selection));
+      let id =
+        PipelineId::from_uuid(row.pipeline_id.ok_or(StoreError::Unavailable)?).map_err(|_| StoreError::Unavailable)?;
+      let Json(nodes) = row.pipeline_nodes.ok_or(StoreError::Unavailable)?;
+      by_version
+        .entry(version)
+        .or_default()
+        .push((position, selection, FactoryBuildEnvironmentPipeline { id, nodes }));
     }
   }
   let mut pins = vec![None; builds.len()];
@@ -119,9 +136,10 @@ pub(crate) async fn factory_build_environments(
   for (version, selections) in by_version {
     let policy = policies.remove(&version).ok_or(StoreError::Unavailable)?;
     let resolved = policy
-      .pin_builds(selections.iter().map(|(_, selection)| selection))
+      .resolve_builds(selections.iter().map(|(_, selection, _)| selection))
       .map_err(|source| StoreError::InvalidInput { operation, source })?;
-    for ((position, _), pin) in selections.into_iter().zip(resolved) {
+    for ((position, _, pipeline), mut pin) in selections.into_iter().zip(resolved) {
+      pin.pipeline = Some(pipeline);
       pins[position] = Some(pin);
     }
   }

@@ -104,10 +104,10 @@ class FactoryDeliveryUIBuildTests(unittest.TestCase):
         result = subprocess.run(["docker", "run", "--rm", "--network", "none", "--read-only", "--user", "1000:1000",
             "--entrypoint", "/usr/bin/env", os.environ["OCTACITY_TEST_DELIVERY_UI_IMAGE"],
             "-i", "PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp", "/bin/sh", "-ec",
-            "cargo --version; rustc --version"], capture_output=True, text=True, timeout=30)
+            "cargo --version; rustc --version; rustdoc --version"], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([line.split()[:2] for line in result.stdout.splitlines()],
-                         [["cargo", expected], ["rustc", expected]])
+                         [["cargo", expected], ["rustc", expected], ["rustdoc", expected]])
 
     @unittest.skipUnless(os.environ.get("OCTACITY_TEST_DELIVERY_UI_IMAGE"), "requires the built Linux UI verification image")
     def test_ui_guest_keeps_the_locked_package_manager_available_offline(self):

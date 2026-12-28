@@ -106,6 +106,20 @@ pub(super) const OPERATIONS: &[ManagementOperation] = &[
   )
   .with_no_store_response(),
   operation!(
+    octacity_server_application::GetProjectEnvironmentBindingsQuery,
+    "GET",
+    "/api/v1/projects/{project_id}/policy-versions/{version}/environment-bindings",
+    "getProjectEnvironmentBindings",
+    "Projects",
+    "Read reviewed environment bindings from an immutable Project policy",
+    None,
+    "ProjectEnvironmentBindings",
+    "200",
+    false,
+    false
+  )
+  .with_no_store_response(),
+  operation!(
     DeleteProjectCommand,
     "DELETE",
     "/api/v1/projects/{project_id}",

@@ -75,6 +75,60 @@ fn new_preparation_reasons_preserve_historical_observation_contracts() {
   assert_eq!(old.report_schema().unwrap().reference(), &old_schema);
 }
 
+#[test]
+fn rejected_source_has_a_diagnostic_in_the_new_observation_contract() {
+  let mut old = contract();
+  old.report_version = FactoryCommandObservationReportVersion::V4;
+  let mut wire = serde_json::to_value(&old).unwrap();
+  wire["report_version"] = "v5".into();
+  let current: FactoryCommandObservationContract = serde_json::from_value(wire).unwrap();
+  let (intent, _, _) = crate::factory::commands::tests::factory_command_tests::command_fixture();
+  let mut value = report(&intent, &current);
+  value["status"] = "needs_input".into();
+  value["finding"] = "indeterminate".into();
+  value["preparation_failure"] = "source_preparation_rejected".into();
+  value.as_object_mut().unwrap().remove("observations");
+  assert!(FlowPayload::new(&old.report_schema().unwrap(), value.clone()).is_err());
+  assert!(FlowPayload::new(&current.report_schema().unwrap(), value.clone()).is_ok());
+  assert_eq!(
+    verify_factory_command_observation(&current, &intent, &value).unwrap(),
+    FactoryCommandFinding::Indeterminate
+  );
+  value["status"] = "environment_unavailable".into();
+  assert!(verify_factory_command_observation(&current, &intent, &value).is_err());
+}
+
+#[test]
+fn installed_v4_project_baseline_retains_its_published_check_plan() {
+  use crate::factory::commands::factory_command::{FactoryCommandOctafile, FactoryCommandProgram};
+  let mut observation = contract();
+  observation.report_version = FactoryCommandObservationReportVersion::V4;
+  let report = observation.report_schema().unwrap();
+  let (_, _, mut profile) =
+    crate::factory::commands::tests::factory_command_tests::command_fixture_with_observation(Some(observation));
+  let checks = json!([{"class":"repository.ui","argv":["node","--test"]}]);
+  let policy = json!({"isolate_checks":true,"ui_environment":"/opt/verification","project_checks":checks});
+  let shell = format!(
+    "/usr/local/bin/node --input-type=module - baseline '{policy}' {} {} {} <<'DELIVERY_COMMAND'\nretained baseline runner\nDELIVERY_COMMAND",
+    octacity_protocol::PROTECTED_INPUT_ROOT,
+    octacity_protocol::FACTORY_SOURCE_ROOT,
+    octacity_protocol::FACTORY_OUTPUT_ROOT,
+  );
+  profile.program = FactoryCommandProgram {
+    octafile: FactoryCommandOctafile::new(json!({"tasks":{"test":{"shell":shell}}}).to_string()).unwrap(),
+    tasks: vec!["test".into()],
+    workspace_root: None,
+    credential_profile: None,
+  };
+  let installed = profile.pipeline_contract().command.unwrap();
+  assert_eq!(installed.observation_schema.as_ref(), Some(&report));
+  let plan = installed
+    .project_verification
+    .expect("published baseline still has installed checks");
+  assert!(plan.baseline);
+  assert_eq!(plan.checks, checks);
+}
+
 pub(crate) fn report(intent: &FlowBuildIntent, contract: &FactoryCommandObservationContract) -> serde_json::Value {
   json!({"input_digest":intent.input().digest().unwrap(), "subject":intent.input().subject(),
     "command":intent.profile().model_or_tool,"environment":contract.environment,"criterion":contract.criterion,

@@ -163,8 +163,8 @@ pub use cicd::definitions::definition_model::{
 pub use cicd::definitions::definition_port::DefinitionStore;
 pub use cicd::definitions::environment::{
   BuildEnvironmentSelection, DependencyPreparationInput, EnvironmentPreparationContract, EnvironmentPreparationLimits,
-  EnvironmentPreparationVersion, MAX_ENVIRONMENT_BINDINGS, MAX_PREPARATION_INPUTS, MAX_PREPARATION_SOURCES,
-  ProjectEnvironmentBindings,
+  EnvironmentPreparationVersion, FactoryBuildEnvironment, FactoryBuildEnvironmentPipeline, MAX_ENVIRONMENT_BINDINGS,
+  MAX_PREPARATION_INPUTS, MAX_PREPARATION_SOURCES, ProjectEnvironmentBindings,
 };
 pub use cicd::definitions::pipeline_model::{
   CreatePipeline, PipelineMutationOutcome, PublishPipelineVersion, PublishedPipeline,

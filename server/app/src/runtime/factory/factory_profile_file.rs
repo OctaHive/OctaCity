@@ -1597,6 +1597,7 @@ impl FileBindings {
       contract.protected_tests = Some(FactoryProtectedTestBuildContract::Author {
         result_output: report.kind().clone(),
         inventory: profile.inventory().clone(),
+        classes: profile.policy().coverage().classes().to_vec(),
       });
       contract
     });

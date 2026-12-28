@@ -38,6 +38,7 @@ fn publication_qualifies_protected_author_without_historical_metadata() {
     native.protected_tests = Some(FactoryProtectedTestBuildContract::Author {
       result_output: binding.result_output.clone(),
       inventory: binding.evidence[0].clone(),
+      classes: vec![key("acceptance")],
     });
     let now = crate::FactoryExecutionClock::now(&crate::SystemFactoryExecutionClock).unwrap();
     let input = Arc::new(Inputs(PublishedProjectInput {

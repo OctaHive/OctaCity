@@ -1,6 +1,11 @@
 {
   "ui_verification_process_count": 256,
   "ui_verification_timeout_millis": 300000,
+  "octacity_verification_environment": "octacity-offline-verification",
+  "octacity_verification_checks": [
+    {"class": "repository.rust", "argv": ["cargo", "check", "--locked", "--offline", "--all-targets", "-p", "octacity-server-factory"]},
+    {"class": "repository.ui", "argv": ["node", "ui/node_modules/typescript/bin/tsc", "--project", "ui/tsconfig.json", "--noEmit"]}
+  ],
   "candidate_patch_max_bytes": 4194304,
   "coder_budget": {
     "max_elapsed_millis": 3600000,

@@ -629,6 +629,532 @@ fn resolve_larger_project_choice_catalog(count: usize, length: usize) {
 }
 
 #[test]
+fn delivery_project_environments_are_required_without_changing_the_previous_release() {
+  run_ready(async {
+    let previous = release::RELEASES
+      .iter()
+      .find(|release| release.cursor() == key("ticket-delivery.v14"))
+      .unwrap();
+    let fixture = delivery_fixture_for(*previous).await;
+    let resolver = AuthorizedQueryHandler::new(
+      fixture.policy.clone(),
+      Arc::new(
+        FactoryPresetHandlers::new(fixture.store.clone(), fixture.policy.clone())
+          .with_repositories(fixture.reader.clone())
+          .with_issue_properties(properties(fixture.project).await),
+      ),
+    );
+    for (version, expected) in [
+      ("v14", None),
+      ("v16", Some("/commands/protected.validation/environment")),
+    ] {
+      let mut selection = issue_selection_version(&fixture, version).await;
+      selection.issue_snapshot = Some(issue_input());
+      let result = resolver
+        .handle_query(
+          &fixture.context,
+          ResolveFactoryPresetQuery {
+            project_id: fixture.project,
+            selection,
+          },
+        )
+        .await
+        .unwrap();
+      assert_eq!(
+        result.flow.is_some(),
+        expected.is_none(),
+        "{version}: {:?}",
+        result.diagnostics
+      );
+      assert_eq!(
+        result.diagnostics.first().map(|problem| problem.path.as_str()),
+        expected
+      );
+    }
+  });
+}
+
+#[test]
+fn delivery_project_environment_qualifies_the_exact_verifier_and_keeps_manual_limits() {
+  use octacity_server_store::{BuildEnvironmentSelection, FactoryBuildEnvironmentPipeline, ProjectEnvironmentBindings};
+  use serde_json::json;
+
+  run_ready(async {
+    let release = release::RELEASES
+      .iter()
+      .find(|release| release.cursor() == key("ticket-delivery.v16"))
+      .unwrap();
+    let fixture = delivery_fixture_for(*release).await;
+    let build = &fixture.build.build_configuration;
+    let resolver = AuthorizedQueryHandler::new(
+      fixture.policy.clone(),
+      Arc::new(
+        FactoryPresetHandlers::new(fixture.store.clone(), fixture.policy.clone())
+          .with_repositories(fixture.reader.clone())
+          .with_issue_properties(properties(fixture.project).await),
+      ),
+    );
+    let mut selection = issue_selection_version(&fixture, "v16").await;
+    selection.issue_snapshot = Some(issue_input());
+    let execution = selection.execution.as_ref().unwrap();
+    let mut permissions = serde_json::to_value(execution.permissions()).unwrap();
+    permissions["resources"]["elapsed_millis"] = json!(45_000);
+    permissions["resources"]["disk_bytes"] = json!(128 * 1024 * 1024);
+    let permissions: FactoryPermissionSet = serde_json::from_value(permissions).unwrap();
+    selection.execution =
+      Some(FlowExecutionPolicy::new(execution.budget(), permissions.clone(), execution.max_active_nodes()).unwrap());
+    selection.commands.get_mut(&key("tests_on_base")).unwrap().permissions = permissions;
+    for (index, node, task, extra_node, compatible) in [
+      (1, "other", "test", None, false),
+      (2, "step", "build", None, false),
+      (3, "step", "test", Some("package"), false),
+      (4, "step", "test", None, true),
+    ] {
+      let policy = octacity_server_domain::ProjectPolicyVersion::new(index).unwrap();
+      let environment = BuildEnvironmentSelection {
+        project_policy_version: policy,
+        nodes: [(PipelineNodeId::new(node).unwrap(), key("offline-checks"))].into(),
+      };
+      let bindings: ProjectEnvironmentBindings = serde_json::from_value(json!({
+        "offline-checks": {
+          "version": "v1", "execution": {"commands": [task], "failfast": true},
+          "base_image": format!("fixture/image@sha256:{}", "a".repeat(64)),
+          "platform": {"os": "linux", "architecture": "amd64"},
+          "dependency_inputs": [], "allowed_sources": [],
+          "limits": {"cpu_millis": 2000, "memory_bytes": 1073741824, "disk_bytes": 1073741824, "elapsed_millis": 90000}
+        }
+      }))
+      .unwrap();
+      let mut resolved = bindings.resolve_builds([&environment]).unwrap().pop().unwrap();
+      resolved.pipeline = Some(FactoryBuildEnvironmentPipeline {
+        id: octacity_server_domain::PipelineId::generate(),
+        nodes: std::iter::once("step")
+          .chain(extra_node)
+          .map(|name| name.parse().unwrap())
+          .collect(),
+      });
+      fixture
+        .store
+        .seed_factory_build_environment_contracts(build, resolved.clone())
+        .unwrap();
+      let result = resolver
+        .handle_query(
+          &fixture.context,
+          ResolveFactoryPresetQuery {
+            project_id: fixture.project,
+            selection: selection.clone(),
+          },
+        )
+        .await
+        .unwrap();
+      if compatible {
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+        let draft: FactoryFlowDefinitionDraft =
+          serde_json::from_value(serde_json::to_value(result.flow.unwrap()).unwrap()).unwrap();
+        let baseline = draft
+          .root
+          .nodes
+          .iter()
+          .find(|node| node.key() == &key("tests_on_base"))
+          .unwrap();
+        assert_eq!(&baseline.build().unwrap().build_configuration, build);
+        assert!(baseline.build().unwrap().execution_contract.is_none());
+        assert_eq!(baseline.budget().max_elapsed_millis(), 45_000);
+        assert_eq!(baseline.permissions().resources().disk_bytes(), 128 * 1024 * 1024);
+        let mut multiple = resolved.clone();
+        multiple
+          .pipeline
+          .as_mut()
+          .unwrap()
+          .nodes
+          .push("package".parse().unwrap());
+        for (environment, compatible) in [(multiple.clone(), false), (resolved.clone(), true)] {
+          let store = PublicationChoices::for_publication(fixture.installed.clone())
+            .with_build_environment(build.clone(), environment);
+          let published = AuthorizedCommandHandler::new(
+            fixture.policy.clone(),
+            Arc::new(
+              FactoryFlowDefinitionHandlers::new(Arc::new(store), fixture.policy.clone())
+                .with_issue_properties(properties(fixture.project).await),
+            ),
+          )
+          .handle_command(
+            &fixture.context,
+            CreateFactoryFlowDefinitionCommand {
+              id: fixture.selection.flow_id.unwrap(),
+              project_id: fixture.project,
+              draft: draft.clone(),
+              idempotency_key: "publish-v16-exact-pipeline".parse().unwrap(),
+              published_at: Timestamp::from_unix_millis(2).unwrap(),
+            },
+          )
+          .await;
+          if compatible {
+            let flow = published.unwrap().publication.flow;
+            let root = flow.closure.definition(flow.closure.root()).unwrap();
+            for name in ["tests_on_base", "protected_validation"] {
+              assert!(root.node(&key(name)).unwrap().requires_project_environment());
+            }
+            let work = octacity_server_store::testing::factory_node_journal_contract_fixture()
+              .admission
+              .work;
+            let run =
+              octacity_server_factory::FactoryRun::admitted(octacity_server_factory::FactoryRunId::generate(), &work);
+            let root_run = octacity_server_factory::FlowRun::root(&run, flow.closure.root()).unwrap();
+            let cycle = octacity_server_factory::WorkflowCycle::initial(&root_run).unwrap();
+            let wip = octacity_server_factory::FactoryWipLimits::new(1, u32::from(root.execution().max_active_nodes()))
+              .unwrap();
+            let admitted = octacity_server_factory::AdmittedFlow::new(flow.closure, flow.limits, root_run, cycle, wip)
+              .unwrap()
+              .with_data_schemas(flow.data_schemas)
+              .unwrap();
+            fixture
+              .store
+              .seed_factory_build_environment_contracts(build, multiple.clone())
+              .unwrap();
+            let rejected = crate::factory::admission::resolve_execution_dependencies(
+              admitted.clone(),
+              Some(fixture.store.as_ref()),
+              fixture.project,
+            )
+            .await;
+            assert!(
+              matches!(rejected, Err(ApplicationError::FactoryValidation(ref diagnostics))
+              if diagnostics.errors[0].field == "/build/environment")
+            );
+            fixture
+              .store
+              .seed_factory_build_environment_contracts(build, resolved.clone())
+              .unwrap();
+            let accepted = crate::factory::admission::resolve_execution_dependencies(
+              admitted,
+              Some(fixture.store.as_ref()),
+              fixture.project,
+            )
+            .await
+            .unwrap();
+            assert!(accepted.execution_bindings().iter().any(|binding| {
+              binding.node == key("tests_on_base") && binding.environment.as_ref() == Some(&resolved.pin)
+            }));
+          } else {
+            assert!(
+              matches!(published, Err(crate::ManagementHandlerError::Application(ApplicationError::FactoryValidation(ref diagnostics)))
+              if diagnostics.errors[0].field == "/build/environment"),
+              "incompatible environment was published or rejected for the wrong reason"
+            );
+          }
+        }
+        let mut planned = selection.clone();
+        planned.preset = issue_selection_version(&fixture, "v17").await.preset;
+        let result = resolver
+          .handle_query(
+            &fixture.context,
+            ResolveFactoryPresetQuery {
+              project_id: fixture.project,
+              selection: planned,
+            },
+          )
+          .await
+          .unwrap();
+        assert!(result.flow.is_none());
+        assert_eq!(result.diagnostics[0].path, "/commands/protected.validation/checks");
+      } else {
+        assert!(result.flow.is_none());
+        assert_eq!(result.diagnostics[0].path, "/commands/protected.validation/environment");
+      }
+    }
+  });
+}
+
+#[test]
+fn v17_resolves_the_selected_project_checks_without_a_repository_name_prerequisite() {
+  use crate::factory::execution::factory_code_sources::frozen_repository_checks;
+  use serde_json::json;
+
+  run_ready(async {
+    let fixture = delivery_fixture_for(release::PROJECT_CHECK_DELIVERY).await;
+    let reference = fixture.build.build_configuration.clone();
+    let result = resolve_project_checks(&fixture).await;
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let flow = result.flow.unwrap();
+    let node = |name| flow.root.nodes.iter().find(|node| node.key() == &key(name)).unwrap();
+    let verifier = node("protected_validation");
+    let baseline = node("tests_on_base");
+    assert_eq!(
+      verifier.input_binding().and_then(frozen_repository_checks),
+      Some(&json!([{"class":"repository.fixture","argv":["make","check"]}]))
+    );
+    for build in [verifier.build().unwrap(), baseline.build().unwrap()] {
+      assert_eq!(build.build_configuration, reference);
+      assert!(build.execution_contract.is_none());
+    }
+  });
+}
+
+#[test]
+fn v17_refuses_a_baseline_with_different_verifier_execution_settings() {
+  run_ready(async {
+    let fixture = delivery_fixture_with_baseline_policy(
+      release::PROJECT_CHECK_DELIVERY,
+      serde_json::json!({"offline_rust": false}),
+    )
+    .await;
+    let result = resolve_project_checks(&fixture).await;
+    assert!(
+      result.flow.is_none(),
+      "a differing baseline toolchain must refuse the preset"
+    );
+    assert_eq!(result.diagnostics[0].path, "/commands/tests_on_base/checks");
+  });
+}
+
+#[test]
+fn v17_refuses_a_baseline_with_a_different_octafile_timeout() {
+  run_ready(async {
+    let fixture = delivery_fixture_with_verifier_settings(
+      release::PROJECT_CHECK_DELIVERY,
+      serde_json::json!({}),
+      key("acceptance"),
+      serde_json::json!({"timeout": "1ms"}),
+      None,
+    )
+    .await;
+    let result = resolve_project_checks(&fixture).await;
+    assert!(
+      result.flow.is_none(),
+      "a differing Octafile timeout must refuse the pair"
+    );
+    assert_eq!(result.diagnostics[0].path, "/commands/tests_on_base/checks");
+  });
+}
+
+#[test]
+fn v17_requires_source_rejection_diagnostics_for_an_offline_ui_baseline() {
+  use crate::FactoryCommandObservationReportVersion::{V4, V5};
+  run_ready(async {
+    for (version, available) in [(V4, false), (V5, true)] {
+      let fixture = delivery_fixture_with_verifier_settings(
+        release::PROJECT_CHECK_DELIVERY,
+        serde_json::json!({}),
+        key("acceptance"),
+        serde_json::json!({}),
+        Some(version),
+      )
+      .await;
+      let result = resolve_project_checks(&fixture).await;
+      assert_eq!(
+        result.flow.is_some(),
+        available,
+        "{version:?}: {:?}",
+        result.diagnostics
+      );
+      if !available {
+        assert!(result.diagnostics[0].path.starts_with("/commands/tests_on_base/"));
+      }
+    }
+  });
+}
+
+#[test]
+fn edited_v17_draft_cannot_publish_with_a_different_baseline_verifier() {
+  run_ready(async {
+    let fixture = delivery_fixture_for(release::PROJECT_CHECK_DELIVERY).await;
+    let mut draft = resolve_project_checks(&fixture).await.flow.unwrap();
+    let baseline = draft
+      .root
+      .nodes
+      .iter_mut()
+      .find(|node| node.key() == &key("tests_on_base"))
+      .unwrap();
+    let mut binding = baseline.build().unwrap().clone();
+    let mut installed = fixture.installed.build_pipeline_contract(&binding).unwrap().clone();
+    let alternative = key("alternate-baseline");
+    binding.model_or_tool = ImmutableReference::new(
+      alternative.clone(),
+      key("v1"),
+      FactoryDigest::content_sha256(b"alternate baseline"),
+    );
+    binding.task_digest = FactoryDigest::content_sha256(b"alternate baseline task");
+    installed.model_or_tool = binding.model_or_tool.clone();
+    let command = installed.command.as_mut().unwrap();
+    command.task_digest = binding.task_digest;
+    command.project_verification.as_mut().unwrap().execution =
+      FactoryDigest::content_sha256(b"different offline policy");
+    let choices = fixture
+      .installed
+      .clone()
+      .with_reference_choice(FactoryReferenceChoice {
+        alias: alternative,
+        kind: FactoryChoiceKind::NodeCapability,
+        reference: binding.model_or_tool.clone(),
+      })
+      .unwrap()
+      .with_build_pipeline_contract(installed)
+      .unwrap();
+    *baseline = baseline.clone().with_build(binding).unwrap();
+    let failure = AuthorizedCommandHandler::new(
+      fixture.policy.clone(),
+      Arc::new(
+        FactoryFlowDefinitionHandlers::new(
+          Arc::new(PublicationChoices::for_publication(choices)),
+          fixture.policy.clone(),
+        )
+        .with_issue_properties(properties(fixture.project).await),
+      ),
+    )
+    .handle_command(
+      &fixture.context,
+      CreateFactoryFlowDefinitionCommand {
+        id: fixture.selection.flow_id.unwrap(),
+        project_id: fixture.project,
+        draft,
+        idempotency_key: "edited-v17-verifier".parse().unwrap(),
+        published_at: Timestamp::from_unix_millis(2).unwrap(),
+      },
+    )
+    .await
+    .expect_err("an independently installed command cannot replace one half of the plan");
+    let crate::ManagementHandlerError::Application(ApplicationError::FactoryValidation(diagnostics)) = failure else {
+      panic!("expected a verifier binding diagnostic: {failure:?}");
+    };
+    assert_eq!(diagnostics.errors[0].node.as_ref(), Some(&key("tests_on_base")));
+  });
+}
+
+async fn resolve_project_checks(fixture: &DeliveryFixture) -> FactoryPresetResolution {
+  resolve_project_checks_with_pack(fixture, false).await.unwrap()
+}
+
+#[test]
+fn edited_v17_draft_requires_an_environment_for_both_verifier_commands() {
+  use crate::factory::execution::tests::factory_requirements_tests::ticket_delivery::project_verifier_environment_fixture;
+
+  run_ready(async {
+    let fixture = delivery_fixture_for(release::PROJECT_CHECK_DELIVERY).await;
+    let draft = resolve_project_checks(&fixture).await.flow.unwrap();
+    let baseline = draft
+      .root
+      .nodes
+      .iter()
+      .find(|node| node.key() == &key("tests_on_base"))
+      .unwrap()
+      .build()
+      .unwrap();
+    let one_command = project_verifier_environment_fixture("step", Some(baseline.task_digest));
+    for (environment, expected) in [(None, "tests_on_base"), (Some(one_command), "protected_validation")] {
+      let mut publication = PublicationChoices::for_publication(fixture.installed.clone());
+      if let Some(environment) = environment {
+        publication = publication.with_build_environment(baseline.build_configuration.clone(), environment);
+      }
+      let Err(failure) = AuthorizedCommandHandler::new(
+        fixture.policy.clone(),
+        Arc::new(
+          FactoryFlowDefinitionHandlers::new(Arc::new(publication), fixture.policy.clone())
+            .with_issue_properties(properties(fixture.project).await),
+        ),
+      )
+      .handle_command(
+        &fixture.context,
+        CreateFactoryFlowDefinitionCommand {
+          id: fixture.selection.flow_id.unwrap(),
+          project_id: fixture.project,
+          draft: draft.clone(),
+          idempotency_key: "edited-v17-without-environment".parse().unwrap(),
+          published_at: Timestamp::from_unix_millis(2).unwrap(),
+        },
+      )
+      .await
+      else {
+        panic!("the environment must qualify both commands");
+      };
+      let crate::ManagementHandlerError::Application(ApplicationError::FactoryValidation(diagnostics)) = failure else {
+        panic!("expected an environment binding diagnostic: {failure:?}");
+      };
+      assert_eq!(diagnostics.errors[0].node.as_ref(), Some(&key(expected)));
+      assert_eq!(diagnostics.errors[0].field, "/build/environment");
+    }
+  });
+}
+
+#[test]
+fn v17_resolves_with_a_retained_reproduction_pack_without_a_project_environment() {
+  run_ready(async {
+    let fixture = delivery_fixture_for(release::PROJECT_CHECK_DELIVERY).await;
+    let pack = &fixture.selection.commands[&key("reproduction")]
+      .build
+      .build_configuration;
+    assert_ne!(pack, &fixture.build.build_configuration);
+    let result = resolve_project_checks_with_pack(&fixture, true).await.unwrap();
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let draft = result.flow.unwrap();
+    let reproduction = draft
+      .root
+      .nodes
+      .iter()
+      .find(|node| node.key() == &key("reproduction"))
+      .unwrap();
+    assert_eq!(&reproduction.build().unwrap().build_configuration, pack);
+  });
+}
+
+#[test]
+fn v17_refuses_a_project_class_that_is_already_owned_by_its_protected_author() {
+  run_ready(async {
+    let fixture = delivery_fixture_with_verifier_settings(
+      release::PROJECT_CHECK_DELIVERY,
+      serde_json::json!({}),
+      key("repository.fixture"),
+      serde_json::json!({}),
+      None,
+    )
+    .await;
+    let failure = resolve_project_checks_with_pack(&fixture, false).await;
+    let Err(crate::ManagementHandlerError::Application(ApplicationError::FactoryValidation(diagnostics))) = failure
+    else {
+      panic!("the Project and protected checks must have disjoint classes");
+    };
+    assert_eq!(diagnostics.errors[0].node.as_ref(), Some(&key("protected_validation")));
+    assert_eq!(diagnostics.errors[0].field, "/build/project_checks/classes");
+  });
+}
+
+async fn resolve_project_checks_with_pack(
+  fixture: &DeliveryFixture,
+  keep_pack: bool,
+) -> Result<FactoryPresetResolution, crate::ManagementHandlerError<ApplicationError>> {
+  use crate::factory::execution::tests::factory_requirements_tests::ticket_delivery::project_verifier_environment_fixture;
+
+  let mut selection = issue_selection_version(fixture, "v17").await;
+  selection.issue_snapshot = Some(issue_input());
+  if !keep_pack {
+    selection.commands.remove(&key("reproduction"));
+  }
+  fixture
+    .store
+    .seed_factory_build_environment_contracts(
+      &fixture.build.build_configuration,
+      project_verifier_environment_fixture("step", None),
+    )
+    .unwrap();
+  AuthorizedQueryHandler::new(
+    fixture.policy.clone(),
+    Arc::new(
+      FactoryPresetHandlers::new(fixture.store.clone(), fixture.policy.clone())
+        .with_repositories(fixture.reader.clone())
+        .with_issue_properties(properties(fixture.project).await),
+    ),
+  )
+  .handle_query(
+    &fixture.context,
+    ResolveFactoryPresetQuery {
+      project_id: fixture.project,
+      selection,
+    },
+  )
+  .await
+}
+
+#[test]
 fn v15_resolves_an_issue_flow_with_the_installed_reproduction_command() {
   run_ready(async {
     let fixture = delivery_fixture_for(release::OCTACITY_DELIVERY_REWORK_PUBLICATION).await;

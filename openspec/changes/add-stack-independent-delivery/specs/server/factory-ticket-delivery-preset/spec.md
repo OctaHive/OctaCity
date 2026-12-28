@@ -10,6 +10,18 @@ A Delivery Flow that selects Project-managed execution environments SHALL execut
 - **THEN** the same Delivery graph obtains each Project's approved environments and runs each declared check
 - **AND** the non-browser Project is ready without OctaCity's Rust, pnpm or Chromium environment
 
+#### Scenario: An operator replaces a verifier in a v16 Flow
+
+- **WHEN** an operator replaces the Build for either verifier in a Flow resolved from the Project environments preset
+- **THEN** the Flow retains the reviewed environment requirement for that step
+- **AND** readiness observes the required environment even when the verifier is on a conditional branch
+- **AND** Flow publication and new Run admission reject a Build whose exact Pipeline node lacks a compatible environment for the installed verifier
+
+#### Scenario: A retained verifier relies on its installed command contract
+
+- **WHEN** a conditional verifier in an earlier v16 Flow declares the Project environment requirement through its installed command
+- **THEN** readiness checks that environment using the same installed command selection as fresh Run admission
+
 #### Scenario: The candidate changes declared dependency inputs
 
 - **WHEN** a candidate or PR rework changes a lockfile covered by the retained preparation contract

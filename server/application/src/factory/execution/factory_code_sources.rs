@@ -3,14 +3,17 @@ use crate::{
   ApplicationError, FactoryAdmissionDeadline, FactoryValidationDiagnostics, ManagementAuthorizationPolicy,
   ManagementRequestContext,
 };
-use octacity_server_domain::{ImmutableRevision, ProjectId, RepositorySourceSelection};
+use octacity_server_domain::{ImmutableRevision, PipelineNodeId, ProjectId, RepositorySourceSelection};
 use octacity_server_factory::{
-  FactoryDigest, FactoryFlowConfiguration, FactoryKey, FactoryRepositoryRef, FlowCodeBinding, FlowCodeRevision,
-  FlowCodeScope, FlowDefinition, FlowInputBinding, FlowNodeKind, FlowValueMapping, ImmutableReference, MountMode,
+  BuildConfigurationRef, FactoryDigest, FactoryFlowConfiguration, FactoryKey, FactoryRepositoryRef, FlowCodeBinding,
+  FlowCodeRevision, FlowCodeScope, FlowDefinition, FlowDefinitionRef, FlowInputBinding, FlowNodeDefinition,
+  FlowNodeKind, FlowValueMapping, ImmutableReference, MountMode,
 };
-use octacity_server_store::{ConfigurationStore, PrReworkIntent, PublishedRepository};
+use octacity_server_store::{
+  ConfigurationStore, FactoryBuildEnvironment, FactoryConfigurationStore, PrReworkIntent, PublishedRepository,
+};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Shared exact reference over the Repository owner's immutable definition.
 pub fn repository_reference(repository: &PublishedRepository) -> Result<FactoryRepositoryRef, ApplicationError> {
@@ -55,7 +58,245 @@ pub(crate) fn same_check_repository(locator: &str, required: &str) -> bool {
 /// Only this versioned input contract reserves the public check plan fields.
 pub(crate) fn uses_repository_check_plan(schema: &ImmutableReference) -> bool {
   schema.identity().as_str() == "factory.base.protected_validation_input"
-    && matches!(schema.version().as_str(), "v2" | "v3")
+    && matches!(schema.version().as_str(), "v2" | "v3" | "v4")
+}
+
+pub(crate) fn uses_project_check_plan(schema: &ImmutableReference) -> bool {
+  uses_repository_check_plan(schema) && schema.version().as_str() == "v4"
+}
+
+pub(crate) const PROJECT_BASELINE_INPUT: &str = "factory.ticket-delivery.project-baseline";
+
+pub(crate) fn is_project_baseline(schema: &ImmutableReference) -> bool {
+  schema.identity().as_str() == PROJECT_BASELINE_INPUT && schema.version().as_str() == "v1"
+}
+
+pub(crate) fn is_project_verifier(node: &FlowNodeDefinition) -> bool {
+  node
+    .input_schema()
+    .is_some_and(|schema| is_project_baseline(schema) || uses_project_check_plan(schema))
+}
+
+pub(crate) fn requires_project_verifier_environment(
+  node: &FlowNodeDefinition,
+  command: Option<&octacity_server_factory::FactoryBuildCommandContract>,
+) -> bool {
+  node.requires_project_environment()
+    || is_project_verifier(node)
+    || command.is_some_and(|command| command.requires_project_environment)
+}
+
+/// A reviewed Build selected by one or both Project verifier commands.
+pub(crate) struct ProjectVerifierBuild {
+  build: BuildConfigurationRef,
+  definition: FlowDefinitionRef,
+  pipeline_node: PipelineNodeId,
+  commands: Vec<ProjectVerifierCommand>,
+  legacy_report_node: Option<FactoryKey>,
+}
+
+impl ProjectVerifierBuild {
+  /// New Flow authoring requires the current verifier report format.
+  pub(crate) fn legacy_report_error(&self) -> Option<ApplicationError> {
+    self
+      .legacy_report_node
+      .as_ref()
+      .map(|node| FactoryValidationDiagnostics::invalid_binding(self.definition, node, "/build/project_checks"))
+  }
+}
+
+struct ProjectVerifierCommand {
+  node: FactoryKey,
+  task_digest: FactoryDigest,
+  tasks: Vec<String>,
+}
+
+impl ProjectVerifierCommand {
+  fn from_installed(node: &FactoryKey, command: &octacity_server_factory::FactoryBuildCommandContract) -> Self {
+    Self {
+      node: node.clone(),
+      task_digest: command.task_digest,
+      tasks: command.tasks.clone(),
+    }
+  }
+}
+
+/// Qualifies the reviewed environments for authoring. Admission checks the same
+/// prerequisite as it freezes the Run pins.
+pub(crate) async fn validate_project_verifier_environments(
+  catalog: &dyn FactoryConfigurationStore,
+  project: ProjectId,
+  pairs: &[ProjectVerifierBuild],
+) -> Result<(), ApplicationError> {
+  let builds: BTreeSet<_> = pairs.iter().map(|pair| &pair.build).collect();
+  if builds.is_empty() {
+    return Ok(());
+  }
+  let builds: Vec<_> = builds.into_iter().collect();
+  let environments = catalog.factory_build_environments(project, &builds).await?;
+  if environments.len() != builds.len() {
+    return Err(octacity_server_store::StoreError::Unavailable.into());
+  }
+  let environments: BTreeMap<_, _> = builds.into_iter().zip(environments).collect();
+  qualify_project_verifier_builds(catalog, pairs, |build| environments.get(build).and_then(Option::as_ref))
+}
+
+pub(crate) fn qualify_project_verifier_builds<'a>(
+  catalog: &dyn FactoryConfigurationStore,
+  pairs: &[ProjectVerifierBuild],
+  environment: impl Fn(&BuildConfigurationRef) -> Option<&'a FactoryBuildEnvironment>,
+) -> Result<(), ApplicationError> {
+  use super::factory_dependency_preparation::qualifies_project_verifier_environment;
+  for pair in pairs {
+    let contract = environment(&pair.build).and_then(|resolved| resolved.verifier_contract(&pair.pipeline_node));
+    for command in &pair.commands {
+      if !qualifies_project_verifier_environment(contract, command.task_digest, &command.tasks, |host| {
+        catalog.factory_dependency_source(host)
+      }) {
+        return Err(FactoryValidationDiagnostics::invalid_binding(
+          pair.definition,
+          &command.node,
+          "/build/environment",
+        ));
+      }
+    }
+  }
+  Ok(())
+}
+
+/// Qualify the exact commands selected in an edited Flow or a fresh admission.
+/// Retained Runs continue to execute their original pins.
+pub(crate) fn resolve_project_verifier_builds<'a>(
+  definition: &'a FlowDefinition,
+  choices: &octacity_server_factory::FactoryConfigurationChoices,
+  selected: impl Fn(
+    &'a octacity_server_factory::FlowNodeDefinition,
+  ) -> Option<&'a octacity_server_factory::FlowBuildBinding>,
+) -> Result<Vec<ProjectVerifierBuild>, ApplicationError> {
+  struct InstalledVerifier<'a> {
+    node: &'a FactoryKey,
+    key: FactoryDigest,
+    native: &'a octacity_server_factory::FactoryBuildPipelineContract,
+    command: &'a octacity_server_factory::FactoryBuildCommandContract,
+    plan: &'a octacity_server_factory::FactoryProjectVerification,
+  }
+
+  let mut baseline = None;
+  let mut candidate = None;
+  let mut builds = Vec::new();
+  for node in definition.nodes() {
+    let native = node
+      .build()
+      .and_then(|_| selected(node))
+      .and_then(|binding| choices.build_pipeline_contract(binding));
+    if !is_project_verifier(node) {
+      // v16 qualifies its exact tasks independently of a frozen check plan.
+      // Older OctaCity Flows also retain the requirement from the installed task.
+      let command = native.and_then(|native| native.command.as_ref());
+      if requires_project_verifier_environment(node, command) {
+        let (Some(native), Some(command)) = (native, command) else {
+          return Err(FactoryValidationDiagnostics::invalid_binding(
+            definition.reference(),
+            node.key(),
+            "/build/environment",
+          ));
+        };
+        builds.push(ProjectVerifierBuild {
+          build: native.build_configuration.clone(),
+          definition: definition.reference(),
+          pipeline_node: native.pipeline_node.clone(),
+          commands: vec![ProjectVerifierCommand::from_installed(node.key(), command)],
+          legacy_report_node: None,
+        });
+      }
+      continue;
+    }
+    let is_baseline = node.input_schema().is_some_and(is_project_baseline);
+    let invalid =
+      || FactoryValidationDiagnostics::invalid_binding(definition.reference(), node.key(), "/build/project_checks");
+    let native = native.ok_or_else(invalid)?;
+    let command = native.command.as_ref().ok_or_else(invalid)?;
+    let plan = command.project_verification.as_ref().ok_or_else(invalid)?;
+    if plan.baseline != is_baseline
+      || !is_baseline && node.input_binding().and_then(frozen_repository_checks) != Some(&plan.checks)
+    {
+      return Err(invalid());
+    }
+    let key = native.project_verifier_pair_key().ok_or_else(invalid)?;
+    let slot = if is_baseline { &mut baseline } else { &mut candidate };
+    if slot
+      .as_ref()
+      .is_some_and(|prior: &InstalledVerifier<'_>| prior.key != key)
+    {
+      return Err(invalid());
+    }
+    *slot = Some(InstalledVerifier {
+      node: node.key(),
+      key,
+      native,
+      command,
+      plan,
+    });
+  }
+  if baseline.as_ref().map(|plan| plan.key) != candidate.as_ref().map(|plan| plan.key) {
+    let plan = baseline.or(candidate).expect("one Project verifier was selected");
+    return Err(FactoryValidationDiagnostics::invalid_binding(
+      definition.reference(),
+      plan.node,
+      "/build/project_checks",
+    ));
+  }
+  let (Some(baseline), Some(candidate)) = (baseline, candidate) else {
+    return Ok(builds);
+  };
+  if let Some(octacity_server_factory::FactoryProtectedTestBuildContract::Verifier { author_profile, .. }) =
+    &candidate.native.protected_tests
+  {
+    let invalid = || {
+      FactoryValidationDiagnostics::invalid_binding(
+        definition.reference(),
+        candidate.node,
+        "/build/project_checks/classes",
+      )
+    };
+    let checks = parse_project_checks(&candidate.plan.checks).ok_or_else(invalid)?;
+    for author in choices
+      .build_pipeline_contracts()
+      .iter()
+      .filter(|author| &author.model_or_tool == author_profile)
+    {
+      if let Some(octacity_server_factory::FactoryProtectedTestBuildContract::Author { classes, .. }) =
+        &author.protected_tests
+      {
+        combined_verification_classes(classes, &checks).map_err(|_| invalid())?;
+      }
+    }
+  }
+  let legacy_report_node = [&baseline, &candidate]
+    .into_iter()
+    .find(|verifier| !verifier.plan.supports_current_report)
+    .map(|verifier| verifier.node.clone());
+  builds.push(ProjectVerifierBuild {
+    build: baseline.native.build_configuration.clone(),
+    definition: definition.reference(),
+    pipeline_node: baseline.native.pipeline_node.clone(),
+    commands: [baseline, candidate]
+      .into_iter()
+      .map(|plan| ProjectVerifierCommand::from_installed(plan.node, plan.command))
+      .collect(),
+    legacy_report_node,
+  });
+  Ok(builds)
+}
+
+pub(crate) fn frozen_repository_checks(binding: &FlowInputBinding) -> Option<&serde_json::Value> {
+  let FlowValueMapping::Object { fields } = binding.mapping().value() else {
+    return None;
+  };
+  fields.iter().find_map(|(key, mapping)| match mapping {
+    FlowValueMapping::Constant { value } if key.as_str() == "repository_checks" => Some(value),
+    _ => None,
+  })
 }
 
 pub(crate) fn requires_repository_targets(schema: &ImmutableReference) -> bool {
@@ -117,6 +358,31 @@ pub(crate) fn parse_repository_checks(
   Some(checks)
 }
 
+/// Project commands are installed argv vectors. Unlike the unittest contract,
+/// each command has one named outcome and supplies no per-module targets.
+pub(crate) fn parse_project_checks(value: &serde_json::Value) -> Option<Vec<RepositoryCheck>> {
+  let checks = parse_repository_checks(value, false)?;
+  let mut classes = BTreeSet::new();
+  checks
+    .iter()
+    .all(|check| classes.insert(&check.class))
+    .then_some(checks)
+}
+
+/// A report needs a distinct bounded row for every protected and Project class.
+pub(crate) fn combined_verification_classes(
+  protected: &[FactoryKey],
+  repository: &[RepositoryCheck],
+) -> Result<Vec<FactoryKey>, ApplicationError> {
+  let mut classes = protected.to_vec();
+  classes.extend(repository.iter().map(|check| check.class.clone()));
+  classes.sort();
+  if classes.len() > octacity_server_factory::MAX_TASK_ARTIFACTS || classes.windows(2).any(|p| p[0] == p[1]) {
+    return Err(ApplicationError::invalid());
+  }
+  Ok(classes)
+}
+
 /// Reads the literal repository requirement of a configured verification step.
 pub fn required_check_source<'a>(
   binding: Option<&'a FlowInputBinding>,
@@ -125,6 +391,9 @@ pub fn required_check_source<'a>(
   let Some(schema) = schema.filter(|schema| uses_repository_check_plan(schema)) else {
     return Ok(None);
   };
+  if uses_project_check_plan(schema) {
+    return Ok(None);
+  }
   let constant = |name| match binding.map(|binding| binding.mapping().value()) {
     Some(FlowValueMapping::Object { fields }) => fields.iter().find_map(|(key, mapping)| match mapping {
       FlowValueMapping::Constant { value } if key.as_str() == name => Some(value),

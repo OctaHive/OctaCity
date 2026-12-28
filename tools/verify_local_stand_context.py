@@ -98,6 +98,7 @@ REQUIRED_CONTEXT_PATHS = (
     "deployment/local-stand/server.Dockerfile",
     "deployment/local-stand/server-entrypoint.sh",
     "deployment/local-stand/delivery-ui-environment.mjs",
+    "deployment/local-stand/delivery-cargo-failure.mjs",
     "deployment/local-stand/staging-allowlist.json",
 )
 

@@ -300,11 +300,13 @@ fn delivery_public_check_contract_shares_text_bounds_and_retains_reviewer_requir
 #[test]
 fn delivery_diagnostics_releases_keep_the_published_review_preparation_reasons() {
   use crate::factory_node_test_support::fixtures::key;
-  use CommandPreparationFailure::{ApiExportFailed, OctaSourceUnavailable, RepositoryCheckPlanMismatch};
+  use CommandPreparationFailure::{
+    ApiExportFailed, OctaSourceUnavailable, RepositoryCheckPlanMismatch, SourcePreparationRejected,
+  };
   let (outside_review, review): (Vec<_>, Vec<_>) = CommandPreparationFailure::ALL.into_iter().partition(|reason| {
     matches!(
       reason,
-      ApiExportFailed | OctaSourceUnavailable | RepositoryCheckPlanMismatch
+      ApiExportFailed | OctaSourceUnavailable | RepositoryCheckPlanMismatch | SourcePreparationRejected
     )
   });
   let reasons = serde_json::to_value(review).unwrap();

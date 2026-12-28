@@ -1,3 +1,4 @@
+use crate::factory::execution::factory_code_sources::{ProjectVerifierBuild, resolve_project_verifier_builds};
 use octacity_server_domain::ProjectId;
 use octacity_server_factory::{BuildConfigurationRef, FactoryChoiceKind, ImmutableReference};
 pub use octacity_server_factory::{FactoryChoiceIdentity, FactoryChoiceMetadata};
@@ -508,7 +509,9 @@ pub(crate) fn permissions_selectable(
 pub(crate) enum FlowChoiceValidation {
   /// New Flow definitions must meet the current authoring contract.
   Authoring,
-  /// Readiness of an already published configuration uses its original publication contract.
+  /// Configuration authoring checks a legacy report against the selected publication.
+  RetainedFlow,
+  /// Readiness preserves legacy publication rules while checking current admission prerequisites.
   Retained,
 }
 
@@ -517,10 +520,11 @@ pub(crate) fn validate_flow_choices(
   choices: &octacity_server_factory::FactoryConfigurationChoices,
   prefix: &str,
   validation: FlowChoiceValidation,
-) -> Result<(), ApplicationError> {
+) -> Result<Vec<ProjectVerifierBuild>, ApplicationError> {
   use crate::factory::validation::factory_verification_supplement::QualifiedFlowBindings;
   use octacity_server_factory::{FactoryChoiceKind, FlowGateProgram};
   let mut qualified = QualifiedFlowBindings::new();
+  let mut verifier_builds = Vec::new();
   let entries = choices.entries();
   let selectable = |kind, reference: &ImmutableReference| {
     entries
@@ -580,7 +584,7 @@ pub(crate) fn validate_flow_choices(
           action,
           choices,
           &flow.data_schemas,
-          validation == FlowChoiceValidation::Authoring,
+          validation != FlowChoiceValidation::Retained,
         )
         .map_err(|field| {
           if field == "/action/target" {
@@ -635,7 +639,7 @@ pub(crate) fn validate_flow_choices(
           "/build",
         ));
       }
-      if validation == FlowChoiceValidation::Authoring
+      if validation != FlowChoiceValidation::Retained
         && bindings.iter().flat_map(|build| &build.evidence).any(|output| {
           output.output_kind() == octacity_server_factory::EvidenceOutputKind::Report
             && !flow
@@ -668,6 +672,15 @@ pub(crate) fn validate_flow_choices(
       }
       qualified.insert((definition.reference(), node.key().clone()), bindings);
     }
+    let builds = resolve_project_verifier_builds(definition, choices, |node| {
+      qualified.get(&(definition.reference(), node.key().clone()))?.first()
+    })?;
+    if validation == FlowChoiceValidation::Authoring
+      && let Some(error) = builds.iter().find_map(ProjectVerifierBuild::legacy_report_error)
+    {
+      return Err(error);
+    }
+    verifier_builds.extend(builds);
   }
   crate::factory::validation::factory_verification_supplement::validate_verification_capabilities(
     flow, choices, &qualified,
@@ -675,7 +688,7 @@ pub(crate) fn validate_flow_choices(
   // Extension parameters are bounded data owned by the exact plugin/policy contract.
   // They never acquire authority from their JSON field names. Typed Build bindings,
   // capabilities and permission ceilings above carry the graph's selectable authority.
-  Ok(())
+  Ok(verifier_builds)
 }
 
 pub(crate) async fn require_visible_reference(

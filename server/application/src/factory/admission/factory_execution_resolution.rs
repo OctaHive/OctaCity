@@ -1,4 +1,8 @@
 //! Resolve once against one owned catalog value; installation updates cannot mix slots.
+use crate::factory::execution::factory_code_sources::{
+  ProjectVerifierBuild, qualify_project_verifier_builds, requires_project_verifier_environment,
+  resolve_project_verifier_builds,
+};
 use crate::{ApplicationError, FactoryValidationDiagnostics};
 use octacity_server_factory::{
   AdmittedFlow, FactoryConfigurationChoices, FlowBuildBinding, FlowDefinitionRef, FlowExecutionBinding,
@@ -14,31 +18,43 @@ pub(crate) async fn resolve_installed(
 ) -> Result<AdmittedFlow, ApplicationError> {
   crate::factory::validation::factory_access_profile_compatibility::validate_admitted(&flow)?;
   let requires_catalog = !flow.execution_requirements().is_empty();
+  let project_verification = flow.closure().definitions().iter().any(|definition| {
+    definition
+      .nodes()
+      .iter()
+      .any(|node| requires_project_verifier_environment(node, None))
+  });
   let Some(catalog) = catalog else {
-    return if requires_catalog { Err(unavailable()) } else { Ok(flow) };
-  };
-  let flow = if requires_catalog || !flow.exact_command_requirements().is_empty() {
-    let availability = if requires_catalog {
-      catalog.factory_configuration_availability(project).await?
+    return if requires_catalog || project_verification {
+      Err(unavailable())
     } else {
-      // Exact commands do not depend on Project Runtime settings for their elapsed ceiling.
-      catalog.factory_configuration_installation(project).await?
+      Ok(flow)
     };
-    match availability {
-      octacity_server_store::FactoryConfigurationAvailability::Available(choices) => resolve(flow, &choices)?,
-      _ if requires_catalog => return Err(unavailable()),
-      _ => flow,
-    }
-  } else {
-    flow
   };
-  freeze_environments(flow, catalog, project).await
+  let (flow, verifier_builds) =
+    if requires_catalog || project_verification || !flow.exact_command_requirements().is_empty() {
+      let availability = if requires_catalog {
+        catalog.factory_configuration_availability(project).await?
+      } else {
+        // Exact commands do not depend on Project Runtime settings for their elapsed ceiling.
+        catalog.factory_configuration_installation(project).await?
+      };
+      match availability {
+        octacity_server_store::FactoryConfigurationAvailability::Available(choices) => resolve(flow, &choices)?,
+        _ if requires_catalog || project_verification => return Err(unavailable()),
+        _ => (flow, Vec::new()),
+      }
+    } else {
+      (flow, Vec::new())
+    };
+  freeze_environments(flow, catalog, project, &verifier_builds).await
 }
 
 async fn freeze_environments(
   flow: AdmittedFlow,
   catalog: &dyn octacity_server_store::FactoryConfigurationStore,
   project: octacity_server_domain::ProjectId,
+  verifier_builds: &[ProjectVerifierBuild],
 ) -> Result<AdmittedFlow, ApplicationError> {
   let mut pins = flow.execution_bindings().to_vec();
   let resolved = pins
@@ -66,11 +82,15 @@ async fn freeze_environments(
     return Err(unavailable());
   }
   let environments: BTreeMap<_, _> = builds.into_iter().zip(environments).collect();
+  qualify_project_verifier_builds(catalog, verifier_builds, |build| {
+    environments.get(build).and_then(Option::as_ref)
+  })?;
   for pin in &mut pins {
     pin.environment = environments
       .get(&pin.binding.build_configuration)
       .ok_or_else(unavailable)?
-      .clone();
+      .as_ref()
+      .map(|environment| environment.pin.clone());
   }
   pins.retain(|pin| {
     pin.binding.execution_contract.is_some() || pin.command_elapsed_limit_millis.is_some() || pin.environment.is_some()
@@ -78,10 +98,10 @@ async fn freeze_environments(
   flow.with_execution_bindings(pins).map_err(|_| unavailable())
 }
 
-pub(super) fn resolve(
+fn resolve(
   flow: AdmittedFlow,
   choices: &FactoryConfigurationChoices,
-) -> Result<AdmittedFlow, ApplicationError> {
+) -> Result<(AdmittedFlow, Vec<ProjectVerifierBuild>), ApplicationError> {
   let mut pins = flow.execution_requirements();
   for pin in &mut pins {
     let node = flow
@@ -96,7 +116,19 @@ pub(super) fn resolve(
     pin.command_elapsed_limit_millis = Some(command.elapsed_limit_millis());
     Some(pin)
   }));
-  flow.with_execution_bindings(pins).map_err(|_| unavailable())
+  let mut verifier_builds = Vec::new();
+  for definition in flow.closure().definitions() {
+    // Admission qualifies the published pair without adopting a new report contract.
+    verifier_builds.extend(resolve_project_verifier_builds(definition, choices, |node| {
+      pins
+        .iter()
+        .find(|pin| pin.definition == definition.reference() && &pin.node == node.key() && pin.candidate.is_none())
+        .map(|pin| &pin.binding)
+        .or_else(|| node.build())
+    })?);
+  }
+  let flow = flow.with_execution_bindings(pins).map_err(|_| unavailable())?;
+  Ok((flow, verifier_builds))
 }
 /// Node bindings for authoring and readiness, resolved with the same rules as Run admission.
 pub(crate) fn resolve_node_build_bindings(

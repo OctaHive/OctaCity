@@ -37,6 +37,12 @@ pub fn delivery_v15_template_fixture() -> FlowDefinitionTemplate {
   delivery_template_fixture(release::OCTACITY_DELIVERY_REWORK_PUBLICATION)
 }
 
+/// Resolves the Project-checked Delivery graph for shared Factory tests.
+#[cfg(any(test, feature = "test-support"))]
+pub fn delivery_v17_template_fixture() -> FlowDefinitionTemplate {
+  delivery_template_fixture(release::PROJECT_CHECK_DELIVERY)
+}
+
 #[cfg(any(test, feature = "test-support"))]
 fn delivery_template_fixture(release: release::Release) -> FlowDefinitionTemplate {
   let (mut template, _) = release.load().unwrap();
@@ -578,7 +584,25 @@ impl<S: FactoryConfigurationStore + octacity_server_store::FactoryRoleProfileSto
     }) {
       return Ok(result.unavailable(format!("/commands/{alias}")));
     }
-    let command_bindings = match publication {
+    if release.require_project_environments
+      && let Some(alias) = delivery::incompatible_project_environment(
+        self.store.as_ref(),
+        self.policy.as_ref(),
+        context,
+        query.project_id,
+        &p.commands,
+        &choices,
+      )
+      .await?
+    {
+      return Ok(result.unavailable(format!("/commands/{alias}/environment")));
+    }
+    if release.require_project_checks
+      && let Err(path) = delivery::bind_project_check_plan(&mut template, &p.commands, &choices)
+    {
+      return Ok(result.unavailable(path));
+    }
+    let mut command_bindings = match publication {
       Some((publication, publisher)) => {
         match delivery::bind_installed_steps(
           &mut template,
@@ -593,6 +617,13 @@ impl<S: FactoryConfigurationStore + octacity_server_store::FactoryRoleProfileSto
       }
       None => Default::default(),
     };
+    if release.require_project_environments {
+      // Publication qualifies a specific Project policy through an immutable Build.
+      // A newer installation must be adopted by publishing another Flow version.
+      for build in command_bindings.values_mut() {
+        build.execution_contract = None;
+      }
+    }
     if let Some(predecessor) = p.accepted_predecessor.as_ref().filter(|_| delivery) {
       let Some(reader) = &self.flows else {
         return Ok(result.unavailable("/accepted_predecessor"));

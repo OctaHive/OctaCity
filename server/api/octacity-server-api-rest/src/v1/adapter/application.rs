@@ -65,6 +65,10 @@ type ProjectPolicyPublish =
   dyn AuthorizedManagementCommandHandler<PublishProjectPolicyCommand, Error = ApplicationError>;
 type ProjectPolicyGet =
   dyn AuthorizedManagementQueryHandler<octacity_server_application::GetProjectPolicyQuery, Error = ApplicationError>;
+type ProjectEnvironmentBindingsGet = dyn AuthorizedManagementQueryHandler<
+    octacity_server_application::GetProjectEnvironmentBindingsQuery,
+    Error = ApplicationError,
+  >;
 type TriggerDefinitionCreate =
   dyn AuthorizedManagementCommandHandler<CreateTriggerDefinitionCommand, Error = ApplicationError>;
 type TriggerDefinitionList =
@@ -359,6 +363,7 @@ impl BuildManagementApplication {
 pub struct DefinitionManagementApplication {
   pub(super) publish_project_policy: Arc<ProjectPolicyPublish>,
   pub(super) get_project_policy: Arc<ProjectPolicyGet>,
+  pub(super) get_project_environment_bindings: Arc<ProjectEnvironmentBindingsGet>,
   pub(super) create_trigger: Arc<TriggerDefinitionCreate>,
   pub(super) get_manual_trigger: Arc<ManualTriggerDefinitionGet>,
   pub(super) list_triggers: Arc<TriggerDefinitionList>,
@@ -433,11 +438,15 @@ impl DefinitionManagementApplication {
     Q: AuthorizedManagementQueryHandler<ListProjectTriggerDefinitionsQuery, Error = ApplicationError>
       + AuthorizedManagementQueryHandler<GetManualTriggerDefinitionQuery, Error = ApplicationError>
       + AuthorizedManagementQueryHandler<octacity_server_application::GetProjectPolicyQuery, Error = ApplicationError>
-      + 'static,
+      + AuthorizedManagementQueryHandler<
+        octacity_server_application::GetProjectEnvironmentBindingsQuery,
+        Error = ApplicationError,
+      > + 'static,
   {
     Self {
       publish_project_policy: definitions.clone(),
       get_project_policy: queries.clone(),
+      get_project_environment_bindings: queries.clone(),
       create_trigger: definitions,
       get_manual_trigger: queries.clone(),
       list_triggers: queries,

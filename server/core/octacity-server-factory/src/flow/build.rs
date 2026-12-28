@@ -16,6 +16,8 @@ pub enum CommandPreparationFailure {
   OctaSourceUnavailable,
   /// Cargo could not resolve, build, or run the target revision's locked offline OpenAPI exporter.
   ApiExportFailed,
+  /// Preparation confirmed a source defect before verification checks could start.
+  SourcePreparationRejected,
   /// Environment preparation exhausted its execution deadline.
   PreparationTimedOut,
   /// Target preparation exhausted the Job's writable workspace, not host storage.
@@ -40,12 +42,13 @@ pub enum CommandPreparationFailure {
 
 impl CommandPreparationFailure {
   /// The finite report vocabulary, reused by schema publishers.
-  pub const ALL: [Self; 15] = [
+  pub const ALL: [Self; 16] = [
     Self::DependencyMismatch,
     Self::GeneratedContractMismatch,
     Self::ToolchainUnavailable,
     Self::OctaSourceUnavailable,
     Self::ApiExportFailed,
+    Self::SourcePreparationRejected,
     Self::PreparationTimedOut,
     Self::WorkspaceExhausted,
     Self::CheckExecutionFailed,

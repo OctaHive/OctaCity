@@ -614,7 +614,8 @@ factory_dependency_hosts = ["packages.example"]
 
 Replace the example `managed_task_digest` with the installed Build/Pipeline
 catalog entry's `command.task_digest` for a Command step or
-`compilation.task_digest` for a Codex step. The environment uses the installed
+`compilation.task_digest` for a Codex step when the binding selects one managed
+program. The environment uses the installed
 task digest before any Role Profile derivation. Readiness and Build preparation
 compare that installed digest with the environment binding before any repository
 files are read. Readiness reports at most one `environment` observation per Flow
@@ -625,10 +626,12 @@ Readiness reads each exact Build Configuration and Project policy version
 once per request. It checks access to the Build Configuration and Pipeline
 before using their facts and again before returning the report. The
 remediation identifies the need to restore the dependency adapter, review source allowlists or review the
-environment binding. Existing environment contracts without the field still
-decode and can resume when their reviewed task names match the retained managed
-program. Their readiness remains unconfirmed until the digest is supplied in a
-reviewed version. Flows without environment bindings keep their existing behavior.
+environment binding. A contract without `managed_task_digest` compares
+`execution.commands` with the installed command's exact task list at readiness.
+Readiness reports `dependency_invocation_unverified` when it lacks the digest or
+task list required by that binding. Preparation can qualify the contract once it
+has the selected tasks. Flows without environment bindings keep their existing
+behavior.
 
 The selected file uses this format. Supply each artifact's exact byte length
 and lowercase SHA-256 from the approved release.
@@ -668,6 +671,106 @@ Each Job receives only the verified files selected for its Pipeline node under
 and requires read-only protected inputs. Checks consume these files in their
 existing isolated environment. The server fetcher handles immutable files and
 does not execute package installers or unpack archives.
+
+#### Node.js verification with a pinned package
+
+For Delivery v17, install two command profiles for the same Project and exact
+Build Configuration. One produces the baseline observation. The other produces
+the v17 candidate verification report. Both use the same isolated runner, its
+execution settings, the same protected-test author and ordered check plan.
+Choose Project check names that are distinct from the author's protected
+classes. Report metadata can differ between the two commands. A Node.js project
+can install this plan in both commands without Rust, pnpm or Chromium.
+New offline UI baselines that prepare OpenAPI use observation report v5. It
+can record a source rejection before the first check starts. A published v17
+Flow with a v4 baseline can still admit Runs with its original report contract.
+Operators can update manual limits in its Configuration using the same pinned
+Flow or select that published version again after moving to a Flow with v5.
+
+```json
+[{"class":"repository.node","argv":["node","--test","./public/contract.test.mjs"]}]
+```
+
+For `node --test` and `nodejs --test`, the verifier uses its installed Node
+runtime from the pinned image and selects its own reporter. An explicit path
+must resolve to the same executable. Process isolation keeps the test workers
+separate from the bounded verdict channel. It reads the verdict on that channel
+from test output and requires a passing test in a test worker's summary. Loading an
+empty file and discovering zero tests both fail the required check, as does a
+suite with every test skipped. The verifier reads option syntax from the
+installed Node executable. Test selection flags still apply, including CLI
+options written with underscores. The verifier also accepts V8's
+`--max-old-space-size=256` option. Use setup imports or hooks inside the test
+files. Options that load checkout code or configuration in the report process,
+including `--test-global-setup`, `--import`, and `--require`, leave the check
+indeterminate. `--test=true` uses the same verifier report
+as `--test`. A missing completion report is indeterminate. Arguments after a
+regular script's path are passed to that script, including `--test`. An
+explicitly selected test file missing from the source is a test load failure,
+including broken symlinks and paths whose parent has become a file. A symlink
+from an explicit checkout path must resolve inside that checkout. The
+reporter distinguishes module loading failures, missing browsers and interrupted
+workers from failed test assertions.
+
+The Build uses a reviewed Linux ARM64 Node.js verifier image with the tools
+needed for check isolation. Set its `runtime.immutable_image` and the policy's
+`base_image` to the same digest-qualified reference. Use the same `test`
+Pipeline node and execution template in both commands. The Pipeline must contain
+only that node. The baseline and
+candidate programs have distinct task digests. The shared binding therefore
+selects the exact command list through `execution.commands` and omits
+`managed_task_digest`, as the stand installer does for its shared verifier
+Build. Preset resolution, Flow publication and new Run admission verify both
+commands against the selected node's contract and the installed dependency
+source policy. A digest pinned to one program rejects the other command.
+
+Add `registry.npmjs.org` to the Server's `factory_dependency_hosts`. In the
+reviewed Project policy binding, use the `https-sha256` adapter and set
+`allowed_sources` to `["registry.npmjs.org"]` and `dependency_inputs` to
+`[{"path":"dependencies.lock.json","source":"registry.npmjs.org"}]`. Publish
+the Build with networking disabled and bind its `test` node to that exact
+Project policy version. Commit the reviewed manifest in the target repository.
+For example, the v17 Node.js qualification used this pinned package.
+
+```json
+{
+  "version": 1,
+  "files": [
+    {
+      "name": "is-number",
+      "url": "https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz",
+      "size_bytes": 3730,
+      "sha256": "7b75c1057198cf97696909a9bee176c9c5e9bcb5b03bf3ecef2f484defadd51e"
+    }
+  ]
+}
+```
+
+The v17 verifier exposes only the prepared package tree to the checks through
+`OCTACITY_PREPARED_DEPENDENCIES`. In this example the package is at
+`$OCTACITY_PREPARED_DEPENDENCIES/node-test-inputs/pkg-is-number.bin`. If the
+check requires an unpacked package, configure it to unpack the verified bytes
+into private scratch. Cover every artifact the check needs in the manifest or
+the pinned image. The verifier supplies the files without running `npm install`.
+
+Resolve **Ticket delivery · Project checks · v17** with the two installed
+commands. `/commands/<alias>/environment` identifies an incompatible Build
+binding or source prerequisite. `/commands/<alias>/checks` identifies a
+missing or incompatible mandatory plan. Review the draft, publish the Flow,
+then publish a Configuration version selecting it. Keep the existing source
+scope and manual limits where they apply. Readiness checks both verifier
+commands against the saved Build and reviewed Project environment in the
+authorized placement observation. Both verifier steps reuse the same Build
+qualification and record their own command compatibility. Managed Source and automated PR rework resolve new Runs with the
+same installation catalog. Retained Runs continue to use their pinned
+commands and limits. Newly published v17 Flows can classify a confirmed source
+rejection from OpenAPI preparation while recording the unexecuted checks as
+indeterminate.
+The replacement still needs fresh review and passing checks before publication.
+For OctaCity's prebuilt setup, see
+[Project-managed Delivery verification](local-stand.md#project-managed-delivery-verification).
+
+#### Cache reuse and retained inputs
 
 Command and Codex Builds reuse complete, verified package sets for the same
 Project, pinned preparation contract and exact
@@ -727,6 +830,14 @@ original deadline. Compiler cleanup claims due inputs under the Run lock used
 by publication. It replaces the payload at its final address with an empty S3
 retirement marker and deletes any legacy upload staging object. The marker
 prevents a late conditional PUT from restoring the payload after retirement.
+
+Budget object storage for a protected-input publication per Build, including
+on a cache hit. Package reuse saves registry transfers. The native Agent image
+cache and ordinary Octa action cache have separate storage and retention rules.
+Keep the Run's immutable publications and required image archives when making
+room on disk. A Server restart discards the in-memory cache and still permits
+reuse of the preserved verified publications. An authorization change can
+block a hit even while the bytes remain available.
 
 The S3 compiler probe uses the same configured `objects/` prefix and key layout
 as publication. It creates a payload with a conditional PUT, replaces it
@@ -824,6 +935,28 @@ operation. An unresolved thin-pack delta rejects the bundle if the clone's objec
 store is complete. If the clone uses a promisor remote, the missing object can still be a source availability
 issue and the operation remains retryable. Replay still applies the current
 source policy.
+
+#### Diagnose a preparation refusal
+
+Start with the exact failed step in Run details. Check `execution_failure.preparation_failure`
+for Server-side preparation before Job creation. When a Job starts preparing its guest,
+use `execution_failure.environment_failure` and the linked Agent activity. If the
+verifier executed, inspect the baseline or candidate report for the failed class
+and any verifier `preparation_failure`. Each has a different recovery path.
+
+| Server preparation code | What to check |
+| --- | --- |
+| `dependency_adapter_unavailable`, `dependency_source_denied` | Compare the adapter reference, the reviewed binding's sources and the active `factory_dependency_hosts`. Check exact HTTPS origins and redirects. A cached set still requires authorization. |
+| `dependency_invocation_mismatch` | Compare the installed command with the original Build's Pipeline task and reviewed binding. Publish a new reviewed configuration for a changed contract. |
+| `dependency_manifest_invalid`, `dependency_candidate_invalid` | Check the lockfile at the Build's exact revision or restore the original candidate Git bundle. Verify its retained identity and ancestry. |
+| `dependency_integrity_mismatch`, `dependency_download_unavailable`, `dependency_download_interrupted` | Verify the trusted object's availability, length and SHA-256. Inspect retained storage if the Build already published inputs. |
+| `dependency_resource_limit`, `dependency_preparation_timeout` | Compare preparation bytes, input slots and remaining time. Check Git or object-storage latency before changing the time limit. |
+
+Retry the saved step after restoring its exact inputs or required service if the
+Run allows retry. To change authority, the toolchain or an immutable limit,
+publish a reviewed version for a new Run. A lost acknowledgement can recover the
+original publication while its execution window permits it. Avoid editing
+registry permissions or a lockfile solely to suppress a recorded integrity error.
 
 ### Pipeline goals and process criteria
 
@@ -1863,12 +1996,13 @@ The failed step and ordinary Build links keep their original execution identity.
 Reloading the page reads the persisted diagnosis; it does not infer a cause from
 missing model artifacts or translate arbitrary backend text.
 
-For Factory-stand `image_not_cached`, prepare/update the stand so it restores the
-pinned image from its retained archive, then retry the Issue yourself. Pipeline
-bindings do not need editing for this host-cache repair. An old Run that retained
-only a generic cause stays generic; private Agent logs may still explain it.
-See [environment preparation refusals](agent.md#environment-preparation-refusals)
-for the operator policy and the stale image-catalog failure.
+For Factory-stand `image_not_cached`, restore the archive and receipt for the
+exact pinned image if the Agent has no verified cache entry. Resume or retry
+the original Run when supported. The Agent restores the image when the Job
+needs it. An old Run that retained only a generic cause keeps that diagnosis.
+Inspect the private Agent logs for additional detail. See
+[recovery after a worker cache reset](local-stand.md#a-saved-run-cannot-find-its-guest-after-a-worker-cache-reset)
+and [Agent environment preparation refusals](agent.md#environment-preparation-refusals).
 
 ## Provider failure, cancellation and recovery
 

@@ -67,22 +67,43 @@ pub(crate) fn qualify_dependency_contract(
   contract: &EnvironmentPreparationContract,
   fetcher: Option<&dyn FactoryDependencyFetcher>,
 ) -> Result<(), FlowPreparationFailure> {
+  qualify_dependency_sources(contract, |host| fetcher.map(|fetcher| fetcher.allows(host)))
+}
+
+fn qualify_dependency_sources(
+  contract: &EnvironmentPreparationContract,
+  available: impl Fn(&NetworkHost) -> Option<bool>,
+) -> Result<(), FlowPreparationFailure> {
   use FlowPreparationFailure::*;
   if contract.dependency_inputs.is_empty() {
     return Ok(());
   }
-  let fetcher = fetcher.ok_or(DependencyAdapterUnavailable)?;
   if contract.adapter.as_ref() != Some(&https_dependency_adapter()) {
     return Err(DependencyAdapterUnavailable);
   }
-  if contract
-    .dependency_inputs
-    .iter()
-    .any(|file| !fetcher.allows(&file.source))
-  {
-    return Err(DependencySourceDenied);
+  for file in &contract.dependency_inputs {
+    if !available(&file.source).ok_or(DependencyAdapterUnavailable)? {
+      return Err(DependencySourceDenied);
+    }
   }
   Ok(())
+}
+
+/// One prerequisite for presets, Flow authoring and fresh Run admission.
+pub(crate) fn qualifies_project_verifier_environment(
+  contract: Option<&EnvironmentPreparationContract>,
+  task_digest: FactoryDigest,
+  tasks: &[String],
+  available: impl Fn(&NetworkHost) -> Option<bool>,
+) -> bool {
+  contract.is_some_and(|contract| {
+    qualify_dependency_sources(contract, available).is_ok()
+      && matches_dependency_invocation(
+        contract,
+        Some(task_digest),
+        Some(&tasks.iter().map(String::as_str).collect::<Vec<_>>()),
+      ) == Some(true)
+  })
 }
 
 /// Compares the same installed task at readiness and preparation. Historical

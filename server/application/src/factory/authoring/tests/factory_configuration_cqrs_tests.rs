@@ -344,6 +344,267 @@ fn configuration_replacement_previews_measure_the_next_publication_version() {
   });
 }
 
+#[test]
+fn current_project_baseline_configuration_saves_and_previews_without_history() {
+  use crate::factory::execution::tests::factory_requirements_tests::ticket_delivery::{
+    configure_delivery_development, delivery_admission_choices_with_report, project_delivery_template,
+    project_verifier_environment_fixture,
+  };
+  use octacity_server_factory::FactoryFlowConfiguration;
+  run_ready(async {
+    let work = octacity_server_store::testing::factory_node_journal_contract_fixture()
+      .admission
+      .work;
+    let (admission, _) = configure_delivery_development(project_delivery_template(), "small", work, false);
+    let choices =
+      delivery_admission_choices_with_report(&admission, FactoryConfigurationChoiceEntries::default(), true);
+    let admitted = &admission.flow;
+    let project_id = admission.work.configuration().project_id();
+    let flow = FactoryFlowConfiguration::new(
+      admitted.closure().clone(),
+      admitted.limits().clone(),
+      admitted.data_schemas().to_vec(),
+      admitted.pool_settings().clone(),
+    )
+    .unwrap();
+    let build = &flow
+      .closure
+      .definition(flow.closure.root())
+      .unwrap()
+      .node(&key("tests_on_base"))
+      .unwrap()
+      .build()
+      .unwrap()
+      .build_configuration;
+    let store = Arc::new(InMemoryFactoryConfigurationStore::new());
+    store.seed_project(project_id).unwrap();
+    store.enable_project(project_id, choices.clone()).unwrap();
+    store
+      .seed_factory_build_environment_contracts(build, project_verifier_environment_fixture("test", None))
+      .unwrap();
+    let mut history = PublicationChoices::for_validation(choices);
+    history.history_available = false;
+    let handlers = FactoryConfigurationHandlers::new(store.clone()).with_published_flows(Arc::new(history));
+    let mut draft = FactoryConfigurationDraft {
+      admission_policy: key("manual-launch").into(),
+      permission_ceiling: key("delivery-access").into(),
+      flow: Some(flow.clone()),
+      wip_limits: admitted.wip_limits(),
+      hard_budget: admitted.limits().budget(),
+      enabled: true,
+    };
+    let id = FactoryConfigurationId::generate();
+    let saved = command(
+      &handlers,
+      CreateFactoryConfigurationCommand {
+        id,
+        project_id,
+        definition_digest: digest(24),
+        draft: draft.clone(),
+        idempotency_key: idempotency("create-delivery-with-current-report"),
+        published_at: time(2),
+      },
+    )
+    .await
+    .unwrap();
+    assert_eq!(saved.configuration.configuration.flow(), &flow);
+    store.set_configuration_history_unavailable_fixture().unwrap();
+    let wip = draft.wip_limits;
+    draft.wip_limits = FactoryWipLimits::new(wip.max_active_runs() + 1, wip.max_active_nodes()).unwrap();
+    let preview = query(
+      &handlers,
+      ValidateFactoryConfigurationQuery {
+        expected_current_version: Some(FactoryConfigurationVersion::INITIAL),
+        id,
+        project_id,
+        definition_digest: digest(25),
+        draft: draft.clone(),
+      },
+    )
+    .await
+    .unwrap();
+    assert_eq!(preview.configuration.flow(), &flow);
+    assert_eq!(preview.configuration.wip_limits(), draft.wip_limits);
+  });
+}
+
+#[test]
+fn configuration_can_edit_limits_and_return_to_a_published_v4_baseline() {
+  use crate::factory::execution::tests::factory_requirements_tests::ticket_delivery::{
+    configure_delivery_development, delivery_admission_choices_with_report, project_delivery_template,
+    project_verifier_environment_fixture,
+  };
+  use octacity_server_factory::{
+    FactoryConfiguration, FactoryFlowConfiguration, FactoryText, PinnedFlowDefinitionClosure,
+  };
+  use octacity_server_store::{PublishedFactoryConfiguration, PublishedFactoryFlowDefinition};
+  run_ready(async {
+    let work = octacity_server_store::testing::factory_node_journal_contract_fixture()
+      .admission
+      .work;
+    let (admission, _) = configure_delivery_development(project_delivery_template(), "small", work, false);
+    let choices =
+      delivery_admission_choices_with_report(&admission, FactoryConfigurationChoiceEntries::default(), false);
+    let admitted = &admission.flow;
+    let reference = admission.work.configuration();
+    let (id, project_id, version) = (reference.id(), reference.project_id(), reference.version());
+    let flow = FactoryFlowConfiguration::new(
+      admitted.closure().clone(),
+      admitted.limits().clone(),
+      admitted.data_schemas().to_vec(),
+      admitted.pool_settings().clone(),
+    )
+    .unwrap();
+    let definition = flow.closure.definition(flow.closure.root()).unwrap();
+    let build = &definition
+      .node(&key("tests_on_base"))
+      .unwrap()
+      .build()
+      .unwrap()
+      .build_configuration;
+    let mut draft = FactoryConfigurationDraft {
+      admission_policy: key("manual-launch").into(),
+      permission_ceiling: key("delivery-access").into(),
+      flow: Some(flow.clone()),
+      wip_limits: admitted.wip_limits(),
+      hard_budget: admitted.limits().budget(),
+      enabled: true,
+    };
+    let current = FactoryConfiguration::publish(
+      id,
+      version,
+      project_id,
+      reference.definition_digest(),
+      draft.clone(),
+      &choices,
+    )
+    .unwrap();
+    let store = Arc::new(InMemoryFactoryConfigurationStore::new());
+    store.seed_project(project_id).unwrap();
+    store.enable_project(project_id, choices.clone()).unwrap();
+    store
+      .seed_factory_build_environment_contracts(build, project_verifier_environment_fixture("test", None))
+      .unwrap();
+    store
+      .seed_factory_configuration_version(PublishedFactoryConfiguration {
+        configuration: current,
+        published_at: time(1),
+      })
+      .unwrap();
+    let wip = draft.wip_limits;
+    draft.wip_limits = FactoryWipLimits::new(wip.max_active_runs() + 1, wip.max_active_nodes()).unwrap();
+    let flow_store =
+      PublicationChoices::for_validation(choices.clone()).with_predecessor(PublishedFactoryFlowDefinition {
+        project_id,
+        flow: flow.clone(),
+        published_at: time(1),
+      });
+    let handlers = FactoryConfigurationHandlers::new(store.clone()).with_published_flows(Arc::new(flow_store));
+    let preview = query(
+      &handlers,
+      ValidateFactoryConfigurationQuery {
+        expected_current_version: Some(version),
+        id,
+        project_id,
+        definition_digest: digest(24),
+        draft: draft.clone(),
+      },
+    )
+    .await
+    .unwrap();
+    assert_eq!(preview.configuration.flow(), &flow);
+    let updated = command(
+      &handlers,
+      ReplaceFactoryConfigurationCommand {
+        id,
+        expected_current_version: version,
+        definition_digest: digest(24),
+        draft: draft.clone(),
+        idempotency_key: idempotency("replace-delivery-v17-limits"),
+        published_at: time(2),
+      },
+    )
+    .await
+    .unwrap()
+    .configuration
+    .configuration;
+    assert_eq!(updated.flow(), &flow);
+    assert_eq!(updated.wip_limits(), draft.wip_limits);
+
+    let renamed = definition
+      .clone()
+      .with_name(Some(FactoryText::new("Different Flow").unwrap()))
+      .unwrap();
+    let mut different = flow.clone();
+    different.closure = PinnedFlowDefinitionClosure::new(renamed.reference(), vec![renamed]).unwrap();
+    let other_draft = FactoryConfigurationDraft {
+      flow: Some(different),
+      ..draft.clone()
+    };
+    let unpublished = query(
+      &handlers,
+      ValidateFactoryConfigurationQuery {
+        expected_current_version: None,
+        id: FactoryConfigurationId::generate(),
+        project_id,
+        definition_digest: digest(25),
+        draft: other_draft.clone(),
+      },
+    )
+    .await;
+    assert!(
+      matches!(unpublished, Err(crate::ApplicationError::FactoryValidation(ref diagnostics))
+      if diagnostics.errors[0].field == "/build/project_checks")
+    );
+
+    let switched_version = FactoryConfigurationVersion::new(updated.reference().version().get() + 1).unwrap();
+    let switched = updated
+      .replace(switched_version, digest(25), other_draft, &choices)
+      .unwrap();
+    store
+      .seed_factory_configuration_version(PublishedFactoryConfiguration {
+        configuration: switched,
+        published_at: time(3),
+      })
+      .unwrap();
+    let rollback = ValidateFactoryConfigurationQuery {
+      expected_current_version: Some(switched_version),
+      id,
+      project_id,
+      definition_digest: digest(26),
+      draft,
+    };
+    let preview = query(&handlers, rollback.clone()).await.unwrap();
+    let restored = command(
+      &handlers,
+      ReplaceFactoryConfigurationCommand {
+        id,
+        expected_current_version: switched_version,
+        definition_digest: rollback.definition_digest,
+        draft: rollback.draft,
+        idempotency_key: idempotency("restore-published-v4-flow"),
+        published_at: time(4),
+      },
+    )
+    .await
+    .unwrap()
+    .configuration
+    .configuration;
+    assert_eq!(restored, preview.configuration);
+    assert_eq!(restored.flow(), &flow);
+    assert_eq!(restored.wip_limits(), updated.wip_limits());
+    let fresh =
+      crate::factory::admission::resolve_execution_dependencies(admitted.clone(), Some(store.as_ref()), project_id)
+        .await
+        .unwrap();
+    assert!(
+      fresh
+        .execution_binding(definition.reference(), &key("tests_on_base"), None)
+        .is_ok()
+    );
+  });
+}
+
 fn fixture(build_project_id: ProjectId) -> Fixture {
   let choices = FactoryConfigurationChoices::try_new(FactoryConfigurationChoiceEntries {
     references: vec![

@@ -353,6 +353,21 @@ impl PrepareFactoryEnvironment<'_> {
       })
     };
     use octacity_protocol::ProtectedInputManifestV3;
+    let schema = self.intent.input().payload().schema();
+    use super::factory_code_sources::{is_project_baseline, uses_project_check_plan};
+    if is_project_baseline(schema) || uses_project_check_plan(schema) {
+      // Only verified dependency inputs may be visible to repository commands
+      // when the rest of the protected input tree is hidden by the verifier.
+      let directory = format!(
+        "{}/{DEPENDENCY_INPUT_DIRECTORY}",
+        octacity_protocol::PROTECTED_INPUT_ROOT
+      );
+      validate(ProtectedInputManifestV3::validate_destinations(
+        compiler()
+          .chain(existing.iter().map(|input| input.destination.as_str()))
+          .chain([directory.as_str()]),
+      ))?;
+    }
     validate(ProtectedInputManifestV3::validate_destinations(
       compiler()
         .chain([private.as_str()])
@@ -945,7 +960,10 @@ pub(crate) async fn prepare_environment(
   }
 }
 
-fn environment_pin<'a>(admitted: &'a AdmittedFlow, intent: &FlowBuildIntent) -> Option<&'a FlowEnvironmentPin> {
+pub(crate) fn environment_pin<'a>(
+  admitted: &'a AdmittedFlow,
+  intent: &FlowBuildIntent,
+) -> Option<&'a FlowEnvironmentPin> {
   admitted
     .execution_bindings()
     .iter()
@@ -1030,6 +1048,21 @@ pub(crate) fn without_prepared_dependencies(
       let receipt: FactoryEnvironmentReceipt = FactoryEnvironmentReceipt::deserialize(receipt).map_err(|_| Invalid)?;
       if &receipt.binding != pin {
         return Err(Invalid);
+      }
+      let input = intent.input();
+      let schema = input.payload().schema();
+      if super::factory_code_sources::is_project_baseline(schema)
+        || super::factory_code_sources::uses_project_check_plan(schema)
+      {
+        let candidate = input.context().and_then(|context| context.subject().candidate());
+        let revision = candidate.map_or(input.exact_resource().map_err(|_| Invalid)?.base_revision(), |value| {
+          value.candidate_revision()
+        });
+        if receipt.revision.as_ref() != Some(revision)
+          || receipt.candidate != candidate.map(|value| value.changeset_digest())
+        {
+          return Err(Invalid);
+        }
       }
       let operation = intent.operation_id().map_err(|_| Invalid)?;
       if let Some(packages) = receipt.dependencies.get(node) {

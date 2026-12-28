@@ -17,11 +17,22 @@ fn fixture_with_kind(
   kind: FlowNodeKind,
   logical: bool,
 ) -> (FactoryConfiguration, FactoryBuildPipelineContract) {
+  fixture_with_node(inventory, project, logical, |node| {
+    node["kind"] = serde_json::to_value(kind).unwrap();
+  })
+}
+
+fn fixture_with_node(
+  inventory: bool,
+  project: Option<ProjectId>,
+  logical: bool,
+  configure: impl FnOnce(&mut serde_json::Value),
+) -> (FactoryConfiguration, FactoryBuildPipelineContract) {
   let original = octacity_server_store::testing::factory_node_journal_contract_fixture();
   let flow = &original.admission.flow;
   let root = flow.closure().definition(flow.closure().root()).unwrap();
   let mut node = serde_json::to_value(&root.nodes()[0]).unwrap();
-  node["kind"] = serde_json::to_value(kind).unwrap();
+  configure(&mut node);
   let node: FlowNodeDefinition = serde_json::from_value(node).unwrap();
   let project = project.unwrap_or(original.admission.work.subject().project_id());
   let mut binding = node.build().unwrap().clone();
@@ -105,6 +116,9 @@ fn fixture_with_kind(
     compilation: None,
     protected_tests: None,
     command: Some(FactoryBuildCommandContract {
+      tasks: vec!["test".into()],
+      requires_project_environment: false,
+      project_verification: None,
       task_digest: binding.task_digest,
       outputs: vec![EvidenceRequirement::new(
         binding.result_output.clone(),
@@ -165,6 +179,149 @@ pub(crate) fn install(
   implementation: FactoryBuildPipelineContract,
 ) {
   store.enable_project(project, catalog(&[implementation])).unwrap();
+}
+
+#[test]
+fn readiness_qualifies_offline_static_command_tasks_from_the_project_policy() {
+  let (configuration, native) = fixture_with_kind(false, None, FlowNodeKind::BuildCommand, false);
+  run_ready(assert_offline_verifier_readiness(configuration, native, true));
+}
+
+#[test]
+fn readiness_observes_a_conditional_v16_verifier_without_its_pinned_policy() {
+  let (configuration, native) = fixture_with_node(false, None, false, |node| {
+    node["kind"] = serde_json::json!("build_command");
+    node["required"] = serde_json::json!(false);
+    node["requires_project_environment"] = serde_json::json!(true);
+  });
+  run_ready(assert_offline_verifier_readiness(configuration, native, false));
+}
+
+#[test]
+fn readiness_qualifies_a_conditional_v16_verifier_from_its_installed_command() {
+  for logical in [false, true] {
+    let (configuration, mut native) = fixture_with_node(false, None, logical, |node| {
+      node["kind"] = serde_json::json!("build_command");
+      node["required"] = serde_json::json!(false);
+    });
+    native.command.as_mut().unwrap().requires_project_environment = true;
+    for policy_available in [false, true] {
+      run_ready(assert_offline_verifier_readiness(
+        configuration.clone(),
+        native.clone(),
+        policy_available,
+      ));
+    }
+  }
+}
+
+async fn assert_offline_verifier_readiness(
+  configuration: FactoryConfiguration,
+  native: FactoryBuildPipelineContract,
+  policy_available: bool,
+) {
+  use crate::{
+    AuthorizedQueryHandler, FactoryExecutionClock, FactoryReadinessHandlers, FactoryReadinessPlacement,
+    FactoryReadinessSelection, FactoryReadinessState, GetFactoryReadinessQuery, TrustedNetworkManagementPolicy,
+    factory::execution::factory_test_support::ReadinessExecutionFixture,
+  };
+  use octacity_server_store::testing::InMemoryConfigurationStore;
+
+  struct Clock;
+  impl FactoryExecutionClock for Clock {
+    fn now(&self) -> Result<Timestamp, crate::ApplicationError> {
+      Ok(time(1000))
+    }
+  }
+  let flow = configuration.flow();
+  let binding = flow.closure.definition(flow.closure.root()).unwrap().nodes()[0]
+    .build()
+    .unwrap();
+  let project = configuration.reference().project_id();
+  let published_repository = repository(project, RepositoryId::generate(), None);
+  let repo = crate::RepositoryProjection::from(published_repository.clone());
+  let repository = WorkSourceRepositoryRef {
+    project_id: project,
+    id: repo.id,
+    version: repo.version,
+    definition_digest: repo.definition_digest().unwrap(),
+  };
+  let image = format!("fixture/image@sha256:{}", "a".repeat(64));
+  let fixture = Arc::new(
+    ReadinessExecutionFixture::new(project, serde_json::to_value(binding).unwrap(), repository.clone())
+      .with_offline_verification(native.pipeline_node.as_str(), image.clone())
+      .with_environment_and_no_agents(
+        serde_json::from_value(serde_json::json!({
+          "project_policy_version": 1, "nodes": {(native.pipeline_node.as_str()):"checks"},
+        }))
+        .unwrap(),
+      ),
+  );
+  let configurations = Arc::new(InMemoryConfigurationStore::new());
+  if policy_available {
+    configurations
+      .seed_project_environment_bindings(
+        project,
+        octacity_server_domain::ProjectPolicyVersion::INITIAL,
+        serde_json::from_value(serde_json::json!({"checks": {
+          "version": "v1", "execution": {"commands": ["test"], "failfast": false},
+          "base_image": image, "platform": {"os": "linux", "architecture": "amd64"},
+          "dependency_inputs": [], "allowed_sources": [],
+          "limits": {"cpu_millis": 1000, "memory_bytes": 1024, "disk_bytes": 2048, "elapsed_millis": 60000}
+        }}))
+        .unwrap(),
+      )
+      .unwrap();
+  }
+  let store = Arc::new(InMemoryFactoryConfigurationStore::new());
+  store.seed_project(project).unwrap();
+  store.seed_repository_version(published_repository).unwrap();
+  seed_permitted_configuration(
+    &store,
+    PublishedFactoryConfiguration {
+      configuration: configuration.clone(),
+      published_at: time(1),
+    },
+  )
+  .unwrap();
+  install(&store, project, native);
+  let policy = Arc::new(TrustedNetworkManagementPolicy);
+  let agents = Arc::new(AuthorizedQueryHandler::new(policy.clone(), fixture.clone()));
+  let placement =
+    FactoryReadinessPlacement::new(fixture, agents.clone(), agents).with_dependency_preparation(configurations, None);
+  let handler = FactoryReadinessHandlers::new(
+    store,
+    policy.clone(),
+    Arc::new(Clock),
+    std::time::Duration::from_secs(30),
+  )
+  .unwrap()
+  .with_placement(placement);
+  let result = AuthorizedQueryHandler::new(policy, Arc::new(handler))
+    .handle_query(
+      &context(),
+      GetFactoryReadinessQuery {
+        id: configuration.reference().id(),
+        version: configuration.reference().version(),
+        selection: FactoryReadinessSelection {
+          repository,
+          input: None,
+        },
+      },
+    )
+    .await
+    .unwrap();
+  let check = result
+    .checks
+    .iter()
+    .find(|check| check.aspect == "environment")
+    .expect("required command environment");
+  if policy_available {
+    assert_eq!(check.state, FactoryReadinessState::Ready, "{check:?}");
+  } else {
+    assert_eq!(check.state, FactoryReadinessState::Unknown, "{check:?}");
+    assert_eq!(check.reason, "dependency_contract_unavailable");
+  }
 }
 
 #[test]
@@ -382,6 +539,63 @@ fn admission_freezes_the_installed_elapsed_ceiling_for_an_exact_command() {
 }
 
 #[test]
+fn admission_requires_one_pipeline_node_for_a_project_verifier_without_a_check_plan() {
+  use crate::factory::execution::tests::factory_requirements_tests::ticket_delivery::project_verifier_environment_fixture;
+  run_ready(async {
+    let (configuration, mut installed) = fixture_with_kind(false, None, FlowNodeKind::BuildCommand, false);
+    installed.command.as_mut().unwrap().requires_project_environment = true;
+    let project = configuration.reference().project_id();
+    let repository = repository(
+      project,
+      RepositoryId::generate(),
+      Some(SourceReference::new("refs/heads/main").unwrap()),
+    );
+    let store = Arc::new(InMemoryFactoryConfigurationStore::new());
+    store.seed_project(project).unwrap();
+    store.seed_repository_version(repository.clone()).unwrap();
+    seed_permitted_configuration(
+      &store,
+      PublishedFactoryConfiguration {
+        configuration: configuration.clone(),
+        published_at: time(1),
+      },
+    )
+    .unwrap();
+    let environment = project_verifier_environment_fixture(installed.pipeline_node.as_str(), None);
+    let mut invalid = environment.clone();
+    invalid
+      .pipeline
+      .as_mut()
+      .unwrap()
+      .nodes
+      .push("package".parse().unwrap());
+    store
+      .seed_factory_build_environment_contracts(&installed.build_configuration, invalid)
+      .unwrap();
+    install(&store, project, installed.clone());
+    let handlers = FactoryAdmissionHandlers::new(store.clone(), Arc::new(RecordingResolver::default()))
+      .with_execution_catalog(store.clone());
+    let mut request = command(project, configuration.reference().id(), repository.id);
+    request.configuration_version = configuration.reference().version();
+    let rejected = admit(&handlers, request.clone()).await;
+    assert!(
+      matches!(rejected, Err(crate::ApplicationError::FactoryValidation(ref diagnostics))
+      if diagnostics.errors[0].field == "/build/environment"),
+      "{rejected:?}"
+    );
+    store
+      .seed_factory_build_environment_contracts(&installed.build_configuration, environment.clone())
+      .unwrap();
+    let accepted = admit(&handlers, request).await.unwrap();
+    let run = store.factory_run_snapshot(accepted.factory_run_id).await.unwrap();
+    assert_eq!(
+      run.admitted_flow.execution_bindings()[0].environment.as_ref(),
+      Some(&environment.pin)
+    );
+  });
+}
+
+#[test]
 fn exact_admission_uses_installed_command_when_runtime_settings_are_unavailable() {
   use crate::ApplicationError;
   use crate::factory_node_test_support::publication::PublicationChoices;
@@ -538,3 +752,282 @@ mod consistency;
 mod publication;
 #[path = "factory_execution_resolution_tests/qualification.rs"]
 mod qualification;
+
+#[test]
+fn project_delivery_readiness_requires_the_reviewed_build_environment() {
+  use crate::factory::execution::tests::factory_requirements_tests::ticket_delivery::{
+    configure_delivery_development, delivery_admission_choices, project_delivery_template,
+    project_verifier_environment_fixture,
+  };
+  use crate::{
+    AuthorizedQueryHandler, FactoryExecutionClock, FactoryReadinessHandlers, FactoryReadinessPlacement,
+    FactoryReadinessSelection, FactoryReadinessState, GetFactoryReadinessQuery, TrustedNetworkManagementPolicy,
+    factory::execution::factory_test_support::ReadinessExecutionFixture,
+  };
+  use octacity_server_store::{BuildEnvironmentSelection, testing::InMemoryConfigurationStore};
+  use std::sync::atomic::{AtomicUsize, Ordering};
+  struct PackageAuthority(AtomicUsize);
+  #[async_trait::async_trait]
+  impl crate::FactoryDependencyFetcher for PackageAuthority {
+    fn allows(&self, host: &octacity_server_domain::NetworkHost) -> bool {
+      assert_eq!(host.as_str(), "packages.example");
+      self.0.fetch_add(1, Ordering::SeqCst);
+      true
+    }
+
+    async fn fetch(
+      &self,
+      _: &url::Url,
+      _: usize,
+      _: std::time::Duration,
+    ) -> Result<Vec<u8>, crate::DependencyFetchError> {
+      panic!("readiness must not download packages")
+    }
+  }
+  struct Clock;
+  impl FactoryExecutionClock for Clock {
+    fn now(&self) -> Result<Timestamp, crate::ApplicationError> {
+      Ok(time(1000))
+    }
+  }
+  run_ready(async {
+    let work = octacity_server_store::testing::factory_node_journal_contract_fixture()
+      .admission
+      .work;
+    let (admission, _) = configure_delivery_development(project_delivery_template(), "small", work, false);
+    let project = admission.work.subject().project_id();
+    let choices = delivery_admission_choices(&admission, FactoryConfigurationChoiceEntries::default());
+    let configuration = FactoryConfiguration::publish(
+      FactoryConfigurationId::generate(),
+      FactoryConfigurationVersion::INITIAL,
+      project,
+      digest(20),
+      FactoryConfigurationDraft {
+        flow: Some(
+          FactoryFlowConfiguration::new(
+            admission.flow.closure().clone(),
+            admission.flow.limits().clone(),
+            admission.flow.data_schemas().to_vec(),
+            Default::default(),
+          )
+          .unwrap(),
+        ),
+        admission_policy: key("manual-launch").into(),
+        permission_ceiling: key("delivery-access").into(),
+        wip_limits: admission.flow.wip_limits(),
+        hard_budget: admission.flow.limits().budget(),
+        enabled: true,
+      },
+      &choices,
+    )
+    .unwrap();
+    let published_repository = repository(project, RepositoryId::generate(), None);
+    let repo = crate::RepositoryProjection::from(published_repository.clone());
+    let repository = WorkSourceRepositoryRef {
+      project_id: project,
+      id: repo.id,
+      version: repo.version,
+      definition_digest: repo.definition_digest().unwrap(),
+    };
+    let store = Arc::new(InMemoryFactoryConfigurationStore::new());
+    store.seed_project(project).unwrap();
+    store.seed_repository_version(published_repository).unwrap();
+    seed_permitted_configuration(
+      &store,
+      PublishedFactoryConfiguration {
+        configuration: configuration.clone(),
+        published_at: time(1),
+      },
+    )
+    .unwrap();
+    store.enable_project(project, choices).unwrap();
+    let definition = admission
+      .flow
+      .closure()
+      .definition(admission.flow.closure().root())
+      .unwrap();
+    let binding = definition.node(&key("tests_on_base")).unwrap().build().unwrap();
+    let policy_version = octacity_server_domain::ProjectPolicyVersion::INITIAL;
+    let configurations = Arc::new(InMemoryConfigurationStore::new());
+    let mut environment = project_verifier_environment_fixture("test", None)
+      .contracts
+      .into_values()
+      .next()
+      .unwrap();
+    environment.limits.memory_bytes = 1024;
+    environment.limits.disk_bytes = 2048;
+    environment.limits.elapsed_millis = 60_000;
+    let image = environment.base_image.clone();
+    let mut environment = serde_json::to_value(environment).unwrap();
+    environment["adapter"] = serde_json::to_value(crate::https_dependency_adapter()).unwrap();
+    environment["allowed_sources"] = serde_json::json!(["packages.example"]);
+    environment["dependency_inputs"] = serde_json::json!([{"path":"packages.lock.json","source":"packages.example"}]);
+    configurations
+      .seed_project_environment_bindings(
+        project,
+        policy_version,
+        serde_json::from_value(serde_json::json!({"checks": environment})).unwrap(),
+      )
+      .unwrap();
+    for (node, hidden, expected) in [
+      (Some("test"), false, Some(FactoryReadinessState::Ready)),
+      (None, false, Some(FactoryReadinessState::Blocked)),
+      (Some("other-node"), false, Some(FactoryReadinessState::Blocked)),
+      (Some("test"), true, None),
+    ] {
+      let policy: Arc<dyn crate::ManagementAuthorizationPolicy> = if hidden {
+        Arc::new(HideSelectedDependency(
+          crate::management_security::instance_resource(
+            crate::ManagementResourceKind::BuildConfiguration,
+            binding.build_configuration.id(),
+          )
+          .unwrap(),
+        ))
+      } else {
+        Arc::new(TrustedNetworkManagementPolicy)
+      };
+      let mut fixture =
+        ReadinessExecutionFixture::new(project, serde_json::to_value(binding).unwrap(), repository.clone())
+          .with_offline_verification("test", image.clone());
+      if let Some(node) = node {
+        fixture = fixture.with_environment(BuildEnvironmentSelection {
+          project_policy_version: policy_version,
+          nodes: [(node.parse().unwrap(), key("checks"))].into(),
+        });
+      }
+      let fixture = Arc::new(fixture);
+      let agents = Arc::new(AuthorizedQueryHandler::new(policy.clone(), fixture.clone()));
+      let authority = Arc::new(PackageAuthority(AtomicUsize::new(0)));
+      let placement = FactoryReadinessPlacement::new(fixture, agents.clone(), agents)
+        .with_dependency_preparation(configurations.clone(), Some(authority.clone()));
+      let handler = FactoryReadinessHandlers::new(
+        store.clone(),
+        policy.clone(),
+        Arc::new(Clock),
+        std::time::Duration::from_secs(30),
+      )
+      .unwrap()
+      .with_placement(placement);
+      let report = AuthorizedQueryHandler::new(policy, Arc::new(handler))
+        .handle_query(
+          &context(),
+          GetFactoryReadinessQuery {
+            id: configuration.reference().id(),
+            version: configuration.reference().version(),
+            selection: FactoryReadinessSelection {
+              repository: repository.clone(),
+              input: None,
+            },
+          },
+        )
+        .await
+        .unwrap();
+      let installation = report
+        .checks
+        .iter()
+        .find(|check| check.aspect == "installation")
+        .unwrap();
+      assert_eq!(installation.state, FactoryReadinessState::Ready, "{installation:?}");
+      for node in [key("tests_on_base"), key("protected_validation")] {
+        let fact = report.checks.iter().find(|check| {
+          check.aspect == "environment" && check.subject.as_ref().is_some_and(|subject| subject.node == node)
+        });
+        assert_eq!(fact.map(|fact| fact.state), expected, "{node}: {fact:?}");
+      }
+      assert_eq!(
+        authority.0.load(Ordering::SeqCst),
+        usize::from(expected == Some(FactoryReadinessState::Ready)),
+        "readiness qualifies shared source authority once per visible Build",
+      );
+    }
+  });
+}
+
+#[test]
+fn fresh_project_delivery_admission_requires_a_reviewed_build_environment() {
+  use crate::factory::execution::tests::factory_requirements_tests::ticket_delivery::{
+    configure_delivery_development, delivery_admission_choices, project_delivery_template,
+    project_verifier_environment_fixture,
+  };
+  run_ready(async {
+    let work = octacity_server_store::testing::factory_node_journal_contract_fixture()
+      .admission
+      .work;
+    let (admission, _) = configure_delivery_development(project_delivery_template(), "small", work, false);
+    let store = InMemoryFactoryConfigurationStore::new();
+    let project = admission.work.subject().project_id();
+    store.seed_project(project).unwrap();
+    store
+      .enable_project(
+        project,
+        delivery_admission_choices(&admission, FactoryConfigurationChoiceEntries::default()),
+      )
+      .unwrap();
+    let admitted =
+      crate::factory::admission::resolve_execution_dependencies(admission.flow.clone(), Some(&store), project).await;
+    assert!(
+      matches!(admitted, Err(crate::ApplicationError::FactoryValidation(ref diagnostics))
+      if diagnostics.errors[0].field == "/build/environment")
+    );
+
+    let definition = admission
+      .flow
+      .closure()
+      .definition(admission.flow.closure().root())
+      .unwrap();
+    let baseline = definition.node(&key("tests_on_base")).unwrap().build().unwrap();
+    let environment = project_verifier_environment_fixture("test", None);
+    let mut multiple_nodes = environment.clone();
+    multiple_nodes
+      .pipeline
+      .as_mut()
+      .unwrap()
+      .nodes
+      .push("package".parse().unwrap());
+    store
+      .seed_factory_build_environment(&baseline.build_configuration, environment.pin.clone())
+      .unwrap();
+    let admitted =
+      crate::factory::admission::resolve_execution_dependencies(admission.flow.clone(), Some(&store), project).await;
+    assert!(
+      matches!(admitted, Err(crate::ApplicationError::FactoryValidation(ref diagnostics))
+      if diagnostics.errors[0].field == "/build/environment"),
+      "a Build pin alone does not qualify either verifier command"
+    );
+    for (invalid, node) in [
+      (multiple_nodes, "tests_on_base"),
+      (
+        project_verifier_environment_fixture("other-node", None),
+        "tests_on_base",
+      ),
+      (
+        project_verifier_environment_fixture("test", Some(baseline.task_digest)),
+        "protected_validation",
+      ),
+    ] {
+      store
+        .seed_factory_build_environment_contracts(&baseline.build_configuration, invalid)
+        .unwrap();
+      let admitted =
+        crate::factory::admission::resolve_execution_dependencies(admission.flow.clone(), Some(&store), project).await;
+      assert!(
+        matches!(admitted, Err(crate::ApplicationError::FactoryValidation(ref diagnostics))
+        if diagnostics.errors[0].field == "/build/environment" && diagnostics.errors[0].node.as_ref() == Some(&key(node)))
+      );
+    }
+    store
+      .seed_factory_build_environment_contracts(&baseline.build_configuration, environment.clone())
+      .unwrap();
+    let admitted = crate::factory::admission::resolve_execution_dependencies(admission.flow, Some(&store), project)
+      .await
+      .unwrap();
+    for node in ["tests_on_base", "protected_validation"] {
+      let pin = admitted
+        .execution_bindings()
+        .iter()
+        .find(|pin| pin.node == key(node))
+        .unwrap();
+      assert_eq!(pin.environment.as_ref(), Some(&environment.pin));
+    }
+  });
+}

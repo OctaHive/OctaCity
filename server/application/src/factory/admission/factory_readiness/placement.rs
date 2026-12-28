@@ -1,6 +1,7 @@
 //! Authorized current Agent metadata; no Lease or capacity reservation APIs.
 use super::super::factory_execution_resolution::node_build_binding_results;
 use super::*;
+use crate::factory::execution::factory_code_sources::requires_project_verifier_environment;
 use octacity_server_domain::{
   BuildConfigurationId, BuildConfigurationVersion, PipelineId, ProjectId, ProjectPolicyVersion,
 };
@@ -8,12 +9,50 @@ use octacity_server_store::ProjectEnvironmentBindings;
 use std::collections::{BTreeMap, btree_map::Entry};
 
 type ReadinessStatus = (FactoryReadinessState, &'static str);
+type BuildVersion = (BuildConfigurationId, BuildConfigurationVersion);
 type ObservedPolicyBindings = BTreeMap<(ProjectId, ProjectPolicyVersion), Option<ProjectEnvironmentBindings>>;
+
+pub(super) fn steps_to_observe<'a>(
+  flow: &'a FactoryFlowConfiguration,
+  choices: Option<&FactoryConfigurationChoices>,
+) -> Vec<(FlowDefinitionRef, &'a FlowNodeDefinition)> {
+  flow
+    .closure
+    .definitions()
+    .iter()
+    .flat_map(|definition| std::iter::repeat(definition.reference()).zip(definition.nodes()))
+    .filter(|(definition, node)| requires_observation(*definition, node, choices))
+    .collect()
+}
+
+fn requires_observation(
+  definition: FlowDefinitionRef,
+  node: &FlowNodeDefinition,
+  choices: Option<&FactoryConfigurationChoices>,
+) -> bool {
+  if node.is_required() || requires_project_verifier_environment(node, None) {
+    return node.build_bindings().next().is_some();
+  }
+  // Earlier verifier steps carry this requirement in their installed command.
+  let (Some(choices), Some(binding)) = (choices, node.build()) else {
+    return false;
+  };
+  let contract = if binding.execution_contract.is_none() {
+    choices.build_pipeline_contract(binding)
+  } else {
+    node_build_binding_results(definition, node, choices)
+      .next()
+      .and_then(Result::ok)
+      .and_then(|resolved| choices.build_pipeline_contract(&resolved))
+  };
+  requires_project_verifier_environment(node, contract.and_then(|selected| selected.command.as_ref()))
+}
+
 #[derive(Default)]
 struct ReadinessLookups {
-  builds:
-    BTreeMap<(BuildConfigurationId, BuildConfigurationVersion), Result<Arc<BuildExecutionContext>, ReadinessStatus>>,
+  builds: BTreeMap<BuildVersion, Result<Arc<BuildExecutionContext>, ReadinessStatus>>,
   policies: ObservedPolicyBindings,
+  environments: BTreeMap<BuildVersion, Result<(), ReadinessStatus>>,
 }
 /// Existing execution-context and management readers used by normal placement.
 pub struct FactoryReadinessPlacement {
@@ -133,7 +172,8 @@ impl PlacementChecks {
 pub(super) struct PlacementObservation<'a> {
   pub(super) context: &'a ManagementRequestContext,
   pub(super) policy: &'a dyn ManagementAuthorizationPolicy,
-  pub(super) target: &'a FactoryConfiguration,
+  pub(super) project: ProjectId,
+  pub(super) steps: &'a [(FlowDefinitionRef, &'a FlowNodeDefinition)],
   pub(super) repository: &'a WorkSourceRepositoryRef,
   pub(super) now: Timestamp,
   pub(super) end: Timestamp,
@@ -373,7 +413,7 @@ impl FactoryReadinessPlacement {
     details: &mut PlacementDetails,
   ) -> Result<Vec<PlacementBuild>, ReadinessStatus> {
     let &PlacementObservation {
-      target,
+      steps,
       now,
       end,
       choices,
@@ -385,14 +425,7 @@ impl FactoryReadinessPlacement {
     let mut lookups = ReadinessLookups::default();
     let mut placement_keys = BTreeSet::new();
     let mut qualified = Vec::new();
-    'steps: for (flow_definition, node) in target
-      .flow()
-      .closure
-      .definitions()
-      .iter()
-      .flat_map(|definition| std::iter::repeat(definition.reference()).zip(definition.nodes()))
-      .filter(|(_, node)| node.is_required() && node.build_bindings().next().is_some())
-    {
+    'steps: for &(flow_definition, node) in steps {
       // Agent tool control is independent of the installed dependency preparation.
       if node.permissions().tools().next().is_some() {
         let failure = (Unknown, "tool_control_unobserved");
@@ -408,7 +441,7 @@ impl FactoryReadinessPlacement {
               .qualify_build(
                 observation,
                 &binding,
-                choices,
+                node,
                 remaining,
                 &mut lookups,
                 &mut details.references,
@@ -462,15 +495,16 @@ impl FactoryReadinessPlacement {
     &self,
     observation: &PlacementObservation<'_>,
     binding: &FlowBuildBinding,
-    choices: &FactoryConfigurationChoices,
+    node: &octacity_server_factory::FlowNodeDefinition,
     remaining: &mut usize,
     lookups: &mut ReadinessLookups,
     references: &mut BTreeSet<PlacementReference>,
   ) -> Result<(PlacementBuild, Option<ReadinessStatus>), ReadinessStatus> {
     let repository = observation.repository;
     use FactoryReadinessState::*;
-    let contract = choices
-      .build_pipeline_contract(binding)
+    let contract = observation
+      .choices
+      .and_then(|choices| choices.build_pipeline_contract(binding))
       .ok_or((Unknown, "pipeline_contract_unobserved"))?;
     let pin = &binding.build_configuration;
     let execution = match lookups.builds.entry((pin.id(), pin.version())) {
@@ -529,20 +563,22 @@ impl FactoryReadinessPlacement {
         .and_then(|compiler| compiler.capture_commit_style)
         .map(octacity_protocol::ChangeSetCommitStyleV3::required_enforcement),
     );
-    let environment = if let Some(selection) = &definition.environment {
-      let installed_task = contract
-        .command
-        .as_ref()
-        .map(|command| command.task_digest)
-        .or_else(|| contract.compilation.as_ref().map(|compilation| compilation.task_digest));
-      Some(
-        self
-          .qualify_environment(&execution, selection, installed_task, remaining, &mut lookups.policies)
-          .await,
-      )
-    } else {
-      None
-    };
+    // Both halves of a Project verifier need the exact reviewed Pipeline node.
+    // Observe it here after Build and Pipeline visibility have been established.
+    let selection = definition.environment.as_ref();
+    let project_verifier = requires_project_verifier_environment(node, contract.command.as_ref());
+    let environment =
+      if project_verifier && selection.is_none_or(|value| !value.nodes.contains_key(&contract.pipeline_node)) {
+        Some((Blocked, "dependency_contract_unavailable"))
+      } else if let Some(selection) = selection {
+        Some(
+          self
+            .qualify_environment(&execution, selection, contract, remaining, lookups)
+            .await,
+        )
+      } else {
+        None
+      };
     Ok((
       PlacementBuild {
         execution,
@@ -576,7 +612,7 @@ impl FactoryReadinessPlacement {
     }
     let execution = self
       .contexts
-      .load(observation.target.reference().project_id(), pin.id(), pin.version())
+      .load(observation.project, pin.id(), pin.version())
       .await
       .map_err(|_| unavailable)?;
     // Failed compatibility observations depend on the same permissions as successful ones.
@@ -599,19 +635,17 @@ impl FactoryReadinessPlacement {
     &self,
     execution: &crate::BuildExecutionContext,
     selection: &octacity_server_store::BuildEnvironmentSelection,
-    installed_task: Option<FactoryDigest>,
+    native: &FactoryBuildPipelineContract,
     remaining: &mut usize,
-    policies: &mut ObservedPolicyBindings,
+    lookups: &mut ReadinessLookups,
   ) -> ReadinessStatus {
-    use crate::factory::execution::factory_dependency_preparation::{
-      matches_dependency_invocation, qualify_dependency_contract,
-    };
+    use crate::factory::execution::factory_dependency_preparation::matches_dependency_invocation;
     use FactoryReadinessState::*;
     let Some(environment) = &self.environments else {
       return (Blocked, "dependency_adapter_unavailable");
     };
     let key = (execution.configuration.project_id, selection.project_policy_version);
-    let bindings = match policies.entry(key) {
+    let bindings = match lookups.policies.entry(key) {
       Entry::Occupied(entry) => entry.into_mut(),
       Entry::Vacant(entry) => {
         if !take(remaining) {
@@ -629,29 +663,30 @@ impl FactoryReadinessPlacement {
     let Some(bindings) = bindings.as_ref() else {
       return (Unknown, "dependency_contract_unavailable");
     };
-    if execution
-      .configuration
-      .definition
-      .validate_environment_bindings(bindings, &execution.pipeline.dag)
-      .is_err()
+    // Both verifier commands share this reviewed Build and source authority.
+    // Their exact task invocations must still be checked independently.
+    if let Err(failure) = *lookups
+      .environments
+      .entry((execution.configuration.id, execution.configuration.version))
+      .or_insert_with(|| qualify_environment_sources(execution, selection, bindings, environment.fetcher.as_deref()))
     {
-      return (Blocked, "dependency_contract_unavailable");
+      return failure;
     }
+    let installed_task = native
+      .command
+      .as_ref()
+      .map(|command| command.task_digest)
+      .or_else(|| native.compilation.as_ref().map(|compilation| compilation.task_digest));
+    let tasks = native
+      .command
+      .as_ref()
+      .map(|command| command.tasks.iter().map(String::as_str).collect::<Vec<_>>());
     let mut unverified = false;
     for contract in selection.contracts(bindings) {
       let Ok((_, _, contract)) = contract else {
         return (Blocked, "dependency_contract_unavailable");
       };
-      if let Err(failure) = qualify_dependency_contract(contract, environment.fetcher.as_deref()) {
-        return (
-          Blocked,
-          match failure {
-            octacity_server_factory::FlowPreparationFailure::DependencySourceDenied => "dependency_source_denied",
-            _ => "dependency_adapter_unavailable",
-          },
-        );
-      }
-      match matches_dependency_invocation(contract, installed_task, None) {
+      match matches_dependency_invocation(contract, installed_task, tasks.as_deref()) {
         Some(true) => {}
         Some(false) => return (Blocked, "dependency_invocation_mismatch"),
         None => unverified = true,
@@ -664,6 +699,36 @@ impl FactoryReadinessPlacement {
     }
   }
 }
+
+fn qualify_environment_sources(
+  execution: &BuildExecutionContext,
+  selection: &octacity_server_store::BuildEnvironmentSelection,
+  bindings: &ProjectEnvironmentBindings,
+  fetcher: Option<&dyn crate::FactoryDependencyFetcher>,
+) -> Result<(), ReadinessStatus> {
+  use crate::factory::execution::factory_dependency_preparation::qualify_dependency_contract;
+  use FactoryReadinessState::Blocked;
+  let unavailable = (Blocked, "dependency_contract_unavailable");
+  execution
+    .configuration
+    .definition
+    .validate_environment_bindings(bindings, &execution.pipeline.dag)
+    .map_err(|_| unavailable)?;
+  for contract in selection.contracts(bindings) {
+    let (_, _, contract) = contract.map_err(|_| unavailable)?;
+    qualify_dependency_contract(contract, fetcher).map_err(|failure| {
+      (
+        Blocked,
+        match failure {
+          octacity_server_factory::FlowPreparationFailure::DependencySourceDenied => "dependency_source_denied",
+          _ => "dependency_adapter_unavailable",
+        },
+      )
+    })?;
+  }
+  Ok(())
+}
+
 // A request-local observation; rebuilding policy requirements does not reread Agent facts.
 struct ObservedAgent {
   details: AgentProjection,

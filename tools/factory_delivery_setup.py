@@ -22,6 +22,7 @@ from local_stand_build_inputs import BuildSnapshot
 from local_stand_output_limits import has_internal_output_counts, with_internal_output_counts
 
 import factory_triage_setup as triage
+import factory_delivery_environment
 import factory_execution_contracts as execution_contracts
 import factory_stand_policy
 
@@ -33,6 +34,8 @@ VERIFIER_COMMAND_PREFIX = "/usr/local/bin/node --input-type=module - "
 VERIFIER_HEREDOC = "DELIVERY_COMMAND"
 VERIFIER_PATHS = ("/octacity/protected", "/workspace/source", "/workspace/output")
 VERIFIER_UI_ENVIRONMENT = "/opt/octacity/ui-verification"
+PROJECT_OFFLINE_VERIFIER_SUFFIX = "-project-offline"
+PROJECT_CHECK_VERIFIER_SUFFIX = "-project-checks"
 TEST_INVENTORY_BYTE_RESERVE = 1024  # One file and its optional transcript reference.
 TEST_SCRIPT_MAX_BYTES = 16384
 # The assertion protocol changes the installed instructions. Keep the original
@@ -960,8 +963,16 @@ def _choice(project: dict, alias: str, reference: dict, *, node_kind: str | None
 
 
 def _verification_runner_source(snapshot: BuildSnapshot | None = None) -> str:
+    """Keep the installed stdin runner self-contained, including its source classifier."""
     path = REPOSITORY / "deployment/local-stand/delivery-test-command.mjs"
-    return snapshot.read_text(path) if snapshot else path.read_text(encoding="utf-8")
+    read = snapshot.read_text if snapshot else lambda source: source.read_text(encoding="utf-8")
+    runner = read(path)
+    classifier = "delivery-cargo-failure.mjs"
+    imported = f"from './{classifier}'"
+    if imported not in runner:
+        return runner
+    content = base64.b64encode(read(path.with_name(classifier)).encode("utf-8")).decode("ascii")
+    return runner.replace(imported, f"from 'data:text/javascript;base64,{content}'")
 
 
 def _plain_verification_timeout(permissions: dict) -> int:
@@ -1002,6 +1013,22 @@ def _verification_reports(reports: dict) -> list[dict]:
 
 def _validation_reports(report: dict, facts: dict) -> dict:
     return {"validation_report": ("validation.json", report), "validation_facts": ("validation-facts.json", facts)}
+
+
+def _candidate_reports_match(references, scope, profile, task, report, *, facts=None) -> bool:
+    retained_facts = scope["facts"]
+    if scope["report"]["schema"] != report or retained_facts is None:
+        return False
+    facts_schema = retained_facts["schema"]
+    if facts is not None and facts != facts_schema:
+        return False
+    metadata = next((row.get("metadata") or {} for row in references
+        if row["kind"] == "node_capability" and row["reference"] == profile["executor"]
+        and row["alias"] == profile["executor"]["identity"]), {})
+    return ((metadata.get("command_output") or {}).get("reference") == report
+            and "build_command" in metadata.get("node_kinds", [])
+            and all(output in profile["outputs"] for output in (scope["report"], retained_facts))
+            and task.get("reports") == _verification_reports(_validation_reports(report, facts_schema)))
 
 
 def _repository_verifier_references(catalog: dict, project: dict, declaration: dict, preferred: dict) -> tuple[dict, dict]:
@@ -1049,19 +1076,50 @@ def _installed_repository_verifier_settings(catalog: dict, project_id: str, repo
     return dict(zip(programs, settings, strict=True))
 
 
+def _has_project_verifier_pair(verifiers: dict[str, list[dict]], author_profile: dict) -> bool:
+    baseline, candidate = verifiers["baseline"], verifiers["candidate"]
+    if not baseline or not candidate:
+        return False
+    fields = ("build_configuration", "pipeline_node", "plugin", "program")
+    selections = [{**{key: profile[key] for key in fields}, "author_profile": author_profile,
+                   "observation_contract": profile.get("observation_contract")}
+                  for profile in (*baseline, *candidate)]
+    keys = execution_contracts.packaged_server_json("factory-project-verifiers", _json(selections))
+    if not isinstance(keys, list) or len(keys) != len(selections):
+        raise ValueError("The packaged Server returned invalid Project verifier pairing keys")
+    return bool((set(keys[:len(baseline)]) & set(keys[len(baseline):])) - {None})
+
+
 def _standard_verifiers_current(catalog: dict, project_id: str, author_profile: dict, client, *,
                                 stand_policy: dict | None = None, precise_candidate: bool = False,
                                 repository_verification: RepositoryVerification | None = None, read_build=None,
-                                snapshot: BuildSnapshot | None = None) -> bool:
+                                snapshot: BuildSnapshot | None = None, project_environment: str | None = None,
+                                project_checks: list[dict] | None = None, flow_schemas: dict | None = None) -> bool:
     """Keep old immutable commands usable, while installing the current verifier for new Flows."""
+    from bootstrap_local_stand import HttpStatusError
+
+    @cache
+    def read_binding_resource(path):
+        try:
+            return client.get(path)
+        except HttpStatusError as error:
+            if error.status == 404:
+                return {}
+            raise
+
     read_build = read_build or _build_definition_reader(client)
     runner = _verification_runner_source(snapshot)
     script = f"\n{runner}\n{VERIFIER_HEREDOC}"
     policy = stand_policy if stand_policy is not None else json.loads(POLICY.read_text())
     planned_checks = repository_verification.checks if repository_verification is not None else None
     planned_report = repository_verification.report["reference"] if repository_verification is not None else None
-    if repository_verification is not None:
+    if repository_verification is not None or project_checks:
         project, = (row for row in catalog["projects"] if row["project_id"] == project_id)
+    if project_checks:
+        flow_schemas = resolve_delivery_schemas() if flow_schemas is None else flow_schemas
+        project_report = flow_schemas["project_check_report"]["reference"]
+        project_facts = flow_schemas["protected_validation_facts"]["reference"]
+    if repository_verification is not None:
         expected_entrypoints = [_verifier_entrypoints(row) for row in catalog["codex"]
             if row["toolchain"]["model"] == author_profile and row.get("protected_tests")
             and row["build_configuration"]["project_id"] == project_id]
@@ -1075,7 +1133,8 @@ def _standard_verifiers_current(catalog: dict, project_id: str, author_profile: 
         current.setdefault(key, []).append(row)
     selectors = execution_contracts.CommandSelections(
         (*catalog.get("codex", []), *execution_contracts.command_compilers(catalog)))
-    modes = set()
+    modes, project_modes = set(), set()
+    project_verifiers = {"baseline": [], "candidate": []}
     repository_selections = []
     for validator in catalog.get("protected_validation", []):
         scope = _verifier_scope(validator)
@@ -1120,18 +1179,15 @@ def _standard_verifiers_current(catalog: dict, project_id: str, author_profile: 
                         or parameters.get("entrypoints") not in expected_entrypoints
                         or parameters.get("repository_target_results", False) is not repository_verification.target_results):
                     continue
-                metadata = next((row.get("metadata") or {} for row in project["references"]
-                    if row["kind"] == "node_capability" and row["reference"] == profile["executor"]
-                    and row["alias"] == profile["executor"]["identity"]), {})
-                reports = _verification_reports(_validation_reports(planned_report, scope["facts"]["schema"]))
-                if ((metadata.get("command_output") or {}).get("reference") != planned_report
-                        or "build_command" not in metadata.get("node_kinds", [])
-                        or selected_task.get("reports") != reports):
+                if not _candidate_reports_match(project["references"], scope, profile, selected_task, planned_report):
                     continue
                 identity = repository_verification.identity
             else:
                 command = _verifier_command("candidate-diagnostics" if mode == "candidate" and precise else mode, True)
                 identity = factory_stand_policy.delivery_command_identity(command, ui)
+            offline_rust = parameters.get("offline_rust") is True
+            if offline_rust:
+                identity += (PROJECT_CHECK_VERIFIER_SUFFIX if "project_checks" in parameters else PROJECT_OFFLINE_VERIFIER_SUFFIX)
             grants = profile["project_permissions"]
             if ui and (grants.get("resources", {}).get("process_count", 0) < ui_process_count
                        or grants.get("resources", {}).get("elapsed_millis") != ui_timeout
@@ -1151,7 +1207,19 @@ def _standard_verifiers_current(catalog: dict, project_id: str, author_profile: 
             # Older catalogs can advertise more capacity than their pinned
             # Build actually provides; repair those bindings additively.
             elapsed = grants["resources"]["elapsed_millis"]
-            if not _worker_supports(read_build(build), grants, elapsed_millis=elapsed):
+            definition = read_build(build)
+            if not _worker_supports(definition, grants, elapsed_millis=elapsed):
+                continue
+            if offline_rust:
+                if factory_delivery_environment.offline_verifier_is_current(
+                        read_binding_resource, project_id, definition, profile["pipeline_node"], project_environment):
+                    if "project_checks" not in parameters:
+                        project_modes.add((mode, precise))
+                    elif (project_checks and parameters["project_checks"] == project_checks
+                          and precise == (mode == "candidate")
+                          and (mode == "baseline" or _candidate_reports_match(project["references"], scope, profile,
+                               selected_task, project_report, facts=project_facts))):
+                        project_verifiers[mode].append(profile)
                 continue
             modes.add((mode, ui, precise, repository))
             if repository:
@@ -1162,6 +1230,11 @@ def _standard_verifiers_current(catalog: dict, project_id: str, author_profile: 
     if repository_verification is not None:
         expected.add(("candidate", True, True, True))
     if not expected <= modes:
+        return False
+    project_pair = {("baseline", False), ("candidate", True)}
+    if project_environment and not project_pair <= project_modes:
+        return False
+    if project_checks and not _has_project_verifier_pair(project_verifiers, author_profile):
         return False
     if repository_verification is None:
         return True
@@ -1197,8 +1270,14 @@ def install_test_commands(catalog: dict, project: dict, worker: dict, plugins: l
                           pack: TestPack | None, *, author: dict, ui_environment: bool = False,
                           stand_policy: dict | None = None, precise_candidate: bool = False,
                           repository_verification: RepositoryVerification | None = None,
-                          snapshot: BuildSnapshot | None = None, flow_schemas: dict | None = None) -> None:
+                          snapshot: BuildSnapshot | None = None, flow_schemas: dict | None = None,
+                          project_environment: bool = False, project_checks: list[dict] | None = None) -> None:
     """Bind the baseline and candidate verifier to one exact author."""
+    if project_checks:
+        protected_classes = author["protected_tests"]["policy"]["classes"]
+        collisions = sorted(set(protected_classes) & {check["class"] for check in project_checks})
+        if collisions:
+            raise ValueError(f"Project check class conflicts with protected test classes: {', '.join(collisions)}")
     flow_schemas = resolve_delivery_schemas() if flow_schemas is None else flow_schemas
     shell, = (plugin for plugin in plugins if plugin["identity"] == "shell")
     runner = _verification_runner_source(snapshot)
@@ -1218,8 +1297,10 @@ def install_test_commands(catalog: dict, project: dict, worker: dict, plugins: l
         entrypoints = [private["test-script"]]
         criterion = triage._reference("delivery-tests-" + name, digest=identity)
     observation_schema = flow_schemas["test_observation"]
-    baseline = _observation(criterion, observation_schema, protected=True,
-                            report_version="v4" if ui_environment and pack is None else "v3")
+    report_version = "v3"
+    if ui_environment and pack is None:
+        report_version = "v5" if project_checks else "v4"
+    baseline = _observation(criterion, observation_schema, protected=True, report_version=report_version)
     observations = {"baseline": baseline}
     if pack is not None:
         observations["reproduction"] = _observation(criterion, observation_schema, protected=False)
@@ -1237,6 +1318,10 @@ def install_test_commands(catalog: dict, project: dict, worker: dict, plugins: l
         definition["preflight_required"] = True
         if ui_timeout is not None:
             definition["ui_environment"] = VERIFIER_UI_ENVIRONMENT
+            if project_environment:
+                definition["offline_rust"] = True
+    if project_checks:
+        definition["project_checks"] = project_checks
     candidate_outputs = {"candidate": flow_schemas["protected_validation_report"]}
     facts_schema = flow_schemas["protected_validation_facts"]["reference"]
     config = {
@@ -1245,10 +1330,14 @@ def install_test_commands(catalog: dict, project: dict, worker: dict, plugins: l
         "candidate": (definition, _validation_reports(candidate_outputs["candidate"]["reference"], facts_schema)),
     }
     if precise_candidate:
-        candidate_outputs["candidate-diagnostics"] = flow_schemas["protected_validation_diagnostics"]
+        candidate_outputs["candidate-diagnostics"] = flow_schemas[
+            "project_check_report" if project_checks else "protected_validation_diagnostics"]
         config["candidate-diagnostics"] = (
             {**definition, "precise_candidate_diagnostics": True},
             _validation_reports(candidate_outputs["candidate-diagnostics"]["reference"], facts_schema))
+    if project_environment:
+        del candidate_outputs["candidate"]
+        del config["candidate"]
     if repository_verification is not None:
         mode = "candidate-repository-checks"
         candidate_outputs[mode] = repository_verification.report
@@ -1272,7 +1361,7 @@ def install_test_commands(catalog: dict, project: dict, worker: dict, plugins: l
     if ui_process_count is not None:
         identity = {"suite": identity, "process_count": ui_process_count,
                     "resources": ui_policy.get("public_check_resources", {})}
-    task = "test"
+    task = factory_delivery_environment.VERIFICATION_TASK
     generation = hashlib.sha256(_json([identity, definition, bundle_bytes])).hexdigest()[:12]
     commands, logical_identities = {}, {}
     for mode, (parameters, reports) in config.items():
@@ -1282,6 +1371,8 @@ def install_test_commands(catalog: dict, project: dict, worker: dict, plugins: l
         # generations identify retained native programs, never the upgrade relation.
         logical_identities[mode] = (repository_verification.identity if "repository_checks" in parameters else
                                     f"{_verifier_command(mode, parameters.get('isolate_checks'))}-{name}")
+        if project_environment:
+            logical_identities[mode] += PROJECT_CHECK_VERIFIER_SUFFIX if project_checks else PROJECT_OFFLINE_VERIFIER_SUFFIX
         selected_generation = (hashlib.sha256(_json([
             identity, parameters, command_output["reference"], bundle_bytes,
         ])).hexdigest()[:12]
@@ -1393,7 +1484,7 @@ def install_test_commands(catalog: dict, project: dict, worker: dict, plugins: l
 def install_worker(client, project: dict, worker: dict, image: str, namespace, *, repository_id: str | None = None,
                    pool_id: str | None = None, cpu_millis: int | None = None, timeout_millis: int | None = None,
                    minimum_timeout_millis: int | None = None, memory_bytes: int | None = None, disk_bytes: int | None = None,
-                   output_permissions: dict | None = None) -> dict:
+                   output_permissions: dict | None = None, project_environment: str | None = None) -> dict:
     """Create an ordinary Build bound to either no code or the selected Repository."""
     source = worker["build_configuration"]
     current = client.get(f"/api/v1/build-configurations/{source['id']}/versions/{source['version']}")
@@ -1423,22 +1514,25 @@ def install_worker(client, project: dict, worker: dict, image: str, namespace, *
         repository = client.get(f"/api/v1/repositories/{repository_id}/versions/1")
         definition.update(source=None, repository_id=repository_id, repository_version=repository["version"])
         name = "Factory Delivery source"
-    identity = hashlib.sha256(json.dumps(definition, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+    pipeline_node = worker.get("pipeline_node")
+    if project_environment:
+        pipeline_node = factory_delivery_environment.bind_offline_verifier(
+            client, project["project_id"], definition, namespace, project_environment)
+    identity = state.canonical_json_digest(definition)
     if pool_id is not None:
         name = "Factory Delivery validation"
     name += " · " + identity[:12]
     created = client.post("/api/v1/build-configurations", f"{namespace}-delivery-worker-v2-{identity}",
         {"project_id": project["project_id"], "name": name, "definition": definition})["resource"]
     build = {name: created[name] for name in ("id", "project_id", "version")}
-    build["definition_digest"] = hashlib.sha256(json.dumps(created["definition"], sort_keys=True,
-        separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+    build["definition_digest"] = state.canonical_json_digest(created["definition"])
     _add(project["build_configurations"], lambda item: item["alias"],
          {"alias": f"delivery-checks-{identity[:12]}", "reference": build})
     result = copy.deepcopy(worker)
     if output_permissions is not None:
         result["project_permissions"]["outputs"] = with_internal_output_counts(result["project_permissions"]["outputs"], prefix="max_")
         result["local_permissions"]["grants"]["outputs"] = copy.deepcopy(result["project_permissions"]["outputs"])
-    return {**result, "build_configuration": build}
+    return {**result, "build_configuration": build, "pipeline_node": pipeline_node}
 
 
 def install_source_free_runtime(client, catalog: dict, project: dict, image: str, namespace) -> None:
@@ -1734,8 +1828,13 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
     project, = (row for row in catalog["projects"] if row["project_id"] == project_id)
     recovered = recover_retained_command_contracts(catalog, project, root)
     runtimes = project["role_profiles"]
-    policy = json.loads(POLICY.read_text())
+    policy = json.loads(POLICY.read_text(encoding="utf-8"))
     check_plan = factory_stand_policy.delivery_check_plan_for_repository(repository_locator, snapshot=snapshot)
+    # Pin the reviewed environment and commands with the verifier. Local limits
+    # still come from the operator's policy used to provision the installation.
+    verification_policy = json.loads(snapshot.read_text(POLICY)) if snapshot and check_plan is not None else policy
+    project_environment = verification_policy.get("octacity_verification_environment") if check_plan is not None else None
+    project_checks = verification_policy.get("octacity_verification_checks") if project_environment else None
     flow_schemas = resolve_delivery_schemas() if check_plan is not None else None
     repository_verification = (resolve_repository_verification(check_plan, flow_schemas=flow_schemas, snapshot=snapshot)
                                if check_plan is not None else None)
@@ -1806,7 +1905,9 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
             and (active := current_runtime_catalog(catalog, plugins))
             and any(_standard_verifiers_current(active, project_id, row["toolchain"]["model"], client,
                                                 stand_policy=policy, precise_candidate=True,
-                                                repository_verification=repository_verification, read_build=read_build, snapshot=snapshot)
+                                                repository_verification=repository_verification, read_build=read_build,
+                                                snapshot=snapshot, project_environment=project_environment,
+                                                project_checks=project_checks, flow_schemas=flow_schemas)
                     for row in current_authors)):
         prepare_worker()
         previous = agent.read_factory_agent_profile(installed["factory_agent_profile"])
@@ -1860,15 +1961,18 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
         memory_bytes=reviewer_permissions["resources"].get("memory_bytes"),
         disk_bytes=reviewer_permissions["resources"].get("disk_bytes"), output_permissions=reviewer_permissions["outputs"])
     verification_resources = _public_check_resources(policy, template["project_permissions"].get("resources", {}))
-    def install_verifier(*, timeout_millis=None, minimum_timeout_millis=None):
+    def install_verifier(*, timeout_millis=None, minimum_timeout_millis=None, environment=None):
         return install_worker(client, project, template, image, namespace,
             repository_id=repository_id, pool_id=verification_pool, timeout_millis=timeout_millis,
             minimum_timeout_millis=minimum_timeout_millis,
             memory_bytes=verification_resources.get("memory_bytes"),
-            disk_bytes=verification_resources.get("disk_bytes"), output_permissions=ordinary_outputs)
+            disk_bytes=verification_resources.get("disk_bytes"), output_permissions=ordinary_outputs,
+            project_environment=environment)
     verification_worker = install_verifier(
         minimum_timeout_millis=template["project_permissions"]["resources"]["elapsed_millis"])
     ui_verification_worker = install_verifier(timeout_millis=ui_timeout)
+    if project_environment:
+        project_worker = install_verifier(minimum_timeout_millis=ui_timeout, environment=project_environment)
     if packs:
         author = install_worker(client, project, template, image, namespace, output_permissions=ordinary_outputs)
     scoped_worker = install_worker(client, project, template, image, namespace,
@@ -1889,6 +1993,14 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
     install_test_commands(catalog, project, ui_verification_worker, plugins, capture, None,
                           author=tester, ui_environment=True, stand_policy=policy, precise_candidate=True,
                           repository_verification=repository_verification, snapshot=snapshot, flow_schemas=flow_schemas)
+    if project_environment:
+        install_test_commands(catalog, project, project_worker, plugins, capture, None,
+                              author=tester, ui_environment=True, stand_policy=policy, precise_candidate=True,
+                              snapshot=snapshot, flow_schemas=flow_schemas, project_environment=True)
+    if project_checks:
+        install_test_commands(catalog, project, project_worker, plugins, capture, None,
+                              author=tester, ui_environment=True, stand_policy=policy, precise_candidate=True,
+                              snapshot=snapshot, flow_schemas=flow_schemas, project_environment=True, project_checks=project_checks)
     for pack in packs:
         install_test_commands(catalog, project, verification_worker, plugins, capture, pack,
                               author=author, precise_candidate=True, snapshot=snapshot, flow_schemas=flow_schemas)

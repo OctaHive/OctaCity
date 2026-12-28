@@ -290,6 +290,7 @@ impl FactoryCodexBuildProfile {
         octacity_server_factory::FactoryProtectedTestBuildContract::Author {
           result_output: result_output.clone(),
           inventory: policy.inventory().clone(),
+          classes: policy.policy().coverage().classes().to_vec(),
         }
       }),
       command: None,

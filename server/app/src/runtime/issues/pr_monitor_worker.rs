@@ -387,10 +387,11 @@ impl PrMonitorWorker {
     mut self,
     revisions: Arc<dyn octacity_server_application::RevisionResolver>,
     policy: Arc<dyn octacity_server_application::ManagementAuthorizationPolicy>,
+    catalog: Arc<dyn octacity_server_store::FactoryConfigurationStore>,
   ) -> Self {
     self.admission = Some(
       FactoryAdmissionHandlers::with_policy(self.store.clone(), revisions, policy)
-        .with_execution_catalog(self.store.clone())
+        .with_execution_catalog(catalog)
         .with_repositories(self.store.clone())
         .with_verification_inputs(self.store.clone()),
     );

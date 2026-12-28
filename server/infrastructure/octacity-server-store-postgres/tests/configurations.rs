@@ -177,13 +177,21 @@ async fn build_environment_publication_checks_the_pinned_policy_and_pipeline() {
   .await
   .unwrap();
   assert!(pins[0].is_none());
-  assert_eq!(pins[1].as_ref().unwrap().project_policy_version, first.version);
+  assert_eq!(pins[1].as_ref().unwrap().pin.project_policy_version, first.version);
+  let node = PipelineNodeId::new("test").unwrap();
+  let recorded_pipeline = pins[1].as_ref().unwrap().pipeline.as_ref().unwrap();
+  assert_eq!(recorded_pipeline.id, pipeline);
+  assert_eq!(recorded_pipeline.nodes, vec![node.clone()]);
+  let [command] = pins[1].as_ref().unwrap().contracts[&node].execution.commands.as_slice() else {
+    panic!("expected the reviewed command for the exact Pipeline node");
+  };
+  assert_eq!(command, "test");
   let policy = store
     .project_environment_bindings(project, first.version)
     .await
     .unwrap();
   assert_eq!(
-    pins[1],
+    pins[1].as_ref().map(|environment| environment.pin.clone()),
     Some(latest.definition.environment.as_ref().unwrap().pin(&policy).unwrap())
   );
   let new_policy = store
@@ -221,7 +229,7 @@ async fn build_environment_publication_checks_the_pinned_policy_and_pipeline() {
     .unwrap()
     .configuration;
   let another_pin = another.definition.environment.as_ref().unwrap().pin(&policy).unwrap();
-  assert_ne!(Some(&another_pin), pins[1].as_ref());
+  assert_ne!(Some(&another_pin), pins[1].as_ref().map(|environment| &environment.pin));
   let different = store
     .create_build_configuration(create(816, "different-environment-policy", new_environment))
     .await
@@ -259,8 +267,16 @@ async fn build_environment_publication_checks_the_pinned_policy_and_pipeline() {
   .await
   .unwrap();
   assert_eq!(
-    resolved,
-    [Some(another_pin), None, Some(different_pin), pins[1].clone()]
+    resolved
+      .into_iter()
+      .map(|environment| environment.map(|environment| environment.pin))
+      .collect::<Vec<_>>(),
+    [
+      Some(another_pin),
+      None,
+      Some(different_pin),
+      pins[1].as_ref().map(|environment| environment.pin.clone())
+    ]
   );
   let reads: Vec<i64> = sqlx::query_scalar("SELECT version FROM environment_policy_reads ORDER BY version")
     .fetch_all(&database.pool)

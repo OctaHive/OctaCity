@@ -452,6 +452,7 @@ fn verification_retention(replace_verifier: bool) {
           protected_tests: Some(FactoryProtectedTestBuildContract::Author {
             result_output: build.result_output.clone(),
             inventory: build.evidence[0].clone(),
+            classes: vec![key("acceptance")],
           }),
         })
         .unwrap();
@@ -472,6 +473,9 @@ fn verification_retention(replace_verifier: bool) {
       compilation: None,
       protected_tests: None,
       command: Some(FactoryBuildCommandContract {
+        tasks: vec!["test".into()],
+        requires_project_environment: false,
+        project_verification: None,
         task_digest: verifier.task_digest,
         outputs: vec![EvidenceRequirement::new(
           verifier.result_output.clone(),

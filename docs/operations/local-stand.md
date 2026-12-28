@@ -1063,8 +1063,8 @@ tests. Keep those runs in the journal and execute required host checks in their
 supported environment. The guest source projection can lack Git metadata and has
 its own disk and process limits.
 
-The rebuilt Delivery guest exposes its pinned Cargo and rustc on the default
-`PATH` from the first Coder command. Both resolve to the installed toolchain
+The rebuilt Delivery guest exposes its pinned Cargo, rustc and rustdoc on the
+default `PATH` from the first Coder command. They resolve to the installed toolchain
 under `/opt/octacity/ui-verification/rust/bin`. UI preparation still uses that
 toolchain for its offline API export. For an existing Configuration, publish a
 version whose root Flow uses the typed blocker contract from Delivery v6 or later
@@ -1456,6 +1456,177 @@ profiles and custom limits you need, publish the Flow, then publish a new versio
 of the existing Configuration that pins it. Startup retains existing
 Configuration and verifier pins for saved Runs. A retry in an older Run keeps
 its pinned budget.
+
+##### Project-managed Delivery verification
+
+**Ticket delivery · Project environments · v16** is the opt-in Delivery
+preset for reviewed Project environments. Publish the commands' ordinary
+Build Configurations with an `environment` selection before resolving the
+example. Each selection names one immutable Project policy version and maps the
+command's Pipeline node to an `environment_bindings` entry. The entry specifies
+the exact execution template, platform, image digest, dependency inputs,
+allowed sources and preparation ceilings. The Server checks the installed
+command and returns `/commands/<alias>/environment` when its Build has no
+compatible selection. Resolution produces an ordinary Flow draft with exact
+Build pins. Run admission retains those choices through the same dependency
+snapshot used by other Project-managed Builds.
+
+On an OctaCity installation, `octacity_verification_environment` in
+`deployment/local-stand/factory-delivery.json` provisions a prebuilt offline
+environment from the existing verification guest. In the v16 example choose
+the baseline and diagnostic candidate verifier whose command identities end in
+`-ui-tester-assertions-project-offline`. Select the existing Tester profile
+that produces their protected test inventory. The same pinned installation
+provides the locked UI packages and Chromium, a Cargo registry snapshot and
+the Octa source checkout selected by the tested revision's `Cargo.lock`.
+The verifier exposes the prepared checkout and its Octa sibling read-only.
+Each check invocation receives a private Cargo home and target directory and
+can run scoped `cargo test --locked --offline` or the installed offline UI
+commands. The Build has networking disabled and the preparation contract has
+an explicit empty dependency set. A changed lockfile that requires packages or
+Octa sources absent from this image needs a matching reviewed environment.
+
+To adopt v16, review the draft's existing executor choices, source scope, time
+and disk limits. Carry over your manual limits when publishing a new Flow,
+then select that exact Flow in a new version of the Delivery Configuration.
+The installer offers the bindings alongside the existing commands. Its
+ordinary seed still selects the established Delivery example. Existing Flow
+versions and Runs keep their original commands and limits. A different stack
+can use the same v16 graph with its own reviewed Project policy, Build
+Configurations and installed verifier commands. Drafts resolved from v16 retain
+the Project environment requirement on both verifier steps. Replacing a
+verifier Build still requires a reviewed binding to its single Pipeline node,
+checked at Flow publication, readiness and fresh Run admission. Readiness
+checks that binding even when the verifier step is on a conditional branch.
+For a previously published v16 step whose installed command declares the
+requirement, readiness uses that command's contract. A custom v16 verifier
+without either declaration can adopt the requirement by resolving the preset
+again and publishing a new Flow version with its existing settings and limits.
+
+**Ticket delivery · Project checks · v17** selects the installed baseline and
+candidate commands with the `-project-checks` suffix. Both commands must use
+the same Build version, its single Pipeline node, plugin, protected-test author and
+isolated verifier settings, including the same ordered check plan and
+Octafile execution settings such as the task timeout. Setup,
+preset selection, draft publication and fresh Run admission use the same pair
+identity. Before reusing the installed offline verifiers, setup reads the
+exact Pipeline and Project policy versions pinned by the Build. It verifies
+the invocation on the single Pipeline node, the complete reviewed offline
+environment binding and that the Build has networking disabled. An enabled
+network or a different task or policy contract requires a new
+installation binding. Setup also checks the v17 candidate report and facts
+against the Server's exact schemas. A baseline with offline UI preparation requires observation report
+v5 for new v17 selections. A published v17 Flow with a v4 baseline remains
+eligible for new Runs and updates to Configuration limits using its pinned
+command and original report. To roll back a Configuration, select the exact
+published Flow version in the same Project. The Server verifies that publication
+before accepting its v4 report. Previewing a Configuration with a current v5
+report checks the expected version without loading the previous Configuration
+document or the published Flow for report compatibility. Previously admitted
+Runs retain their pinned commands and reports. Draft publication, readiness and fresh admission
+qualify the reviewed environment on the selected Pipeline node for both exact commands, including
+the dependency adapter and the installed origin allowlist. In readiness, the
+environment appears on the verifier steps after the Build and Pipeline visibility
+checks. Both steps share one structural and source-authority qualification of
+the Build. Each step is still checked against its own command. Managed Source and PR
+rework use the same installed Factory catalog as manual admission. Execution uses the verifier bindings frozen in the Run,
+including when both logical commands resolve to the same replacement Build.
+The OctaCity installation declares its offline Rust and UI commands in
+`octacity_verification_checks` in the same installer configuration. The installer
+reads the environment name and check plan from the Server build's Git snapshot.
+Local operator limits still apply to the installation. These commands run in the
+selected environment on the baseline and on the independently reviewed
+candidate. PR rework verifies the replacement candidate
+in the same candidate step, with the original protected test inventory and
+fresh dependencies for its exact revision.
+
+Project checks are argv vectors selected from trusted installed commands.
+Use a unique class for each check, distinct from the classes reserved by the
+protected-test author. The verifier records candidate outcomes by class. In
+Run details, open the `tests_on_base` Build and download `baseline.report` to
+see `test_classes` when a Project check blocks the baseline.
+
+A check's default failure exit code is `1`. A reviewed verifier declaration
+can set `check_failure_exit_codes` by class, for example
+`"check_failure_exit_codes": {"repository.make": [2]}` for a failing Make recipe.
+Use codes from `1` through `125` and the same declaration in both commands.
+The verifier preserves recognized environment failures, including missing
+executables, linkers, the Rust standard library for the selected target, and
+missing modules. Cargo classifies diagnostics in text and JSON, including
+colored output. Compiler errors, a malformed manifest, a missing package selected
+by `cargo check -p`, a missing Cargo `bin`, `example`, `test`, or `bench` target, a missing workspace member
+or local path dependency inside the checkout, and a missing, invalid or outdated
+`Cargo.lock` are source defects. If offline OpenAPI preparation confirms one
+before the commands start, such as a removed exporter example or package, the
+report records `source_preparation_rejected` and leaves every unexecuted check
+indeterminate. In the candidate report this reason comes from the pinned
+Project check plan and is available without a separate diagnostics switch.
+A failing lockfile parser process leaves the check indeterminate with a toolchain
+reason. For `node --test` and `nodejs --test`, at least one test worker must report a
+passing test. Empty test files, discovery with zero tests and suites with every
+test skipped fail the required check. The verifier reads option syntax from the
+installed Node executable and leaves an ambiguous invocation indeterminate.
+Both Node aliases use the verifier's own runtime from the pinned guest image.
+An explicit executable path must resolve to that same Node. A different
+executable leaves the check indeterminate with `assertion_result_missing`.
+The verifier admits test-selection and reviewed runtime flags, including
+`--max-old-space-size=256`. Put setup imports and hooks in test files so they
+run in the isolated workers. A command that requests parent-process setup,
+preloads, or a Node configuration file remains indeterminate.
+An explicitly selected file missing from the checkout is a test load failure,
+including broken symlinks, symlinks from the checkout to external files and paths
+with an ordinary file in place of a parent directory. A separate bounded channel
+carries the verifier's verdict. The launcher
+discards ordinary `stdout` and `stderr` and keeps its worker failure classifications
+from Node's test events. A missing completion
+report leaves the result indeterminate. Node option aliases and `--test=true`
+use the same test evidence. A `--test` argument after a regular script's path belongs to the
+script. The reporter keeps module loading failures, missing browsers and worker
+interruptions distinct from failed assertions. Timeouts and unknown execution
+failures remain indeterminate. The report retains closed reason codes and omits
+raw compiler output. The verifier supplies verified package files read-only through
+`OCTACITY_PREPARED_DEPENDENCIES` when the selected Build declares dependency
+inputs. Its public commands cannot see the other protected inputs. A baseline
+with a missing or failed Project check cannot open implementation. In newly
+published v17 Flows, a confirmed candidate failure can go through defect classification
+even when the source rejection prevented protected tests from running. Those
+tests remain indeterminate until they run successfully on the replacement.
+Candidate publication and updates to an existing PR require the exact candidate's fresh
+independent review and passing verification, including every required Project
+check. Changes to declared lockfiles trigger qualification for the candidate's
+own bytes while retaining the approved toolchain and source policy.
+
+To adopt v17 on an existing stand, review a draft for the same Project and
+repository. In `tests_on_base` and `protected_validation`, select the matching
+installed `-project-checks` commands. Confirm the candidate report, publication
+target and protected-test author, and carry over your manual time and disk
+limits. Publish a new Flow version and select it in a new version of the
+existing Delivery Configuration. Use that Configuration version for future
+Runs. To roll back future launches, select the earlier published Configuration
+version. An already admitted v17 Run still requires its original v17 runtime,
+dependencies and evidence.
+
+An optional installed reproduction pack can be selected in v16 or v17 with
+its original Build. The Project environment prerequisite applies to
+`tests_on_base` and `protected_validation`.
+
+For a different stack, publish a reviewed Project binding and verifier Build
+as in the [Node.js example](factory.md#nodejs-verification-with-a-pinned-package).
+The Project operator selects the commands and the registry origins. The
+Server downloads and verifies only the declared files when the selected Build
+needs them. The Build and verifier keep their configured network isolation.
+Check [preparation diagnostics](factory.md#diagnose-a-preparation-refusal) for
+a refused Build or a failed verification class.
+
+For acceptance, publish v17 in two disposable Projects with separate state.
+Run the OctaCity plan and a non-browser Node.js plan through enrolled Agents.
+Retain the baseline and candidate reports and the draft PR receipt for each
+Run. For the plan with declared packages, confirm the baseline and candidate
+retain the same verified package when their lockfile inputs match. Use the
+[legacy image recovery check](#verify-legacy-image-recovery-in-a-disposable-environment)
+to confirm an earlier Run resumes through both Agents after a restart.
+
+##### Retained installation and execution diagnostics
 
 If stand setup published the initial Delivery Flow and stopped before creating
 its Configuration, rerun setup. It pins the saved Flow version and uses its
@@ -2812,7 +2983,11 @@ original Run keeps its image pin.
 
 Each Agent keeps its own writable cache. Preserve the original
 `triage-guest/<identity>/image.docker.tar` and
-`delivery-guest/<identity>/image.docker.tar` files while saved Runs need them.
+`delivery-guest/<identity>/image.docker.tar` files with their `image.json` receipts
+while saved Runs need them. Preserve the corresponding installed profiles,
+published configurations and private Build inputs. A package cache hit cannot
+replace a missing guest image. A warm guest cannot replace expired or missing
+protected inputs.
 For a selected installation guest whose archive is missing, the installer can
 still qualify a complete native cache entry with its original digest and Linux
 ARM64 platform. The installer checks the materialized image filesystem. If the
@@ -2850,6 +3025,40 @@ or enclosed in one pair of double quotes. The SDK repairs invalid descriptors.
 The Job's original deadline and cancellation cover waits on cache locks during
 lookup and publication. Run details show the linked OCI image alongside
 environment preparation failures, including timeouts, for authorized viewers.
+
+To recover an older Run, open its failed step and note the pinned OCI reference
+and affected Agent. If a valid cache entry is gone, restore the original
+archive and receipt from backup under the configured archive root. Preserve
+the sole verified cache entry if the archive has been lost. Confirm free
+space on the filesystem of the cache path from the diagnostic. Resume the
+original Run, or use its technical retry when available. Starting the stand
+again registers workers and qualifies its current installation guests.
+The affected Job triggers restoration of its historical image. A different
+image, a new Flow version or a new Issue launch cannot recover that Job's
+identity. See [backups](backup-restore.md) for the corresponding stand state.
+
+#### Check disk use before setup or recovery
+
+Run `df -h` for the stand root and for the Microsandbox cache path reported by
+the installer or Agent. Use `docker system df -v` to inspect Docker layers,
+build cache and volumes separately. These can share one physical disk with
+the stand archives and the two native Agent caches. Exporting an image leaves
+a retained archive. A cold import uses temporary space on the destination
+filesystem, then keeps the verified image in that worker's cache. Offline UI
+preparation and a cold OpenAPI export also use the Job's writable scratch space.
+The import check needs the archive size plus the destination's Agent reserves.
+Leave room for the rest of the operation, including the Build's scratch limits.
+
+If the space check fails, use the `available`, `required`, `archive` and
+`Agent reserves` values in the diagnostic for the affected filesystem. Reclaim
+disposable exports, finished test workspaces or verified rebuildable caches.
+Keep the stand volumes and any archive or cache entry that is the only
+recovery copy of a saved Run. Once space is available, repeat the affected
+installation or Job preparation under its original binding. See
+[automatic cleanup of test image caches](#automatic-cleanup-of-test-image-caches)
+for the test-owned paths handled by stand startup.
+
+#### Verify legacy image recovery in a disposable environment
 
 The Linux Microsandbox release check runs this recovery with disposable Server,
 PostgreSQL and MinIO services. It pauses a real Run, restarts the Server and

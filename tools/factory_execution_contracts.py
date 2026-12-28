@@ -7,9 +7,10 @@ its policy fingerprint excludes physical worker coordinates.
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
 from collections.abc import Iterable, Iterator
+
+from local_stand_state import canonical_json_digest
 
 
 SELECTION_FIELDS = ("build_configuration", "tool", "plugin", "model_or_tool")
@@ -137,10 +138,9 @@ def _pin_legacy_selections(catalog: dict, toolchain: dict, installed: CommandSel
 def logical_declaration(identity: str, major: int, input_schema: dict, *,
                         primary_schema: dict | None = None, semantics=None) -> dict:
     """Build the logical fields written alongside an exact installed selector."""
-    encoded = json.dumps(semantics, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
     entry = {"identity": identity, "major": major, "input": copy.deepcopy(input_schema),
              "capabilities": [{"identity": identity + ".policy", "version": "v1",
-                               "digest": hashlib.sha256(encoded).hexdigest()}]}
+                               "digest": canonical_json_digest(semantics)}]}
     if primary_schema is not None:
         entry["primary_schema"] = copy.deepcopy(primary_schema)
     return entry

@@ -157,6 +157,18 @@ impl ManagementInputFactory {
     })
   }
 
+  /// Creates a typed query for one immutable Project policy's environment bindings.
+  pub fn get_project_environment_bindings(
+    &self,
+    id: &str,
+    version_value: u64,
+  ) -> Result<crate::GetProjectEnvironmentBindingsQuery, ManagementInputError> {
+    Ok(crate::GetProjectEnvironmentBindingsQuery {
+      project_id: parse(id, "project id")?,
+      version: version(version_value, "project policy version")?,
+    })
+  }
+
   /// Creates a typed bounded Project-list query.
   pub fn list_projects(
     &self,

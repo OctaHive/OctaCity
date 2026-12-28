@@ -294,7 +294,7 @@ impl<S: FactoryConfigurationStore + FactoryRuntimeSettingsStore> ManagementQuery
           .iter()
           .any(|entry| entry.kind == kind && &entry.reference == reference)
       };
-      (self.project_policies.is_some()
+      let policies_installed = self.project_policies.is_some()
         || (target
           .admission_policy()
           .legacy()
@@ -302,7 +302,8 @@ impl<S: FactoryConfigurationStore + FactoryRuntimeSettingsStore> ManagementQuery
           && target
             .permission_ceiling()
             .legacy()
-            .is_some_and(|r| selected(FactoryChoiceKind::PermissionCeiling, r))))
+            .is_some_and(|r| selected(FactoryChoiceKind::PermissionCeiling, r)));
+      policies_installed
         && crate::factory::authoring::factory_configuration_choices::validate_flow_choices(
           target.flow(),
           choices,
@@ -323,7 +324,8 @@ impl<S: FactoryConfigurationStore + FactoryRuntimeSettingsStore> ManagementQuery
       .map(|(_, _, reference)| reference.artifact_id())
       .collect::<BTreeSet<_>>()
       .len();
-    if observation_count(&target).saturating_add(verification_reads)
+    let placement_steps = placement::steps_to_observe(target.flow(), installation.as_ref().ok());
+    if observation_count(&target, placement_steps.len()).saturating_add(verification_reads)
       > factory_configuration_document_bounds().choice_entries
     {
       checks.push(check("coverage", Unknown, "observation_limit", true, now, end));
@@ -345,14 +347,7 @@ impl<S: FactoryConfigurationStore + FactoryRuntimeSettingsStore> ManagementQuery
         };
         checks.push(check("protected_verification", state, reason, true, now, end));
       }
-      if target
-        .flow()
-        .closure
-        .definitions()
-        .iter()
-        .flat_map(|d| d.nodes())
-        .any(|node| node.is_required() && node.build_bindings().next().is_some())
-      {
+      if !placement_steps.is_empty() {
         match &self.placement {
           Some(placement) => {
             placement_checks = Some((
@@ -361,7 +356,8 @@ impl<S: FactoryConfigurationStore + FactoryRuntimeSettingsStore> ManagementQuery
                 .observe(placement::PlacementObservation {
                   context,
                   policy: self.policy.as_ref(),
-                  target: &target,
+                  project,
+                  steps: &placement_steps,
                   repository: &repository,
                   now,
                   end,
@@ -602,9 +598,9 @@ fn aggregate(checks: &[FactoryReadinessCheck]) -> FactoryReadinessState {
   }
 }
 
-// Reserve global Source/Reporter/action and coverage slots before dependency I/O.
-fn observation_count(target: &FactoryConfiguration) -> usize {
-  let mut count = 8usize.saturating_add(
+// Reserve Build, global Source/Reporter/action and coverage slots before dependency I/O.
+fn observation_count(target: &FactoryConfiguration, placement_steps: usize) -> usize {
+  let mut count = 8usize.saturating_add(placement_steps).saturating_add(
     crate::factory::sources::factory_stage_source_update::flow_source_update_bindings(target.flow()).count(),
   );
   for node in target
@@ -613,10 +609,10 @@ fn observation_count(target: &FactoryConfiguration) -> usize {
     .definitions()
     .iter()
     .flat_map(|definition| definition.nodes())
-    .filter(|node| node.is_required())
   {
-    // At most one environment observation per required Build step.
-    count = count.saturating_add(usize::from(node.build_bindings().next().is_some()));
+    if !node.is_required() {
+      continue;
+    }
     count = count.saturating_add(usize::from(node.action().is_some()));
     if let Some(context) = node.context_binding() {
       count = count.saturating_add(context.static_sources().len());

@@ -25,6 +25,8 @@ pub enum FactoryCommandObservationReportVersion {
   V3,
   /// Adds closed reasons for preparing the target revision's UI API.
   V4,
+  /// Distinguishes confirmed source rejection from unavailable tools.
+  V5,
 }
 impl FactoryCommandObservationReportVersion {
   fn is_legacy(&self) -> bool {
@@ -39,7 +41,7 @@ impl FactoryCommandObservationReportVersion {
       ToolchainUnavailable,
       PreparationTimedOut,
     ];
-    if matches!(self, Self::V2 | Self::V3 | Self::V4) {
+    if matches!(self, Self::V2 | Self::V3 | Self::V4 | Self::V5) {
       reasons.extend([
         CheckExecutionFailed,
         CheckTimedOut,
@@ -49,11 +51,14 @@ impl FactoryCommandObservationReportVersion {
         AssertionResultMissing,
       ]);
     }
-    if matches!(self, Self::V3 | Self::V4) {
+    if matches!(self, Self::V3 | Self::V4 | Self::V5) {
       reasons.push(WorkspaceExhausted);
     }
-    if self == Self::V4 {
+    if matches!(self, Self::V4 | Self::V5) {
       reasons.extend([OctaSourceUnavailable, ApiExportFailed]);
+    }
+    if self == Self::V5 {
+      reasons.push(SourcePreparationRejected);
     }
     reasons
   }
@@ -312,8 +317,13 @@ pub(super) fn verify_command_observation(
     || report
       .preparation_failure
       .is_some_and(|reason| !contract.report_version.preparation_reasons().contains(&reason))
-    || (report.preparation_failure.is_some()
-      && !matches!(report.status, CommandObservationStatus::EnvironmentUnavailable))
+    || !match report.preparation_failure {
+      Some(CommandPreparationFailure::SourcePreparationRejected) => {
+        matches!(report.status, CommandObservationStatus::NeedsInput)
+      }
+      Some(_) => matches!(report.status, CommandObservationStatus::EnvironmentUnavailable),
+      None => true,
+    }
   {
     return Err(invalid());
   }

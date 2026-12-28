@@ -2357,6 +2357,8 @@ export const ruMessages = {
     'Инструменты проверки отсутствуют или повреждены. Переустановите их и выберите обновлённые команды.',
   'factory.octaLockMissing': 'В образе нет исходников Octa из Cargo.lock.',
   'factory.apiExportFailed': 'Сбой офлайн-экспорта OpenAPI.',
+  'factory.verificationSourceRejected':
+    'Подготовка OpenAPI выявила дефект в проверяемых исходниках. Проверки не запускались.',
   'factory.checkProcessDenied':
     'Песочница запретила запуск дочернего процесса (EPERM/EACCES). Проверьте политику исполнителя.',
   'factory.checkExecutionFailed':

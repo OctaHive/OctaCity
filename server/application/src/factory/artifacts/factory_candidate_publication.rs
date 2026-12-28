@@ -339,6 +339,8 @@ struct Parameters {
   #[serde(default)]
   include_verified_checks: bool,
   #[serde(default)]
+  require_project_checks: bool,
+  #[serde(default)]
   require_review_url: bool,
   #[serde(default)]
   rework_outcome: Option<FactoryKey>,
@@ -362,7 +364,11 @@ struct AdmittedReviewBranch {
 }
 impl Parameters {
   fn parse(binding: &FlowActionBinding) -> Result<Self, ApplicationError> {
-    serde_json::from_value(binding.parameters().clone()).map_err(|_| ApplicationError::invalid())
+    let result: Self = serde_json::from_value(binding.parameters().clone()).map_err(|_| ApplicationError::invalid())?;
+    if result.require_project_checks && (result.review_record.is_none() || result.valid_until.is_none()) {
+      return Err(ApplicationError::invalid());
+    }
+    Ok(result)
   }
 
   fn rejection_reasons(&self) -> impl Iterator<Item = FactoryPublicationRejection> {
@@ -398,18 +404,39 @@ pub(crate) fn retained_verifier_checks(
     .definition(record.input().definition())?;
   let source =
     snapshot.selected_record_source_for_mapping(definition, record.input(), parameters.valid_until.as_ref()?)?;
-  verify_candidate_checks(snapshot.admitted_flow.data_schemas(), &source, candidate)
-    .map(|verification| verification.public_checks())
+  verify_candidate_checks(
+    &snapshot.admitted_flow,
+    &source,
+    candidate,
+    parameters.require_project_checks,
+  )
+  .map(|verification| verification.public_checks())
 }
 
 fn verify_candidate_checks(
-  schemas: &[FlowDataSchema],
+  flow: &AdmittedFlow,
   source: &SelectedFlowRecordSource<'_>,
   candidate: &CandidateSubject,
+  require_project_checks: bool,
 ) -> Option<VerifiedFactoryValidation> {
-  let output = verifier_output(schemas, source.producer, source.result, &source.path)?;
+  let output = verifier_output(flow.data_schemas(), source.producer, source.result, &source.path)?;
   if !record_matches_candidate(source.record, candidate) {
     return None;
+  }
+  if require_project_checks {
+    let input = source.record.input();
+    let binding = flow.execution_binding(input.definition(), input.node(), None).ok()?;
+    if !crate::factory::execution::factory_code_sources::uses_project_check_plan(input.payload().schema())
+      || !flow.execution_bindings().iter().any(|pin| {
+        pin.definition == input.definition()
+          && &pin.node == input.node()
+          && pin.candidate.is_none()
+          && pin.binding == *binding
+          && pin.environment.is_some()
+      })
+    {
+      return None;
+    }
   }
   verify_factory_validation(source.record, output, candidate)
 }
@@ -964,6 +991,7 @@ impl<P> FactoryCandidatePublicationAction<P> {
     validation: Option<&FlowDataMapping>,
     review: &FlowDataMapping,
     review_proof: PublicationProof,
+    require_project_checks: bool,
   ) -> Result<PublicationProofs, ApplicationError> {
     let mismatch = || ApplicationError::PublicationRejected(FactoryPublicationRejection::CandidateProofMismatch);
     let definition = snapshot
@@ -978,7 +1006,8 @@ impl<P> FactoryCandidatePublicationAction<P> {
     };
     let schemas = snapshot.admitted_flow.data_schemas();
     let verifier = selected(validation.ok_or_else(mismatch)?)?;
-    let verification = verify_candidate_checks(schemas, &verifier, candidate).ok_or_else(mismatch)?;
+    let verification = verify_candidate_checks(&snapshot.admitted_flow, &verifier, candidate, require_project_checks)
+      .ok_or_else(mismatch)?;
     let review = selected(review)?;
     let review_digest = review.record.digest().map_err(|_| mismatch())?;
     let cutoff = match review_proof {
@@ -1153,6 +1182,7 @@ impl<P> FactoryCandidatePublicationAction<P> {
       parameters.valid_until.as_ref(),
       review,
       PublicationProof::ReviewRecord,
+      parameters.require_project_checks,
     )?;
     intent.publish_until = intent.publish_until.into_iter().chain(proofs.review_valid_until).min();
     let retry_at = if parameters.rework_outcome.is_some() {
@@ -1374,6 +1404,7 @@ impl<P: FactoryCandidatePublisher> FactoryFlowActionPlugin for FactoryCandidateP
               parameters.valid_until.as_ref(),
               review,
               PublicationProof::Review,
+              parameters.require_project_checks,
             )?;
           }
           self.publisher.publish(&intent).await

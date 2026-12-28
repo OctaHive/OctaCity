@@ -288,6 +288,7 @@ deployment/local-stand/*
 !deployment/local-stand/management-upstream.conf
 !deployment/local-stand/server-entrypoint.sh
 !deployment/local-stand/delivery-ui-environment.mjs
+!deployment/local-stand/delivery-cargo-failure.mjs
 !deployment/local-stand/pack-cargo-registry.py
 !deployment/local-stand/delivery-cargo-compat.lock
 

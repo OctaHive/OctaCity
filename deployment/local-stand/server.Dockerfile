@@ -108,7 +108,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
             "$lock" /out/ui-api-tools/cargo/registry Cargo.lock "$compat"; \
     done; \
     mkdir -p /out/ui-api-tools/rust/bin /out/ui-api-tools/cargo; \
-    cp "$(rustup which cargo)" "$(rustup which rustc)" /out/ui-api-tools/rust/bin/; \
+    cp "$(rustup which cargo)" "$(rustup which rustc)" "$(rustup which rustdoc)" /out/ui-api-tools/rust/bin/; \
     cp -a "$(rustc --print sysroot)/lib" /out/ui-api-tools/rust/; \
     strip --strip-unneeded /out/ui-api-tools/rust/bin/* \
         /out/ui-api-tools/rust/lib/librustc_driver-*.so /out/ui-api-tools/rust/lib/libLLVM.so.*
@@ -168,6 +168,7 @@ RUN --mount=type=bind,from=ui-builder,source=/workspace/ui/node_modules,target=/
 # do not duplicate compilers or node_modules in the retained guest archive.
 FROM ui-builder AS ui-verification-content
 COPY deployment/local-stand/delivery-ui-environment.mjs /opt/octacity/ui-verification/prepare.mjs
+COPY deployment/local-stand/delivery-cargo-failure.mjs /opt/octacity/ui-verification/
 COPY --from=openapi-builder /out/openapi.d /tmp/octacity-openapi.d
 COPY --from=ui-api-tools /out/ui-api-tools/ /opt/octacity/ui-verification/
 COPY --from=ui-octa-sources . /opt/octacity/ui-verification/octa-sources/
@@ -185,7 +186,8 @@ RUN --mount=type=bind,target=/workspace/octacity \
 FROM ui-verification-runtime AS ui-verification
 COPY --from=ui-verification-content /opt/octacity/ui-verification/ /opt/octacity/ui-verification/
 RUN set -eu; \
-    ln -s /opt/octacity/ui-verification/rust/bin/cargo /usr/local/bin/cargo; \
-    ln -s /opt/octacity/ui-verification/rust/bin/rustc /usr/local/bin/rustc; \
-    cargo --version; rustc --version
+    for executable in cargo rustc rustdoc; do \
+        ln -s "/opt/octacity/ui-verification/rust/bin/$executable" "/usr/local/bin/$executable"; \
+        "$executable" --version; \
+    done
 WORKDIR /

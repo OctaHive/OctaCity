@@ -245,7 +245,9 @@ impl ConfigurationStore for PostgresStore {
     crate::cicd::definitions::configuration_query::project_environment_bindings(self.pool(), project, &[version])
       .await?
       .remove(&version)
-      .ok_or(StoreError::Unavailable)
+      .ok_or(StoreError::NotFound {
+        entity: EntityKind::Project,
+      })
   }
   async fn create_repository(
     &self,

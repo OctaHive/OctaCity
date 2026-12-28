@@ -32,6 +32,7 @@ impl ManagedFactorySource {
     bytes: Arc<B>,
     revisions: Arc<dyn RevisionResolver>,
     principal: &str,
+    catalog: Arc<dyn octacity_server_store::FactoryConfigurationStore>,
   ) -> Result<Arc<dyn FactorySourceRuntime>, ApplicationError> {
     let consumer = sources.profiles.consumer;
     let clock = Arc::new(SystemFactoryExecutionClock);
@@ -73,7 +74,7 @@ impl ManagedFactorySource {
     )?
     .with_managed_connections(ManagedIntegrationConnections::new(sources.store.clone()))
     .with_repositories(sources.store.clone())
-    .with_execution_catalog(sources.store.clone())
+    .with_execution_catalog(catalog)
     .with_verification_inputs(sources.store.clone())
     .with_issue_snapshots(issue_snapshots)
     .with_predecessors(Arc::new(IssueSourcePredecessorReader::new(

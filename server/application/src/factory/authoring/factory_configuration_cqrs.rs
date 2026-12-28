@@ -3,7 +3,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use octacity_server_domain::{ProjectId, Timestamp};
 use octacity_server_factory::{
-  FactoryConfiguration, FactoryConfigurationDraft, FactoryConfigurationId, FactoryConfigurationVersion, FactoryDigest,
+  FactoryConfiguration, FactoryConfigurationDraft, FactoryConfigurationId, FactoryConfigurationRef,
+  FactoryConfigurationVersion, FactoryDigest, FactoryFlowConfiguration,
 };
 use octacity_server_store::{
   CreateFactoryConfiguration, FactoryConfigurationAvailability, FactoryConfigurationMutationIntent,
@@ -630,6 +631,13 @@ pub struct FactoryConfigurationCommandOutcome {
   pub configuration: FactoryConfigurationProjection,
 }
 
+// Only legacy report validation needs the previous Flow. Replacement already
+// has it, while a preview can defer loading the exact version.
+enum PreviousConfigurationFlow<'a> {
+  Loaded(&'a FactoryFlowConfiguration),
+  Version(FactoryConfigurationVersion),
+}
+
 /// Typed Factory Configuration command and query handlers backed by one narrow port.
 pub struct FactoryConfigurationHandlers<S> {
   store: Arc<S>,
@@ -749,12 +757,11 @@ where
   async fn resolve(
     &self,
     context: &crate::ManagementRequestContext,
-    id: FactoryConfigurationId,
-    version: FactoryConfigurationVersion,
-    project_id: ProjectId,
-    definition_digest: FactoryDigest,
+    reference: FactoryConfigurationRef,
     draft: FactoryConfigurationDraft,
+    previous: Option<PreviousConfigurationFlow<'_>>,
   ) -> Result<FactoryConfigurationValidation, ApplicationError> {
+    let project_id = reference.project_id();
     for (field, owner) in [
       (
         "/admission_policy",
@@ -777,12 +784,38 @@ where
     )
     .await?;
     if let Some(flow) = &draft.flow {
-      crate::factory::authoring::factory_configuration_choices::validate_flow_choices(
+      use super::factory_configuration_choices::FlowChoiceValidation;
+      let verifier_builds = crate::factory::authoring::factory_configuration_choices::validate_flow_choices(
         flow,
         &choices,
         "/flow",
-        super::factory_configuration_choices::FlowChoiceValidation::Authoring,
+        FlowChoiceValidation::RetainedFlow,
       )?;
+      if let Some(error) = verifier_builds
+        .iter()
+        .find_map(crate::factory::execution::factory_code_sources::ProjectVerifierBuild::legacy_report_error)
+      {
+        let retains_flow = match previous {
+          Some(PreviousConfigurationFlow::Loaded(prior)) => prior.closure == flow.closure,
+          Some(PreviousConfigurationFlow::Version(version)) => {
+            let prior = self
+              .store
+              .factory_configuration_version(reference.id(), version)
+              .await?;
+            prior.configuration.flow().closure == flow.closure
+          }
+          None => false,
+        };
+        if !retains_flow && !self.is_published_project_flow(context, project_id, flow).await? {
+          return Err(error);
+        }
+      }
+      crate::factory::execution::factory_code_sources::validate_project_verifier_environments(
+        self.store.as_ref(),
+        project_id,
+        &verifier_builds,
+      )
+      .await?;
       let _ = crate::factory::issue_snapshot::resolve(
         flow,
         project_id,
@@ -851,9 +884,44 @@ where
       &choices,
     )
     .await?;
-    let configuration = FactoryConfiguration::publish(id, version, project_id, definition_digest, draft, &choices)
-      .map_err(FactoryValidationDiagnostics::from_factory_error)?;
+    let configuration = FactoryConfiguration::publish(
+      reference.id(),
+      reference.version(),
+      project_id,
+      reference.definition_digest(),
+      draft,
+      &choices,
+    )
+    .map_err(FactoryValidationDiagnostics::from_factory_error)?;
     super::factory_configuration_policies::validate(configuration, policies.as_deref())
+  }
+
+  async fn is_published_project_flow(
+    &self,
+    context: &crate::ManagementRequestContext,
+    project: ProjectId,
+    flow: &FactoryFlowConfiguration,
+  ) -> Result<bool, ApplicationError> {
+    let Some(store) = self.published_flows.as_deref() else {
+      return Ok(false);
+    };
+    let root = flow.closure.root();
+    if super::factory_configuration_choices::require_visible_reference(
+      self.policy.as_ref(),
+      context,
+      ManagementResourceKind::FlowDefinition,
+      root.id(),
+    )
+    .await
+    .is_err()
+    {
+      return Ok(false);
+    }
+    match store.factory_flow_definition(root.id(), Some(root.version())).await {
+      Ok(published) => Ok(published.project_id == project && published.flow.closure == flow.closure),
+      Err(octacity_server_store::StoreError::NotFound { .. }) => Ok(false),
+      Err(error) => Err(error.into()),
+    }
   }
 }
 
@@ -1047,11 +1115,14 @@ where
     let configuration = self
       .resolve(
         context,
-        command.id,
-        FactoryConfigurationVersion::INITIAL,
-        command.project_id,
-        command.definition_digest,
+        FactoryConfigurationRef::new(
+          command.id,
+          FactoryConfigurationVersion::INITIAL,
+          command.project_id,
+          command.definition_digest,
+        ),
         command.draft,
+        None,
       )
       .await?
       .configuration;
@@ -1112,11 +1183,14 @@ where
     let configuration = self
       .resolve(
         context,
-        command.id,
-        next_version,
-        current.configuration.reference().project_id(),
-        command.definition_digest,
+        FactoryConfigurationRef::new(
+          command.id,
+          next_version,
+          current.configuration.reference().project_id(),
+          command.definition_digest,
+        ),
         command.draft,
+        Some(PreviousConfigurationFlow::Loaded(current.configuration.flow())),
       )
       .await?
       .configuration;
@@ -1178,11 +1252,9 @@ where
     self
       .resolve(
         context,
-        query.id,
-        version,
-        query.project_id,
-        query.definition_digest,
+        FactoryConfigurationRef::new(query.id, version, query.project_id, query.definition_digest),
         query.draft,
+        baseline.map(PreviousConfigurationFlow::Version),
       )
       .await
   }

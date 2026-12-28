@@ -133,8 +133,8 @@ list of unique versions with a command in `candidate_commands`. Versions listed
 in `octacity_presets` are reserved for that repository. Older examples without
 `repository_neutral_presets` use the order of `candidate_commands`.
 
-Coder reports its own relevant public checks in `public_checks`. After review,
-the verifier runs
+Coder reports its own relevant public checks in `public_checks`. In the
+OctaCity-specific v7–v9, v13 and v15 presets, the candidate verifier runs
 `python3 -m unittest tools.tests.test_factory_model_session tools.tests.test_factory_stand_flow`
 on the captured candidate. It hides the protected inputs while running the
 public command and uses the retained protected inventory for the independent
@@ -170,6 +170,23 @@ reading protected tests. An older pinned verifier that omits the required
 target rows produces a specific stop reason in Run details.
 To recover from a plan mismatch, close the affected Run, publish a Flow
 with the compatible verifier, and update the Configuration for a new Run.
+
+### Project environments and checks
+
+Release v16 selects reviewed Project environments for both verifier commands.
+The requirement is part of each verifier step in newly resolved v16 drafts.
+Publishing a Flow or admitting a new Run checks the selected Build against
+that requirement, including when a Project uses its own verifier implementation.
+Release v17 also requires the same installed check plan, execution settings and
+exact Build and Pipeline node for baseline and candidate verification. The
+Project selects the plan. Readiness checks whether the installed pair can
+still use the selected environment for a new Run. A confirmed source failure
+can reach defect classification while protected tests remain indeterminate.
+PR rework uses the original protected inventory and verifies its own exact
+candidate before it can update the PR. The earlier presets retain their
+prior contracts.
+See [setup and transition](../../../../docs/operations/local-stand.md#project-managed-delivery-verification)
+and [the Node.js configuration](../../../../docs/operations/factory.md#nodejs-verification-with-a-pinned-package).
 
 ## Retained v1 producer-result example
 

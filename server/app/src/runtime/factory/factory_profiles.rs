@@ -181,6 +181,7 @@ impl FactoryRuntimeProfileCatalog {
 }
 struct ProjectCatalog {
   projects: tokio::sync::RwLock<Vec<(ProjectId, FactoryConfigurationChoices)>>,
+  dependency_fetcher: Option<Arc<dyn octacity_server_application::FactoryDependencyFetcher>>,
   discovery: std::collections::BTreeMap<
     (ProjectId, FactoryKey),
     crate::runtime::factory::factory_model_catalog::PluginModelDiscovery,
@@ -189,6 +190,10 @@ struct ProjectCatalog {
 
 #[async_trait]
 impl FactoryCapabilitySource for ProjectCatalog {
+  fn factory_dependency_source(&self, host: &octacity_server_domain::NetworkHost) -> Option<bool> {
+    self.dependency_fetcher.as_ref().map(|fetcher| fetcher.allows(host))
+  }
+
   async fn availability(&self, project: ProjectId) -> Result<FactoryConfigurationAvailability, StoreError> {
     Ok(
       self
@@ -312,6 +317,7 @@ impl FactoryRuntimeInstaller for FactoryProfileRuntimeInstaller {
     let capabilities = Arc::new(ProjectCatalog {
       projects: tokio::sync::RwLock::new(projects),
       discovery: self.model_discovery.clone(),
+      dependency_fetcher: resources.dependency_fetcher.clone(),
     });
     // Executors must consult the same installed authority as management reads.
     // The input resource store predates this installation and deliberately has

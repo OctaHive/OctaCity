@@ -5,6 +5,7 @@ export const preparationFailureMessages = {
   toolchain_unavailable: 'factory.preparationToolchainUnavailable',
   octa_source_unavailable: 'factory.octaLockMissing',
   api_export_failed: 'factory.apiExportFailed',
+  source_preparation_rejected: 'factory.verificationSourceRejected',
   preparation_timed_out: 'factory.preparationTimedOut',
   workspace_exhausted: 'factory.preparationWorkspaceExhausted',
   check_execution_failed: 'factory.checkExecutionFailed',

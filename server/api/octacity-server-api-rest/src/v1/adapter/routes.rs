@@ -519,6 +519,10 @@ fn registered_routes() -> ManagementRoutes {
     )
     .get::<GetProjectQuery, _, _>("getProject", get_project)
     .get::<octacity_server_application::GetProjectPolicyQuery, _, _>("getProjectPolicy", super::get_project_policy)
+    .get::<octacity_server_application::GetProjectEnvironmentBindingsQuery, _, _>(
+      "getProjectEnvironmentBindings",
+      super::get_project_environment_bindings,
+    )
     .get::<octacity_server_application::ReadProjectInputDocumentQuery, _, _>(
       "readProjectInputDocument",
       super::project_documents::read,

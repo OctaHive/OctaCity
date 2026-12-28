@@ -1320,6 +1320,7 @@ fn management_contract_requests() -> Vec<Request<Body>> {
   let source_path = format!("/api/v1/projects/{project_id}/issues/{pipeline_id}");
   let mut requests = vec![
     empty_request("GET", &format!("/api/v1/projects/{project_id}/policy"), None),
+    empty_request("GET", &format!("/api/v1/projects/{project_id}/policy-versions/2/environment-bindings"), None),
     empty_request("GET",&format!("{source_path}/source-link"),None),
     empty_request("GET",&format!("{source_path}/synchronization"),None),
     empty_request("GET",&format!("{source_path}/synchronization/projections?limit=1"),None),
@@ -1807,6 +1808,7 @@ async fn every_management_operation_is_allowed_before_application_dispatch() {
     *application.calls.lock().unwrap(),
     [
       "get_project_policy",
+      "get_project_environment_bindings",
       "get_issue_synchronization",
       "get_issue_synchronization",
       "list_issue_source_projections",

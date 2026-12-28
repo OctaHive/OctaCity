@@ -462,12 +462,18 @@ impl<S: FactoryFlowDefinitionStore + octacity_server_store::FactoryConfiguration
     flow
       .validate_document_size()
       .map_err(crate::FactoryValidationDiagnostics::from_factory_error)?;
-    crate::factory::authoring::factory_configuration_choices::validate_flow_choices(
+    let verifier_builds = crate::factory::authoring::factory_configuration_choices::validate_flow_choices(
       &flow,
       &choices,
       "",
       super::factory_configuration_choices::FlowChoiceValidation::Authoring,
     )?;
+    crate::factory::execution::factory_code_sources::validate_project_verifier_environments(
+      self.store.as_ref(),
+      project,
+      &verifier_builds,
+    )
+    .await?;
     let _ = crate::factory::issue_snapshot::resolve(
       &flow,
       project,

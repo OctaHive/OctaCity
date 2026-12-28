@@ -435,6 +435,7 @@ fn verification_authors(choices: &FactoryConfigurationChoices) -> Vec<FactoryVer
       let Some(FactoryProtectedTestBuildContract::Author {
         result_output,
         inventory,
+        ..
       }) = &installed.protected_tests
       else {
         return None;

@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 use octacity_observability::Operation;
-use octacity_server_domain::{AttemptId, JobId, ProjectId};
+use octacity_server_domain::{AttemptId, JobId, NetworkHost, ProjectId};
 use octacity_server_store::*;
 
 use super::{PostgresAuthoritativeStore, PostgresStore};
@@ -65,8 +65,12 @@ impl FactoryConfigurationStore for PostgresStore {
     &self,
     project: ProjectId,
     builds: &[&octacity_server_factory::BuildConfigurationRef],
-  ) -> Result<Vec<Option<octacity_server_factory::FlowEnvironmentPin>>, StoreError> {
+  ) -> Result<Vec<Option<FactoryBuildEnvironment>>, StoreError> {
     crate::cicd::definitions::configuration_query::factory_build_environments(self.pool(), project, builds).await
+  }
+
+  fn factory_dependency_source(&self, host: &NetworkHost) -> Option<bool> {
+    self.factory_capabilities().factory_dependency_source(host)
   }
 
   async fn replay_factory_configuration_mutation(

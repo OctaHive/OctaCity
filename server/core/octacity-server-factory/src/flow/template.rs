@@ -88,6 +88,9 @@ pub struct FlowTemplateNode {
   /// Installed command/reasoning profile choice.
   #[serde(default)]
   pub build_profile: Option<FactoryKey>,
+  /// Require the selected verifier Build to provide a reviewed Project environment.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub requires_project_environment: bool,
   /// Reviewed assignment for this step, separate from reusable profile instructions.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub task: Option<crate::FactoryInstructions>,
@@ -264,6 +267,9 @@ impl FlowDefinitionTemplate {
         })?
         .with_input_binding(choice.input_binding.clone())?
         .with_execution_retries(choice.max_execution_retries)?;
+        if choice.requires_project_environment {
+          node = node.with_required_project_environment()?;
+        }
         if let Some(binding) = &choice.context_binding {
           node = node.with_context_binding(binding.clone())?;
         }

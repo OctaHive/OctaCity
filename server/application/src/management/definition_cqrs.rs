@@ -75,6 +75,51 @@ impl ManagementAuthorizationTarget for GetProjectPolicyQuery {
   }
 }
 
+/// Reads environment bindings from the exact policy version pinned by a Build.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GetProjectEnvironmentBindingsQuery {
+  /// Project that owns the policy.
+  pub project_id: ProjectId,
+  /// Immutable Project policy version that supplies the bindings.
+  pub version: ProjectPolicyVersion,
+}
+
+impl Query for GetProjectEnvironmentBindingsQuery {
+  type Outcome = octacity_server_store::ProjectEnvironmentBindings;
+}
+
+impl ManagementAuthorizationTarget for GetProjectEnvironmentBindingsQuery {
+  const AUTHORIZATION: ManagementAuthorizationMapping = GetProjectPolicyQuery::AUTHORIZATION;
+
+  fn management_resource(&self) -> ManagementResourceResult {
+    GetProjectPolicyQuery {
+      project_id: self.project_id,
+    }
+    .management_resource()
+  }
+}
+
+#[async_trait]
+impl<S: octacity_server_store::ConfigurationStore + 'static>
+  crate::ManagementQueryUseCase<GetProjectEnvironmentBindingsQuery> for DefinitionHandlers<S>
+{
+  type Error = ApplicationError;
+
+  async fn execute_management_query(
+    &self,
+    _: &crate::ManagementRequestContext,
+    _: &crate::ManagementAuthorizationGrant,
+    query: GetProjectEnvironmentBindingsQuery,
+  ) -> Result<octacity_server_store::ProjectEnvironmentBindings, Self::Error> {
+    Ok(
+      self
+        .store
+        .project_environment_bindings(query.project_id, query.version)
+        .await?,
+    )
+  }
+}
+
 #[async_trait]
 impl<S: octacity_server_store::ProjectPolicyStore + 'static> crate::ManagementQueryUseCase<GetProjectPolicyQuery>
   for DefinitionHandlers<S>

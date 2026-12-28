@@ -435,9 +435,9 @@ pub use management::configuration_cqrs::{
   PublishRepositoryVersionCommand, RepositoryCommandOutcome,
 };
 pub use management::definition_cqrs::{
-  CreateTriggerDefinitionCommand, DefinitionHandlers, GetManualTriggerDefinitionQuery, GetProjectPolicyQuery,
-  ManualTriggerDefinitionProjection, ProjectPolicyCommandOutcome, ProjectPolicySnapshot, PublishProjectPolicyCommand,
-  TriggerDefinitionCommandOutcome,
+  CreateTriggerDefinitionCommand, DefinitionHandlers, GetManualTriggerDefinitionQuery,
+  GetProjectEnvironmentBindingsQuery, GetProjectPolicyQuery, ManualTriggerDefinitionProjection,
+  ProjectPolicyCommandOutcome, ProjectPolicySnapshot, PublishProjectPolicyCommand, TriggerDefinitionCommandOutcome,
 };
 pub use management::definition_discovery::{
   BuildConfigurationPageProjection, BuildConfigurationSummaryProjection, CurrentDefinitionPageError,

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 import re
@@ -253,10 +254,18 @@ def load_json_object(contents: bytes, description: str) -> dict[str, object]:
     return document
 
 
+def _canonical_json(value) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def canonical_json_digest(value) -> str:
+    """Hash the sorted compact JSON representation without a document newline."""
+    return hashlib.sha256(_canonical_json(value)).hexdigest()
+
+
 def json_document(value: dict) -> bytes:
     """Encode stable UTF-8 bytes for immutable installation records and their digests."""
-
-    return (json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n").encode()
+    return _canonical_json(value) + b"\n"
 
 
 def publish_immutable_json(path: Path, value: dict) -> None:

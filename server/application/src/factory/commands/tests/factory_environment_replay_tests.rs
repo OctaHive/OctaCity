@@ -258,6 +258,7 @@ struct PackageSource {
   interrupted_download: Option<usize>,
   stall_git: bool,
   git_error: Option<RevisionResolutionError>,
+  candidate_lock: Option<ImmutableRevision>,
   git_byte_limit: AtomicUsize,
 }
 
@@ -307,12 +308,23 @@ impl RevisionResolver for PackageSource {
   async fn read_candidate_files(
     &self,
     _: &PublishedRepository,
-    _: crate::CandidateFileSource<'_>,
-    _: &[FactoryRepositoryPath],
+    candidate: crate::CandidateFileSource<'_>,
+    paths: &[FactoryRepositoryPath],
     _: u32,
   ) -> Result<BTreeMap<FactoryRepositoryPath, Vec<u8>>, RevisionResolutionError> {
     self.git_calls.fetch_add(1, Ordering::SeqCst);
-    Err(self.git_error.expect("the candidate read is configured to fail"))
+    if let Some(error) = self.git_error {
+      return Err(error);
+    }
+    assert_eq!(Some(candidate.revision), self.candidate_lock.as_ref());
+    assert!(!candidate.bundle.is_empty());
+    assert_eq!(paths[0].as_str(), "packages.lock.json");
+    let bytes = serde_json::to_vec(&serde_json::json!({"version":1,"files":[{
+      "name":"library", "url":"https://packages.example/candidate", "size_bytes":7,
+      "sha256": FactoryDigest::content_sha256(b"changed")
+    }]}))
+    .unwrap();
+    Ok(BTreeMap::from([(paths[0].clone(), bytes)]))
   }
 }
 
@@ -321,7 +333,7 @@ impl FactoryDependencyFetcher for PackageSource {
   fn allows(&self, host: &NetworkHost) -> bool {
     host.as_str() == "packages.example" && !self.revoked.load(Ordering::SeqCst)
   }
-  async fn fetch(&self, _: &url::Url, _: usize, budget: Duration) -> Result<Vec<u8>, DependencyFetchError> {
+  async fn fetch(&self, url: &url::Url, _: usize, budget: Duration) -> Result<Vec<u8>, DependencyFetchError> {
     if let Some(maximum) = self.maximum_fetch_budget {
       assert!(
         budget <= maximum,
@@ -343,7 +355,14 @@ impl FactoryDependencyFetcher for PackageSource {
     if self.offline.load(Ordering::SeqCst) {
       return Err(DependencyFetchError::Unavailable);
     }
-    Ok(b"library".to_vec())
+    Ok(
+      if url.path() == "/candidate" {
+        b"changed"
+      } else {
+        b"library"
+      }
+      .to_vec(),
+    )
   }
 }
 
@@ -632,6 +651,120 @@ async fn cache_build(work: &WorkEnvelope, revision: char, source: PackageSource)
   let fixture = at_revision(work, &revision.to_string().repeat(40)).await;
   let harness = EnvironmentHarness::new(&fixture, &fixture.profile.program.tasks, true, source).await;
   (fixture, harness)
+}
+
+#[test]
+fn replacement_candidate_with_a_changed_lockfile_cannot_reuse_the_baseline_packages() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let (profile, candidate) = retained_command_candidate_fixture(short_job).await;
+    let work = candidate
+      .runs
+      .factory_run_snapshot(candidate.intent.input().factory_run_id())
+      .await
+      .unwrap()
+      .work;
+    let base = at_revision(
+      &work,
+      candidate
+        .intent
+        .input()
+        .exact_resource()
+        .unwrap()
+        .base_revision()
+        .as_str(),
+    )
+    .await;
+    let baseline = EnvironmentHarness::new(&base, &base.profile.program.tasks, true, PackageSource::default()).await;
+    let revision = candidate
+      .context
+      .candidate()
+      .changeset()
+      .subject()
+      .candidate_revision()
+      .clone();
+    let replacement = EnvironmentHarness::for_build(
+      &profile,
+      &candidate.intent,
+      candidate.admitted.clone(),
+      &profile.program.tasks,
+      true,
+      PackageSource {
+        candidate_lock: Some(revision.clone()),
+        ..Default::default()
+      },
+    );
+    let cache = FactoryPreparedDependencyCache::default();
+    let build = baseline
+      .materialize_using(
+        &base,
+        ReplayBytes::available(&base),
+        shared_preparer(&baseline, &base, &cache),
+      )
+      .await
+      .unwrap();
+    let now = candidate.intent.node().started_at();
+    let clock = Arc::new(ReadClock(now.unix_millis()));
+    let context = Arc::new(FactoryStoredCandidateContextSource::new(
+      candidate.runs,
+      candidate.source,
+      profile.candidate_capture_tool.clone().unwrap(),
+      clock.clone(),
+    ));
+    let preparer = FactoryEnvironmentInputPreparer::new(
+      replacement.inputs.clone(),
+      replacement.source.clone(),
+      candidate.reader,
+      |_| Box::pin(std::future::ready(())),
+    )
+    .with_dependency_fetcher(Some(replacement.source.clone()))
+    .with_dependency_cache(replacement.cache_with_maintenance(cache));
+    let compiler = FactoryCommandBuildMaterializer::new(
+      Arc::new(Context(replacement.context)),
+      Arc::new(FactoryExecutionInputPublisher::new(
+        replacement.inputs.clone(),
+        Arc::new(Bytes::default()),
+        clock.clone(),
+      )),
+      vec![profile],
+      clock,
+    )
+    .unwrap()
+    .with_candidate_context_source(context)
+    .with_environment_inputs(Arc::new(preparer));
+    let owner = || FactoryClaimOwnership::new(candidate.intent.node().owner().clone(), candidate.intent.node().claim());
+    replacement.source.offline.store(true, Ordering::SeqCst);
+    assert_eq!(
+      compiler
+        .materialize(&candidate.intent, &replacement.admitted, owner(), now)
+        .await
+        .unwrap_err(),
+      OrdinaryBuildApplicationError::PreparationRejected(FlowPreparationFailure::DependencyDownloadUnavailable),
+    );
+    assert!(replacement.inputs.publication.lock().unwrap().is_none());
+    replacement.source.offline.store(false, Ordering::SeqCst);
+    let accepted = compiler
+      .materialize(&candidate.intent, &replacement.admitted, owner(), now)
+      .await
+      .unwrap();
+    let baseline = &build.build.input_snapshot["environment"];
+    let updated = &accepted.build.input_snapshot["environment"];
+    assert_eq!(baseline["binding"], updated["binding"]);
+    assert_ne!(baseline["inputs"], updated["inputs"]);
+    assert_eq!(updated["revision"], revision.as_str());
+    assert!(
+      accepted.jobs[0]
+        .job_spec_template
+        .protected_inputs()
+        .unwrap()
+        .inputs
+        .iter()
+        .any(|entry| {
+          entry.destination.ends_with("/pkg-library.bin")
+            && entry.sha256 == FactoryDigest::content_sha256(b"changed").to_string()
+        })
+    );
+    accepted.validate_fresh().unwrap();
+  });
 }
 
 #[test]

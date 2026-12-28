@@ -201,6 +201,7 @@ pub(super) fn insert(schemas: &mut Map<String, Value>) {
         ("input_binding", nullable(schema_ref("FactoryFlowInputBinding"))),
         ("context_binding", nullable(schema_ref("FactoryFlowContextBinding"))),
         ("build", nullable(schema_ref("FactoryFlowBuildBinding"))),
+        ("requires_project_environment", json!({"type": "boolean"})),
         (
           "profile_selection",
           nullable(schema_ref("FactoryProfileSelectionBinding")),

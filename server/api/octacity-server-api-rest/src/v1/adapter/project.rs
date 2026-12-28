@@ -189,6 +189,24 @@ pub(super) async fn get_project_policy(
   Ok(([(axum::http::header::CACHE_CONTROL, "no-store")], Json(snapshot)))
 }
 
+pub(super) async fn get_project_environment_bindings(
+  State(application): State<Arc<ManagementApplication>>,
+  Extension(crate::ManagementRequest(request_id, context)): Extension<crate::ManagementRequest>,
+  Path((project_id, version)): Path<(String, u64)>,
+) -> Result<impl IntoResponse, ApiError> {
+  let query = application
+    .inputs
+    .get_project_environment_bindings(&project_id, version)
+    .map_err(|error| invalid_input(error, &request_id))?;
+  let bindings = application
+    .definitions
+    .get_project_environment_bindings
+    .handle_authorized_query(&context, query)
+    .await
+    .map_err(|error| authorized_handler_error(error, &request_id))?;
+  Ok(([(axum::http::header::CACHE_CONTROL, "no-store")], Json(bindings)))
+}
+
 pub(super) async fn list_projects(
   State(application): State<Arc<ManagementApplication>>,
   Extension(crate::ManagementRequest(request_id, context)): Extension<crate::ManagementRequest>,
