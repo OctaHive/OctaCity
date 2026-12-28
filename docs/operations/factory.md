@@ -1808,6 +1808,21 @@ authority, and leaving an unconfirmed form publishes no Work or configuration.
   earlier failure before admission. Missing, incomplete, cancelled, skipped,
   timed-out and infrastructure results remain visible without triggering code
   rework. [Check identity and retry rules](../reference/protocols/work-source-reporter-v1.md#server-reconciliation-of-required-checks)
+
+  On OctaCity, **Delivery tests** is the test-only job in the `ci` workflow on
+  `pull_request`. Use its verified workflow and producer IDs in
+  `continuation.required_checks` with `failure: test_defect`. The collector
+  runs the portable Factory model-session and stand-Flow tests. It publishes
+  a verdict only after a complete unittest run. Checkout, import and fixture
+  errors leave the collector failed and **Delivery tests** skipped. The
+  skipped check cannot trigger code rework.
+
+  To exercise the check without a review account, publish the workflow before
+  starting a fresh Delivery Run. Mark its draft PR **Ready for review**. On a
+  disposable PR branch, a change to the tested code that breaks an existing
+  assertion should fail **Delivery tests**. Inspect the Issue's continuation
+  for the check failure and the follow-up Run at that exact head. Confirm that
+  the rework appends its verified commit to the same PR.
 - **Capacity.** The original Run finishes when it publishes. Waiting for
   feedback, CI, an available slot or a merge uses only Server polling. At most
   one rework Run is active per PR. A qualifying review and check failure can

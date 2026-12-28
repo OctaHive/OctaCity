@@ -361,6 +361,41 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  delivery-test-verdict:
+    name: Collect Delivery test results
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      verdict: ${{ steps.tests.outputs.verdict }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run portable Factory tests
+        id: tests
+        shell: bash
+        run: |
+          python3 -m tools.run_delivery_pr_tests --github-output "$GITHUB_OUTPUT" \
+            tools.tests.test_factory_model_session tools.tests.test_factory_stand_flow
+
+  delivery-tests:
+    name: Delivery tests
+    needs: delivery-test-verdict
+    # Only a completed assertion run can give this required check a verdict.
+    if: >-
+      ${{ !cancelled() && needs.delivery-test-verdict.result == 'success' &&
+          (needs.delivery-test-verdict.outputs.verdict == 'passed' ||
+           needs.delivery-test-verdict.outputs.verdict == 'failed') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Report the test verdict
+        env:
+          DELIVERY_TEST_VERDICT: ${{ needs.delivery-test-verdict.outputs.verdict }}
+        shell: bash
+        run: test "$DELIVERY_TEST_VERDICT" = passed
+
   quality:
     # Keep failure locations while avoiding full symbols and incremental caches
     # for the workspace's many independently linked integration-test binaries.

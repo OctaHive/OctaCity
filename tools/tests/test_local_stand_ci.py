@@ -118,6 +118,30 @@ class LocalStandCiContractTests(unittest.TestCase):
 
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "requires Bash")
+class DeliveryPrCiContractTests(unittest.TestCase):
+    def test_delivery_tests_check_reports_only_the_collected_verdict(self):
+        workflow = CI.read_text(encoding="utf-8")
+        _, separator, check = workflow.partition("\n  delivery-tests:\n")
+        self.assertTrue(separator, "the monitor needs a separate Delivery tests job")
+        check = check.split("\n  quality:\n", 1)[0]
+        self.assertIn("name: Delivery tests", check)
+        self.assertIn("needs: delivery-test-verdict", check)
+        self.assertIn("needs.delivery-test-verdict.result == 'success'", check)
+        self.assertIn("needs.delivery-test-verdict.outputs.verdict == 'passed'", check)
+        self.assertIn("needs.delivery-test-verdict.outputs.verdict == 'failed'", check)
+        command = next(line.strip()[5:] for line in check.splitlines() if line.strip().startswith("run: "))
+        for verdict, status in (("passed", 0), ("failed", 1)):
+            with self.subTest(verdict=verdict):
+                result = subprocess.run(
+                    [shutil.which("bash"), "--noprofile", "--norc", "-c", command],
+                    env={**os.environ, "DELIVERY_TEST_VERDICT": verdict},
+                    check=False,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, status)
+
+
+@unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "requires Bash")
 class LocalStandPortableDiagnosticsTests(unittest.TestCase):
     def run_portable_step(self, failed_stage, output):
         workflow = CI.read_text(encoding="utf-8")
