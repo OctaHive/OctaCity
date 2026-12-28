@@ -6,7 +6,6 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import subprocess
-import sys
 import time
 from typing import Callable, Protocol, Sequence
 
@@ -22,7 +21,7 @@ class Contract(Protocol):
 
 def execute(command: Sequence[str], repository: Path, log_path: Path) -> int:
     """Stream one contract command to CI and a retained evidence log."""
-    with log_path.open("w", encoding="utf-8") as log:
+    with log_path.open("w", encoding="utf-8", buffering=1) as log:
         process = subprocess.Popen(
             command,
             cwd=repository,
@@ -34,7 +33,7 @@ def execute(command: Sequence[str], repository: Path, log_path: Path) -> int:
         )
         assert process.stdout is not None
         for line in process.stdout:
-            sys.stdout.write(line)
+            print(line, end="", flush=True)
             log.write(line)
         return process.wait()
 

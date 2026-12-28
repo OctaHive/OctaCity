@@ -295,10 +295,31 @@ async fn not_started_survives_an_outage_and_process_restart_before_new_acquisiti
   assert_eq!(server.records.lock().unwrap().len(), 3);
   drop(poller);
   let restarted: Arc<dyn CoordinatorClient> = Arc::new(client(&server, 1, Duration::from_secs(1), 4096));
-  let shutdown = CancellationToken::new(); shutdown.cancel();
-  assert!(matches!(octacity_coordinator::recover_assignment_refusal(restarted.clone(), state.path(), &registration().agent_id, shutdown).await,
-    Err(CoordinatorError::Cancelled)));
-  octacity_coordinator::recover_assignment_refusal(restarted.clone(), state.path(), &registration().agent_id, CancellationToken::new()).await.unwrap();
+  let shutdown = CancellationToken::new();
+  shutdown.cancel();
+  // An already-cancelled daemon must not call the transport at all. The
+  // scripted client panics if recovery tries to submit a completion.
+  let no_transport = Arc::new(ScriptedClient {
+    leases: Mutex::new(VecDeque::new()),
+    heartbeats: Mutex::new(VecDeque::new()),
+  });
+  assert!(matches!(
+    octacity_coordinator::recover_assignment_refusal(no_transport, state.path(), &registration().agent_id, shutdown)
+      .await,
+    Err(CoordinatorError::Cancelled)
+  ));
+  tokio::time::timeout(
+    Duration::from_secs(5),
+    octacity_coordinator::recover_assignment_refusal(
+      restarted.clone(),
+      state.path(),
+      &registration().agent_id,
+      CancellationToken::new(),
+    ),
+  )
+  .await
+  .expect("recovery must acknowledge the retained refusal once transport is available")
+  .unwrap();
   let poller = LeasePoller::new(restarted, registration(), keys,
     Duration::from_secs(1), Duration::from_secs(1), state.path()).unwrap();
   assert!(matches!(poller.next(true, &idle, CancellationToken::new()).await.unwrap(), LeasePollOutcome::Lease(_)));

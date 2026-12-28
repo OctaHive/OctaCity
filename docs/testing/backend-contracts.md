@@ -800,6 +800,10 @@ and the fencing, replay, index-rebuild, outbox-recovery, bounded-retry,
 teardown, and no-false-success invariants must remain covered. Every command is
 run even after an earlier failure, and the gate retains per-contract logs plus
 `failure-matrix.json`; any failed command makes the release evidence fail.
+The failure, security, and lifecycle executors stream each line of contract
+output to GitHub and to the artifact log as it arrives. When a job is cancelled,
+the partial logs show progress through the last emitted line. The final JSON
+report is written only after every contract exits.
 
 Run this hosted gate alone from `backend contracts` with suite `failure`. For a
 local run, provide the same `OCTACITY_POSTGRES_URL` and `OCTACITY_MINIO_*`

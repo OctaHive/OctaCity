@@ -114,6 +114,9 @@ impl RefusalDelivery {
     let Some(pending) = self.load(agent_id)? else {
       return Ok(None);
     };
+    if cancellation.is_cancelled() {
+      return Err(CoordinatorError::Cancelled);
+    }
     match client
       .complete_lease(
         &pending.registration,
