@@ -539,6 +539,12 @@ class LifecycleState:
         self._remove_record(stored)
         return StartDisposition.STALE_REPAIRED
 
+    def process_is_running(self, name: str) -> bool:
+        """Check the recorded process identity without modifying stale records."""
+        self._require_lock()
+        stored = self._load_record(name)
+        return stored is not None and self._is_exact_process(stored.record)
+
     @staticmethod
     def _validate_wait(timeout_seconds: float, poll_interval_seconds: float) -> None:
         values = (timeout_seconds, poll_interval_seconds)

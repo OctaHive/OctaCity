@@ -3003,10 +3003,37 @@ selected guest is unavailable, installation reports its archive path and exact
 image reference.
 
 Guest archives are retained inputs, including those under older content-addressed
-directories. Do not delete them by age or keep only the latest few versions.
-Native-cache recovery helps when the archive alone was removed; a cold cache still
-needs the original archive. Keep the recovered native cache when that archive has
-been lost. Normal automatic cleanup only reclaims marked disposable test caches.
+directories. Use the reference-aware cleanup below to retire images used only by
+terminal historical Runs. Native-cache recovery helps when the archive alone was
+removed. A cold cache still needs an original archive. Keep the recovered native
+cache when that archive has been lost. Normal automatic cleanup only reclaims
+marked disposable test caches.
+
+#### Prune historical Delivery archives
+
+With the stand already stopped, preview the exact images and allocated bytes
+eligible for pruning, then apply the same check and remove the eligible files:
+
+```sh
+tools/local-stand prune-delivery-archives
+tools/local-stand prune-delivery-archives --apply
+```
+
+The launcher uses the lifecycle lock and a network-disabled, disposable copy of
+the managed PostgreSQL volume. The original is mounted read-only. The pinned
+PostgreSQL image from the stand's Compose configuration must already be available
+locally. Docker needs memory for the copy while the inspection runs.
+
+The check protects current configuration and installed runtime bindings, active
+Runs (including technically stopped Runs), and open PR rework. It uses exact image
+digests across tags. Only image files used exclusively by completed or cancelled
+historical Runs are eligible. Unknown ownership, unsupported database schemas,
+or an incomplete inspection preserve the affected images.
+
+The command keeps image receipts, all Run history, published configurations,
+Triage and Delivery settings, and Agent caches. To execute a historical Job after
+pruning and a cache reset, restore another verified copy of its exact image.
+The cleanup does not start stand services or execute a Pipeline.
 
 Before a cold guest import, the shared native importer checks free space on the
 target Microsandbox cache filesystem against the archive size plus the required

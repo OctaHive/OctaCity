@@ -11,12 +11,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from typing import Any, Callable, Iterable, Sequence
 
 import bootstrap_local_stand as bootstrapper
@@ -28,6 +30,7 @@ import configure_local_stand_server as server_configurator
 import init_local_stand as initializer
 import factory_integrations as integration_configurator
 import local_stand_lifecycle as lifecycle
+import local_stand_delivery_archives as delivery_archives
 import local_stand_installation_update as installation_update
 import local_stand_state as state
 import stage_local_stand_native as native_stager
@@ -1412,6 +1415,88 @@ def _reset(arguments: argparse.Namespace) -> dict[str, object]:
     return {"schema_version": 1, "state": "reset", "removed": targets}
 
 
+def _archive_database(root: Path, https_port: int) -> tuple[str, str, str, str, str]:
+    files, _ = _find_compose_files(root)
+    if files is None:
+        files = _configured_compose_files(root, REPOSITORY)
+    model, managed, _ = _configured_compose_volumes(root, https_port, files)
+    compose = json.loads(model)
+    service = compose["services"]["postgres"]
+    environment = service["environment"]
+    # Resolve the data mount from the same Compose model used by the launcher.
+    mounts = [mount for mount in service["volumes"] if mount.get("type") == "volume"]
+    if len(mounts) != 1:
+        raise LocalStandError("Could not identify one PostgreSQL data volume")
+    mount, = mounts
+    volume = compose["volumes"][mount["source"]]["name"]
+    image = service["image"]
+    if (volume not in managed or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", volume)
+            or not re.fullmatch(r"[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}", image)):
+        raise LocalStandError("Archive cleanup requires a managed volume and a pinned PostgreSQL image")
+    existing = _capture_docker(["docker", "volume", "inspect", "--format", "{{.Name}}", volume], env=None,
+        timeout_seconds=DEFAULT_COMMAND_TIMEOUT_SECONDS, check=False, description="Archive database volume")
+    if existing.returncode or existing.stdout.strip() != volume:
+        raise LocalStandError("Archive database volume is unavailable")
+    return volume, image, mount["target"], environment["POSTGRES_USER"], environment["POSTGRES_DB"]
+
+
+def _require_archive_stand_stopped(owner: lifecycle.LifecycleState, volume: str) -> None:
+    if any(owner.process_is_running(name) for name in (agent_starter.AGENT_PROCESS_NAME, "validation-agent",
+                                                       "microsandbox-preflight")):
+        raise LocalStandError("Stop the local stand before pruning Delivery archives")
+    for selector in (f"label=com.docker.compose.project={PROJECT_NAME}", f"volume={volume}"):
+        running = _capture_docker(["docker", "ps", "--quiet", "--filter", selector], env=None,
+            timeout_seconds=DEFAULT_COMMAND_TIMEOUT_SECONDS, check=False, description="Archive stand status")
+        if running.returncode or running.stdout.strip():
+            raise LocalStandError("The stand must be stopped before pruning Delivery archives")
+
+
+def _inspect_archive_database(database: tuple[str, str, str, str, str]) -> dict[str, object]:
+    volume, image, mount, user, name = database
+    container = f"octacity-delivery-archive-audit-{uuid.uuid4().hex}"
+    command = ["docker", "run", "--rm", "--name", container, "--network=none", "--pull=never", "--read-only",
+        "--tmpfs", "/audit:rw,nosuid,nodev",
+        "--mount", f"type=volume,source={volume},target=/source,readonly",
+        "--entrypoint", "sh", image, "-c", delivery_archives.SNAPSHOT, "archive-audit",
+        mount, user, name, delivery_archives.QUERY.read_text(encoding="utf-8")]
+    try:
+        result = _capture_docker(command, env=None, timeout_seconds=DEFAULT_COMMAND_TIMEOUT_SECONDS,
+            check=False, description="Delivery archive snapshot")
+    except (OSError, subprocess.SubprocessError, LocalStandError) as error:
+        subprocess.run(["docker", "rm", "--force", "--volumes", container],
+            timeout=DEFAULT_COMMAND_TIMEOUT_SECONDS, capture_output=True, check=False)
+        raise LocalStandError("Could not inspect a disposable copy of the archive database") from error
+    if result.returncode:
+        raise LocalStandError("Could not inspect a disposable copy of the archive database")
+    return state.load_json_object(result.stdout.encode(), "Delivery archive snapshot")
+
+
+def _prune_delivery_archives(arguments: argparse.Namespace) -> dict[str, object]:
+    root = state.resolve_safe_root(arguments.root, REPOSITORY, Path.home())
+    owner = _with_optional_lifecycle(root)
+    eligible = []
+    if owner is not None:
+        with owner:
+            archives = delivery_archives.inventory(root)
+            if archives:
+                database = _archive_database(root, arguments.https_port)
+                _require_archive_stand_stopped(owner, database[0])
+                profile = root / "config/server/factory-profiles.json"
+                limits = {"max_bytes": server_configurator.MAX_FACTORY_PROFILE_BYTES,
+                          "modes": frozenset({state.PRIVATE_FILE_MODE})}
+                contents = state.read_regular_file(profile, "installed Factory profile catalog", **limits)
+                installed = state.load_json_object(contents, "installed Factory profile catalog")
+                eligible = delivery_archives.candidates(archives, _inspect_archive_database(database), installed)
+                if arguments.apply and eligible:
+                    _require_archive_stand_stopped(owner, database[0])
+                    if contents != state.read_regular_file(profile, "installed Factory profile catalog", **limits):
+                        raise LocalStandError("Installed Factory profile catalog changed during inspection")
+                    delivery_archives.remove(eligible)
+    return {"schema_version": 1, "state": "applied" if arguments.apply else "preview",
+        "eligible": [archive.receipt() for archive in eligible],
+        "removed": [archive.receipt() for archive in eligible] if arguments.apply else []}
+
+
 def _positive_bounded_seconds(value: str) -> int:
     parsed = int(value)
     if not 1 <= parsed <= lifecycle.MAX_WAIT_SECONDS:
@@ -1485,6 +1570,7 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
         ("status", "show container and native lifecycle state"),
         ("logs", "show bounded container and native logs"),
         ("reset", "destroy all stand-owned durable state"),
+        ("prune-delivery-archives", "preview archive cleanup for terminal historical Delivery Runs"),
     ):
         command = commands.add_parser(name, help=help_text)
         _add_common_arguments(command)
@@ -1492,6 +1578,8 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
             command.add_argument("--tail", type=int, default=200)
         if name == "reset":
             command.add_argument("--confirm")
+        if name == "prune-delivery-archives":
+            command.add_argument("--apply", action="store_true", help="remove eligible archive image files")
     return parser.parse_args(arguments)
 
 
@@ -1502,6 +1590,7 @@ def run(arguments: argparse.Namespace) -> dict[str, object]:
         "status": _status,
         "logs": _logs,
         "reset": _reset,
+        "prune-delivery-archives": _prune_delivery_archives,
     }
     return handlers[arguments.command](arguments)
 
