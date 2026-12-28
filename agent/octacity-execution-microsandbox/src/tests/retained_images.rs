@@ -1,6 +1,8 @@
 use super::*;
 use microsandbox::image::Image;
-use microsandbox_image::{GlobalCache, PullOptions, Registry};
+use microsandbox_image::GlobalCache;
+#[cfg(unix)]
+use microsandbox_image::{PullOptions, Registry};
 use octacity_execution::ExecutionPreparationFailure as Cause;
 use serde_json::json;
 
