@@ -1105,7 +1105,92 @@ pub(crate) struct ValidationFixture {
   pub(crate) facts_requirement: EvidenceRequirement,
   pub(crate) builds: std::sync::Arc<Builds>,
   pub(crate) evidence: EvidenceManifest,
+  outputs: FactoryNodeBuildOutputs,
 }
+
+#[test]
+fn validation_projects_the_server_expiry_for_legacy_deadline_facts() {
+  let mut fixture = verify_validation_materialization(false);
+  let intent = &fixture.intent;
+  let deadline = intent.node().deadline();
+  let observed_at = time(deadline.unix_millis() + 1);
+  let ownership = FactoryClaimOwnership::new(
+    intent.node().owner().clone(),
+    FactoryClaim::new(
+      FactoryClaimFence::new(FactoryDigest::from_bytes([82; 32])),
+      observed_at,
+      time(observed_at.unix_millis() + 20),
+    )
+    .unwrap(),
+  );
+  let document = &mut fixture.outputs.documents[2];
+  let mut raw: serde_json::Value = serde_json::from_slice(&document.bytes).unwrap();
+  raw["fresh_until"] = serde_json::json!(deadline);
+  *document = document_kind(
+    &fixture.builds,
+    fixture.facts_requirement.kind(),
+    fixture.facts_requirement.schema(),
+    serde_json::to_vec(&raw).unwrap(),
+    fixture.facts_requirement.tool().clone(),
+    EvidenceOutputKind::Report,
+  );
+  let digest = FactoryDigest::content_sha256(&document.bytes);
+  fixture.outputs.usage.output_bytes = fixture.outputs.documents.iter().map(|doc| doc.bytes.len() as u64).sum();
+  struct Inputs(FactoryProtectedValidationMaterialization);
+  #[async_trait::async_trait]
+  impl FactoryProtectedValidationInputSource for Inputs {
+    async fn materialization(
+      &self,
+      _: &FlowBuildIntent,
+    ) -> Result<FactoryProtectedValidationMaterialization, ApplicationError> {
+      Ok(self.0.clone())
+    }
+  }
+  let adapter = FactoryProtectedValidationAdapter::new(
+    fixture.builds.clone(),
+    std::sync::Arc::new(crate::factory_node_test_support::Outputs(Some(fixture.outputs))),
+    std::sync::Arc::new(Inputs(fixture.materialized)),
+    fixture.requirement,
+    fixture.facts_requirement,
+    crate::factory_node_test_support::clock(),
+  );
+  let observation = crate::factory::admission::tests::factory_admission_tests::run_ready(adapter.observe(
+    FactoryNodeExecutionRequest {
+      run_id: intent.input().factory_run_id(),
+      admitted: &fixture.admitted,
+      work: &fixture.work,
+      input: intent.input(),
+      attempt: intent.node(),
+      build: Some(intent),
+      ownership,
+      observed_at,
+    },
+  ))
+  .unwrap();
+  let FactoryNodeExecutionStep::Completed { record, .. } = observation else {
+    panic!("the Flow must be able to consume the result after the verifier deadline: {observation:?}");
+  };
+  let metadata = record.metadata().unwrap();
+  assert_eq!(
+    metadata.pointer("/build/outputs/validation.facts/data/payload/value/fresh_until"),
+    Some(&serde_json::json!(900))
+  );
+  let evidence = record
+    .build_provenance()
+    .unwrap()
+    .outputs()
+    .iter()
+    .find(|row| row.name == key("validation.facts"))
+    .unwrap();
+  assert_eq!(evidence.artifact.content_digest(), digest);
+  assert_eq!(
+    ValidationFacts::from_record(&fixture.completed.record, "validation.facts")
+      .unwrap()
+      .fresh_until,
+    time(500)
+  );
+}
+
 pub(crate) fn verify_validation_materialization(require_deliverables: bool) -> ValidationFixture {
   validation_fixture_with_flow(require_deliverables, |_, admitted, input, node| (admitted, input, node))
 }
@@ -1851,7 +1936,7 @@ fn validation_fixture_with_input(
     }
     let adapter = FactoryNodeBuildAdapter::new(
       validator.clone(),
-      std::sync::Arc::new(crate::factory_node_test_support::Outputs(Some(outputs))),
+      std::sync::Arc::new(crate::factory_node_test_support::Outputs(Some(outputs.clone()))),
     );
     let step = adapter
       .observe_or_dispatch(
@@ -1930,6 +2015,7 @@ fn validation_fixture_with_input(
       facts_requirement,
       builds: validator,
       evidence,
+      outputs,
     }
   })
 }

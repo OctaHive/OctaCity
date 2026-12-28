@@ -1560,6 +1560,33 @@ async fn prepared_validation_command() -> (Fixture, ArtifactId) {
 }
 
 #[test]
+fn completed_validation_remains_fresh_after_its_dispatch_deadline_within_input_retention() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let (mut fixture, _) = prepared_validation_command().await;
+    let build = fixture.query.build.build.id;
+    let attempt = fixture.query.attempt.id;
+    assert_eq!(fixture.intent.node().deadline(), at(1000));
+    for now in [1001, 2000] {
+      fixture.clock = Arc::new(ReadClock(now));
+      let observation = fixture
+        .source(fixture.query.clone())
+        .published_outputs(build, attempt, 1000)
+        .await
+        .unwrap();
+      let FactoryNodeBuildOutputObservation::Verified(outputs) = observation else {
+        panic!("a verifier that finished on time retains its report after the execution deadline");
+      };
+      assert_eq!(outputs.execution.deadline, at(1000));
+      assert_eq!(
+        outputs.fresh_until,
+        at(10_000),
+        "retained inputs cap the result lifetime"
+      );
+    }
+  });
+}
+
+#[test]
 fn expired_verifier_report_retains_the_stop_and_usage_through_the_command_reader() {
   crate::factory::admission::tests::factory_admission_tests::run_ready(async {
     for now in [89, 90] {

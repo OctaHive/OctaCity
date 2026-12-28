@@ -10,8 +10,8 @@ use crate::{
 use async_trait::async_trait;
 use octacity_server_domain::{AttemptId, BuildId, Timestamp};
 use octacity_server_factory::{
-  BudgetUsage, DeterministicGateOutcome, EvidenceOutputKind, EvidenceRequirement, FactoryDigest, FlowBuildIntent,
-  FlowNodeKind, FlowPreparationFailure, FlowResultRejection,
+  AdmittedFlow, BudgetUsage, DeterministicGateOutcome, EvidenceOutputKind, EvidenceRequirement, FactoryDigest,
+  FlowBuildIntent, FlowNodeKind, FlowPreparationFailure, FlowResultRejection, FlowVerifiedBuildData,
 };
 use octacity_server_store::{BuildQueryStore, FactoryScopedBuildCaller};
 use serde::Deserialize;
@@ -314,6 +314,7 @@ where
     let outputs = Arc::new(ProtectedValidationBuildOutputs {
       validator: self,
       intent,
+      admitted: request.admitted,
       observed_at: request.observed_at,
     });
     FactoryNodeBuildAdapter::new(self.builds.clone(), outputs)
@@ -342,6 +343,7 @@ where
 struct ProtectedValidationBuildOutputs<'a, B, O, V: ?Sized> {
   validator: &'a FactoryProtectedValidationAdapter<B, O, V>,
   intent: &'a FlowBuildIntent,
+  admitted: &'a AdmittedFlow,
   observed_at: Timestamp,
 }
 
@@ -393,7 +395,8 @@ where
       source: validator.outputs.as_ref(),
       intent: self.intent,
       validation: Some(&materialized),
-      qualify: |_: &octacity_server_factory::FlowBuildExecution, observation: &FactoryNodeBuildOutputObservation| {
+      qualify: |_: &octacity_server_factory::FlowBuildExecution,
+                observation: &mut FactoryNodeBuildOutputObservation| {
         let outputs = match observation {
           FactoryNodeBuildOutputObservation::Verified(outputs) => outputs,
           FactoryNodeBuildOutputObservation::ExecutionStopped {
@@ -419,15 +422,39 @@ where
           return Ok(Some(rejection));
         }
         materialized.verify_report(&report)?;
-        let facts =
-          serde_json::from_slice(&selected(&validator.facts)?.bytes).map_err(|_| ApplicationError::invalid())?;
+        let facts_document = selected(&validator.facts)?;
+        let facts_id = facts_document.record.identity().artifact_id;
+        let mut facts: serde_json::Value =
+          serde_json::from_slice(&facts_document.bytes).map_err(|_| ApplicationError::invalid())?;
+        // The installed runner wrote the frozen execution deadline as its default expiry.
+        // Use the server-qualified window for that value while retaining explicit expiries.
+        let deadline = self.intent.node().deadline();
+        let project_server_expiry =
+          outputs.fresh_until != deadline && facts["fresh_until"].as_i64() == Some(deadline.unix_millis());
+        if project_server_expiry {
+          facts["fresh_until"] = serde_json::json!(outputs.fresh_until);
+        }
         let expires = materialized.verify_facts_identity(
           &report,
           FactoryDigest::content_sha256(&document.bytes),
           &facts,
           outputs.fresh_until,
         )?;
-        materialized.expiry_rejection_at(observed_at()?, expires)
+        let rejection = materialized.expiry_rejection_at(observed_at()?, expires)?;
+        if project_server_expiry && rejection.is_none() {
+          let schema = self
+            .admitted
+            .data_schema(validator.facts.schema())
+            .ok_or_else(ApplicationError::invalid)?;
+          let data = FlowVerifiedBuildData::new(schema.clone(), facts).map_err(|_| ApplicationError::invalid())?;
+          outputs
+            .documents
+            .iter_mut()
+            .find(|document| document.record.identity().artifact_id == facts_id)
+            .ok_or_else(ApplicationError::invalid)?
+            .data = Some(data);
+        }
+        Ok(rejection)
       },
     };
     outputs.published_outputs(build, attempt, maximum).await

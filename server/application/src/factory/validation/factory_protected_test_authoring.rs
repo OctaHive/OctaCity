@@ -85,7 +85,7 @@ where
         intent,
         validation: None,
         qualify: |execution: &octacity_server_factory::FlowBuildExecution,
-                  observation: &FactoryNodeBuildOutputObservation| {
+                  observation: &mut FactoryNodeBuildOutputObservation| {
           let FactoryNodeBuildOutputObservation::Verified(outputs) = observation else {
             return Ok(None);
           };

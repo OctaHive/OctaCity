@@ -73,7 +73,7 @@ impl<B: OrdinaryBuildCancellationApplication + BuildQueryStore, O: FactoryNodeBu
         source: self.outputs.as_ref(),
         intent,
         validation: None,
-        qualify: |execution: &FlowBuildExecution, observation: &FactoryNodeBuildOutputObservation| {
+        qualify: |execution: &FlowBuildExecution, observation: &mut FactoryNodeBuildOutputObservation| {
           let FactoryNodeBuildOutputObservation::Verified(outputs) = observation else {
             return Ok(None);
           };

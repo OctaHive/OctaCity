@@ -58,7 +58,7 @@ impl TryFrom<VerifiedDataWire> for FlowVerifiedBuildData {
   }
 }
 impl FlowVerifiedBuildData {
-  /// Validates exact bytes' decoded facts before retaining them in the owner journal.
+  /// Validates qualified observations before retaining them alongside the Artifact identity.
   pub fn new(contract: crate::FlowDataSchema, value: serde_json::Value) -> Result<Self, FactoryError> {
     let payload = FlowPayload::new(&contract, value)?;
     let data = Self { contract, payload };

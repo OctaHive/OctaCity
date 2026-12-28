@@ -9,6 +9,8 @@ use octacity_server_orchestrator::{AttemptState, BuildState};
 use octacity_server_store::*;
 use std::{collections::BTreeSet, sync::Arc};
 
+const PROTECTED_VALIDATION_FRESHNESS_MILLIS: i64 = 15 * 60 * 1000;
+
 /// Matches the immutable executed program and owner intent before interpreting
 /// retained JSON. Schemas and producer pins come only from installed profiles.
 /// Command profiles carry no model accounting: elapsed consumption is a
@@ -165,6 +167,7 @@ struct InspectedAttempt {
   uploads: Vec<ArtifactUploadRecord>,
   usage: BudgetUsage,
   succeeded: bool,
+  completed_at: Timestamp,
   observed_at: Timestamp,
   input_snapshot: serde_json::Value,
   program: FactoryManagedJobProgram,
@@ -307,6 +310,7 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
       succeeded: build.state == BuildState::Succeeded
         && attempt.state == AttemptState::Succeeded
         && job.state == JobState::Succeeded,
+      completed_at: terminal.completed_at,
       snapshot,
       observed_at: now,
       input_snapshot: build.build.input_snapshot,
@@ -382,6 +386,7 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
       profile,
       uploads,
       usage,
+      completed_at,
       observed_at: now,
       input_snapshot,
       program,
@@ -510,16 +515,26 @@ impl<R: FactoryRunStore, Q: BuildQueryStore, A: ArtifactRecordStore, B: Artifact
     {
       return Err(Invalid);
     }
+    let result_deadline = if validation.is_some() {
+      Timestamp::from_unix_millis(
+        completed_at
+          .unix_millis()
+          .checked_add(PROTECTED_VALIDATION_FRESHNESS_MILLIS)
+          .ok_or(Invalid)?,
+      )
+      .map_err(|_| Invalid)?
+    } else {
+      intent.node().deadline()
+    };
     let fresh_until = uploads
       .iter()
       .filter_map(|upload| upload.artifact.identity().retention.delete_after())
-      .fold(
+      .chain(
         validation
           .and_then(|proof| proof.retained_until())
-          .or_else(|| test_observation.as_ref().and_then(|proof| proof.retained_until()))
-          .map_or(intent.node().deadline(), |until| intent.node().deadline().min(until)),
-        Timestamp::min,
-      );
+          .or_else(|| test_observation.as_ref().and_then(|proof| proof.retained_until())),
+      )
+      .fold(result_deadline, Timestamp::min);
     let validation_stop_at = |at| -> Result<_, OrdinaryBuildApplicationError> {
       let Some(proof) = validation else { return Ok(None) };
       let rejection = proof.expiry_rejection_at(at, fresh_until).map_err(|_| Unavailable)?;

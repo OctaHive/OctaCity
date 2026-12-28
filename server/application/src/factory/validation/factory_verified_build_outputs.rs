@@ -15,6 +15,7 @@ pub(crate) struct VerifiedNodeBuildOutputs<'a, B, O, F> {
   pub intent: &'a FlowBuildIntent,
   pub validation: Option<&'a crate::FactoryProtectedValidationMaterialization>,
   /// Qualifies the source observation after the Attempt is authenticated.
+  /// Trusted owners can project qualified data while retaining the original Artifact bytes.
   /// A returned rejection may stop a verified result or refine an existing stop.
   pub qualify: F,
 }
@@ -23,7 +24,10 @@ impl<B, O, F> FactoryNodeBuildOutputSource for VerifiedNodeBuildOutputs<'_, B, O
 where
   B: BuildQueryStore,
   O: FactoryNodeBuildOutputSource,
-  F: Fn(&FlowBuildExecution, &FactoryNodeBuildOutputObservation) -> Result<Option<FlowResultRejection>, ApplicationError>
+  F: Fn(
+      &FlowBuildExecution,
+      &mut FactoryNodeBuildOutputObservation,
+    ) -> Result<Option<FlowResultRejection>, ApplicationError>
     + Send
     + Sync,
 {
@@ -40,7 +44,7 @@ where
     attempt_id: AttemptId,
     max_bytes: u64,
   ) -> Result<FactoryNodeBuildOutputObservation, OrdinaryBuildApplicationError> {
-    let outputs = if let Some(validation) = self.validation {
+    let mut outputs = if let Some(validation) = self.validation {
       self
         .source
         .published_outputs_with_validation(build, attempt_id, max_bytes, validation)
@@ -62,7 +66,7 @@ where
       attempt.jobs.iter().map(|job| job.id()).collect(),
     )
     .map_err(|_| OrdinaryBuildApplicationError::Invalid)?;
-    let Some(rejection) = (self.qualify)(&execution, &outputs).map_err(|error| match error.classification() {
+    let Some(rejection) = (self.qualify)(&execution, &mut outputs).map_err(|error| match error.classification() {
       ApplicationFailure::Unavailable => OrdinaryBuildApplicationError::Unavailable,
       _ => OrdinaryBuildApplicationError::Invalid,
     })?
