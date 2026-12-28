@@ -25,6 +25,7 @@ from factory_integrations import install_repository, read_github_token, ensure_g
 from factory_local_runtime import install_runtime_executable
 import factory_triage_setup as triage
 import factory_delivery_setup as delivery
+from factory_profile_catalog import encode_runtime_catalog, load_runtime_catalog
 import factory_stand_flow
 import factory_stand_policy
 import factory_model_session as model_session
@@ -265,18 +266,18 @@ def run_triage_stand(root: Path, source: str | None, revision: str | None, *,
                         for key, value in updated_agent.items()) + "\n").encode()
                     state.publish_exclusive_private_file(agent_file, payload)
                     inputs["factory_agent_profile"] = agent_file
-            original_catalog = _read_json(catalog, description="Factory profile catalog",
-                max_bytes=server_config.MAX_FACTORY_PROFILE_BYTES)
+            original_catalog = load_runtime_catalog(catalog)
             octa = _read_json(native.path / "job-spec-policy.json")["octa"]
             plugins = [triage._reference(name, octa["version"], digest)
                 for name, digest in sorted(octa["plugin_digests"].items())]
             installed_catalog = delivery.current_runtime_catalog(original_catalog, plugins)
             triage.install_issue_classification(installed_catalog, retained["project"])
             updated_catalog = Path(temporary) / "classification-profiles.json"
-            state.publish_immutable_json(updated_catalog, installed_catalog)
             upgraded_catalog = original_catalog != installed_catalog
             if upgraded_catalog:
                 delivery.archive_runtime_catalog(root, original_catalog)
+                state.publish_immutable_file(updated_catalog, encode_runtime_catalog(installed_catalog),
+                    description="Factory profile catalog", max_bytes=server_config.MAX_FACTORY_PROFILE_BYTES)
                 catalog = inputs["factory_profiles"] = updated_catalog
             arguments = ["up", "--root", str(root)]
             for name, path in inputs.items():

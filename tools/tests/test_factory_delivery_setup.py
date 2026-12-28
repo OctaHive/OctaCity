@@ -4424,6 +4424,33 @@ class RuntimeCatalogUpgradeTests(unittest.TestCase):
             self.assertEqual(json.loads(profiles.read_bytes()), active)
 
     @unittest.skipUnless(os.name == "posix", "private runtime evidence requires POSIX modes")
+    def test_staged_catalog_fits_when_old_verifiers_share_exact_programs(self):
+        import tempfile
+        import factory_delivery_setup as setup
+        import local_stand_state as state
+
+        catalog, _, _, _, _ = model_installation_fixture()
+        program = {"octafile": "version: 1\n# " + "x" * (56 * 1024), "tasks": ["check"]}
+        catalog["protected_validation"] = [
+            {"profiles": [{"program": {**program, "tasks": ["check", str(index % 2)]},
+                           "build_configuration": {"version": index + 1}}]}
+            for index in range(80)
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            profiles = setup._stage_runtime_catalog(root, root, catalog, catalog)
+            state.read_regular_file(profiles, "Factory profile catalog", max_bytes=MAX_FACTORY_PROFILE_BYTES,
+                                    modes=frozenset({0o600}))
+            self.assertEqual(setup.load_runtime_catalog(profiles), catalog)
+            archive, = (root / "evidence").glob("factory-runtime-catalog-*.json")
+            self.assertEqual(json.loads(archive.read_bytes()), catalog)
+            compact = json.loads(profiles.read_bytes())
+            compact["protected_validation"][0]["profiles"][0]["program"] = 2
+            profiles.write_bytes(setup._json(compact))
+            with self.assertRaisesRegex(ValueError, "invalid shared verifier program"):
+                setup.load_runtime_catalog(profiles)
+
+    @unittest.skipUnless(os.name == "posix", "private runtime evidence requires POSIX modes")
     def test_staging_refuses_evidence_it_cannot_read_and_does_not_publish_it(self):
         import tempfile
         import factory_delivery_setup as setup

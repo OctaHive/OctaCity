@@ -2032,6 +2032,14 @@ to the Issue is a separately configured local action, not an implied side effect
 
 On restart, the installed `config/server/factory-profiles.json` uses the Server's
 4 MiB catalog limit; small bootstrap receipts keep their separate 128 KiB limit.
+When a Delivery update would exceed the catalog limit, the installer stores
+byte-identical verifier programs once and references them from their original
+profiles. The Server resolves those references before qualifying each verifier.
+Build, tool, input and report bindings retain their exact versions and digests.
+Retained installation evidence keeps the original unshared form. If the catalog
+still exceeds its bound, staging reports its size and stops before replacing the
+installed configuration.
+
 An older launcher may incorrectly report `Factory fixture receipt has an invalid
 size` for a valid profile catalog larger than 128 KiB after adding Delivery
 bindings. Update the launcher code and rerun the same command with the existing

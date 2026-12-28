@@ -4,10 +4,10 @@ use super::factory_execution_contract_file::ExecutionContractEntry;
 use crate::runtime::factory::factory_profiles::FactoryRuntimeProfileCatalog;
 use crate::runtime::{FactoryRuntimeInstallationError, FactoryRuntimeSignalConnector};
 use octacity_server_application::{
-  FactoryCodexBuildProfile, FactoryCodexCapturePolicy, FactoryCodexUsagePolicy, FactoryDecisionSignalNodeBinding,
-  FactoryDecisionSignalNodeOutput, FactoryDecisionSignalRequestPlan, FactoryProtectedTestPolicy,
-  FactoryProtectedValidationEvidenceProfile, FactoryReviewPlanningProfile, FactoryToolRiskBinding,
-  FactoryToolRiskNodeProfile, MAX_FACTORY_EXECUTOR_BINDINGS,
+  FactoryCodexBuildProfile, FactoryCodexCapturePolicy, FactoryCodexUsagePolicy, FactoryCommandProgram,
+  FactoryDecisionSignalNodeBinding, FactoryDecisionSignalNodeOutput, FactoryDecisionSignalRequestPlan,
+  FactoryProtectedTestPolicy, FactoryProtectedValidationEvidenceProfile, FactoryReviewPlanningProfile,
+  FactoryToolRiskBinding, FactoryToolRiskNodeProfile, MAX_FACTORY_EXECUTOR_BINDINGS,
 };
 use octacity_server_domain::{PipelineNodeId, ProjectId};
 use octacity_server_factory::*;
@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_PROFILE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_SHARED_PROGRAM_BYTES: usize = 3 * MAX_PROFILE_BYTES;
 
 pub(in crate::runtime) struct FileProfileInstaller {
   catalog: FactoryRuntimeProfileCatalog,
@@ -337,6 +338,8 @@ struct CatalogFile {
   promotions: Vec<PromotionEntry>,
   #[serde(default)]
   protected_validation: Vec<ValidationCommandEntry>,
+  #[serde(default)]
+  protected_validation_programs: Vec<FactoryCommandProgram>,
   projects: Vec<ProjectChoices>,
   codex: Vec<CodexProfile>,
   #[serde(default)]
@@ -433,7 +436,7 @@ struct CommandProfile {
   executor: ImmutableReference,
   build_configuration: BuildConfigurationRef,
   pipeline_node: PipelineNodeId,
-  program: octacity_server_application::FactoryCommandProgram,
+  program: CommandProgram,
   input_destination: String,
   parameters: BTreeMap<String, serde_json::Value>,
   project_permissions: FactoryPermissionSet,
@@ -444,15 +447,39 @@ struct CommandProfile {
   #[serde(default)]
   observation_contract: Option<octacity_server_application::FactoryCommandObservationContract>,
 }
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum CommandProgram {
+  Inline(FactoryCommandProgram),
+  Shared(usize),
+}
+
 impl CommandProfile {
   fn native(self) -> Result<octacity_server_application::FactoryCommandBuildProfile, FactoryRuntimeInstallationError> {
+    self.native_with_programs(&[], &mut 0)
+  }
+
+  fn native_with_programs(
+    self,
+    programs: &[(FactoryCommandProgram, usize)],
+    remaining: &mut usize,
+  ) -> Result<octacity_server_application::FactoryCommandBuildProfile, FactoryRuntimeInstallationError> {
+    use FactoryRuntimeInstallationError::Invalid;
+    let program = match self.program {
+      CommandProgram::Inline(program) => program,
+      CommandProgram::Shared(index) => {
+        let (program, bytes) = programs.get(index).ok_or(Invalid)?;
+        *remaining = remaining.checked_sub(*bytes).ok_or(Invalid)?;
+        program.clone()
+      }
+    };
     let profile = octacity_server_application::FactoryCommandBuildProfile {
       identity: self.identity,
       plugin: self.plugin,
       executor: self.executor,
       build_configuration: self.build_configuration,
       pipeline_node: self.pipeline_node,
-      program: self.program,
+      program,
       input_destination: self.input_destination,
       parameters: self.parameters,
       project_permissions: self.project_permissions,
@@ -1484,6 +1511,17 @@ impl FactoryRuntimeProfileCatalog {
         }
       })
       .collect::<Result<Vec<_>, FactoryRuntimeInstallationError>>()?;
+    // Sharing is a file representation only. The native compiler still receives
+    // the original program and validates the same task and output identities.
+    let programs = file
+      .protected_validation_programs
+      .into_iter()
+      .map(|program| {
+        let bytes = serde_json::to_vec(&program).map_err(|_| Invalid)?.len();
+        Ok((program, bytes))
+      })
+      .collect::<Result<Vec<_>, FactoryRuntimeInstallationError>>()?;
+    let mut remaining = MAX_SHARED_PROGRAM_BYTES;
     let protected_validation = file
       .protected_validation
       .into_iter()
@@ -1491,7 +1529,7 @@ impl FactoryRuntimeProfileCatalog {
         let profiles = entry
           .profiles
           .into_iter()
-          .map(CommandProfile::native)
+          .map(|profile| profile.native_with_programs(&programs, &mut remaining))
           .collect::<Result<Vec<_>, _>>()?;
         if profiles.is_empty() || profiles.len() > MAX_FACTORY_EXECUTOR_BINDINGS {
           return Err(Invalid);

@@ -17,7 +17,7 @@ import uuid
 from urllib.parse import urlencode, urlsplit
 
 import local_stand_state as state
-from configure_local_stand_server import MAX_FACTORY_PROFILE_BYTES
+from factory_profile_catalog import MAX_FACTORY_PROFILE_BYTES, encode_runtime_catalog, load_runtime_catalog
 from local_stand_build_inputs import BuildSnapshot
 from local_stand_output_limits import has_internal_output_counts, with_internal_output_counts
 
@@ -1726,8 +1726,7 @@ def _report_retained_access_profile(version: int, installed: dict, requested: di
 
 def provision_access_profile(client, project: str, namespace, catalog_path: Path, receipts: Path) -> None:
     """Publish the installed Delivery ceiling without selecting it for triage."""
-    catalog = state.load_json_object(state.read_regular_file(catalog_path, "Factory profile catalog",
-        max_bytes=MAX_FACTORY_PROFILE_BYTES, modes=frozenset({0o600})), "Factory profile catalog")
+    catalog = load_runtime_catalog(catalog_path)
     ceilings = [row for owner in catalog["projects"] if owner["project_id"] == project
         for row in owner["references"]
         if _is_delivery_ceiling(row)]
@@ -1808,7 +1807,7 @@ def _stage_runtime_catalog(root: Path, directory: Path, catalog: dict, active: d
     # Keep compiler and schema declarations as evidence before qualification.
     archive_runtime_catalog(root, catalog)
     profiles = directory / "delivery-profiles.json"
-    state.publish_exclusive_private_file(profiles, _json(active))
+    state.publish_exclusive_private_file(profiles, encode_runtime_catalog(active))
     return profiles
 
 
@@ -1823,8 +1822,7 @@ def stage(root: Path, directory: Path, installed: dict, project_id: str, reposit
                                                     path) for path in write_directories):
         raise ValueError("Delivery write directories must be explicit repository-relative paths")
     source = installed["factory_profiles"]
-    catalog = state.load_json_object(state.read_regular_file(source, "Factory profile catalog",
-        max_bytes=MAX_FACTORY_PROFILE_BYTES, modes=frozenset({0o600})), "Factory profile catalog")
+    catalog = load_runtime_catalog(source)
     project, = (row for row in catalog["projects"] if row["project_id"] == project_id)
     recovered = recover_retained_command_contracts(catalog, project, root)
     runtimes = project["role_profiles"]
@@ -2032,8 +2030,7 @@ def _packaged_github() -> tuple[bytes, str]:
 def publish_roles(client, project: str, namespace, catalog_path: Path) -> dict:
     """Publish reusable roles with fixed initial keys through the Project owner."""
     import uuid
-    catalog = state.load_json_object(state.read_regular_file(catalog_path, "Factory profile catalog",
-        max_bytes=MAX_FACTORY_PROFILE_BYTES, modes=frozenset({0o600})), "Factory profile catalog")
+    catalog = load_runtime_catalog(catalog_path)
     entry, = (row for row in catalog["projects"] if row["project_id"] == project)
     runtimes = entry["role_profiles"]
     base = f"/api/v1/projects/{project}"

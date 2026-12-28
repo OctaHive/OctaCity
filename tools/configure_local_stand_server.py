@@ -17,6 +17,7 @@ from urllib.parse import quote
 
 import init_local_stand as initializer
 import local_stand_state as state
+from factory_profile_catalog import MAX_FACTORY_PROFILE_BYTES
 
 
 REPOSITORY = Path(__file__).resolve().parents[1]
@@ -25,7 +26,6 @@ DIRECTORY_MODE = state.DIRECTORY_MODE
 PRIVATE_FILE_MODE = state.PRIVATE_FILE_MODE
 MAX_POLICY_BYTES = 1024 * 1024
 MAX_MANIFEST_BYTES = 1024 * 1024
-MAX_FACTORY_PROFILE_BYTES = 4 * 1024 * 1024
 SERVER_BUNDLE_FILES = {
     "config": "server.toml",
     "postgres_url": "postgres-url",

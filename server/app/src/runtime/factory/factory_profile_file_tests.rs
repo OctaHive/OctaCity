@@ -354,22 +354,34 @@ async fn file_protected_validation_installs_one_shared_original_input_contract()
     reference("capture-plugin"),
   );
   let document = serde_json::json!({"version":1,"projects":[{"project_id":project,"references":[],"build_configurations":[{"alias":"installed-command-build","reference":profile.build_configuration}]}],"codex":[],"protected_validation":[{"profiles":[command_entry(&profile)],"inputs":{"author_profile":reference("private-author"),"policy":policy,"inventory":inventory,"capture_tool":profile.candidate_capture_tool},"report":report,"facts":facts}]});
-  let installer = crate::runtime::factory::factory_profile_file::FileProfileInstaller::parse_json(
-    &serde_json::to_vec(&document).unwrap(),
-    &[],
-  )
-  .expect("trusted validation preserves its original producer selection");
-  let mut resources = crate::runtime::factory::factory_tests::resources();
-  resources.toolchain.octa.plugin_digests.insert(
-    profile.plugin.identity().to_string(),
-    profile.plugin.digest().to_string(),
-  );
-  let installed = installer.install(resources).await.unwrap();
-  assert_eq!(installed.executors.len(), 1);
-  assert_eq!(installed.executors[0].0, FlowNodeKind::BuildCommand);
-  assert_eq!(
-    installed.executors[0].1,
-    NodeExecutionIdentity::External(profile.executor)
+  let mut compact = document.clone();
+  compact["protected_validation_programs"] = serde_json::json!([profile.program]);
+  compact["protected_validation"][0]["profiles"][0]["program"] = serde_json::json!(0);
+  let parse = |value: &serde_json::Value| {
+    crate::runtime::factory::factory_profile_file::FileProfileInstaller::parse_json(
+      &serde_json::to_vec(value).unwrap(),
+      &[],
+    )
+  };
+  for value in [document, compact.clone()] {
+    let installer = parse(&value).expect("inline and shared programs must preserve the installed verifier");
+    let mut resources = crate::runtime::factory::factory_tests::resources();
+    resources.toolchain.octa.plugin_digests.insert(
+      profile.plugin.identity().to_string(),
+      profile.plugin.digest().to_string(),
+    );
+    let installed = installer.install(resources).await.unwrap();
+    assert_eq!(installed.executors.len(), 1);
+    assert_eq!(installed.executors[0].0, FlowNodeKind::BuildCommand);
+    assert_eq!(
+      installed.executors[0].1,
+      NodeExecutionIdentity::External(profile.executor.clone())
+    );
+  }
+  compact["protected_validation"][0]["profiles"][0]["program"] = serde_json::json!(1);
+  assert!(
+    parse(&compact).is_err(),
+    "a missing shared program cannot bind a verifier"
   );
 }
 
