@@ -456,6 +456,9 @@ tools/factory-stand --github-repository OWNER/REPO \
 
 Existing unrelated stands are not converted implicitly. Compatible starts reuse
 the retained resource and connection without widening grants or undoing revocation.
+When the catalog also includes PR monitoring for the same repository,
+`tools/factory-stand` selects the retained GitHub Issues installation by its
+installation identity. Both integrations remain available after restart.
 
 During default Factory startup, `--github-token-file` also authenticates the
 GitHub API lookup that verifies the pinned Microsandbox release asset. The

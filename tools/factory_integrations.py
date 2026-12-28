@@ -20,6 +20,7 @@ import local_stand_state as state
 import configure_local_stand_server as server_config
 
 API_VERSION = "2026-03-10"  # Same native adapter contract as octacity-github/README.md.
+ISSUE_INSTALLATION_ID = "github-installation"
 SOURCE_POLICY = Path(__file__).resolve().parents[1] / "deployment/local-stand/source-policy.json"
 SOCKET = "/run/octacity-management/management.sock"
 MANAGEMENT_PRINCIPAL = "local-stand-gateway"
@@ -45,13 +46,18 @@ def read_github_token(path: Path) -> str:
 
 
 def installed_github_resource(root: Path) -> dict:
-    """Read the one explicit resource installed by the personal stand's normal owner."""
+    """Resolve the stand's Issues resource in a catalog shared with PR monitoring."""
     catalog = state.load_json_object(state.read_regular_file(root / "config/integrations/catalog.json",
         "GitHub installation", max_bytes=4 * 1024 * 1024, modes=frozenset({0o600})), "GitHub installation")
-    installation, = catalog["installations"]
-    resource, = installation["resources"]
-    endpoint, = installation["endpoints"]
-    return {"installation": installation["installation"], "resource": resource, "endpoint": endpoint}
+    issues = [row for row in catalog["installations"]
+              if row["provider"] == "github" and row["installation"]["identity"] == ISSUE_INSTALLATION_ID]
+    if len(issues) != 1:
+        raise ValueError(f"Expected exactly one GitHub Issues installation, found {len(issues)}")
+    installation = issues[0]
+    resources, endpoints = installation["resources"], installation["endpoints"]
+    if len(resources) != 1 or len(endpoints) != 1:
+        raise ValueError("The GitHub Issues installation must declare exactly one resource and endpoint")
+    return {"installation": installation["installation"], "resource": resources[0], "endpoint": endpoints[0]}
 
 
 def ensure_github_connection(client, root: Path, project: str, installed: dict, token_file: Path, namespace: uuid.UUID) -> dict:
@@ -245,14 +251,14 @@ name = "{name}"
                              "configuration": exact(f"{handle}-profile", profile_digest), "credential": reference})
         targets.append({"reference": reference, "handle": handle, "purpose": purpose, "resources": [repository]})
     catalog = {"version": 1, "registry": f"{installed_root}/adapters", "installations": [{
-        "installation": exact("github-installation"), "provider": "github", "adapter": exact("github", adapter_digest),
+        "installation": exact(ISSUE_INSTALLATION_ID), "provider": "github", "adapter": exact("github", adapter_digest),
         "endpoints": ["https://api.github.com/"], "authentication": ["token"], "resources": [{
             "reference": exact("github-issues"), "native_id": native_repository_id,
             "locator": repository, "capabilities": capabilities}]}],
         "credential_publishers": [{"kind": "github_private_files", "root": provider_root,
                                   "directory": "credentials", "targets": targets}]}
     catalog["checks"] = [{
-        "installation": exact("github-installation"), "resource_reference": exact("github-issues"),
+        "installation": exact(ISSUE_INSTALLATION_ID), "resource_reference": exact("github-issues"),
         "capability": capability, "plugin": exact("github", adapter_digest), "provider_configuration": profile_digest,
         "resource": {"resource_id": native_repository_id, "resource_locator": repository, "credential": {
             "class": "work_source_read" if target["purpose"] == "task_read" else "work_reporter_write", "handle": target["handle"]}},

@@ -465,6 +465,31 @@ class FactoryStandRecoveryTests(unittest.TestCase):
         self._resume()
         self.assertEqual(path.read_bytes(), before)
 
+    def test_default_resume_keeps_the_issue_connection_when_the_same_repository_monitors_prs(self):
+        catalog_path = self.root / "config/integrations/catalog.json"
+        catalog = json.loads(catalog_path.read_bytes())
+        issues, = catalog["installations"]
+        issue_resource, = issues["resources"]
+        catalog["installations"].insert(0, {
+            **issues,
+            "installation": {"identity": "github-pr-review-installation", "version": "v1", "digest": "cd" * 32},
+            "resources": [{
+                **issue_resource,
+                "reference": {"identity": "github-pr-review", "version": "v1", "digest": "cd" * 32},
+                "capabilities": [{"purpose": "repository_read"}],
+            }],
+        })
+        catalog_path.write_text(json.dumps(catalog), encoding="utf-8")
+        connection_path = self.root / "evidence/factory-github-connection.json"
+        before = catalog_path.read_bytes(), connection_path.read_bytes()
+
+        self._resume("--github-repository", issue_resource["locator"])
+
+        self.stage_delivery.assert_called_once()
+        self.assertEqual(integrations.installed_github_resource(self.root)["resource"], issue_resource)
+        self.assertEqual((catalog_path.read_bytes(), connection_path.read_bytes()), before)
+        self.assertEqual(self.source_publications, [])
+
     def test_default_start_installs_delivery_roles_without_an_issue_or_test_pack(self):
         before = (self.root / "evidence/factory-triage.json").read_bytes()
         with mock.patch.object(stand.delivery, "read_test_pack") as read_pack:

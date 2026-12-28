@@ -15,7 +15,7 @@ from unittest.mock import patch
 import urllib.error
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from factory_integrations import configure_integrations, install_repository
+from factory_integrations import configure_integrations, install_repository, installed_github_resource
 
 
 @unittest.skipUnless(os.name == "posix", "private stand bundles require POSIX ownership")
@@ -33,6 +33,18 @@ class FactorySourceInstallationTests(unittest.TestCase):
     def install(self, repository, *, native_repository_id, adapter_digest, repository_labels=()):
         return configure_integrations(self.root, repository, native_repository_id=native_repository_id,
                                       adapter_digest=adapter_digest, repository_labels=repository_labels)
+
+    def test_rejects_missing_or_ambiguous_issue_installations_with_a_specific_error(self):
+        bundle = self.install("Example/Tickets", native_repository_id="1234", adapter_digest="ab" * 32)
+        path = bundle / "catalog.json"
+        catalog = json.loads(path.read_bytes())
+        issues, = catalog["installations"]
+        review = {**issues, "installation": {**issues["installation"], "identity": "github-pr-review-installation"}}
+        for candidates in ([], [issues, issues]):
+            with self.subTest(matches=len(candidates)):
+                path.write_text(json.dumps({**catalog, "installations": [review, *candidates]}), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "exactly one GitHub Issues installation"):
+                    installed_github_resource(self.root)
 
     def test_triage_source_freezes_process_completion_without_requiring_ticket_acceptance(self):
         import factory_triage_setup as triage
