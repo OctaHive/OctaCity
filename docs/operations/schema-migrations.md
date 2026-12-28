@@ -9,6 +9,14 @@ checksum-matching prefix of the migrations embedded in that binary:
 - a failed row, gap, checksum change, reordered version, or migration unknown
   to the binary is `Incompatible`.
 
+Version 0137 has two recognized checksums. A database that already built the
+original runner failure index retains its original receipt. For databases that
+have yet to reach 0137, the corrected migration defers index creation to 0168.
+This permits an upgrade when jobs already have output containing escaped NUL.
+Migration 0168 builds or replaces the diagnostic index in one transaction.
+It can briefly block writes to `job_events`. The index and Run summary read
+the same projection. Stored event JSON, event digests, and replay are preserved.
+
 Readiness performs this classification without taking the migration advisory
 lock. It runs the migrator only for `Pending`; `Incompatible` keeps readiness
 false, so the server accepts neither management mutations nor Agent leases.

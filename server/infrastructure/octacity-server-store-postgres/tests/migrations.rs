@@ -130,6 +130,48 @@ async fn action_index_upgrade_waits_for_retention_without_locking_its_header() {
 
 #[tokio::test]
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn runner_index_upgrade_accepts_the_original_migration_receipt() {
+  let database = TestDatabase::before_runner_failure_index().await;
+  let before = Migrator::with_migrations(
+    MIGRATOR
+      .iter()
+      .take_while(|migration| migration.version < 137)
+      .cloned()
+      .chain([Migration::new(
+        137,
+        "runner failure evidence index".into(),
+        MigrationType::Simple,
+        include_str!("../src/migration/0137_runner_failure_evidence_index.sql").into_sql_str(),
+        false,
+      )])
+      .collect(),
+  );
+  octacity_server_store_postgres::run_migrator(&database.pool, &before)
+    .await
+    .unwrap();
+  assert_eq!(
+    octacity_server_store_postgres::migration_status(&database.pool)
+      .await
+      .unwrap(),
+    MigrationStatus::Pending,
+  );
+  octacity_server_store_postgres::migrate(&database.pool).await.unwrap();
+  assert_eq!(
+    octacity_server_store_postgres::migration_status(&database.pool)
+      .await
+      .unwrap(),
+    MigrationStatus::Current,
+  );
+  let index: String = sqlx::query_scalar("SELECT pg_get_indexdef('job_events_runner_failure_evidence'::regclass)")
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+  assert!(index.contains("job_event_runner_failure_evidence(payload)"));
+  database.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn cancelled_index_migration_releases_its_session_lock() {
   use std::time::Duration;
 

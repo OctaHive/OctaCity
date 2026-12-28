@@ -1676,8 +1676,16 @@ async fn nul_bearing_job_output_survives_upgrade_replay_and_terminal_completion(
   };
   let legacy = one_event(access);
   store.append_job_events(legacy.clone()).await.unwrap();
-  // Upgrade a database with retained history, as a running stand does.
-  octacity_server_store_postgres::migrate(&database.pool).await.unwrap();
+  let lossless = sqlx::migrate::Migrator::with_migrations(
+    octacity_server_store_postgres::MIGRATOR
+      .iter()
+      .filter(|migration| migration.version < 137)
+      .cloned()
+      .collect(),
+  );
+  octacity_server_store_postgres::run_migrator(&database.pool, &lossless)
+    .await
+    .unwrap();
   let event = DurableJobEvent::new(
     EventSequence::new(2).unwrap(),
     JobEventKind::new("runner").unwrap(),
@@ -1686,11 +1694,23 @@ async fn nul_bearing_job_output_survives_upgrade_replay_and_terminal_completion(
   )
   .unwrap();
   let request = AppendJobEvents::new(access, vec![event.clone()], time(1_601)).unwrap();
+  let retained_outcome = store.append_job_events(request.clone()).await.unwrap();
+  // A database could already contain these events before diagnostics were indexed.
+  octacity_server_store_postgres::migrate(&database.pool)
+    .await
+    .expect("retained NUL-bearing output must survive the index migration");
+  let next = DurableJobEvent::new(
+    EventSequence::new(3).unwrap(),
+    JobEventKind::new("runner").unwrap(),
+    time(1_502),
+    json!({"source":"runner", "event":{"category":"stdout", "data":"after\0upgrade"}}),
+  )
+  .unwrap();
   let appended = store
-    .append_job_events(request.clone())
+    .append_job_events(AppendJobEvents::new(access, vec![next.clone()], time(1_602)).unwrap())
     .await
     .expect("valid bounded JSON output must not prevent Job settlement");
-  assert_eq!(appended.acknowledged_through.get(), 2);
+  assert_eq!(appended.acknowledged_through.get(), 3);
   assert_eq!(appended.inserted, 1);
   let restarted = PostgresAuthoritativeStore::new(database.pool.clone(), support::test_signer());
   let retained = restarted
@@ -1705,9 +1725,9 @@ async fn nul_bearing_job_output_survives_upgrade_replay_and_terminal_completion(
     )
     .await
     .unwrap();
-  assert_eq!(retained.events, vec![legacy.events[0].clone(), event.clone()]);
-  assert_eq!(restarted.append_job_events(request).await.unwrap(), appended);
-  let overlap = AppendJobEvents::new(access, retained.events, time(1_602)).unwrap();
+  assert_eq!(retained.events, vec![legacy.events[0].clone(), event.clone(), next]);
+  assert_eq!(restarted.append_job_events(request).await.unwrap(), retained_outcome);
+  let overlap = AppendJobEvents::new(access, retained.events, time(1_603)).unwrap();
   assert_eq!(restarted.append_job_events(overlap).await.unwrap().inserted, 0);
   let substituted = DurableJobEvent::new(
     event.sequence(),
@@ -1728,7 +1748,7 @@ async fn nul_bearing_job_output_survives_upgrade_replay_and_terminal_completion(
     .complete_job(JobCompletion {
       completion_id: IdempotencyKey::new("nul-output-completion").unwrap(),
       lease: access,
-      final_sequence: Some(event.sequence()),
+      final_sequence: Some(appended.acknowledged_through),
       kind: JobCompletionKind::Failed(JobFailureClass::Execution),
       execution: None,
       completed_at: time(2_000),

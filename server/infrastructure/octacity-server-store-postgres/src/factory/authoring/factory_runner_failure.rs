@@ -44,7 +44,7 @@ pub(crate) async fn read_terminal_runner_failure(
   }
   // The completing lease may be a reissue of the same Job. A single terminal
   // failed step provides the attribution; ignored errors have a success step.
-  // Keep the candidate filter aligned with the partial index in migration 0137.
+  // The partial index and this lookup share the same NUL-safe projection.
   // Schemas v4 and v5 contain exact historical messages. New events must have
   // a recognized code. Unclassified diagnostics cannot displace either one.
   let structured_codes = FactoryRunnerFailure::ALL
@@ -53,21 +53,16 @@ pub(crate) async fn read_terminal_runner_failure(
     .collect::<Vec<_>>();
   let code: Option<String> = sqlx::query_scalar(
     "WITH runner AS NOT MATERIALIZED (
-       SELECT sequence, payload->'event'->>'schema_version' AS schema_version,
-              payload->'event'->>'category' AS category, payload->'event'->'data' AS data
+       SELECT sequence, evidence->>'schema_version' AS schema_version,
+              evidence->>'category' AS category, evidence->'data' AS data
        FROM job_events AS event
+       CROSS JOIN LATERAL (SELECT job_event_runner_failure_evidence(event.payload) AS evidence) AS projection
        JOIN job_completions AS completion ON completion.job_id = event.job_id
          AND completion.lease_id = event.lease_id AND sequence <= completion.final_sequence
        JOIN jobs AS job ON job.id = event.job_id
        WHERE job.id = $1 AND job.attempt_id = $2 AND job.state = 'failed'
          AND completion.kind = 'failed' AND completion.failure_class IN ('execution', 'infrastructure')
-         AND event_kind = 'runner' AND payload->>'source' = 'runner'
-         AND (
-           (payload #>> '{event,category}' = 'execution' AND (
-             payload #>> '{event,data,type}' = 'run_finished' OR
-             (payload #>> '{event,data,type}' = 'step_finished' AND payload #>> '{event,data,status}' = 'failed')
-           )) OR (payload #>> '{event,category}' = 'diagnostic' AND payload #>> '{event,data,level}' = 'error')
-         )
+         AND event_kind = 'runner' AND evidence IS NOT NULL
      ), terminal_run AS (
        SELECT sequence, data->>'run_id' AS run_id, data->>'status' AS status
        FROM runner WHERE category = 'execution' AND data->>'type' = 'run_finished'

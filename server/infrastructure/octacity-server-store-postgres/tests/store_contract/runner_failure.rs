@@ -95,10 +95,12 @@ async fn runner_failure_belongs_to_the_completing_lease_and_failed_step() {
 #[tokio::test]
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn persisted_decoder_failure_survives_agent_publication_failure() {
+  let mut diagnostic = typed_diagnostic("codex_output_malformed_json");
+  diagnostic["message"] = json!("stdout ended at\0the decoder");
   assert_restored_runner_failure(
     6,
     JobFailureClass::Infrastructure,
-    vec![typed_diagnostic("codex_output_malformed_json")],
+    vec![diagnostic],
     Some(FactoryRunnerFailure::CodexOutputMalformedJson),
   )
   .await;
