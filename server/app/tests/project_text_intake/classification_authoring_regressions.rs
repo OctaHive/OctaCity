@@ -56,13 +56,14 @@ fn size_only_draft(
 
 #[tokio::test]
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
-async fn valid_large_catalog_can_publish_a_small_field_selection() {
-  let (db, store, issue, _, offered) = fixture().await;
+async fn large_catalog_offers_the_full_preview_and_can_publish_a_small_field_selection() {
+  let (db, store, issue, _, _) = fixture().await;
   let mut definition = store.issue_properties(issue.project_id, None).await.unwrap().definition;
+  let choice_id = |n| format!("choice_{n:057}");
   let fill = |choices: &mut Vec<IssuePropertyChoice>| {
-    for n in choices.len()..64 {
+    for n in choices.len()..MAX_ISSUE_PROPERTY_CHOICES {
       choices.push(IssuePropertyChoice {
-        id: format!("choice_{n:057}"),
+        id: choice_id(n),
         name: "Option".into(),
         retired: false,
       });
@@ -118,10 +119,37 @@ async fn valid_large_catalog_can_publish_a_small_field_selection() {
     .unwrap()
     .issue_classification
     .unwrap();
+  let preview = current
+    .field_contract
+    .as_ref()
+    .expect("the preview fits the current Flow schema budget");
+  assert_eq!(preview.selection.definition_version, 2);
   assert!(
-    current.field_contract.is_none(),
-    "the all-fields preview exceeds one Flow schema budget"
+    serde_json::to_vec(preview.schema.shape()).unwrap().len() > 16 * 1024,
+    "the fixture must still exceed the former 16 KiB schema budget"
   );
+  let FlowValueSchema::Object { fields } = preview.schema.shape() else {
+    panic!("expected a classification object");
+  };
+  for field in [
+    "priority",
+    "type",
+    "component",
+    "property.repro",
+    "property.risk",
+    "property.severity",
+    "property.recommended_route",
+  ] {
+    let FlowValueSchema::Enum { values } = fields[&field.parse::<FactoryKey>().unwrap()].value() else {
+      panic!("expected Project choices for {field}");
+    };
+    assert_eq!(values.len(), MAX_ISSUE_PROPERTY_CHOICES, "preview for {field}");
+    assert_eq!(
+      values.last().unwrap(),
+      &serde_json::json!(choice_id(MAX_ISSUE_PROPERTY_CHOICES - 1)),
+      "preview for {field}"
+    );
+  }
   let commands = AuthorizedCommandHandler::new(
     policy.clone(),
     Arc::new(FactoryFlowDefinitionHandlers::new(store.clone(), policy).with_issue_properties(store.clone())),
@@ -132,7 +160,7 @@ async fn valid_large_catalog_can_publish_a_small_field_selection() {
       CreateFactoryFlowDefinitionCommand {
         id: FlowDefinitionId::generate(),
         project_id: issue.project_id,
-        draft: size_only_draft(&issue, &offered, 2),
+        draft: size_only_draft(&issue, &current, 2),
         idempotency_key: key("selected-size"),
         published_at: at(5),
       },
