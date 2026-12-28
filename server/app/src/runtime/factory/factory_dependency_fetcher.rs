@@ -114,7 +114,10 @@ mod tests {
     let address = server.local_addr().unwrap();
     let rcgen::CertifiedKey { cert, signing_key } =
       rcgen::generate_simple_self_signed(vec!["packages.example".to_owned()]).unwrap();
-    let tls = rustls::ServerConfig::builder()
+    // Workspace builds enable both Rustls providers, so choose one for this listener.
+    let tls = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+      .with_safe_default_protocol_versions()
+      .unwrap()
       .with_no_client_auth()
       .with_single_cert(
         vec![cert.der().clone()],
@@ -152,6 +155,11 @@ mod tests {
     for (response, size, expected) in [
       (
         &b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nlock"[..],
+        4,
+        Ok(b"lock".to_vec()),
+      ),
+      (
+        &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n2\r\nlo\r\n2\r\nck\r\n0\r\n\r\n"[..],
         4,
         Ok(b"lock".to_vec()),
       ),
