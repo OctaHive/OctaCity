@@ -26,4 +26,5 @@ tracing.workspace = true
 tempfile.workspace = true
 
 [dev-dependencies]
+octacity-private-fs = { path = "../octacity-private-fs", features = ["test-support"] }
 tar.workspace = true

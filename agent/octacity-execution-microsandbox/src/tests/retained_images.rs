@@ -727,22 +727,28 @@ async fn rejects_an_archive_without_publishing_any_of_its_references() {
 
 #[tokio::test]
 async fn reserves_space_for_the_archive_before_starting_the_importer() {
+  use octacity_private_fs::{create_private_directory, test_support::PrivateDirectoryFixture, validate_private_access};
+
   let Some(platform) = GUEST_PLATFORM else { return };
-  let temporary = tempfile::tempdir().unwrap();
-  let root = temporary.path().canonicalize().unwrap();
+  // Archive discovery validates every ancestor. Windows TEMP can inherit replacement rights.
+  let temporary = PrivateDirectoryFixture::new().unwrap();
+  let root = temporary.path();
   let directory = root.join("archives");
   let work = directory.join("a".repeat(64));
-  fs::create_dir_all(&work).unwrap();
+  for path in [&directory, &work] {
+    create_private_directory(path).unwrap();
+    validate_private_access(path).expect("retained archive fixture directories must be private");
+  }
   let pinned = format!("{REPOSITORY}@sha256:{}", "b".repeat(64));
   receipt(&work, &pinned);
   retained_archive(&work.join(ARCHIVE_NAME), &format!("{REPOSITORY}:original"), b"fixture");
   let archive_size = fs::metadata(work.join(ARCHIVE_NAME)).unwrap().len();
   let reserve = u64::MAX - archive_size;
   let engine = MicrosandboxEngine::new(engine_config(
-    &root,
+    root,
     "agent",
-    &root,
-    &root,
+    root,
+    root,
     platform,
     Duration::from_secs(1),
   ))
