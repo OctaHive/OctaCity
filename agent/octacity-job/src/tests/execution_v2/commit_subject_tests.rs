@@ -114,12 +114,28 @@ async fn coder_report_reaches_the_git_commit_without_controlling_capture_success
       .unwrap();
     let captured = completion.change_set().unwrap();
     let bundle = captured.root.join(&captured.manifest.bundle.name);
+    // The thin bundle requires the base commit. Import it independently of
+    // the workspace that the executor is about to remove.
+    let inspection = tempfile::tempdir().unwrap();
     git_output(
       &git,
-      completion.workspace(),
+      origin.path(),
+      &[
+        "clone",
+        "--quiet",
+        "--bare",
+        "--no-local",
+        ".",
+        inspection.path().to_str().unwrap(),
+      ],
+    );
+    git_output(
+      &git,
+      inspection.path(),
       &[
         "fetch",
         "--quiet",
+        "--no-auto-maintenance",
         bundle.to_str().unwrap(),
         &format!("refs/octacity/capture/{attempt}"),
       ],
@@ -127,11 +143,15 @@ async fn coder_report_reaches_the_git_commit_without_controlling_capture_success
     assert_eq!(
       git_output(
         &git,
-        completion.workspace(),
+        inspection.path(),
         &["show", "-s", "--format=%at|%ct%n%B", "FETCH_HEAD"]
       ),
       format!("1767225600|1767225600\n{expected}\n\nFactory-Node-Attempt: {attempt}"),
       "case {style:?} with valid report {valid_record}"
+    );
+    assert!(
+      !completion.workspace().join(".git/FETCH_HEAD").exists(),
+      "inspecting the captured bundle must leave Git metadata in the Job workspace untouched"
     );
     completion.cleanup().await.unwrap();
     fixture.server.await.unwrap();
