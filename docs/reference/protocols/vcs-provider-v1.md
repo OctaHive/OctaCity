@@ -117,12 +117,13 @@ for Git and its helpers. After Git exits, both streams share a five-second
 drain budget. The operation deadline still applies when the host runs the
 adapter. Git stdout limits apply to the requested data. While reading stderr,
 the adapter retains at most 64 KiB for classifying failures and drains excess
-diagnostics with a fixed-size read buffer. This limit also applies to standalone
-and Windows runs, independently of stdout. A drain timeout or truncation at the
-byte limit leaves only complete stderr lines for failure classification. A final
-line without a newline is used if stderr reached EOF within the limit, even if
-stdout is still open. A file read verifies the captured byte count against the
-Git tree entry and reports a retryable
+diagnostics with a fixed-size read buffer allocated on the heap to bound
+stack use across asynchronous Git operations. This limit also applies to
+standalone and Windows runs, independently of stdout. A drain timeout or
+truncation at the byte limit leaves only complete stderr lines for failure
+classification. A final line without a newline is used if stderr reached EOF
+within the limit, even if stdout is still open. A file read verifies the captured
+byte count against the Git tree entry and reports a retryable
 `git_blob_incomplete` failure if the counts differ.
 
 Reference and tree cursors are opaque. Clients must not parse them or construct

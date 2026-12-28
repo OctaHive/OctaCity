@@ -110,7 +110,8 @@ async fn wait_and_drain(
 
 /// Returns whether stderr reached EOF within the retention limit.
 async fn read_diagnostics(mut reader: impl AsyncRead + Unpin, output: &mut Vec<u8>) -> Result<bool, GitProcessError> {
-  let mut chunk = [0; 8192];
+  // Keep the buffer out of the nested capture futures on the adapter's main stack.
+  let mut chunk = vec![0; 8192].into_boxed_slice();
   loop {
     let read = reader.read(&mut chunk).await.map_err(|_| GitProcessError::Failed)?;
     if read == 0 {

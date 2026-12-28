@@ -1180,6 +1180,19 @@ fn run_adapter_with_environment(
   bundle: Option<&Path>,
   configure: impl FnOnce(&mut Command),
 ) -> Outcome {
+  // Keep the process tests sensitive to stack growth even on Unix hosts with a larger default.
+  #[cfg(unix)]
+  let mut command = {
+    let mut command = Command::new("/bin/sh");
+    command.args([
+      "-c",
+      "ulimit -S -s 1024 && exec \"$@\"",
+      "git-adapter-with-bounded-stack",
+      env!("CARGO_BIN_EXE_octacity-vcs-git"),
+    ]);
+    command
+  };
+  #[cfg(not(unix))]
   let mut command = Command::new(env!("CARGO_BIN_EXE_octacity-vcs-git"));
   command.env_remove("OCTACITY_VCS_CANDIDATE_BUNDLE");
   if let Some(bundle) = bundle {
