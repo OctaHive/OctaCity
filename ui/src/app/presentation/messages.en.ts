@@ -3800,6 +3800,8 @@ export const enMessages = {
     'Step deadline expired before Build creation.',
   'factory.buildPreparation.repository_verifier_isolation_required':
     'The pinned verifier requires isolation before it can run repository checks.',
+  'factory.buildPreparation.protected_verifier_output_mismatch':
+    'The protected verifier’s report or facts do not match the output contract pinned to this Run.',
   'factory.buildPreparation.pr_rework_verification_unavailable':
     'The original protected verification inputs are missing or have expired.',
   'factory.buildPreparation.pr_rework_verification_mismatch':

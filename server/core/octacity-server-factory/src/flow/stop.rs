@@ -80,6 +80,8 @@ pub enum FlowPreparationFailure {
   DispatchDeadlineExceeded,
   /// The pinned repository verifier cannot run with the required isolation.
   RepositoryVerifierIsolationRequired,
+  /// The installed protected verifier's report or facts differ from the Run's admitted outputs.
+  ProtectedVerifierOutputMismatch,
   /// The original verified PR inputs are missing or expired.
   PrReworkVerificationUnavailable,
   /// The original proof disagrees with the frozen rework inputs or installed verifier.
@@ -107,12 +109,13 @@ pub enum FlowPreparationFailure {
 }
 impl FlowPreparationFailure {
   /// Complete public vocabulary shared by discovery and the management API.
-  pub const ALL: [Self; 17] = [
+  pub const ALL: [Self; 18] = [
     Self::BuildRequestInvalid,
     Self::BuildConfigurationInvalid,
     Self::PermissionsMismatch,
     Self::DispatchDeadlineExceeded,
     Self::RepositoryVerifierIsolationRequired,
+    Self::ProtectedVerifierOutputMismatch,
     Self::PrReworkVerificationUnavailable,
     Self::PrReworkVerificationMismatch,
     Self::DependencyAdapterUnavailable,

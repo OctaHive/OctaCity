@@ -1079,6 +1079,10 @@ it.each([
     'The pinned verifier requires isolation before it can run repository checks.',
   ],
   [
+    'protected_verifier_output_mismatch',
+    'The protected verifier’s report or facts do not match the output contract pinned to this Run.',
+  ],
+  [
     'pr_rework_verification_unavailable',
     'The original protected verification inputs are missing or have expired.',
   ],

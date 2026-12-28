@@ -3816,6 +3816,8 @@ export const ruMessages = {
   'factory.buildPreparation.dispatch_deadline_exceeded': 'Срок шага истёк до создания Build.',
   'factory.buildPreparation.repository_verifier_isolation_required':
     'Закреплённому verifier нужна изоляция для выполнения проверок репозитория.',
+  'factory.buildPreparation.protected_verifier_output_mismatch':
+    'Отчёт или данные защищённой проверки не соответствуют контракту verifier, закреплённому за этим запуском.',
   'factory.buildPreparation.pr_rework_verification_unavailable':
     'Исходные материалы защищённой проверки отсутствуют или истёк срок их хранения.',
   'factory.buildPreparation.pr_rework_verification_mismatch':

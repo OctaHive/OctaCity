@@ -374,6 +374,7 @@ mod preparation_failure_contract_tests {
       "permissions_mismatch",
       "dispatch_deadline_exceeded",
       "repository_verifier_isolation_required",
+      "protected_verifier_output_mismatch",
       "pr_rework_verification_unavailable",
       "pr_rework_verification_mismatch",
       "dependency_adapter_unavailable",

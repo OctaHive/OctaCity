@@ -7,6 +7,134 @@ fn time(n: i64) -> octacity_server_domain::Timestamp {
 }
 
 #[test]
+fn protected_validation_dispatches_the_verifier_frozen_at_admission() {
+  assert_protected_verifier_dispatch(true);
+}
+
+#[test]
+fn protected_validation_reports_incompatible_facts_before_dispatch() {
+  assert_protected_verifier_dispatch(false);
+}
+
+fn assert_protected_verifier_dispatch(compatible_facts: bool) {
+  use crate::factory_node_test_support::{Outputs, clock};
+  use octacity_server_domain::{BuildConfigurationId, BuildConfigurationVersion};
+  use std::sync::Arc;
+
+  let work = work();
+  let project = work.subject().project_id();
+  let mut declared = binding(project);
+  declared.execution_contract = Some(FactoryExecutionContractRef {
+    identity: key("protected-verifier"),
+    major: 1.try_into().unwrap(),
+    digest: FactoryDigest::from_bytes([71; 32]),
+  });
+  let facts = EvidenceRequirement::new(
+    key("validation.facts"),
+    EvidenceOutputKind::Report,
+    reference("validation.facts"),
+    declared.tool.clone(),
+    declared.plugin.clone(),
+  );
+  declared.evidence.push(facts.clone());
+  let (work, admitted, schema, input, original) =
+    execution_fixture_for_work_with_binding(FlowNodeKind::BuildCommand, work, declared.clone(), None, None);
+  let replacement = BuildConfigurationRef::new(
+    BuildConfigurationId::generate(),
+    BuildConfigurationVersion::INITIAL,
+    project,
+    FactoryDigest::from_bytes([72; 32]),
+  );
+  let tool = ImmutableReference::new(
+    declared.tool.identity().clone(),
+    key("v2"),
+    FactoryDigest::from_bytes([73; 32]),
+  );
+  let mut pins = admitted.execution_requirements();
+  pins[0].binding = declared
+    .with_execution_implementation(replacement.clone(), tool.clone())
+    .unwrap();
+  let admitted_facts = pins[0].binding.evidence[0].clone();
+  let admitted = admitted.with_execution_bindings(pins).unwrap();
+  let ownership = FactoryClaimOwnership::new(original.owner().clone(), original.claim());
+  let attempt = NodeAttempt::new(
+    admitted.root_run(),
+    admitted.initial_cycle(),
+    admitted.closure().definition(input.definition()).unwrap(),
+    NodeAttemptInput {
+      id: original.id(),
+      node_key: input.node().clone(),
+      node_kind: original.node_kind(),
+      number: original.number(),
+      input_digest: input.digest().unwrap(),
+      budget: original.budget(),
+      started_at: original.started_at(),
+      deadline: original.deadline(),
+      execution: NodeExecutionIdentity::External(tool.clone()),
+      ownership: ownership.clone(),
+    },
+  )
+  .unwrap();
+  let intent = FlowBuildIntent::new(input.clone(), &admitted, attempt.clone(), BudgetUsage::default(), 0).unwrap();
+  let report = EvidenceRequirement::new(
+    declared.result_output,
+    EvidenceOutputKind::Report,
+    schema.reference().clone(),
+    tool,
+    declared.plugin,
+  );
+  struct UnreadInputs;
+  #[async_trait::async_trait]
+  impl FactoryProtectedValidationInputSource for UnreadInputs {
+    async fn materialization(
+      &self,
+      _: &FlowBuildIntent,
+    ) -> Result<FactoryProtectedValidationMaterialization, ApplicationError> {
+      panic!("a pending or refused Build cannot read validation results")
+    }
+  }
+  let builds = Arc::new(Builds::new());
+  let adapter = FactoryProtectedValidationAdapter::new(
+    builds.clone(),
+    Arc::new(Outputs(None)),
+    Arc::new(UnreadInputs),
+    report,
+    if compatible_facts { admitted_facts } else { facts },
+    clock(),
+  );
+  let result = crate::factory::admission::tests::factory_admission_tests::run_ready(adapter.observe(
+    FactoryNodeExecutionRequest {
+      run_id: input.factory_run_id(),
+      admitted: &admitted,
+      work: &work,
+      input: &input,
+      attempt: &attempt,
+      build: Some(&intent),
+      ownership,
+      observed_at: time(31),
+    },
+  ));
+  let requests = builds.requests.lock().unwrap();
+  if compatible_facts {
+    assert!(matches!(
+      result.unwrap(),
+      FactoryNodeExecutionStep::Waiting { execution: Some(_) }
+    ));
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].build_configuration, replacement);
+  } else {
+    assert!(requests.is_empty());
+    let Err(ApplicationError::FactoryPreparationRejected(failure)) = result else {
+      panic!("the verifier contract mismatch must produce a preparation failure");
+    };
+    assert_eq!(
+      serde_json::to_value(failure).unwrap(),
+      "protected_verifier_output_mismatch"
+    );
+  }
+}
+
+#[test]
 fn publication_requires_an_installed_scoped_tester_and_protected_verifier() {
   let (_, admitted, schema, _, _) = execution_fixture(FlowNodeKind::BuildCommand);
   let original = admitted.closure().definition(admitted.closure().root()).unwrap();

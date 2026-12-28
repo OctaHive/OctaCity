@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use octacity_server_domain::{AttemptId, BuildId, Timestamp};
 use octacity_server_factory::{
   BudgetUsage, DeterministicGateOutcome, EvidenceOutputKind, EvidenceRequirement, FactoryDigest, FlowBuildIntent,
-  FlowNodeKind, FlowResultRejection,
+  FlowNodeKind, FlowPreparationFailure, FlowResultRejection,
 };
 use octacity_server_store::{BuildQueryStore, FactoryScopedBuildCaller};
 use serde::Deserialize;
@@ -142,39 +142,6 @@ impl<B, O, V: ?Sized> FactoryProtectedValidationAdapter<B, O, V> {
       .definition(request.input.definition())
       .is_some_and(|definition| definition.scoped_validation_caller(request.input.node()).is_some())
   }
-
-  fn validation_intent<'a>(
-    &self,
-    request: &FactoryNodeExecutionRequest<'a>,
-  ) -> Result<&'a FlowBuildIntent, ApplicationError> {
-    let intent = request.build.ok_or_else(ApplicationError::invalid)?;
-    if intent.node() != request.attempt || intent.input() != request.input {
-      return Err(ApplicationError::invalid());
-    }
-    let node = request
-      .admitted
-      .closure()
-      .definition(request.input.definition())
-      .and_then(|definition| definition.node(request.input.node()))
-      .ok_or_else(ApplicationError::invalid)?;
-    let binding = node.build().ok_or_else(ApplicationError::invalid)?;
-    let primary = binding.result_output == *self.report.kind()
-      && binding.result_output_kind == self.report.output_kind()
-      && binding.result_tool.as_ref().unwrap_or(&binding.tool) == self.report.tool()
-      && binding.plugin == *self.report.plugin()
-      && node
-        .outcome(intent.result_outcome())
-        .is_some_and(|outcome| outcome.schema() == self.report.schema());
-    if node.kind() != FlowNodeKind::BuildCommand
-      || self.report.output_kind() != EvidenceOutputKind::Report
-      || self.facts.output_kind() != EvidenceOutputKind::Report
-      || !binding.evidence.contains(&self.facts)
-      || (!primary && !binding.evidence.contains(&self.report))
-    {
-      return Err(ApplicationError::invalid());
-    }
-    Ok(intent)
-  }
 }
 impl<B, O, V> FactoryProtectedValidationAdapter<B, O, V>
 where
@@ -182,6 +149,58 @@ where
   O: FactoryNodeBuildOutputSource,
   V: FactoryProtectedValidationInputSource + ?Sized,
 {
+  async fn validation_intent<'a>(
+    &self,
+    request: &FactoryNodeExecutionRequest<'a>,
+  ) -> Result<&'a FlowBuildIntent, ApplicationError> {
+    let intent = request.build.ok_or_else(ApplicationError::invalid)?;
+    if intent.node() != request.attempt
+      || intent.input() != request.input
+      || intent.node().node_kind() != FlowNodeKind::BuildCommand
+    {
+      return Err(ApplicationError::invalid());
+    }
+    intent
+      .node()
+      .verify_observer(&request.ownership, request.observed_at)
+      .map_err(|_| ApplicationError::invalid())?;
+    let node = request
+      .admitted
+      .closure()
+      .definition(request.input.definition())
+      .and_then(|definition| definition.node(request.input.node()))
+      .ok_or_else(ApplicationError::invalid)?;
+    let binding = intent
+      .admitted_binding(request.admitted)
+      .map_err(|_| ApplicationError::invalid())?;
+    let primary = binding.result_output == *self.report.kind()
+      && binding.result_output_kind == self.report.output_kind()
+      && binding.result_tool() == self.report.tool()
+      && binding.plugin == *self.report.plugin()
+      && node
+        .outcome(intent.result_outcome())
+        .is_some_and(|outcome| outcome.schema() == self.report.schema());
+    if self.report.output_kind() != EvidenceOutputKind::Report
+      || self.facts.output_kind() != EvidenceOutputKind::Report
+      || !binding.evidence.contains(&self.facts)
+      || (!primary && !binding.evidence.contains(&self.report))
+    {
+      // An accepted Build with a lost response must not become a pre-Build refusal.
+      if self
+        .builds
+        .factory_build_for_operation(intent.operation_id().map_err(|_| ApplicationError::invalid())?)
+        .await
+        .map_err(build_error)?
+        .is_some()
+      {
+        return Err(ApplicationError::invalid());
+      }
+      return Err(ApplicationError::FactoryPreparationRejected(
+        FlowPreparationFailure::ProtectedVerifierOutputMismatch,
+      ));
+    }
+    Ok(intent)
+  }
   /// Starts the exact retained runner operation after the caller has resolved
   /// the authorized Tester lease. Replay uses ordinary Build acceptance.
   pub async fn launch_scoped(
@@ -192,14 +211,7 @@ where
     if !self.requires_scoped_launch(&request) {
       return Err(ApplicationError::invalid());
     }
-    let intent = self.validation_intent(&request)?;
-    intent
-      .verify_admission(request.admitted)
-      .map_err(|_| ApplicationError::invalid())?;
-    intent
-      .node()
-      .verify_observer(&request.ownership, request.observed_at)
-      .map_err(|_| ApplicationError::invalid())?;
+    let intent = self.validation_intent(&request).await?;
     let build = factory_build_request(intent, request.ownership)?;
     if self
       .builds
@@ -230,14 +242,7 @@ where
       return Err(ApplicationError::invalid());
     }
     use FactoryScopedValidationVerdict::*;
-    let intent = self.validation_intent(&request)?;
-    intent
-      .verify_admission(request.admitted)
-      .map_err(|_| ApplicationError::invalid())?;
-    intent
-      .node()
-      .verify_observer(&request.ownership, request.observed_at)
-      .map_err(|_| ApplicationError::invalid())?;
+    let intent = self.validation_intent(&request).await?;
     if self
       .builds
       .factory_build_for_operation(intent.operation_id().map_err(|_| ApplicationError::invalid())?)
@@ -305,7 +310,7 @@ where
     &self,
     request: FactoryNodeExecutionRequest<'_>,
   ) -> Result<FactoryNodeExecutionStep, ApplicationError> {
-    let intent = self.validation_intent(&request)?;
+    let intent = self.validation_intent(&request).await?;
     let outputs = Arc::new(ProtectedValidationBuildOutputs {
       validator: self,
       intent,
