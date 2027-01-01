@@ -515,6 +515,19 @@ async fn executable_pr_rework_admission_takes_configuration_before_origin_run() 
 
 async fn pr_rework_admission_with_optional_blocker(block_admission: bool, executable: bool) {
   use octacity_server_store::*;
+
+  // Keep the transaction future off the stack of this multi-step test,
+  // including when two admissions race on the same thread.
+  fn admit_rework<'a>(
+    store: &'a PostgresStore,
+    claim: &'a PrMonitorClaim,
+    intent: &'a PrReworkIntent,
+    at: Timestamp,
+    request: ManagementMutation<AdmitFactoryWork>,
+  ) -> impl Future<Output = Result<FactoryAdmissionMutationOutcome, StoreError>> + 'a {
+    Box::pin(store.admit_pr_rework(claim, intent, at, request))
+  }
+
   let database = TestDatabase::migrated().await;
   let time = database.future_times().await;
   let mut origin = admission();
@@ -845,7 +858,7 @@ async fn pr_rework_admission_with_optional_blocker(block_admission: bool, execut
     let run = admission.mutation().run.id();
     let probe = admission.mutation().probe.clone();
     let (result, order) = tokio::join!(
-      Box::pin(store.admit_pr_rework(&claim, &intent, observed_at, admission)),
+      admit_rework(&store, &claim, &intent, observed_at, admission),
       database.release_blocker_at(blocker, expires.unix_millis(), executable.then_some(origin.run.id())),
     );
     assert!(
@@ -888,10 +901,15 @@ async fn pr_rework_admission_with_optional_blocker(block_admission: bool, execut
   let (mut retargeted, audit) = first.clone().into_parts();
   retargeted.repository_version = Some(RepositoryVersion::new(2).unwrap());
   assert!(
-    store
-      .admit_pr_rework(&claim, &intent, time(11), ManagementMutation::new(retargeted, audit))
-      .await
-      .is_err(),
+    admit_rework(
+      &store,
+      &claim,
+      &intent,
+      time(11),
+      ManagementMutation::new(retargeted, audit)
+    )
+    .await
+    .is_err(),
     "a newer Repository version must not retarget a published PR's rework"
   );
 
@@ -957,8 +975,7 @@ async fn pr_rework_admission_with_optional_blocker(block_admission: bool, execut
     .await
     .unwrap();
   assert!(
-    store
-      .admit_pr_rework(&claim, &intent, time(11), first.clone())
+    admit_rework(&store, &claim, &intent, time(11), first.clone())
       .await
       .is_err(),
     "a failure after inserting ordinary Work must abort the complete admission"
@@ -976,8 +993,8 @@ async fn pr_rework_admission_with_optional_blocker(block_admission: bool, execut
     .await
     .unwrap();
   let (a, b) = tokio::join!(
-    store.admit_pr_rework(&claim, &intent, time(11), first),
-    store.admit_pr_rework(&claim, &intent, time(11), second),
+    admit_rework(&store, &claim, &intent, time(11), first),
+    admit_rework(&store, &claim, &intent, time(11), second),
   );
   let (a, b) = (a.unwrap(), b.unwrap());
   assert_ne!(a.disposition, b.disposition);
@@ -986,8 +1003,7 @@ async fn pr_rework_admission_with_optional_blocker(block_admission: bool, execut
   let loser = if winner == first_run { second_run } else { first_run };
   assert!(store.factory_run_snapshot(loser).await.is_err());
   assert!(
-    store
-      .admit_pr_rework(&claim, &later, time(11), request(&later, "later", time(11)))
+    admit_rework(&store, &claim, &later, time(11), request(&later, "later", time(11)))
       .await
       .is_err()
   );
@@ -1019,15 +1035,15 @@ async fn pr_rework_admission_with_optional_blocker(block_admission: bool, execut
       .unwrap()
   );
   recovered_claim.policy = canonical_policy;
-  let recorded_replay = restarted
-    .admit_pr_rework(
-      &recovered_claim,
-      &intent,
-      time(21),
-      request(&intent, "recorded-retry", time(21)),
-    )
-    .await
-    .expect("an accepted intent must replay after an equivalent policy is rekeyed");
+  let recorded_replay = admit_rework(
+    &restarted,
+    &recovered_claim,
+    &intent,
+    time(21),
+    request(&intent, "recorded-retry", time(21)),
+  )
+  .await
+  .expect("an accepted intent must replay after an equivalent policy is rekeyed");
   assert_eq!(recorded_replay.disposition, MutationDisposition::Replayed);
   assert_eq!(recorded_replay.admission.run.id(), winner);
   let removed = sqlx::query("DELETE FROM idempotency_records WHERE scope='admit-factory-work' AND idempotency_key=$1")
@@ -1036,21 +1052,26 @@ async fn pr_rework_admission_with_optional_blocker(block_admission: bool, execut
     .await
     .unwrap();
   assert_eq!(removed.rows_affected(), 1);
-  let original_claim_replay = restarted
-    .admit_pr_rework(
-      &claim,
-      &intent,
-      time(21),
-      request(&intent, "original-claim-retry", time(21)),
-    )
-    .await
-    .expect("an accepted intent's receipt outlives the original lease and policy pin");
+  let original_claim_replay = admit_rework(
+    &restarted,
+    &claim,
+    &intent,
+    time(21),
+    request(&intent, "original-claim-retry", time(21)),
+  )
+  .await
+  .expect("an accepted intent's receipt outlives the original lease and policy pin");
   assert_eq!(original_claim_replay.disposition, MutationDisposition::Replayed);
   assert_eq!(original_claim_replay.admission.run.id(), winner);
-  let replay = restarted
-    .admit_pr_rework(&recovered_claim, &intent, time(21), request(&intent, "retry", time(21)))
-    .await
-    .unwrap();
+  let replay = admit_rework(
+    &restarted,
+    &recovered_claim,
+    &intent,
+    time(21),
+    request(&intent, "retry", time(21)),
+  )
+  .await
+  .unwrap();
   assert_eq!(replay.disposition, MutationDisposition::Replayed);
   assert_eq!(replay.admission.run.id(), winner);
   let snapshot = restarted.factory_run_snapshot(winner).await.unwrap();
@@ -1144,15 +1165,15 @@ async fn pr_rework_admission_with_optional_blocker(block_admission: bool, execut
     .await
     .unwrap();
   assert!(
-    restarted
-      .admit_pr_rework(
-        &recovered_claim,
-        &later,
-        time(21),
-        request(&later, "old-poll", time(21))
-      )
-      .await
-      .is_err(),
+    admit_rework(
+      &restarted,
+      &recovered_claim,
+      &later,
+      time(21),
+      request(&later, "old-poll", time(21))
+    )
+    .await
+    .is_err(),
     "a previous lease's unaccepted observation cannot fill a newly available slot"
   );
   let mut fresh_observation = observation.clone();
@@ -1194,15 +1215,15 @@ async fn pr_rework_admission_with_optional_blocker(block_admission: bool, execut
     "clearing the final trigger must retain the passing result before settling the poll"
   );
   assert!(
-    restarted
-      .admit_pr_rework(
-        &recovered_claim,
-        &reassessed,
-        time(22),
-        request(&reassessed, "cleared", time(22))
-      )
-      .await
-      .is_err()
+    admit_rework(
+      &restarted,
+      &recovered_claim,
+      &reassessed,
+      time(22),
+      request(&reassessed, "cleared", time(22))
+    )
+    .await
+    .is_err()
   );
 
   // JSON escaping can double the encoded width of a valid native identity.
@@ -1221,15 +1242,15 @@ async fn pr_rework_admission_with_optional_blocker(block_admission: bool, execut
     panic!("the maximum supported set should yield one intent");
   };
   assert!(
-    restarted
-      .admit_pr_rework(
-        &recovered_claim,
-        &reassessed,
-        time(22),
-        request(&reassessed, "superseded", time(22))
-      )
-      .await
-      .is_err(),
+    admit_rework(
+      &restarted,
+      &recovered_claim,
+      &reassessed,
+      time(22),
+      request(&reassessed, "superseded", time(22))
+    )
+    .await
+    .is_err(),
     "a newer reconciliation supersedes a previously ready intent"
   );
   let mut verified_observation = fresh_observation.clone();
@@ -1247,15 +1268,15 @@ async fn pr_rework_admission_with_optional_blocker(block_admission: bool, execut
     .await
     .unwrap();
   assert_eq!(
-    restarted
-      .admit_pr_rework(
-        &recovered_claim,
-        &distinct,
-        time(22),
-        request(&distinct, "refused", time(22))
-      )
-      .await
-      .unwrap_err(),
+    admit_rework(
+      &restarted,
+      &recovered_claim,
+      &distinct,
+      time(22),
+      request(&distinct, "refused", time(22))
+    )
+    .await
+    .unwrap_err(),
     StoreError::Unavailable
   );
   assert_eq!(
@@ -1270,18 +1291,18 @@ async fn pr_rework_admission_with_optional_blocker(block_admission: bool, execut
     .execute(&database.pool)
     .await
     .unwrap();
-  let next_run = restarted
-    .admit_pr_rework(
-      &recovered_claim,
-      &distinct,
-      time(22),
-      request(&distinct, "amended", time(22)),
-    )
-    .await
-    .unwrap()
-    .admission
-    .run
-    .id();
+  let next_run = admit_rework(
+    &restarted,
+    &recovered_claim,
+    &distinct,
+    time(22),
+    request(&distinct, "amended", time(22)),
+  )
+  .await
+  .unwrap()
+  .admission
+  .run
+  .id();
   assert_ne!(next_run, winner);
   let latest_reviews = restarted.issue_code_reviews(review_page.clone()).await.unwrap();
   let runs = &latest_reviews.items[0].monitor.as_ref().unwrap().runs;
@@ -1344,15 +1365,15 @@ async fn pr_rework_admission_with_optional_blocker(block_admission: bool, execut
   assert_eq!(pending["reason"], "round_limit");
   let excess = PrReworkIntent::new(&recovered_claim, &fresh_observation, [trigger(105)]).unwrap();
   assert!(
-    restarted
-      .admit_pr_rework(
-        &recovered_claim,
-        &excess,
-        time(23),
-        request(&excess, "excess", time(23))
-      )
-      .await
-      .is_err()
+    admit_rework(
+      &restarted,
+      &recovered_claim,
+      &excess,
+      time(23),
+      request(&excess, "excess", time(23))
+    )
+    .await
+    .is_err()
   );
   let mut current = fresh_observation.clone();
   current.head = Some("fourth-head".parse().unwrap());

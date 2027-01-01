@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bootstrap_local_stand as bootstrap
 import factory_local_stand as stand
 import factory_stand_policy
+from factory_integrations import configure_integrations
 from local_stand_build_inputs import BuildSnapshot
 from tools.tests.stand_git_fixture import guest_build_repository
 
@@ -750,10 +751,6 @@ class FactoryStandTriageTests(unittest.TestCase):
     def test_explicit_catalog_enrolls_the_token_for_its_only_project_after_successful_setup(self):
         project = str(uuid.uuid4())
         calls = []
-        resource = {"reference": {"identity": "selected-repository", "version": "v1", "digest": "a" * 64},
-            "locator": "Example/Selected", "capabilities": [
-                {"purpose": purpose, "credential": {"provider": "installed", "reference": purpose}}
-                for purpose in ("task_read", "task_update")]}
 
         class Management(BaseHTTPRequestHandler):
             def log_message(self, *_):
@@ -773,11 +770,13 @@ class FactoryStandTriageTests(unittest.TestCase):
             token = root / "token"
             token.write_text("explicit-private-token-canary")
             token.chmod(0o600)
-            catalog = root / "config/integrations/catalog.json"
-            catalog.parent.mkdir(parents=True)
-            catalog.write_text(json.dumps({"installations": [{"installation": resource["reference"],
-                "endpoints": ["https://api.github.com/"], "resources": [resource]}]}))
-            catalog.chmod(0o600)
+            server_config = root / "config/server/server.toml"
+            server_config.parent.mkdir(parents=True)
+            server_config.write_text('management_bind = "0.0.0.0:8080"\n', encoding="utf-8")
+            server_config.chmod(0o600)
+            bundle = configure_integrations(root, "Example/Selected", native_repository_id="1234", adapter_digest="ab" * 32)
+            installation, = json.loads((bundle / "catalog.json").read_bytes())["installations"]
+            resource, = installation["resources"]
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             client = bootstrap.BootstrapClient(stand.BootstrapTransport(server.server_port),
@@ -790,6 +789,9 @@ class FactoryStandTriageTests(unittest.TestCase):
                     mock.patch.object(stand.integration, "LocalStandClient", return_value=client),
                 ):
                     self.assertEqual(stand.main(["--root", str(root), "--factory-profiles", str(profile), "--github-token-file", str(token)]), 0)
+                connection, = [body["intent"]["draft"] for path, body in calls if path.endswith("/versions")]
+                self.assertEqual(connection["installation"], installation["installation"])
+                self.assertEqual(connection["name"], "GitHub Example/Selected")
                 provisioned = [body for path, body in calls if path.endswith("/credentials")]
                 self.assertEqual([body["value"] for body in provisioned], ["explicit-private-token-canary"] * 2)
                 grants = [body["intent"] for path, body in calls if path.endswith(f"/projects/{project}/access")]

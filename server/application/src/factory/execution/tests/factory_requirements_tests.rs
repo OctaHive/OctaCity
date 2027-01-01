@@ -1,7 +1,7 @@
 //! Owner/store contracts with qualified Build-output and protected-publication ports.
 use crate::factory_flow_tests::{Execution, FactoryTestOutputBuilder, Inputs, configured_fixture_with_work};
 use crate::factory_node_test_support::{
-  Builds, assert_stopped_at_node, document_kind,
+  Builds, document_kind,
   fixtures::{key, reference},
 };
 use crate::{
@@ -592,7 +592,6 @@ pub(crate) async fn verify_specified_owner<
   let mut unknown_responses = 0;
   let mut contracts = BTreeMap::new();
   for time in 31..170 {
-    execution.clock.store(origin + time, Ordering::SeqCst);
     let backend = if time % 2 == 0 {
       store.clone()
     } else {
@@ -623,35 +622,62 @@ pub(crate) async fn verify_specified_owner<
         json!(snapshot.work.artifacts().specifications())
       );
     }
-    let stale = behavior == PublicationCase::StaleReview
-      && snapshot
+    let expiring_publication = if behavior == PublicationCase::StaleReview {
+      snapshot
         .flow
-        .attempts
+        .runtime()
+        .active_nodes()
+        .find(|row| row.node_key().as_str() == "specification_publication")
+    } else {
+      None
+    };
+    let tick = at(origin + time);
+    let observed_at = expiring_publication.map_or(tick, |attempt| {
+      let input = snapshot
+        .flow
+        .data
+        .inputs
         .iter()
-        .any(|row| row.node_key() == &key("specification_publication"));
+        .find(|input| input.digest().unwrap() == attempt.input_digest())
+        .unwrap();
+      let cutoff = serde_json::from_value(input.payload().value()["review"]["fresh_until"].clone()).unwrap();
+      assert!(tick < cutoff && cutoff < attempt.deadline());
+      cutoff
+    });
+    execution.clock.store(observed_at.unix_millis(), Ordering::SeqCst);
     let owner = FactoryFlowRunner::new(
       backend.clone(),
       registry.clone(),
       Arc::new(Inputs),
       crate::factory_node_test_support::clock(),
     );
-    match crate::factory_node_test_support::reconcile_admission_then_observe(
+    let step = crate::factory_node_test_support::reconcile_admission_then_observe(
       &owner,
       backend.as_ref(),
       admission.run.id(),
       claim.id,
-      at(origin + if stale { 1500 } else { time }),
+      observed_at,
     )
-    .await
-    {
-      Ok(FactoryFlowStep::Advanced) => {
-        if stale {
-          let stopped = backend.factory_run_snapshot(admission.run.id()).await.unwrap();
-          assert_stopped_at_node(&stopped, "specification_publication");
-          blocked = true;
-          break;
-        }
-      }
+    .await;
+    if let Some(attempt) = expiring_publication {
+      // The base Flow has no rejection outcome. Expiry permits only recovery of the original PR.
+      assert_eq!(step.unwrap(), FactoryFlowStep::Waiting);
+      let waiting = backend.factory_run_snapshot(admission.run.id()).await.unwrap();
+      assert_eq!(
+        waiting.recovering_action(attempt.id()),
+        Some(&FlowResultRejection::PublicationUnconfirmed)
+      );
+      assert!(
+        waiting
+          .flow
+          .runtime()
+          .active_nodes()
+          .any(|row| row.id() == attempt.id())
+      );
+      break;
+    }
+    match step {
+      Ok(FactoryFlowStep::Advanced) => {}
       Ok(FactoryFlowStep::Resolved(outcome)) => {
         terminal = Some(outcome);
         break;
@@ -741,8 +767,13 @@ pub(crate) async fn verify_specified_owner<
   let requests = publisher.requests.lock().unwrap();
   match behavior {
     PublicationCase::ClosedAfterWrite => unreachable!("only rework supports a closed review receipt"),
-    PublicationCase::ChangedAncestry | PublicationCase::StaleReview | PublicationCase::ProviderRejected => {
+    PublicationCase::ChangedAncestry | PublicationCase::ProviderRejected => {
       assert!(blocked);
+      assert!(requests.is_empty());
+      assert!(contracts.is_empty());
+    }
+    PublicationCase::StaleReview => {
+      assert_eq!(snapshot.run.state(), FactoryRunState::Waiting);
       assert!(requests.is_empty());
       assert!(contracts.is_empty());
     }

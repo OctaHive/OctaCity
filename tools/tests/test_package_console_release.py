@@ -330,7 +330,7 @@ class ConsoleWorkflowTests(unittest.TestCase):
             raise AssertionError(f"console workflow job is missing: {start.strip()}") from error
 
     def assert_ci_policy(self, workflow: str) -> None:
-        job = self.console_job(workflow, "  console:\n", "  quality:\n")
+        job = self.console_job(workflow, "  console:\n", "  delivery-test-verdict:\n")
         required = (
             "uses: ./octacity/.github/actions/checkout-octa",
             "node-version-file: octacity/ui/.node-version",
@@ -339,8 +339,8 @@ class ConsoleWorkflowTests(unittest.TestCase):
             "run: pnpm api:generate",
             "run: pnpm format",
             "run: pnpm lint",
-            "run: pnpm test:unit",
-            "run: pnpm test:browser",
+            "pnpm test:unit",
+            "pnpm test:browser",
             "run: pnpm build",
             "sudo apt-get update && sudo apt-get install --yes nginx",
             "tools/package_console_release.py package",
@@ -422,7 +422,8 @@ class ConsoleWorkflowTests(unittest.TestCase):
                 "pnpm install --ignore-scripts",
             ),
             ("run: pnpm api:generate", "run: echo generation-skipped"),
-            ("run: pnpm test:unit", "run: echo tests-skipped"),
+            ("pnpm test:unit", "echo unit-tests-skipped"),
+            ("pnpm test:browser", "echo browser-tests-skipped"),
             (
                 "tools/package_console_release.py verify",
                 "tools/package_console_release.py --help",
@@ -434,6 +435,7 @@ class ConsoleWorkflowTests(unittest.TestCase):
         )
         for required, replacement in failures:
             with self.subTest(required=required):
+                self.assertIn(required, self.ci)
                 fixture = self.ci.replace(required, replacement, 1)
                 with self.assertRaises(AssertionError):
                     self.assert_ci_policy(fixture)
