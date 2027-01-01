@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,31 @@ SECURITY = REPOSITORY / ".github/workflows/security.yml"
 
 
 class LocalStandCiContractTests(unittest.TestCase):
+    def test_delivery_branches_use_pull_request_ci_without_a_duplicate_push_run(self):
+        events = CI.read_text(encoding="utf-8").split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertIn("  workflow_call:\n", events)
+        push, pull_request = events.split("  pull_request:\n", 1)
+        self.assertFalse(pull_request.strip(), "pull request CI must stay unfiltered")
+        branch_rules = push.split("  push:\n    branches:\n", 1)[1]
+        patterns = re.findall(r'^      - "([^"]+)"$', branch_rules, re.MULTILINE)
+
+        for branch, starts_ci in (
+            ("octacity/delivery/candidate", False),
+            ("octacity/delivery/rework/candidate", False),
+            ("main", True),
+            ("feature/ordinary-change", True),
+            ("octacity/delivery-tools/change", True),
+        ):
+            with self.subTest(branch=branch):
+                matched = False
+                for pattern in patterns:
+                    # GitHub's double wildcard can also match path separators.
+                    glob = pattern.removeprefix("!")
+                    regex = re.escape(glob).replace(r"\*\*", ".*").replace(r"\*", "[^/]*")
+                    if re.fullmatch(regex, branch):
+                        matched = not pattern.startswith("!")
+                self.assertEqual(matched, starts_ci)
+
     def test_quality_installs_the_locked_ui_framework_before_repository_tool_tests(self):
         job = CI.read_text(encoding="utf-8").split("  quality:\n", 1)[1]
         steps = job.split("      - ")[1:]

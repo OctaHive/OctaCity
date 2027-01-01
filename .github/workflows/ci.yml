@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - "**"
+      - "!octacity/delivery/**"
   pull_request:
 
 permissions:
