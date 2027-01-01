@@ -47,6 +47,27 @@ class FactoryModelSessionTests(unittest.TestCase):
             path.chmod(0o600)
         return home
 
+    def test_login_cli_diagnoses_executable_selection(self):
+        native = self.native("raise AssertionError('invalid client must not run')\n")
+        native.chmod(0o600)
+        for arguments, diagnosis in (
+            ([], "not found in PATH"),
+            (["--codex", str(self.base / "missing")], "does not exist"),
+            (["--codex", str(native)], "not executable"),
+            (["--codex", str(self.base)], "not a regular file"),
+        ):
+            with self.subTest(arguments=arguments):
+                result = subprocess.run([sys.executable,
+                    str(Path(session.__file__).with_name("factory-stand-login")),
+                    "--root", str(self.root), *arguments],
+                    env={**os.environ, "PATH": str(self.base / "empty")},
+                    capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(diagnosis, result.stderr)
+                self.assertIn("tools/factory-stand-login --codex /path/to/codex", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertFalse(self.root.exists())
+
     def test_access_check_refreshes_native_session_without_starting_a_model_turn(self):
         home = self.owned_session()
         requests = self.base / "requests.jsonl"
@@ -214,6 +235,15 @@ for line in sys.stdin:
         'account/rateLimits/read':{'rateLimits':{}},'model/list':{'data':[{'model':'fixture-model'}]}}
     print(json.dumps({'id':request['id'],'result':results[method]}), flush=True)
 """)
+        for arguments in ([], ["--codex", str(native)]):
+            with self.subTest(arguments=arguments):
+                result = subprocess.run([sys.executable,
+                    str(Path(session.__file__).with_name("factory-stand-login")),
+                    "--root", str(self.root), *arguments],
+                    env={**os.environ, "PATH": str(self.base)},
+                    capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("Stand model session is ready", result.stdout)
         session.login(self.root, executable=native)
         with patch.dict(os.environ, {"PATH": str(self.base / "no-executables")}):
             self.assertEqual(session.check_access(self.root), ["fixture-model"])

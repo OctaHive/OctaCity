@@ -659,6 +659,15 @@ tools/factory-stand --root /absolute/private/triage-stand \
   --github-token-file /absolute/private/github-token
 ```
 
+Without `--codex`, the login command searches for `codex` in `PATH`. If it is
+not found there, select an existing executable explicitly as shown above; the
+CLI may be installed inside ChatGPT.app without being on `PATH`. For a path
+containing spaces, quote it: `tools/factory-stand-login --root
+/absolute/private/triage-stand --codex "/absolute/path with spaces/to/codex"`.
+An explicit path must point to a regular executable file. If it does not exist,
+correct the path; if it is not executable, check its execute permissions or
+select another installed CLI, then retry the same login command.
+
 The token is never a command-line value or repository setting. Enrollment uses
 the ordinary Integrations credential/check/activation and Project-access APIs
 for the installed GitHub resource and its supported purposes. This grants no
