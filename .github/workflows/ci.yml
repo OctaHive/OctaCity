@@ -250,10 +250,16 @@ jobs:
     name: operator console
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env:
+      OCTACITY_CI_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+    outputs:
+      unit_verdict: ${{ steps.unit.outputs.verdict }}
+      browser_verdict: ${{ steps.browser.outputs.verdict }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: octacity
+          fetch-depth: 2
           persist-credentials: false
       - name: Checkout pinned Octa revision
         uses: ./octacity/.github/actions/checkout-octa
@@ -288,18 +294,26 @@ jobs:
         working-directory: octacity/ui
         run: pnpm lint
       - name: Run console unit and component tests
+        id: unit
         working-directory: octacity/ui
-        run: pnpm test:unit
+        run: |
+          report="${RUNNER_TEMP}/octacity-vitest.json"
+          python3 ../tools/run_product_ci_tests.py --github-output "$GITHUB_OUTPUT" --report "$report" vitest -- \
+            pnpm test:unit --reporter=default --reporter=json --outputFile.json="$report"
       - name: Install the pinned browser runtime
         working-directory: octacity/ui
         run: pnpm exec playwright install --with-deps chromium
       - name: Install the released proxy runtime
         run: sudo apt-get update && sudo apt-get install --yes nginx
       - name: Run console browser, accessibility, and visual tests
+        id: browser
         working-directory: octacity/ui
         env:
           CI: "true"
-        run: pnpm test:browser
+          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/octacity-playwright.json
+        run: |
+          python3 ../tools/run_product_ci_tests.py --github-output "$GITHUB_OUTPUT" \
+            --report "$PLAYWRIGHT_JSON_OUTPUT_FILE" playwright -- pnpm test:browser --reporter=list,json
       - name: Build the console and enforce architecture and bundle budgets
         working-directory: octacity/ui
         run: pnpm build
@@ -372,6 +386,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
       - name: Run portable Factory tests
         id: tests
@@ -380,22 +395,102 @@ jobs:
           python3 -m tools.run_delivery_pr_tests --github-output "$GITHUB_OUTPUT" \
             tools.tests.test_factory_model_session tools.tests.test_factory_stand_flow
 
+  delivery-product-proof:
+    name: Confirm product regressions against the PR base
+    needs: [console, coverage]
+    if: >-
+      ${{ !cancelled() && github.event_name == 'pull_request' &&
+          (needs.console.outputs.unit_verdict == 'failed' ||
+           needs.console.outputs.browser_verdict == 'failed' ||
+           needs.coverage.outputs.rust_verdict == 'failed' ||
+           needs.coverage.outputs.postgres_verdict == 'failed' ||
+           needs.coverage.outputs.minio_verdict == 'failed') }}
+    permissions:
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      regressions: ${{ steps.baseline.outputs.regressions }}
+    steps:
+      - name: Check the latest CI push attempt for the exact base SHA
+        id: baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          UI_UNIT_VERDICT: ${{ needs.console.outputs.unit_verdict }}
+          UI_BROWSER_VERDICT: ${{ needs.console.outputs.browser_verdict }}
+          RUST_VERDICT: ${{ needs.coverage.outputs.rust_verdict }}
+          POSTGRES_VERDICT: ${{ needs.coverage.outputs.postgres_verdict }}
+          MINIO_VERDICT: ${{ needs.coverage.outputs.minio_verdict }}
+        shell: bash
+        run: |
+          if ! baseline=$(gh api --method GET "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs" \
+            -f "head_sha=$BASE_SHA" -f "branch=$BASE_REF" -f event=push -f per_page=100 \
+            --jq '.workflow_runs | max_by(.run_number) | select(.id and .run_attempt) | [.id, .run_attempt] | @tsv'); then
+            echo 'Base CI history is unavailable.'
+            exit 0
+          fi
+          read -r run attempt <<< "$baseline"
+          if [[ ! "$run" =~ ^[0-9]+$ || ! "$attempt" =~ ^[0-9]+$ ]]; then
+            echo 'No CI push run was found for the exact base SHA.'
+            exit 0
+          fi
+          if ! jobs=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/$run/attempts/$attempt/jobs" \
+            --jq '.jobs[] | select(.status == "completed" and .conclusion == "success") | .name'); then
+            echo 'Base CI jobs are unavailable.'
+            exit 0
+          fi
+          confirmed=
+          record_regression() {
+            if [[ "$2" == failed ]] && grep -Fxq "$3" <<< "$jobs"; then
+              confirmed="${confirmed:+$confirmed, }$1"
+            fi
+          }
+          record_regression "Rust" "$RUST_VERDICT" coverage
+          record_regression "UI unit" "$UI_UNIT_VERDICT" "operator console"
+          record_regression "UI browser" "$UI_BROWSER_VERDICT" "operator console"
+          record_regression "PostgreSQL" "$POSTGRES_VERDICT" coverage
+          record_regression "MinIO" "$MINIO_VERDICT" coverage
+          if [[ -n "$confirmed" ]]; then
+            printf 'regressions=%s\n' "$confirmed" >> "$GITHUB_OUTPUT"
+          else
+            echo 'The corresponding product checks did not pass on the base SHA.'
+          fi
+
   delivery-tests:
     name: Delivery tests
-    needs: delivery-test-verdict
-    # Only a completed assertion run can give this required check a verdict.
+    needs: [delivery-test-verdict, console, coverage, delivery-product-proof]
+    # This check signals rework. The source jobs independently enforce the merge checks.
     if: >-
-      ${{ !cancelled() && needs.delivery-test-verdict.result == 'success' &&
-          (needs.delivery-test-verdict.outputs.verdict == 'passed' ||
-           needs.delivery-test-verdict.outputs.verdict == 'failed') }}
+      ${{ !cancelled() && github.event_name == 'pull_request' &&
+          (needs.delivery-test-verdict.outputs.verdict == 'failed' ||
+           needs.delivery-product-proof.outputs.regressions != '' ||
+           (needs.delivery-test-verdict.outputs.verdict == 'passed' &&
+            needs.console.outputs.unit_verdict == 'passed' &&
+            needs.console.outputs.browser_verdict == 'passed' &&
+            needs.coverage.outputs.rust_verdict == 'passed' &&
+            needs.coverage.outputs.postgres_verdict == 'passed' &&
+            needs.coverage.outputs.minio_verdict == 'passed')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Report the test verdict
         env:
-          DELIVERY_TEST_VERDICT: ${{ needs.delivery-test-verdict.outputs.verdict }}
+          PORTABLE_VERDICT: ${{ needs.delivery-test-verdict.outputs.verdict }}
+          PRODUCT_REGRESSIONS: ${{ needs.delivery-product-proof.outputs.regressions }}
         shell: bash
-        run: test "$DELIVERY_TEST_VERDICT" = passed
+        run: |
+          failed=0
+          if [[ "$PORTABLE_VERDICT" == failed ]]; then
+            echo 'Confirmed PR assertion failure: portable Factory tests'
+            failed=1
+          fi
+          if [[ -n "$PRODUCT_REGRESSIONS" ]]; then
+            printf 'Confirmed product regressions: %s\n' "$PRODUCT_REGRESSIONS"
+            failed=1
+          fi
+          exit "$failed"
 
   quality:
     # Keep failure locations while avoiding full symbols and incremental caches
@@ -511,10 +606,16 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      OCTACITY_CI_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+    outputs:
+      rust_verdict: ${{ steps.rust.outputs.verdict }}
+      minio_verdict: ${{ steps.minio.outputs.verdict }}
+      postgres_verdict: ${{ steps.postgres.outputs.verdict }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: octacity
+          fetch-depth: 2
       - name: Checkout pinned Octa revision
         id: octa-source
         uses: ./octacity/.github/actions/checkout-octa
@@ -535,7 +636,10 @@ jobs:
         run: python3 -m unittest tools.tests.test_ci_rust_profiles -v
         working-directory: octacity
       - name: Measure workspace coverage
-        run: cargo llvm-cov --workspace --all-features --no-report
+        id: rust
+        run: |
+          python3 -m tools.run_product_ci_tests --github-output "$GITHUB_OUTPUT" rust -- \
+            cargo llvm-cov --workspace --all-features --no-report --no-fail-fast -- --format terse
         working-directory: octacity
       - name: Start pinned MinIO service
         run: |
@@ -571,22 +675,24 @@ jobs:
           docker logs octacity-coverage-postgres
           exit 1
       - name: Cover the MinIO Artifact Store contract
+        id: minio
         env:
           OCTACITY_MINIO_ENDPOINT: http://127.0.0.1:19000
           OCTACITY_MINIO_ACCESS_KEY: octacity
           OCTACITY_MINIO_SECRET_KEY: octacity-secret
-        run: >-
-          cargo llvm-cov --no-clean --all-features
-          -p octacity-artifact-s3 --test minio --
-          s3_store_satisfies_the_minio_contract --ignored --exact
+        run: |
+          python3 -m tools.run_product_ci_tests --github-output "$GITHUB_OUTPUT" rust -- \
+            cargo llvm-cov --no-clean --all-features --no-fail-fast -p octacity-artifact-s3 --test minio -- \
+            s3_store_satisfies_the_minio_contract --ignored --exact --format terse
         working-directory: octacity
       - name: Cover all PostgreSQL integration contracts
+        id: postgres
         env:
           OCTACITY_POSTGRES_URL: postgres://octacity:octacity-secret@127.0.0.1:15432/postgres
-        run: >-
-          cargo llvm-cov --no-clean --all-features
-          -p octacity-server-store-postgres --tests --
-          --ignored
+        run: |
+          python3 -m tools.run_product_ci_tests --github-output "$GITHUB_OUTPUT" rust -- \
+            cargo llvm-cov --no-clean --all-features --no-fail-fast -p octacity-server-store-postgres --tests -- \
+            --ignored --format terse
         working-directory: octacity
       - name: Stop coverage services
         if: always()

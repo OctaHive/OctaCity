@@ -1,0 +1,27 @@
+{
+  "name": "Product checks for main",
+  "target": "branch",
+  "enforcement": "active",
+  "bypass_actors": [],
+  "conditions": {
+    "ref_name": {
+      "include": ["refs/heads/main"],
+      "exclude": []
+    }
+  },
+  "rules": [
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": true,
+        "required_status_checks": [
+          {"context": "quality (ubuntu-24.04)", "integration_id": 15368},
+          {"context": "quality (macos-15)", "integration_id": 15368},
+          {"context": "quality (windows-2025)", "integration_id": 15368},
+          {"context": "operator console", "integration_id": 15368},
+          {"context": "coverage", "integration_id": 15368}
+        ]
+      }
+    }
+  ]
+}

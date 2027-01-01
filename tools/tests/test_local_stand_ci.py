@@ -1,6 +1,7 @@
 """Contracts for the portable local-stand CI gates and their diagnostics."""
 
 import os
+import json
 from pathlib import Path
 import re
 import shutil
@@ -14,9 +15,30 @@ import unittest
 REPOSITORY = Path(__file__).resolve().parents[2]
 CI = REPOSITORY / ".github/workflows/ci.yml"
 SECURITY = REPOSITORY / ".github/workflows/security.yml"
+PRODUCT_MERGE_RULES = REPOSITORY / "config/github/product-merge-ruleset.json"
 
 
 class LocalStandCiContractTests(unittest.TestCase):
+    def test_merge_rule_requires_the_product_jobs_directly_from_github_actions(self):
+        rule = json.loads(PRODUCT_MERGE_RULES.read_text(encoding="utf-8"))
+        self.assertEqual(rule["target"], "branch")
+        self.assertEqual(rule["enforcement"], "active")
+        self.assertEqual(rule["bypass_actors"], [])
+        self.assertEqual(rule["conditions"]["ref_name"], {"include": ["refs/heads/main"], "exclude": []})
+        requirement, = rule["rules"]
+        self.assertEqual(requirement["type"], "required_status_checks")
+        self.assertTrue(requirement["parameters"]["strict_required_status_checks_policy"])
+        self.assertEqual(
+            {(check["context"], check["integration_id"]) for check in requirement["parameters"]["required_status_checks"]},
+            {("quality (ubuntu-24.04)", 15368), ("quality (macos-15)", 15368),
+             ("quality (windows-2025)", 15368), ("operator console", 15368), ("coverage", 15368)},
+        )
+        workflow = CI.read_text(encoding="utf-8")
+        for job in ("quality", "console", "coverage"):
+            with self.subTest(job=job):
+                header = workflow.split(f"\n  {job}:\n", 1)[1].split("\n    steps:", 1)[0]
+                self.assertNotRegex(header, r"(?m)^    (?:if|needs|continue-on-error):")
+
     def test_delivery_branches_use_pull_request_ci_without_a_duplicate_push_run(self):
         events = CI.read_text(encoding="utf-8").split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
         self.assertIn("  workflow_call:\n", events)
@@ -151,20 +173,89 @@ class DeliveryPrCiContractTests(unittest.TestCase):
         self.assertTrue(separator, "the monitor needs a separate Delivery tests job")
         check = check.split("\n  quality:\n", 1)[0]
         self.assertIn("name: Delivery tests", check)
-        self.assertIn("needs: delivery-test-verdict", check)
-        self.assertIn("needs.delivery-test-verdict.result == 'success'", check)
-        self.assertIn("needs.delivery-test-verdict.outputs.verdict == 'passed'", check)
+        self.assertIn("needs: [delivery-test-verdict, console, coverage, delivery-product-proof]", check)
+        self.assertIn("!cancelled() && github.event_name == 'pull_request'", check)
+        self.assertIn("needs.delivery-product-proof.outputs.regressions != ''", check)
         self.assertIn("needs.delivery-test-verdict.outputs.verdict == 'failed'", check)
-        command = next(line.strip()[5:] for line in check.splitlines() if line.strip().startswith("run: "))
-        for verdict, status in (("passed", 0), ("failed", 1)):
-            with self.subTest(verdict=verdict):
+        for output in (
+            "needs.delivery-test-verdict.outputs.verdict",
+            "needs.console.outputs.unit_verdict",
+            "needs.console.outputs.browser_verdict",
+            "needs.coverage.outputs.rust_verdict",
+            "needs.coverage.outputs.postgres_verdict",
+            "needs.coverage.outputs.minio_verdict",
+        ):
+            self.assertIn(f"{output} == 'passed'", check)
+
+        command = textwrap.dedent(check.split("        run: |\n", 1)[1])
+        for portable, regressions, expected in (
+            ("passed", "", 0), ("", "", 0), ("failed", "", 1), ("", "Rust, UI browser", 1),
+        ):
+            with self.subTest(portable=portable, regressions=regressions):
                 result = subprocess.run(
                     [shutil.which("bash"), "--noprofile", "--norc", "-c", command],
-                    env={**os.environ, "DELIVERY_TEST_VERDICT": verdict},
-                    check=False,
-                    timeout=10,
+                    env={**os.environ, "PORTABLE_VERDICT": portable, "PRODUCT_REGRESSIONS": regressions},
+                    check=False, capture_output=True, timeout=10,
                 )
-                self.assertEqual(result.returncode, status)
+                self.assertEqual(result.returncode, expected, result.stderr)
+
+    def test_only_product_failures_with_passing_checks_on_the_exact_base_are_confirmed(self):
+        workflow = CI.read_text(encoding="utf-8")
+        proof = workflow.split("\n  delivery-product-proof:\n", 1)[1].split("\n  delivery-tests:\n", 1)[0]
+        command = textwrap.dedent(proof.split("        run: |\n", 1)[1])
+        gh = r'''
+gh() {
+  case "$*" in
+    *"/actions/workflows/ci.yml/runs"*)
+      [[ "$*" == *"head_sha=$BASE_SHA"* && "$*" == *"branch=$BASE_REF"* && "$*" == *"event=push"* ]] || return 92
+      case "$PROVIDER_STATE" in
+        offline) return 1 ;;
+        no-run) return 0 ;;
+      esac
+      printf '%s\t%s\n' 42 3 ;;
+    *"/actions/runs/42/attempts/3/jobs"*) printf '%s\n' "$BASE_JOBS" ;;
+    *) return 93 ;;
+  esac
+}
+'''
+        for state, jobs, expected in (
+            ("ok", "coverage\noperator console", "regressions=Rust, UI browser\n"),
+            ("ok", "operator console", "regressions=UI browser\n"),
+            ("ok", "", ""),
+            ("no-run", "coverage", ""),
+            ("offline", "coverage", ""),
+        ):
+            with self.subTest(state=state, jobs=jobs), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "output"
+                output.touch()
+                result = subprocess.run(
+                    [shutil.which("bash"), "--noprofile", "--norc", "-c", gh + command],
+                    env={**os.environ, "PROVIDER_STATE": state, "BASE_JOBS": jobs,
+                         "GITHUB_REPOSITORY": "example/project", "GITHUB_OUTPUT": str(output),
+                         "BASE_SHA": "a" * 40, "BASE_REF": "main", "RUST_VERDICT": "failed",
+                         "UI_BROWSER_VERDICT": "failed", "MINIO_VERDICT": "", "POSTGRES_VERDICT": "passed",
+                         "UI_UNIT_VERDICT": "passed"},
+                    check=False, capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(output.read_text(encoding="utf-8"), expected)
+
+    def test_verdict_collection_reuses_the_existing_product_test_commands(self):
+        workflow = CI.read_text(encoding="utf-8")
+        console = workflow.split("\n  console:\n", 1)[1].split("\n  delivery-test-verdict:\n", 1)[0]
+        coverage = workflow.split("\n  coverage:\n", 1)[1]
+        for job, verdict, step, command in (
+            (console, "unit", "unit", "pnpm test:unit"),
+            (console, "browser", "browser", "pnpm test:browser"),
+            (coverage, "rust", "rust", "cargo llvm-cov --workspace --all-features"),
+            (coverage, "postgres", "postgres", "-p octacity-server-store-postgres --tests"),
+            (coverage, "minio", "minio", "-p octacity-artifact-s3 --test minio"),
+        ):
+            self.assertIn(f"{verdict}_verdict: ${{{{ steps.{step}.outputs.verdict }}}}", job)
+            test_step = job.split(f"        id: {step}\n", 1)[1].split("\n      - ", 1)[0]
+            self.assertIn("run_product_ci_tests", test_step)
+            self.assertIn(command, test_step)
+            self.assertNotIn("continue-on-error", test_step)
 
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "requires Bash")

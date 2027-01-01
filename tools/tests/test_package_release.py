@@ -927,11 +927,11 @@ class PackageReleaseTests(unittest.TestCase):
             self.assertNotIn("continue-on-error:", workflow)
 
     def test_coverage_runs_every_postgres_integration_contract(self):
-        workflow = (REPOSITORY / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        workflow = (REPOSITORY / ".github/workflows/ci.yml").read_text(encoding="utf-8").replace("\\\n", "")
         self.assertRegex(
             workflow,
             re.compile(
-                r"cargo llvm-cov --no-clean --all-features\s+"
+                r"cargo llvm-cov --no-clean --all-features\s+--no-fail-fast\s+"
                 r"-p octacity-server-store-postgres --tests --\s+--ignored"
             ),
         )

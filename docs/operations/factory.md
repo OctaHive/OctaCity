@@ -1859,13 +1859,18 @@ authority, and leaving an unconfirmed form publishes no Work or configuration.
   timed-out and infrastructure results remain visible without triggering code
   rework. [Check identity and retry rules](../reference/protocols/work-source-reporter-v1.md#server-reconciliation-of-required-checks)
 
-  On OctaCity, **Delivery tests** is the test-only job in the `ci` workflow on
-  `pull_request`. Use its verified workflow and producer IDs in
-  `continuation.required_checks` with `failure: test_defect`. The collector
-  runs the portable Factory model-session and stand-Flow tests. It publishes
-  a verdict only after a complete unittest run. Checkout, import and fixture
-  errors leave the collector failed and **Delivery tests** skipped. The
-  skipped check cannot trigger code rework.
+  On OctaCity, keep **Delivery tests** configured as `test_defect` for the
+  `pull_request` event from the verified `ci` workflow and GitHub Actions
+  producer. It consumes portable Factory assertions and product reports from
+  the existing Rust, Vitest, Playwright, PostgreSQL and MinIO jobs. The product
+  report must contain a completed assertion failure from the PR head's tree.
+  The most recent attempt of the matching `ci` push on the exact base SHA
+  must have passed the corresponding job. If the merge tree differs from the
+  PR head, CI still tests the merge tree and withholds its product rework
+  verdict. Missing reports, interrupted runs and setup failures supply no
+  product regression signal. The check identity stays the same for existing
+  monitors. It admits rework at the current PR head through the existing
+  Flow and branch update, including independent review and protected checks.
 
   To exercise the check without a review account, publish the workflow before
   starting a fresh Delivery Run. Mark its draft PR **Ready for review**. On a
@@ -1880,6 +1885,37 @@ authority, and leaving an unconfirmed form publishes no Work or configuration.
   cancelled Runs, across all heads. When exhausted, the reason stays visible
   and polling continues for closure or merge. Each v2 Run carries at most 12
   bounded findings. [Polling and input bounds](../reference/protocols/work-source-reporter-v1.md#polling-a-confirmed-delivery-publication)
+
+#### Require product CI for merging into main
+
+Install the [OctaCity ruleset](../../config/github/product-merge-ruleset.json)
+with a GitHub credential that has repository **Administration: write**.
+The rule requires the existing GitHub Actions checks against current
+`main`: all three **quality** jobs for Rust tests and repository contracts on
+Linux, macOS and Windows,
+**operator console** for UI tests and the released browser slice, and
+**coverage** for workspace coverage and the PostgreSQL and MinIO contracts.
+Choose these checks from GitHub Actions and leave the ruleset active without
+bypass actors. A failing, cancelled or missing required job keeps the merge
+blocked even if the rework signal is skipped.
+
+Use the following commands when this repository ruleset does not yet exist.
+For an existing ruleset, update its matching ID and retain other rules.
+
+```sh
+gh api --method POST repos/OctaHive/OctaCity/rulesets \
+  --input config/github/product-merge-ruleset.json
+gh api repos/OctaHive/OctaCity/rules/branches/main
+```
+
+In the effective rule, verify the five check names, the GitHub Actions
+integration ID and the requirement to test against current `main`. On an
+open PR, use GitHub's Checks view to verify the reported SHA and the required
+checks. Inspect the failed job for runner, checkout, compilation and
+service startup failures. `Delivery tests` is the signal for Factory rework.
+Branch protection uses the original product jobs, since GitHub can accept a
+skipped check for merging. Existing PRs gain the expanded rework signal when
+their PR CI executes the updated workflow.
 
 #### Inspect and recover a continuation
 
