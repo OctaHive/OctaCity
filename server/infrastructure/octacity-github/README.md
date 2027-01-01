@@ -404,16 +404,51 @@ externally merged review may have an advanced base: its accepted candidate,
 repository, refs and marker must still match, and its observed review base is
 retained separately from the original accepted base. An unqualified paginated
 list is rejected. An exact branch without a PR is a repairable partial publication.
-An owned open PR with different title/body returns `repair_required`; the common
-host sends that state through publication so it cannot silently skip repair.
+An owned open PR with different title/body returns `repair_required`. Before
+the write cutoff, the host can use this state to initiate repair.
 
 Publish imports the retained bundle into a private ephemeral bare repository and
 checks its canonical manifest, candidate, direct predecessor and original base
 ancestry. It runs no checkout, repository hook, helper or user Git configuration.
 An empty explicit push lease cannot overwrite a remote head. The adapter observes
 again before creating a bounded PR. It repairs existing owned metadata under
-the same review identity, then observes again. Merging is absent from the protocol;
-an externally merged review is only an observation. Closed/conflicting reviews
+the same review identity. With `OCTACITY_DELIVERY_WRITE_ACK=1` the adapter bases
+`write_accepted` on a successful POST or PATCH status. The host persists the acknowledgment before sending a
+read-only `observe` under the same delivery ID. Without the flag the adapter
+performs the confirmation read in the original call. The installed manifest
+declares `write_acknowledgment = true` under `[capabilities]` so Factory can
+budget shutdown, acknowledgment settlement and the configured poll interval
+before the original attempt deadline. Older manifests retain their original
+publication timing. Reads that return a rate
+limit or a `503` with `Retry-After` carry the provider's delay in seconds or
+HTTP-date form to the host as a duration. The attempt deadline bounds the wait.
+The host sets `OCTACITY_DELIVERY_RECOVERY_DETAILS=1` to accept delays beyond the
+legacy one-hour limit and qualified pre-write timeout diagnostics. A long
+delay is reported as a permanent failure to a legacy host so it cannot retry
+before the provider allows it.
+With acknowledgments enabled, a transient failure before any PR POST or PATCH
+is reported as `before_write_transient`. With recovery details enabled, a
+cooperative timeout before that write also reports its phase as
+`before_write_timeout`. These outcomes permit retry after observing the same
+intent. The server persists a reservation before dispatch. When a reply is
+lost during POST or PATCH, the reservation permits only read-back.
+An installed adapter that advertises protocol v4 supports `confirm_publication`
+for a previously acknowledged PR number. It reads the exact PR by number and
+checks the repository, refs and revisions. The command performs no write and
+does not depend on the title or description retaining the publication marker.
+If the numbered read returns 404, the server can retry the same read within the
+attempt deadline even when the live ref has changed.
+After a successful creation, the adapter waits up to 250 ms to extract the
+optional number from the bounded response body. A slow, empty, damaged or
+interrupted body leaves the status-based acknowledgment intact and allows
+read-only recovery by the marker. If a numbered PR has closed and its branch
+has been deleted, confirmation reports a conflict. For a merged PR it can use
+GitHub's retained exact head even if the ref was deleted or recreated at
+another revision. An open PR still requires the exact live head.
+Without a retained number, or when using a v1 adapter, recovery uses the ordinary
+observation and requires the original marker.
+Merging is absent from the protocol.
+An externally merged review is only an observation. Closed/conflicting reviews
 cannot qualify publication.
 
 Network Git failures, including lost push acknowledgments, are transient failures;
@@ -428,7 +463,7 @@ policies remain authoritative.
 
 The trusted Delivery host can send `update_review_branch` using protocol v2 or v3
 when the adapter's installed protocol range includes v2 and publication is
-enabled. Initial publication and observation still use v1. The
+enabled. Initial publication and ordinary observation still use v1. The
 [v2 request fixture](../../protocols/octacity-delivery-protocol/fixtures/update-review-branch-v2.json)
 shows the original publication and PR identities, frozen refs, expected head
 and exact candidate. The trusted caller supplies the decision and verification

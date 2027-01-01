@@ -10,22 +10,23 @@ use sqlx::{PgPool, Row as _, types::Json};
 
 use super::{LifecycleDocument, OutboxRow, decode_outbox, digest, history_rows, lock_run, read_claim, read_run};
 use crate::{
-  database::unavailable,
+  database::{CancellationSafeCheckout, begin_factory_run, unavailable},
   discovery::{positive, timestamp},
 };
 
 pub(crate) async fn read_snapshot(pool: &PgPool, run_id: FactoryRunId) -> Result<FactoryRunSnapshot, StoreError> {
-  let mut transaction = pool.begin().await.map_err(unavailable)?;
-  // One MVCC view keeps the Run, current pointers and append-only history
-  // consistent without taking the writer locks used by fenced mutations.
-  sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-    .execute(&mut *transaction)
-    .await
-    .map_err(unavailable)?;
-  let run = read_run(&mut transaction, run_id).await?;
-  let snapshot = restore_snapshot(&mut transaction, run_id, run).await?;
-  transaction.commit().await.map_err(unavailable)?;
-  Ok(snapshot)
+  let mut checkout = CancellationSafeCheckout::acquire(pool).await?;
+  let result = async {
+    // One MVCC view keeps the Run, current pointers and append-only history
+    // consistent without taking the writer locks used by fenced mutations.
+    let mut transaction = begin_factory_run(checkout.connection(), true).await?;
+    let run = read_run(&mut transaction, run_id).await?;
+    let (snapshot, _) = restore_snapshot(&mut transaction, run_id, run).await?;
+    transaction.commit().await.map_err(unavailable)?;
+    Ok(snapshot)
+  }
+  .await;
+  checkout.finish(result)
 }
 
 pub(crate) async fn read_snapshot_in_transaction(
@@ -33,18 +34,19 @@ pub(crate) async fn read_snapshot_in_transaction(
   run_id: FactoryRunId,
 ) -> Result<FactoryRunSnapshot, StoreError> {
   let locked = lock_run(transaction, run_id).await?;
-  restore_snapshot(transaction, run_id, locked).await
+  let (snapshot, _) = restore_snapshot(transaction, run_id, locked).await?;
+  Ok(snapshot)
 }
 
-async fn restore_snapshot(
+pub(super) async fn restore_snapshot(
   transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
   run_id: FactoryRunId,
   locked: super::LockedRun,
-) -> Result<FactoryRunSnapshot, StoreError> {
+) -> Result<(FactoryRunSnapshot, usize), StoreError> {
   let admitted_flow = read_admitted_flow(transaction, &locked).await?;
   let flow_runs = read_flow_runs(transaction, run_id, &admitted_flow).await?;
   let workflow_cycles = read_workflow_cycles(transaction, run_id, &flow_runs).await?;
-  let (record_count, _) = snapshot_record_counts(transaction, run_id).await?;
+  let record_count = snapshot_record_count(transaction, run_id).await?;
   if record_count > MAX_FACTORY_RUN_SNAPSHOT_RECORDS {
     return Err(StoreError::Unavailable);
   }
@@ -84,6 +86,7 @@ async fn restore_snapshot(
       progress: document.progress,
       awaiting_terminal_usage: document.awaiting_terminal_usage,
       unavailable_executions: document.unavailable_executions,
+      recovering_actions: document.recovering_actions,
       input_rejection: document.input_rejection,
       flow_failure: document.flow_failure,
       cancellation_requested,
@@ -142,7 +145,7 @@ async fn restore_snapshot(
   .await?;
   octacity_server_store::validate_factory_node_control_history(&snapshot)?;
 
-  Ok(snapshot)
+  Ok((snapshot, record_count))
 }
 
 pub(super) async fn read_admitted_flow(
@@ -367,11 +370,11 @@ pub(super) async fn read_workflow_cycles(
 
 pub(super) const COUNT_RUN_OUTBOX: &str = "SELECT COUNT(*) FROM factory_outbox_current WHERE run_id=$1";
 
-pub(super) async fn snapshot_record_counts(
+pub(super) async fn snapshot_record_count(
   transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
   run_id: FactoryRunId,
-) -> Result<(usize, usize), StoreError> {
-  let (record_count, control_count): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+) -> Result<usize, StoreError> {
+  let record_count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
     "SELECT \
        (SELECT COUNT(*) FROM factory_run_current WHERE run_id = $1 AND claim_id IS NOT NULL) + \
        (SELECT COUNT(*) FROM factory_run_budgets WHERE run_id = $1) + \
@@ -388,17 +391,13 @@ pub(super) async fn snapshot_record_counts(
        (SELECT COUNT(*) FROM factory_flow_records WHERE run_id = $1) + \
        (SELECT COUNT(*) FROM factory_node_attempt_completions WHERE run_id = $1) + \
        ({COUNT_RUN_OUTBOX}) + \
-       (SELECT COUNT(*) FROM factory_run_controls WHERE run_id = $1), \
        (SELECT COUNT(*) FROM factory_run_controls WHERE run_id = $1)",
   )))
   .bind(run_id.as_uuid())
   .fetch_one(&mut **transaction)
   .await
   .map_err(unavailable)?;
-  Ok((
-    usize::try_from(record_count).map_err(|_| StoreError::Unavailable)?,
-    usize::try_from(control_count).map_err(|_| StoreError::Unavailable)?,
-  ))
+  usize::try_from(record_count).map_err(|_| StoreError::Unavailable)
 }
 
 async fn outbox_rows(

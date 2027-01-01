@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 base64.workspace = true
 http.workspace = true
+octacity-server-adapter-host = { path = "../octacity-server-adapter-host" }
 octacity-vcs-protocol = { path = "../../protocols/octacity-vcs-protocol" }
 processkit.workspace = true
 serde.workspace = true

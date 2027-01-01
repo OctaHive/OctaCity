@@ -96,11 +96,10 @@ fn issue_code_review_delivery_uses_the_retained_publication_receipt_without_repu
         first_recovery_error: Mutex::new(None),
       });
       let plugin: Arc<dyn FactoryFlowActionPlugin> = if publication {
-        Arc::new(FactoryCandidatePublicationAction::new(
-          reference("publisher"),
-          publisher.clone(),
-          h.outcome.clone(),
-        ))
+        Arc::new(
+          FactoryCandidatePublicationAction::new(reference("publisher"), publisher.clone(), h.outcome.clone())
+            .with_run_store(h.store.clone()),
+        )
       } else {
         Arc::new(ReceiptShapedNotification {
           candidate: candidate.clone(),
@@ -281,6 +280,26 @@ impl FactoryFlowActionPlugin for ReceiptShapedNotification {
       .iter()
       .find(|schema| schema.reference() == self.outcome.schema())
       .unwrap();
-    Ok(FactoryFlowActionObservation {discovery:Some(FlowDiscoveryFacts::candidate(self.candidate.clone())),outcome:self.outcome.key().clone(),payload:FlowPayload::new(schema,serde_json::json!({"receipt":FactoryDigest::from_bytes([88;32]),"candidate_revision":self.candidate.candidate_revision(),"changeset_digest":self.candidate.changeset_digest(),"external":{"branch_reference":"refs/heads/reviewed-candidate","remote_head":self.candidate.candidate_revision(),"review_identity":"23","review_state":"open"}})).unwrap(),usage:BudgetUsage::default(),outbox:vec![]})
+    Ok(FactoryFlowActionObservation {
+      discovery: Some(FlowDiscoveryFacts::candidate(self.candidate.clone())),
+      outcome: self.outcome.key().clone(),
+      payload: FlowPayload::new(
+        schema,
+        serde_json::json!({
+          "receipt": FactoryDigest::from_bytes([88; 32]),
+          "candidate_revision": self.candidate.candidate_revision(),
+          "changeset_digest": self.candidate.changeset_digest(),
+          "external": {
+            "branch_reference": "refs/heads/reviewed-candidate",
+            "remote_head": self.candidate.candidate_revision(),
+            "review_identity": "23",
+            "review_state": "open"
+          }
+        }),
+      )
+      .unwrap(),
+      usage: BudgetUsage::default(),
+      outbox: vec![],
+    })
   }
 }

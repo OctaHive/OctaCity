@@ -169,30 +169,51 @@ impl FactoryPhasePoolStore for InMemoryFactoryConfigurationStore {
         state
           .factory_runs
           .get(&entry.input.run_id)
-          .is_some_and(|run| run.run().version() == entry.input.run_version)
+          .is_some_and(|run| !run.run().state().is_terminal() && run.run().version() == entry.input.run_version)
       })
       .cloned()
       .collect::<Vec<_>>();
     entries.sort_by(|left, right| compare_phase_pool_entries(policy, left, right));
-    if let Some(cursor) = state
+    let mut active = Vec::new();
+    for selection in state
+      .phase_pools
+      .selections
+      .values()
+      .filter(|row| row.entry.policy_digest == policy.digest())
+    {
+      let snapshot = state
+        .factory_runs
+        .get(&selection.entry.input.run_id)
+        .ok_or(StoreError::Unavailable)?
+        .snapshot()?;
+      if phase_pool_selection_active(selection, &snapshot, request.observed_at) {
+        active.push(selection.clone());
+      }
+    }
+    active.sort_by_key(|row| row.entry.id);
+    let scan_after = state
       .phase_pools
       .scan_after
       .get(&policy.digest())
       .and_then(|(id, guard)| {
         let cursor = state.phase_pools.entries.get(id)?;
-        (*guard == scan_guard(&state, policy, &request, cursor)).then_some(cursor)
-      })
-    {
-      entries.retain(|entry| compare_phase_pool_entries(policy, entry, cursor).is_gt());
-    }
-    entries.truncate(usize::from(MAX_PHASE_POOL_BATCH));
-    let next_scan = if entries.len() == usize::from(MAX_PHASE_POOL_BATCH) {
-      entries.last().map(|entry| entry.id)
+        (*guard == scan_guard(&state, policy, &request, cursor, &entries, &active)).then_some(cursor)
+      });
+    let inspected = entries
+      .iter()
+      .filter(|entry| scan_after.is_none_or(|cursor| compare_phase_pool_entries(policy, entry, cursor).is_gt()))
+      .take(usize::from(MAX_PHASE_POOL_BATCH))
+      .collect::<Vec<_>>();
+    let next_scan = if inspected.len() == usize::from(MAX_PHASE_POOL_BATCH) {
+      inspected.last().map(|entry| entry.id)
     } else {
       None
     };
     let mut candidates = Vec::new();
-    for entry in entries {
+    for entry in inspected {
+      if state.review_handoffs.contains(&entry.input.run_id) {
+        continue;
+      }
       let snapshot = state
         .factory_runs
         .get(&entry.input.run_id)
@@ -212,29 +233,12 @@ impl FactoryPhasePoolStore for InMemoryFactoryConfigurationStore {
         .collect::<Result<Vec<_>, _>>()?;
       candidates.push(observe_phase_pool_candidate(
         policy,
-        &entry,
+        entry,
         &snapshot,
-        &dependencies,
+        &dependencies.iter().map(Option::as_ref).collect::<Vec<_>>(),
         request.observed_at,
       ));
     }
-    let mut active = Vec::new();
-    for selection in state
-      .phase_pools
-      .selections
-      .values()
-      .filter(|row| row.entry.policy_digest == policy.digest())
-    {
-      let snapshot = state
-        .factory_runs
-        .get(&selection.entry.input.run_id)
-        .ok_or(StoreError::Unavailable)?
-        .snapshot()?;
-      if phase_pool_selection_active(selection, &snapshot, request.observed_at) {
-        active.push(selection.clone());
-      }
-    }
-    active.sort_by_key(|row| row.entry.id);
     let selected = plan_phase_pool_selection(policy, &request, &candidates, &active)?;
     let policy_id = policy.digest();
     let next_scan = if selected.is_empty() && active.len() < usize::from(policy.max_wip) {
@@ -244,7 +248,7 @@ impl FactoryPhasePoolStore for InMemoryFactoryConfigurationStore {
     };
     let next_scan = next_scan.map(|id| {
       let cursor = state.phase_pools.entries.get(&id).expect("inspected entry exists");
-      (id, scan_guard(&state, policy, &request, cursor))
+      (id, scan_guard(&state, policy, &request, cursor, &entries, &active))
     });
     for selection in &selected {
       let run = state
@@ -289,27 +293,20 @@ fn scan_guard(
   policy: &PhasePoolPolicy,
   request: &SelectPhasePool,
   cursor: &PhasePoolEntry,
+  entries: &[PhasePoolEntry],
+  active: &[PhasePoolSelection],
 ) -> FactoryDigest {
   let mut run_ids = BTreeSet::new();
   let mut entry_ids = Vec::new();
-  for entry in state
-    .phase_pools
-    .entries
-    .values()
-    .filter(|row| row.policy_digest == policy.digest() && !compare_phase_pool_entries(policy, row, cursor).is_gt())
+  for entry in entries
+    .iter()
+    .take_while(|row| !compare_phase_pool_entries(policy, row, cursor).is_gt())
   {
-    entry_ids.push(entry.id);
+    entry_ids.push((entry.id, state.review_handoffs.contains(&entry.input.run_id)));
     run_ids.insert(entry.input.run_id);
     run_ids.extend(entry.input.dependencies.iter().map(|dep| dep.run_id));
   }
-  for selection in state
-    .phase_pools
-    .selections
-    .values()
-    .filter(|row| row.entry.policy_digest == policy.digest())
-  {
-    run_ids.insert(selection.entry.input.run_id);
-  }
+  run_ids.extend(active.iter().map(|selection| selection.entry.input.run_id));
   let observations = run_ids
     .into_iter()
     .map(|id| {
@@ -322,7 +319,11 @@ fn scan_guard(
       )
     })
     .collect::<Vec<_>>();
-  digest("phase-pool-scan", &(&request.capabilities, entry_ids, observations))
+  let reservations: Vec<_> = active.iter().map(|selection| selection.entry.id).collect();
+  digest(
+    "phase-pool-scan",
+    &(&request.capabilities, entry_ids, observations, reservations),
+  )
 }
 
 fn same_target(left: &PhasePoolEntry, right: &PhasePoolEntry) -> bool {

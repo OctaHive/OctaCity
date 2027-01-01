@@ -1,19 +1,25 @@
 //! Retained immutable inputs handed to an explicitly installed private connector.
+use crate::runtime::private_file::{self, PrivateFileError};
 use crate::runtime::{FactoryDeliveryInputs, FactoryDeliveryMaterializer, FactoryRuntimeInstallationError};
 use octacity_artifact_store::{ArtifactByteReader, MAX_ARTIFACT_READ_BYTES};
 use octacity_server_application::{
   ApplicationError, FactoryArtifactReader, FactoryCandidatePublicationRequest, FactoryExecutionClock,
   ReadFactoryArtifact,
 };
-use octacity_server_factory::{FactoryArtifactReference, ImmutableReference};
+use octacity_server_factory::{
+  FactoryArtifactReference, FactoryDigest, FactoryPublicationPreparationFailure, FactoryPublicationRejection,
+  FlowResultRejection, ImmutableReference,
+};
 use octacity_server_store::{ArtifactRecordStore, BuildQueryStore};
 use sha2::{Digest as _, Sha256};
 use std::{
-  collections::BTreeMap,
+  collections::{BTreeMap, btree_map::Entry},
   io::Write as _,
   path::{Path, PathBuf},
-  sync::Arc,
+  sync::{Arc, Mutex},
 };
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
+use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
 /// Stages only Project-owned, digest-verified publications under opaque handle
 /// hashes. Directories are trusted installation metadata, never Flow inputs.
@@ -23,6 +29,10 @@ pub struct RetainedFactoryDeliveryMaterializer<A, Q, B> {
   reader: Arc<FactoryArtifactReader<A, Q, B>>,
   directories: BTreeMap<ImmutableReference, PathBuf>,
   clock: Arc<dyn FactoryExecutionClock>,
+  write_slots: Arc<Semaphore>,
+  active_writes: Arc<Mutex<BTreeMap<FactoryDigest, Arc<Notify>>>>,
+  #[cfg(test)]
+  pub(super) before_input_sync: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 impl<A: ArtifactRecordStore, Q: BuildQueryStore, B: ArtifactByteReader> RetainedFactoryDeliveryMaterializer<A, Q, B> {
   /// Binds exact installed target policies to existing private connector input
@@ -31,6 +41,7 @@ impl<A: ArtifactRecordStore, Q: BuildQueryStore, B: ArtifactByteReader> Retained
     reader: Arc<FactoryArtifactReader<A, Q, B>>,
     mut directories: BTreeMap<ImmutableReference, PathBuf>,
     clock: Arc<dyn FactoryExecutionClock>,
+    write_slots: Arc<Semaphore>,
   ) -> Result<Self, FactoryRuntimeInstallationError> {
     if directories.is_empty() || directories.len() > octacity_server_application::MAX_FACTORY_EXECUTOR_BINDINGS {
       return Err(FactoryRuntimeInstallationError::Invalid);
@@ -42,7 +53,57 @@ impl<A: ArtifactRecordStore, Q: BuildQueryStore, B: ArtifactByteReader> Retained
       reader,
       directories,
       clock,
+      write_slots,
+      active_writes: Arc::default(),
+      #[cfg(test)]
+      before_input_sync: None,
     })
+  }
+
+  async fn admit_write(&self, operation: FactoryDigest) -> Result<Arc<DeliveryWriteSlot>, ApplicationError> {
+    loop {
+      let slot = self
+        .write_slots
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| ApplicationError::unavailable())?;
+      let finished = {
+        let mut active = self.active_writes.lock().map_err(|_| ApplicationError::unavailable())?;
+        match active.entry(operation) {
+          Entry::Occupied(entry) => entry.get().clone().notified_owned(),
+          Entry::Vacant(entry) => {
+            entry.insert(Arc::new(Notify::new()));
+            return Ok(Arc::new(DeliveryWriteSlot {
+              operation,
+              active: self.active_writes.clone(),
+              _slot: slot,
+            }));
+          }
+        }
+      };
+      // The retry waits within its staging deadline without occupying a second disk slot.
+      drop(slot);
+      finished.await;
+    }
+  }
+}
+
+struct DeliveryWriteSlot {
+  operation: FactoryDigest,
+  active: Arc<Mutex<BTreeMap<FactoryDigest, Arc<Notify>>>>,
+  _slot: OwnedSemaphorePermit,
+}
+impl Drop for DeliveryWriteSlot {
+  fn drop(&mut self) {
+    let finished = self
+      .active
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner)
+      .remove(&self.operation);
+    if let Some(finished) = finished {
+      finished.notify_waiters();
+    }
   }
 }
 
@@ -58,17 +119,17 @@ impl<A: ArtifactRecordStore, Q: BuildQueryStore, B: ArtifactByteReader> FactoryD
     let directory = self
       .directories
       .get(&request.target)
-      .ok_or_else(ApplicationError::invalid)?;
+      .ok_or_else(directory_unavailable)?;
     let until = request.deadline.min(request.authority_expires_at);
-    let now = self.clock.now()?;
-    validate_window(request, now)?;
     let total = request
       .bundle
       .encoded_size()
       .checked_add(request.manifest.encoded_size())
-      .ok_or_else(ApplicationError::invalid)?;
+      .ok_or_else(|| preparation_failed(FactoryPublicationPreparationFailure::ArtifactSizeLimit))?;
     if total > request.budget.max_output_bytes().min(MAX_ARTIFACT_READ_BYTES) {
-      return Err(ApplicationError::invalid());
+      return Err(preparation_failed(
+        FactoryPublicationPreparationFailure::ArtifactSizeLimit,
+      ));
     }
     let selected = [
       (&request.bundle, &inputs.bundle, "bundle"),
@@ -76,12 +137,14 @@ impl<A: ArtifactRecordStore, Q: BuildQueryStore, B: ArtifactByteReader> FactoryD
     ];
     for (artifact, input, role) in selected {
       if *input != crate::runtime::delivery::delivery_artifact_input(request.operation_id, role, artifact) {
-        return Err(ApplicationError::invalid());
+        return Err(candidate_proof_mismatch());
       }
     }
-    private_directory(directory)?;
+    let write = self.admit_write(request.operation_id).await?;
+    let now = self.clock.now()?;
+    validate_window(request, now)?;
     let read = |artifact: &FactoryArtifactReference| {
-      self.reader.read(ReadFactoryArtifact {
+      self.reader.read_publication_input(ReadFactoryArtifact {
         project_id: request.candidate.exact().project_id(),
         artifact: artifact.clone(),
         maximum_bytes: total,
@@ -97,10 +160,10 @@ impl<A: ArtifactRecordStore, Q: BuildQueryStore, B: ArtifactByteReader> FactoryD
     // becomes visible to the connector. A later coding cycle may have a parent
     // different from the original Work base; cumulative ancestry retains that base.
     let captured = octacity_protocol::CapturedChangeSetManifestV1::decode_canonical(manifest.bytes())
-      .map_err(|_| ApplicationError::invalid())?;
+      .map_err(|_| candidate_proof_mismatch())?;
     if captured
       .candidate_digest(&request.manifest.content_digest().to_string())
-      .map_err(|_| ApplicationError::invalid())?
+      .map_err(|_| candidate_proof_mismatch())?
       != request.candidate.changeset_digest().to_string()
       || captured.candidate_revision != request.candidate.candidate_revision().as_str()
       || captured.bundle.sha256 != request.bundle.content_digest().to_string()
@@ -110,34 +173,80 @@ impl<A: ArtifactRecordStore, Q: BuildQueryStore, B: ArtifactByteReader> FactoryD
         .as_ref()
         .is_none_or(|changes| changes.base_revision != request.candidate.exact().base_revision().as_str())
     {
-      return Err(ApplicationError::invalid());
+      return Err(candidate_proof_mismatch());
     }
     validate_window(request, self.clock.now()?)?;
-    private_directory(directory)?;
-    for (input, bytes) in [(&inputs.bundle, bundle.bytes()), (&inputs.manifest, manifest.bytes())] {
-      let path = directory.join(format!("{}.bin", hex::encode(Sha256::digest(&input.handle))));
-      let mut temporary = tempfile::NamedTempFile::new_in(directory).map_err(|_| ApplicationError::unavailable())?;
-      temporary
-        .write_all(bytes)
-        .map_err(|_| ApplicationError::unavailable())?;
-      temporary
-        .as_file()
-        .sync_all()
-        .map_err(|_| ApplicationError::unavailable())?;
-      if let Err(error) = temporary.persist_noclobber(&path) {
-        if error.error.kind() != std::io::ErrorKind::AlreadyExists {
+    let cancellation = CancellationToken::new();
+    let _cancel_on_drop = cancellation.clone().drop_guard();
+    // Dropping stage aborts a queued task. Running file I/O cannot be interrupted,
+    // so check cancellation again before making each verified handle visible.
+    for (input, artifact) in [(inputs.bundle.clone(), bundle), (inputs.manifest.clone(), manifest)] {
+      let directory = directory.clone();
+      let cancellation = cancellation.clone();
+      let write = write.clone();
+      #[cfg(test)]
+      let before_input_sync = self.before_input_sync.clone();
+      let existing = AbortOnDropHandle::new(tokio::task::spawn_blocking(move || {
+        // The blocking task owns admission until the file operation really ends.
+        let _write = write;
+        if cancellation.is_cancelled() {
           return Err(ApplicationError::unavailable());
         }
-        let retained = crate::runtime::assembly::read_private_bytes("Delivery input", &path, input.size_bytes)
-          .await
-          .map_err(|_| ApplicationError::invalid())?;
-        if retained.as_slice() != bytes {
-          return Err(ApplicationError::invalid());
+        let directory = private_directory(&directory).map_err(|_| directory_unavailable())?;
+        let path = directory.join(format!("{}.bin", hex::encode(Sha256::digest(&input.handle))));
+        match std::fs::symlink_metadata(&path) {
+          Ok(_) => return Ok(Some((path, input.size_bytes, artifact))),
+          Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+          Err(_) => return Err(directory_unavailable()),
+        }
+        let mut temporary = tempfile::NamedTempFile::new_in(&directory).map_err(|_| directory_unavailable())?;
+        temporary
+          .write_all(artifact.bytes())
+          .map_err(|_| directory_unavailable())?;
+        #[cfg(test)]
+        if let Some(before_input_sync) = before_input_sync {
+          before_input_sync();
+        }
+        temporary.as_file().sync_all().map_err(|_| directory_unavailable())?;
+        if cancellation.is_cancelled() {
+          return Err(ApplicationError::unavailable());
+        }
+        match temporary.persist_noclobber(&path) {
+          Ok(_) => Ok(None),
+          Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+            Ok(Some((path, input.size_bytes, artifact)))
+          }
+          Err(_) => Err(directory_unavailable()),
+        }
+      }))
+      .await
+      .map_err(|_| ApplicationError::unavailable())??;
+      if let Some((path, size, artifact)) = existing {
+        let retained = private_file::read(&path, size).await.map_err(|error| match error {
+          PrivateFileError::TooLarge => candidate_proof_mismatch(),
+          _ => directory_unavailable(),
+        })?;
+        if retained.as_slice() != artifact.bytes() {
+          return Err(candidate_proof_mismatch());
         }
       }
     }
     Ok(())
   }
+}
+
+fn preparation_failed(failure: FactoryPublicationPreparationFailure) -> ApplicationError {
+  ApplicationError::PublicationBeforeWrite(Box::new(
+    FlowResultRejection::PublicationPreparationFailed { failure }.into(),
+  ))
+}
+
+fn directory_unavailable() -> ApplicationError {
+  preparation_failed(FactoryPublicationPreparationFailure::DirectoryUnavailable)
+}
+
+fn candidate_proof_mismatch() -> ApplicationError {
+  ApplicationError::PublicationRejected(FactoryPublicationRejection::CandidateProofMismatch)
 }
 
 fn validate_window(

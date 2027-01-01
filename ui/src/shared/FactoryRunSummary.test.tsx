@@ -1190,6 +1190,102 @@ it('shows the Build timeout alongside the failure to recover verifier inputs', (
   expect(alert.getByText('The verifier’s input evidence could not be restored.')).toBeTruthy();
 });
 
+const publicationConfirmationWindowMessage = 'PR not sent. No time to confirm.';
+
+it.each([
+  ['fetch_base', 'Publication timed out while fetching the base commit.'],
+  ['create_pull_request', 'Publication timed out while creating the pull request.'],
+  ['update_pull_request', 'Publication timed out while updating the pull request.'],
+  ['confirmation_window', publicationConfirmationWindowMessage],
+] as const)('shows which publication operation timed out (%s)', (phase, message) => {
+  const run = runFixture();
+  run.state = 'stopped';
+  run.diagnostics.execution_failure = {
+    node_attempt_id: 'publication-attempt',
+    node: 'publish_pull_request',
+    build_id: null,
+    rejection: { kind: 'publication_timed_out', phase },
+  };
+  render(
+    <RouterProvider
+      router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+    />,
+  );
+  const alert = within(screen.getByRole('alert'));
+  expect(alert.getByText(message)).toBeTruthy();
+  expect(alert.getByRole('link', { name: 'Open failed step' }).getAttribute('href')).toContain(
+    'publication-attempt',
+  );
+});
+
+it.each(['create_pull_request', 'confirmation_window', undefined] as const)(
+  'shows publication recovery while checking the pull request (%s)',
+  (phase) => {
+    const original = runFixture();
+    const run = {
+      ...original,
+      state: 'waiting' as const,
+      diagnostics: {
+        ...original.diagnostics,
+        publication_recovery: {
+          node_attempt_id: 'publication-attempt',
+          node: 'publish_pull_request',
+          ...(phase ? { phase } : {}),
+        },
+      },
+    };
+    render(
+      <RouterProvider
+        router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+      />,
+    );
+    const notice = within(screen.getByRole('status'));
+    if (phase === 'confirmation_window') {
+      expect(notice.queryByText('Awaiting external confirmation')).toBeNull();
+      expect(notice.getByText(publicationConfirmationWindowMessage)).toBeTruthy();
+    } else {
+      expect(notice.getByText('Awaiting external confirmation')).toBeTruthy();
+    }
+    expect(
+      notice.queryByText('Publication timed out while creating the pull request.') !== null,
+    ).toBe(phase === 'create_pull_request');
+    expect(
+      notice.getByRole('link', { name: 'Step · publish_pull_request' }).getAttribute('href'),
+    ).toContain('node_attempt_id=publication-attempt');
+    expect(screen.queryByRole('alert')).toBeNull();
+  },
+);
+
+it.each([
+  ['directory_unavailable', 'The private directory for publication inputs is unavailable.'],
+  ['artifact_size_limit', 'The combined size of the publication inputs exceeds the allowed limit.'],
+] as const)(
+  'shows a local publication preparation failure (%s)',
+  (preparation_failure, message) => {
+    const original = runFixture();
+    const run = {
+      ...original,
+      state: 'waiting' as const,
+      diagnostics: {
+        ...original.diagnostics,
+        publication_recovery: {
+          node_attempt_id: 'publication-attempt',
+          node: 'publish_pull_request',
+          preparation_failure,
+        },
+      },
+    };
+    render(
+      <RouterProvider
+        router={createMemoryRouter([{ path: '/', element: <FactoryRunSummary run={run} /> }])}
+      />,
+    );
+    const notice = within(screen.getByRole('status'));
+    expect(notice.getByText(message)).toBeTruthy();
+    expect(notice.queryByText('Awaiting external confirmation')).toBeNull();
+  },
+);
+
 it('shows measured usage and the frozen budget alongside lost verifier inputs', () => {
   const run = runFixture();
   run.state = 'stopped';

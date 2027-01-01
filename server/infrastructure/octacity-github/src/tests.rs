@@ -3,7 +3,7 @@
 mod https;
 mod review_branch_update;
 use super::*;
-use octacity_delivery_protocol::{DeliveryIntent, ReviewState, decode_request};
+use octacity_delivery_protocol::{DELIVERY_HOST_CONTAINS_PROCESSES_ENV, DeliveryIntent, ReviewState, decode_request};
 use sha2::{Digest as _, Sha256};
 use std::{fs, os::unix::fs::PermissionsExt as _};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -208,6 +208,134 @@ async fn observation_requires_repair_when_owned_review_metadata_has_changed() {
 }
 
 #[tokio::test]
+async fn confirms_only_the_acknowledged_pr_after_its_description_is_replaced() {
+  let (_root, mut plugin, intent) = fixture();
+  let frame = serde_json::json!({
+    "protocol_version": 4, "request_id": "confirm-original",
+    "command": {"operation": "confirm_publication", "payload": {"intent": intent, "review_identity": "23"}}
+  });
+  let request = decode_request(&serde_json::to_vec(&frame).unwrap()).expect("numbered confirmation must be supported");
+  for (number, target, head, repo, accepted) in [
+    (23, "main", "2", "owner/repository", true),
+    (24, "main", "2", "owner/repository", false),
+    (23, "release", "2", "owner/repository", false),
+    (23, "main", "3", "owner/repository", false),
+    (23, "main", "2", "other/repository", false),
+  ] {
+    let (endpoint, served) = read_server(vec![
+      ("/repos/owner/repository/git/ref/heads/main", serde_json::json!({"ref":"refs/heads/main","object":{"type":"commit","sha":"1".repeat(40)}})),
+      ("/repos/owner/repository/git/ref/heads/review/accepted-candidate", serde_json::json!({"ref":"refs/heads/review/accepted-candidate","object":{"type":"commit","sha":"2".repeat(40)}})),
+      ("/repos/owner/repository/pulls/23", serde_json::json!({"number":number,"state":"open","merged_at":null,"title":"human title","body":"human description without the marker",
+        "head":{"sha":head.repeat(40),"ref":"review/accepted-candidate","repo":{"full_name":repo}},
+        "base":{"sha":"1".repeat(40),"ref":target,"repo":{"full_name":"owner/repository"}}})),
+    ]).await;
+    plugin.config.api_base = endpoint;
+    let result = plugin.execute(&request, CancellationToken::new()).await;
+    if accepted {
+      let Outcome::Observed(receipt) = result else {
+        panic!("the exact PR must be confirmed by reading: {result:?}")
+      };
+      assert_eq!(receipt.review.unwrap().identity, "23");
+    } else {
+      assert!(
+        matches!(
+          result,
+          Outcome::Failure(Failure {
+            class: FailureClass::Conflict,
+            ..
+          })
+        ),
+        "the PR must match its acknowledged scope: {result:?}"
+      );
+    }
+    served.await.unwrap();
+  }
+}
+
+#[tokio::test]
+async fn confirms_the_terminal_state_of_a_numbered_pr_after_its_branch_is_deleted_or_recreated() {
+  use octacity_delivery_protocol::{PUBLICATION_CONFIRMATION_PROTOCOL_VERSION, Response};
+
+  let (_root, mut plugin, intent) = fixture();
+  let request = Request {
+    protocol_version: PUBLICATION_CONFIRMATION_PROTOCOL_VERSION,
+    request_id: "confirm-after-branch-deletion".into(),
+    command: Command::ConfirmPublication {
+      intent: intent.clone(),
+      review_identity: "23".into(),
+    },
+  };
+  let merged_at = Some("2026-10-12T12:00:00Z");
+  for (state, merged_at, base, current_head) in [
+    ("closed", None, "1".repeat(40), None),
+    ("closed", merged_at, "3".repeat(40), None),
+    ("open", None, "1".repeat(40), None),
+    ("closed", merged_at, "3".repeat(40), Some("4".repeat(40))),
+    ("open", None, "1".repeat(40), Some("4".repeat(40))),
+  ] {
+    let mut replies = vec![
+      (
+        "GET",
+        "/repos/owner/repository/git/ref/heads/main",
+        200,
+        serde_json::json!({"ref":"refs/heads/main","object":{"type":"commit","sha":base}}),
+      ),
+      (
+        "GET",
+        "/repos/owner/repository/git/ref/heads/review/accepted-candidate",
+        if current_head.is_some() { 200 } else { 404 },
+        current_head.as_ref().map_or(
+          serde_json::Value::Null,
+          |head| serde_json::json!({"ref":intent.target.candidate_reference,"object":{"type":"commit","sha":head}}),
+        ),
+      ),
+    ];
+    let temporarily_missing = merged_at.is_some() && current_head.is_some();
+    if temporarily_missing {
+      let refs = replies.clone();
+      replies.push(("GET", "/repos/owner/repository/pulls/23", 404, serde_json::Value::Null));
+      replies.extend(refs);
+    }
+    replies.push((
+      "GET",
+      "/repos/owner/repository/pulls/23",
+      200,
+      serde_json::json!({"number":23,"state":state,"merged_at":merged_at,"body":"edited by a reviewer",
+        "head":{"sha":"2".repeat(40),"ref":"review/accepted-candidate","repo":{"full_name":"owner/repository"}},
+        "base":{"sha":base,"ref":"main","repo":{"full_name":"owner/repository"}}}),
+    ));
+    let (endpoint, served) = forge_server(replies).await;
+    plugin.config.api_base = endpoint;
+    if temporarily_missing {
+      assert_eq!(
+        plugin.execute(&request, CancellationToken::new()).await,
+        Outcome::Absent,
+        "the live ref cannot determine the state of a temporarily unavailable numbered PR"
+      );
+    }
+    let outcome = plugin.execute(&request, CancellationToken::new()).await;
+    match (state, merged_at, current_head) {
+      ("closed", None, _) | ("open", None, Some(_)) => assert_eq!(outcome, failure(FailureClass::Conflict)),
+      ("closed", Some(_), _) => {
+        let Outcome::Observed(receipt) = &outcome else {
+          panic!("the merged PR must be observable: {outcome:?}")
+        };
+        assert_eq!(receipt.remote_head, intent.candidate_revision);
+        assert_eq!(receipt.review.as_ref().unwrap().state, ReviewState::MergedExternally);
+        let response = Response {
+          protocol_version: request.protocol_version,
+          request_id: request.request_id.clone(),
+          outcome,
+        };
+        response.validate_for(&request).unwrap();
+      }
+      _ => assert_eq!(outcome, Outcome::Absent),
+    }
+    served.await.unwrap();
+  }
+}
+
+#[tokio::test]
 async fn externally_merged_review_remains_observable_after_the_base_advances() {
   let (_root, mut plugin, intent) = fixture();
   let (endpoint, served) = read_server(vec![
@@ -263,6 +391,10 @@ fn captured_candidate(root: &std::path::Path, plugin: &mut GithubPlugin, intent:
   let source = root.join("source");
   fs::create_dir(&source).unwrap();
   git(&source, &["init", "--initial-branch=main"]);
+  git(
+    &source,
+    &["commit", "--allow-empty", "-m", "history before the admitted base"],
+  );
   fs::write(source.join("README.md"), "base\n").unwrap();
   git(&source, &["add", "."]);
   git(&source, &["commit", "-m", "base"]);
@@ -327,6 +459,58 @@ fn capture_artifacts(source: &Path, plugin: &GithubPlugin, intent: &mut Delivery
 }
 
 #[tokio::test]
+async fn publication_accepts_retained_bundles_with_multiple_prerequisites() {
+  let (root, mut plugin, mut intent) = fixture();
+  captured_candidate(root.path(), &mut plugin, &mut intent);
+  let source = root.path().join("source");
+  git(&source, &["switch", "-c", "side", "HEAD~2"]);
+  git(&source, &["commit", "--allow-empty", "-m", "shared side history"]);
+  git(&source, &["switch", "main"]);
+  git(&source, &["merge", "--no-ff", "side", "-m", "merge side history"]);
+  let parent = git(&source, &["rev-parse", "HEAD"]);
+  fs::write(source.join("README.md"), "accepted after the merge\n").unwrap();
+  git(&source, &["commit", "-am", "accepted candidate after merge"]);
+  intent.candidate_revision = git(&source, &["rev-parse", "HEAD"]);
+  capture_artifacts(&source, &plugin, &mut intent, &parent);
+
+  let (endpoint, served) = read_server(vec![
+    (
+      "/repos/owner/repository/git/ref/heads/main",
+      serde_json::json!({"ref":intent.target.base_reference,"object":{"type":"commit","sha":intent.base_revision}}),
+    ),
+    (
+      "/repos/owner/repository/git/ref/heads/review/accepted-candidate",
+      serde_json::json!({"ref":intent.target.candidate_reference,"object":{"type":"commit","sha":intent.candidate_revision}}),
+    ),
+    (
+      "/repos/owner/repository/pulls?",
+      serde_json::json!([{"number":23,"state":"open","merged_at":null,"title":intent.review.title,
+        "head":{"sha":intent.candidate_revision,"ref":"review/accepted-candidate","repo":{"full_name":"owner/repository"}},
+        "base":{"sha":intent.base_revision,"ref":"main","repo":{"full_name":"owner/repository"}},
+        "body":format!("{}\n\n{}",intent.review.summary,api::marker(&intent))}]),
+    ),
+  ])
+  .await;
+  plugin.config.api_base = endpoint;
+  let expected = intent.candidate_revision.clone();
+  let outcome = plugin
+    .execute(
+      &Request {
+        protocol_version: 1,
+        request_id: "multiple-bundle-prerequisites".into(),
+        command: Command::Publish(intent),
+      },
+      CancellationToken::new(),
+    )
+    .await;
+  let Outcome::Observed(receipt) = outcome else {
+    panic!("valid retained bundle must qualify for publication: {outcome:?}");
+  };
+  assert_eq!(receipt.remote_head, expected);
+  served.await.unwrap();
+}
+
+#[tokio::test]
 async fn publication_uses_only_its_installed_private_directory_for_git_scratch() {
   let (root, mut plugin, mut intent) = fixture();
   captured_candidate(root.path(), &mut plugin, &mut intent);
@@ -370,6 +554,7 @@ async fn forge_server_before_reply(
   let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
   let endpoint = url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
   let task = tokio::spawn(async move {
+    let mut stalled_body = None;
     for (method, path, status, value) in replies {
       let (mut socket, _) = listener.accept().await.unwrap();
       let mut bytes = Vec::new();
@@ -411,38 +596,516 @@ async fn forge_server_before_reply(
           assert!(json.get("merge").is_none());
         }
       }
-      let extra_headers = value["retry_after_seconds"]
-        .as_u64()
-        .map_or_else(String::new, |seconds| format!("Retry-After: {seconds}\r\n"));
-      let body = serde_json::to_vec(&value).unwrap();
+      let retry_after = value["retry_after"]
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| value["retry_after_seconds"].as_u64().map(|seconds| seconds.to_string()));
+      let extra_headers = retry_after.map_or_else(String::new, |value| format!("Retry-After: {value}\r\n"));
+      let quota_headers = value["rate_limit_reset"].as_str().map_or_else(String::new, |reset| {
+        format!("X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: {reset}\r\n")
+      });
+      let body = if value.is_null() {
+        Vec::new()
+      } else {
+        serde_json::to_vec(&value).unwrap()
+      };
       before_reply();
-      socket.write_all(format!("HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{extra_headers}Connection: close\r\n\r\n", body.len()).as_bytes()).await.unwrap();
-      socket.write_all(&body).await.unwrap();
+      socket.write_all(format!("HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{extra_headers}{quota_headers}Connection: close\r\n\r\n", body.len()).as_bytes()).await.unwrap();
+      if value["stall_body"] == true {
+        stalled_body = Some(socket);
+      } else {
+        socket.write_all(&body).await.unwrap();
+      }
     }
+    drop(stalled_body);
   });
   (endpoint, task)
 }
 
 #[tokio::test]
-async fn publishes_only_the_captured_candidate_and_checkpoints_the_observed_review() {
-  captured_publication(false).await;
+async fn an_empty_create_response_still_checkpoints_the_exact_observed_review() {
+  captured_publication(PublicationReply::EmptyAcknowledgment, None).await;
+}
+#[tokio::test]
+async fn an_empty_pull_list_after_create_allows_read_only_recovery() {
+  captured_publication(PublicationReply::DelayedReview, None).await;
+}
+#[tokio::test]
+async fn hosted_create_returns_an_acknowledgment_before_reading_the_pr() {
+  captured_publication(PublicationReply::SeparateAcknowledgment, None).await;
+}
+
+#[tokio::test]
+async fn hosted_create_retains_the_returned_number_and_confirms_a_replaced_description() {
+  captured_publication(PublicationReply::NumberedAcknowledgment, None).await;
+}
+
+#[tokio::test]
+async fn hosted_create_confirms_the_pr_within_the_original_budget_when_the_optional_number_stalls() {
+  tokio::time::timeout(
+    Duration::from_secs(5),
+    captured_publication(PublicationReply::StalledAcknowledgment, None),
+  )
+  .await
+  .expect("the successful POST must leave time for read-only confirmation");
+}
+
+#[tokio::test]
+async fn initial_publication_reads_preserve_the_provider_retry_hint() {
+  for status in [429, 503] {
+    assert_eq!(
+      initial_publication_read_failure(status, "2").await.retry_after_millis,
+      Some(2000)
+    );
+  }
+}
+
+#[tokio::test]
+async fn publication_keeps_http_date_and_long_retry_delays_on_service_unavailable() {
+  assert_eq!(
+    initial_publication_read_failure(503, "7200").await.retry_after_millis,
+    Some(7_200_000)
+  );
+  let date = (chrono::Utc::now() + chrono::TimeDelta::minutes(2))
+    .format("%a, %d %b %Y %H:%M:%S GMT")
+    .to_string();
+  let delay = initial_publication_read_failure(503, &date)
+    .await
+    .retry_after_millis
+    .unwrap();
+  assert!((110_000..=120_000).contains(&delay), "HTTP-date yielded {delay} ms");
+  assert_eq!(
+    initial_publication_read_failure(503, "unknown")
+      .await
+      .retry_after_millis,
+    None
+  );
+}
+
+async fn initial_publication_read_failure(status: u16, retry_after: &str) -> Failure {
+  let failure = publication_read_failure(status, serde_json::json!({"retry_after":retry_after}), true).await;
+  assert_eq!(
+    failure.class,
+    FailureClass::Transient,
+    "HTTP {status} with Retry-After: {retry_after}"
+  );
+  failure
+}
+
+#[tokio::test]
+async fn invalid_quota_reset_does_not_discard_a_valid_retry_after() {
+  for status in [429, 503] {
+    let failure = publication_read_failure(
+      status,
+      serde_json::json!({
+        "retry_after":"2", "rate_limit_reset":"invalid"
+      }),
+      true,
+    )
+    .await;
+    assert_eq!(
+      failure,
+      Failure {
+        class: FailureClass::Transient,
+        retry_after_millis: Some(2000)
+      }
+    );
+  }
+}
+
+#[tokio::test]
+async fn legacy_host_does_not_receive_a_retry_delay_outside_its_wire_range() {
+  let failure = publication_read_failure(503, serde_json::json!({"retry_after":"7200"}), false).await;
+  assert_eq!(
+    failure,
+    Failure {
+      class: FailureClass::Permanent,
+      retry_after_millis: None
+    }
+  );
+}
+
+async fn publication_read_failure(status: u16, headers: serde_json::Value, recovery_details: bool) -> Failure {
+  let (_root, mut plugin, intent) = fixture();
+  let (endpoint, served) = forge_server(vec![(
+    "GET",
+    "/repos/owner/repository/git/ref/heads/main",
+    status,
+    headers,
+  )])
+  .await;
+  plugin.config.api_base = endpoint;
+  let request = Request {
+    protocol_version: 1,
+    request_id: "throttled-publication-read".into(),
+    command: Command::Observe(intent),
+  };
+  let outcome = plugin
+    .execute_delivery(
+      &request,
+      CancellationToken::new(),
+      DeliveryExecution {
+        recovery_details,
+        ..Default::default()
+      },
+    )
+    .await;
+  served.await.unwrap();
+  octacity_delivery_protocol::Response {
+    protocol_version: request.protocol_version,
+    request_id: request.request_id.clone(),
+    outcome: outcome.clone(),
+  }
+  .validate_for(&request)
+  .unwrap();
+  let Outcome::Failure(failure) = outcome else {
+    panic!("expected a transient response, got {outcome:?}");
+  };
+  failure
 }
 #[tokio::test]
 async fn a_lost_git_push_reply_is_transient_and_replay_repairs_the_same_branch() {
-  captured_publication(true).await;
+  captured_publication(
+    PublicationReply::LostPush {
+      write_ack: false,
+      recovery_details: false,
+    },
+    None,
+  )
+  .await;
 }
-async fn captured_publication(lose_push_response: bool) {
+
+#[tokio::test]
+async fn a_lost_git_push_reply_qualifies_retry_before_pr_creation_in_hosted_delivery() {
+  captured_publication(
+    PublicationReply::LostPush {
+      write_ack: true,
+      recovery_details: true,
+    },
+    None,
+  )
+  .await;
+}
+
+#[tokio::test]
+async fn a_lost_git_push_reply_can_retry_before_pr_creation_without_separate_acknowledgment() {
+  captured_publication(
+    PublicationReply::LostPush {
+      write_ack: false,
+      recovery_details: true,
+    },
+    None,
+  )
+  .await;
+}
+
+#[tokio::test]
+async fn hosted_publication_keeps_git_output_when_a_helper_holds_the_pipe_open() {
+  use std::time::Duration;
+
+  const FIXTURE: &str = "OCTACITY_GITHUB_HELD_GIT_PIPE_FIXTURE";
+  if std::env::var_os(FIXTURE).is_some() {
+    let wrapper = br#"#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = rev-parse ]; then
+    /usr/bin/git "$@" || exit $?
+    /bin/sleep 30 &
+    exit 0
+  fi
+done
+exec /usr/bin/git "$@"
+"#;
+    captured_publication(PublicationReply::EmptyAcknowledgment, Some(wrapper)).await;
+    return;
+  }
+
+  let group = processkit::ProcessGroup::new().unwrap();
+  let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
+  command
+    .args([
+      "--exact",
+      "tests::hosted_publication_keeps_git_output_when_a_helper_holds_the_pipe_open",
+    ])
+    .env(FIXTURE, "1")
+    .env(DELIVERY_HOST_CONTAINS_PROCESSES_ENV, "1");
+  let mut adapter = group.spawn(command).unwrap();
+  let status = tokio::time::timeout(Duration::from_secs(15), adapter.wait()).await;
+  drop(group);
+  if status.is_err() {
+    tokio::time::timeout(Duration::from_secs(2), adapter.wait())
+      .await
+      .expect("the test process group must stop after timeout")
+      .unwrap();
+  }
+  assert!(
+    status
+      .expect("publication must finish while the helper still holds the pipe")
+      .unwrap()
+      .success()
+  );
+}
+
+#[tokio::test]
+async fn hosted_publication_stops_git_when_the_adapter_is_force_killed() {
+  use std::{path::Path, time::Duration};
+
+  const FIXTURE: &str = "OCTACITY_GITHUB_GIT_GROUP_FIXTURE";
+  if let Some(directory) = std::env::var_os(FIXTURE) {
+    let directory = Path::new(&directory);
+    let plugin = GithubPlugin::load(directory).unwrap();
+    let request = decode_request(&fs::read(directory.join("request.json")).unwrap()).unwrap();
+    plugin.execute(&request, CancellationToken::new()).await;
+    return;
+  }
+
+  let (root, mut plugin, mut intent) = fixture();
+  captured_candidate(root.path(), &mut plugin, &mut intent);
+  let git_path = root.path().join("guarded-git");
+  let quote = |path: &Path| path.to_str().unwrap().replace('\'', "'\\''");
+  let script = format!(
+    r#"#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = fetch ]; then
+    : > '{}'
+    /bin/sleep 1
+    : > '{}'
+    exit 0
+  fi
+done
+exec /usr/bin/git "$@"
+"#,
+    quote(&root.path().join("git-started")),
+    quote(&root.path().join("git-finished")),
+  );
+  fs::write(&git_path, &script).unwrap();
+  fs::set_permissions(&git_path, fs::Permissions::from_mode(0o700)).unwrap();
+  let config_path = root.path().join("github-plugin.toml");
+  let config = fs::read_to_string(&config_path).unwrap();
+  let config = config.replace("/usr/bin/git", git_path.to_str().unwrap()).replace(
+    &plugin.config.git_sha256,
+    &hex::encode(Sha256::digest(script.as_bytes())),
+  );
+  write_private(&config_path, config.as_bytes());
+  intent.configuration_digest = GithubPlugin::load(root.path())
+    .unwrap()
+    .configuration_digest()
+    .to_owned();
+  let request = Request {
+    protocol_version: 1,
+    request_id: "hosted-git".into(),
+    command: Command::Publish(intent),
+  };
+  write_private(
+    &root.path().join("request.json"),
+    &serde_json::to_vec(&request).unwrap(),
+  );
+
+  let group = processkit::ProcessGroup::new().unwrap();
+  let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
+  command
+    .args([
+      "--exact",
+      "tests::hosted_publication_stops_git_when_the_adapter_is_force_killed",
+    ])
+    .env(FIXTURE, root.path())
+    .env("OCTACITY_DELIVERY_HOST_CONTAINS_PROCESSES", "1");
+  let mut adapter = group.spawn(command).unwrap();
+  tokio::time::timeout(Duration::from_secs(8), async {
+    while !root.path().join("git-started").exists() {
+      assert!(
+        adapter.try_wait().unwrap().is_none(),
+        "adapter exited before starting Git"
+      );
+      tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+  })
+  .await
+  .unwrap();
+  group.kill_all().unwrap();
+  assert!(!adapter.wait().await.unwrap().success());
+  tokio::time::sleep(Duration::from_millis(1200)).await;
+  assert!(
+    !root.path().join("git-finished").exists(),
+    "Git completed after its hosting adapter was killed"
+  );
+}
+
+#[tokio::test]
+async fn publication_reports_that_fetching_the_base_exhausted_its_budget() {
+  let (root, mut plugin, mut intent) = fixture();
+  captured_candidate(root.path(), &mut plugin, &mut intent);
+  let guarded = root.path().join("stalled-fetch");
+  let fetching = root.path().join("fetching");
+  let quoted = fetching.to_str().unwrap().replace('\'', "'\\''");
+  let script = format!(
+    r#"#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = fetch ]; then : > '{quoted}'; exec /bin/sleep 15; fi
+done
+exec /usr/bin/git "$@"
+"#
+  );
+  fs::write(&guarded, &script).unwrap();
+  fs::set_permissions(&guarded, fs::Permissions::from_mode(0o700)).unwrap();
+  plugin.config.git_path = guarded;
+  plugin.config.git_sha256 = hex::encode(Sha256::digest(script.as_bytes()));
+  let request = Request {
+    protocol_version: 1,
+    request_id: "stalled-base-fetch".into(),
+    command: Command::Publish(intent),
+  };
+  let cancellation = CancellationToken::new();
+  let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    let interrupt = async {
+      while !fetching.exists() {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+      }
+      cancellation.cancel();
+    };
+    let (result, ()) = tokio::join!(
+      plugin.execute_delivery(
+        &request,
+        cancellation.clone(),
+        DeliveryExecution {
+          report_interruption: true,
+          ..Default::default()
+        }
+      ),
+      interrupt,
+    );
+    result
+  })
+  .await
+  .expect("the adapter should report the failed request before the host terminates it");
+  let wire = serde_json::to_value(result).unwrap();
+  assert_eq!(wire["payload"]["class"], serde_json::json!({"timeout": "fetch_base"}));
+  assert_eq!(
+    fs::read_dir(&plugin.config.input_directory).unwrap().count(),
+    2,
+    "timeout must remove the scratch used by Git"
+  );
+}
+
+#[tokio::test]
+async fn publication_observation_reports_the_ref_read_that_timed_out() {
+  let (_root, mut plugin, intent) = fixture();
+  let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+  plugin.config.api_base = format!("http://{}/", listener.local_addr().unwrap()).parse().unwrap();
+  let base = intent.base_revision.clone();
+  let cancellation = CancellationToken::new();
+  let interrupt = cancellation.clone();
+  let forge = tokio::spawn(async move {
+    let (mut socket, _) = listener.accept().await.unwrap();
+    let mut request = vec![];
+    while !request.ends_with(b"\r\n\r\n") {
+      request.push(socket.read_u8().await.unwrap());
+    }
+    assert!(request.starts_with(b"GET /repos/owner/repository/git/ref/heads/main "));
+    let body = serde_json::json!({"ref": "refs/heads/main", "object": {"type": "commit", "sha": base}}).to_string();
+    socket
+      .write_all(
+        format!(
+          "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+          body.len()
+        )
+        .as_bytes(),
+      )
+      .await
+      .unwrap();
+    drop(socket);
+    let (mut socket, _) = listener.accept().await.unwrap();
+    request.clear();
+    while !request.ends_with(b"\r\n\r\n") {
+      request.push(socket.read_u8().await.unwrap());
+    }
+    assert!(request.starts_with(b"GET /repos/owner/repository/git/ref/heads/review/accepted-candidate "));
+    interrupt.cancel();
+    // Keep the response pending until the client closes it on interruption.
+    let mut byte = [0];
+    assert_eq!(socket.read(&mut byte).await.unwrap(), 0);
+  });
+  let request = Request {
+    protocol_version: 1,
+    request_id: "stalled-candidate-ref".into(),
+    command: Command::Observe(intent),
+  };
+  let outcome = tokio::time::timeout(
+    std::time::Duration::from_secs(5),
+    plugin.execute_delivery(
+      &request,
+      cancellation,
+      DeliveryExecution {
+        report_interruption: true,
+        ..Default::default()
+      },
+    ),
+  )
+  .await
+  .unwrap();
+  assert_eq!(
+    outcome,
+    failure(FailureClass::Timeout(PublicationPhase::ReadCandidateRef))
+  );
+  tokio::time::timeout(std::time::Duration::from_secs(2), forge)
+    .await
+    .unwrap()
+    .unwrap();
+}
+
+enum PublicationReply {
+  EmptyAcknowledgment,
+  DelayedReview,
+  SeparateAcknowledgment,
+  NumberedAcknowledgment,
+  StalledAcknowledgment,
+  LostPush { write_ack: bool, recovery_details: bool },
+}
+
+async fn captured_publication(reply: PublicationReply, git_wrapper: Option<&[u8]>) {
+  let lose_push_response = matches!(reply, PublicationReply::LostPush { .. });
+  let stall_body = matches!(reply, PublicationReply::StalledAcknowledgment);
+  let separate_write_ack = matches!(
+    reply,
+    PublicationReply::SeparateAcknowledgment
+      | PublicationReply::NumberedAcknowledgment
+      | PublicationReply::StalledAcknowledgment
+      | PublicationReply::LostPush { write_ack: true, .. }
+  );
+  // The host negotiates recovery details even when the manifest uses complete receipts.
+  let recovery_details = matches!(
+    reply,
+    PublicationReply::DelayedReview
+      | PublicationReply::LostPush {
+        recovery_details: true,
+        ..
+      }
+  );
+  let post_returns_number = lose_push_response || matches!(reply, PublicationReply::NumberedAcknowledgment);
+  let confirm_by_number = separate_write_ack && post_returns_number;
   let (root, mut plugin, mut intent) = fixture();
   captured_candidate(root.path(), &mut plugin, &mut intent);
   // Trusted executable boundary: refuse to see candidate bytes in a publicly
   // traversable quarantine. Installed Git is still pinned by its exact digest.
   let guarded = root.path().join("guarded-git");
-  let script=b"#!/bin/sh\ncase \"$(/usr/bin/uname -s)\" in Darwin) mode=$(/usr/bin/stat -f '%Lp' .);; *) mode=$(/usr/bin/stat -c '%a' .);; esac\n[ \"$mode\" = 700 ] || exit 74\nexec /usr/bin/git \"$@\"\n";
-  let script = if lose_push_response {
+  let script = br#"#!/bin/sh
+case "$(/usr/bin/uname -s)" in
+  Darwin) mode=$(/usr/bin/stat -f '%Lp' .);;
+  *) mode=$(/usr/bin/stat -c '%a' .);;
+esac
+[ "$mode" = 700 ] || exit 74
+for arg in "$@"; do
+  if [ "$arg" = push ]; then
+    [ "$(/usr/bin/git --git-dir=repository.git rev-parse --is-shallow-repository)" = true ] || exit 75
+    if /usr/bin/git --git-dir=repository.git cat-file -e refs/octacity/base^ 2>/dev/null; then exit 75; fi
+  fi
+done
+exec /usr/bin/git "$@"
+"#;
+  let script = git_wrapper.unwrap_or(if lose_push_response {
     b"#!/bin/sh\nfor arg in \"$@\"; do if [ \"$arg\" = push ]; then /usr/bin/git \"$@\" || exit 128; exit 128; fi; done\nexec /usr/bin/git \"$@\"\n".as_slice()
   } else {
     script.as_slice()
-  };
+  });
   fs::write(&guarded, script).unwrap();
   fs::set_permissions(&guarded, fs::Permissions::from_mode(0o700)).unwrap();
   plugin.config.git_path = guarded;
@@ -484,7 +1147,18 @@ async fn captured_publication(lose_push_response: bool) {
       candidate.clone(),
     ),
     ("GET", "/repos/owner/repository/pulls?", 200, serde_json::json!([])),
-    ("POST", "/repos/owner/repository/pulls", 201, review.clone()),
+    (
+      "POST",
+      "/repos/owner/repository/pulls",
+      201,
+      if stall_body {
+        serde_json::json!({"stall_body": true})
+      } else if post_returns_number {
+        review.clone()
+      } else {
+        serde_json::Value::Null
+      },
+    ),
     ("GET", "/repos/owner/repository/git/ref/heads/main", 200, base),
     (
       "GET",
@@ -494,11 +1168,26 @@ async fn captured_publication(lose_push_response: bool) {
     ),
     (
       "GET",
-      "/repos/owner/repository/pulls?",
+      if confirm_by_number {
+        "/repos/owner/repository/pulls/23"
+      } else {
+        "/repos/owner/repository/pulls?"
+      },
       200,
-      serde_json::json!([review]),
+      if confirm_by_number {
+        let mut edited = review;
+        edited["body"] = serde_json::json!("Replaced by the reviewer");
+        edited
+      } else {
+        serde_json::json!([review])
+      },
     ),
   ]);
+  if matches!(reply, PublicationReply::DelayedReview) {
+    let after_create = replies.len() - 3;
+    replies.extend_from_within(after_create..);
+    replies[after_create + 2].3 = serde_json::json!([]);
+  }
   let (endpoint, served) = forge_server(replies).await;
   plugin.config.api_base = endpoint;
   let request = Request {
@@ -507,16 +1196,27 @@ async fn captured_publication(lose_push_response: bool) {
     command: Command::Publish(intent.clone()),
   };
   if lose_push_response {
-    let ambiguous = plugin.execute(&request, CancellationToken::new()).await;
-    assert!(
-      matches!(
-        ambiguous,
-        Outcome::Failure(Failure {
-          class: FailureClass::Transient,
-          ..
-        })
-      ),
-      "a lost Git acknowledgment must stay recoverable: {ambiguous:?}"
+    let ambiguous = plugin
+      .execute_delivery(
+        &request,
+        CancellationToken::new(),
+        DeliveryExecution {
+          separate_write_ack,
+          recovery_details,
+          ..Default::default()
+        },
+      )
+      .await;
+    let Outcome::Failure(failure) = ambiguous else {
+      panic!("a lost Git acknowledgment must stay recoverable: {ambiguous:?}");
+    };
+    assert_eq!(
+      serde_json::to_value(failure.class).unwrap(),
+      if separate_write_ack || recovery_details {
+        "before_write_transient"
+      } else {
+        "transient"
+      }
     );
     assert_eq!(
       git(
@@ -526,7 +1226,48 @@ async fn captured_publication(lose_push_response: bool) {
       intent.candidate_revision
     );
   }
-  let result = plugin.execute(&request, CancellationToken::new()).await;
+  let result = plugin
+    .execute_delivery(
+      &request,
+      CancellationToken::new(),
+      DeliveryExecution {
+        separate_write_ack,
+        recovery_details,
+        report_interruption: stall_body,
+      },
+    )
+    .await;
+  let result = if separate_write_ack || matches!(reply, PublicationReply::DelayedReview) {
+    if separate_write_ack {
+      assert_eq!(
+        result,
+        Outcome::WriteAccepted {
+          delivery_id: intent.delivery_id.clone(),
+          review_identity: post_returns_number.then(|| "23".to_owned())
+        }
+      );
+    } else {
+      assert_eq!(result, failure(FailureClass::Transient));
+    }
+    let observe = if confirm_by_number {
+      Request {
+        protocol_version: octacity_delivery_protocol::PUBLICATION_CONFIRMATION_PROTOCOL_VERSION,
+        command: Command::ConfirmPublication {
+          intent: intent.clone(),
+          review_identity: "23".into(),
+        },
+        ..request
+      }
+    } else {
+      Request {
+        command: Command::Observe(intent.clone()),
+        ..request
+      }
+    };
+    plugin.execute(&observe, CancellationToken::new()).await
+  } else {
+    result
+  };
   let Outcome::Observed(receipt) = result else {
     panic!("accepted candidate must be published: {result:?}")
   };
@@ -545,7 +1286,16 @@ async fn captured_publication(lose_push_response: bool) {
 }
 
 #[tokio::test]
-async fn repairs_review_metadata_under_the_same_observed_identity_without_another_pr() {
+async fn an_empty_repair_response_still_confirms_the_same_review_identity() {
+  repair_publication(false).await;
+}
+
+#[tokio::test]
+async fn hosted_repair_acknowledges_the_original_pr_before_reading_it() {
+  repair_publication(true).await;
+}
+
+async fn repair_publication(separate_write_ack: bool) {
   let (root, mut plugin, mut intent) = fixture();
   captured_candidate(root.path(), &mut plugin, &mut intent);
   git(
@@ -573,7 +1323,12 @@ async fn repairs_review_metadata_under_the_same_observed_identity_without_anothe
       candidate.clone(),
     ),
     ("GET", "/repos/owner/repository/pulls?", 200, serde_json::json!([old])),
-    ("PATCH", "/repos/owner/repository/pulls/23", 200, repaired.clone()),
+    (
+      "PATCH",
+      "/repos/owner/repository/pulls/23",
+      200,
+      serde_json::Value::Null,
+    ),
     ("GET", "/repos/owner/repository/git/ref/heads/main", 200, base),
     (
       "GET",
@@ -590,16 +1345,37 @@ async fn repairs_review_metadata_under_the_same_observed_identity_without_anothe
   ])
   .await;
   plugin.config.api_base = endpoint;
+  let request = Request {
+    protocol_version: 1,
+    request_id: "repair-metadata".into(),
+    command: Command::Publish(intent.clone()),
+  };
   let result = plugin
-    .execute(
-      &Request {
-        protocol_version: 1,
-        request_id: "repair-metadata".into(),
-        command: Command::Publish(intent),
-      },
+    .execute_delivery(
+      &request,
       CancellationToken::new(),
+      DeliveryExecution {
+        separate_write_ack,
+        ..Default::default()
+      },
     )
     .await;
+  let result = if separate_write_ack {
+    assert_eq!(
+      result,
+      Outcome::WriteAccepted {
+        delivery_id: intent.delivery_id.clone(),
+        review_identity: Some("23".into()),
+      }
+    );
+    let read = Request {
+      command: Command::Observe(intent),
+      ..request
+    };
+    plugin.execute(&read, CancellationToken::new()).await
+  } else {
+    result
+  };
   assert!(matches!(result,Outcome::Observed(receipt) if receipt.review.as_ref().unwrap().identity=="23"));
   tokio::time::timeout(std::time::Duration::from_secs(2), served)
     .await

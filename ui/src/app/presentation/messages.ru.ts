@@ -2265,7 +2265,7 @@ export const ruMessages = {
   'factory.noDelivery': 'Доставка не зафиксирована',
   'factory.actualConsumption': 'Фактическое потребление Run',
   'factory.budgetUsageLimit':
-    'Учтённый расход / общий бюджет всего Run, а не отдельного шага. Расход текущих шагов может быть ещё не учтён. Отсутствие данных не означает нулевой расход.',
+    'Расход / бюджет Run. Расход активных шагов может появиться позже. Для неизвестных значений нет измерений.',
   'factory.budgetAttempts': 'Попытки',
   'factory.budgetTokens': 'Токены',
   'factory.budgetCost': 'Стоимость, микроединицы',
@@ -2401,6 +2401,22 @@ export const ruMessages = {
     'Некорректный заголовок или описание pull request.',
   'factory.publicationFailure.publication_conflict':
     'Состояние репозитория конфликтует с подготовленным pull request.',
+  'factory.publicationTimeout': 'Истекло время операции «{operation}».',
+  'factory.publicationUnconfirmed': 'Публикацию не удалось подтвердить.',
+  'factory.publicationPreparation.directory_unavailable':
+    'Закрытый каталог для входных файлов публикации недоступен.',
+  'factory.publicationPreparation.artifact_size_limit':
+    'Общий размер входных файлов публикации превышает допустимый предел.',
+  'factory.prNotSent': 'PR не отправлен. Нет времени на подтверждение.',
+  'factory.publicationPhase.adapter': 'ожидание ответа провайдера',
+  'factory.publicationPhase.prepare_candidate': 'подготовка кандидата',
+  'factory.publicationPhase.fetch_base': 'загрузка базового коммита',
+  'factory.publicationPhase.read_base_ref': 'чтение базовой ветки',
+  'factory.publicationPhase.read_candidate_ref': 'чтение ветки кандидата',
+  'factory.publicationPhase.read_pull_request': 'чтение pull request',
+  'factory.publicationPhase.push_branch': 'отправка ветки кандидата',
+  'factory.publicationPhase.create_pull_request': 'создание pull request',
+  'factory.publicationPhase.update_pull_request': 'обновление pull request',
   'factory.openStepDiagnostics': 'Открыть диагностику шага',
   'factory.runStopped':
     'Запуск остановлен из-за ошибки шага. Откройте этот шаг: повторите его, если это разрешено, или отмените запуск.',
@@ -2493,7 +2509,6 @@ export const ruMessages = {
   'factory.cancellationRequested': 'Отмена запрошена.',
   'factory.commandRecorded': 'Команда записана.',
   'factory.runDiagnostics': 'Диагностика запуска',
-  'factory.authoritativeRun': 'Состояние, кандидат и решения ниже зафиксированы сервером.',
   'factory.pinnedClosure': 'Закреплённое замыкание определений',
   'factory.pinnedNodes': 'Закреплённые узлы',
   'factory.diagnosticCollection': 'Раздел диагностики',

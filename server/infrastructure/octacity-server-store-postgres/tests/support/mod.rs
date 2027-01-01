@@ -62,18 +62,9 @@ impl TestDatabase {
   }
 
   #[allow(dead_code)]
-  pub async fn release_blocker_at(
-    &self,
-    mut blocker: sqlx::Transaction<'_, sqlx::Postgres>,
-    until: i64,
-    origin: Option<octacity_server_factory::FactoryRunId>,
-  ) -> Result<(), sqlx::Error> {
+  pub async fn wait_for_blocked_backend(&self, pid: i32) {
     use std::time::Duration;
 
-    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-      .fetch_one(&mut *blocker)
-      .await
-      .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
       loop {
         let waiting: bool = sqlx::query_scalar(
@@ -91,6 +82,20 @@ impl TestDatabase {
     })
     .await
     .expect("the operation must reach the held row lock");
+  }
+
+  #[allow(dead_code)]
+  pub async fn release_blocker_at(
+    &self,
+    mut blocker: sqlx::Transaction<'_, sqlx::Postgres>,
+    until: i64,
+    origin: Option<octacity_server_factory::FactoryRunId>,
+  ) -> Result<(), sqlx::Error> {
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+      .fetch_one(&mut *blocker)
+      .await
+      .unwrap();
+    self.wait_for_blocked_backend(pid).await;
     let order = if let Some(origin) = origin {
       sqlx::query("SELECT id FROM factory_runs WHERE id=$1 FOR UPDATE NOWAIT")
         .bind(origin.as_uuid())
@@ -172,7 +177,8 @@ impl TestDatabase {
       .execute(&mut admin)
       .await
       .expect("create disposable PostgreSQL database");
-    let pool = PgPool::connect_with(base_options.database(&name))
+    let pool = octacity_server_store_postgres::factory_pool_options()
+      .connect_with(base_options.database(&name))
       .await
       .expect("connect to disposable PostgreSQL database");
     Self { pool, admin, name }

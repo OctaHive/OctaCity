@@ -12,7 +12,7 @@ mod recovery;
 mod snapshot;
 mod transition;
 
-use std::str::FromStr;
+use std::{collections::BTreeMap, str::FromStr};
 
 use octacity_server_domain::{ArtifactId, EntityKind, Timestamp};
 use octacity_server_factory::{
@@ -20,9 +20,9 @@ use octacity_server_factory::{
   FactoryRunId, FactoryRunState, FactoryRunVersion, NodeAttemptId, WorkEnvelope,
 };
 use octacity_server_store::{
-  AuditActorKind, FactoryArtifactRole, FactoryAuditFact, FactoryBudgetRecord, FactoryLifecycleCheckpoint,
-  FactoryOutboxRecord, FactoryOutboxState, FactoryRunClaimRecord, FactoryRunCurrentProjection, StoreError,
-  StoreInputError, StoreOperation,
+  AuditActorKind, ClaimFactoryRun, FactoryActionRecovery, FactoryArtifactRole, FactoryAuditFact, FactoryBudgetRecord,
+  FactoryLifecycleCheckpoint, FactoryOutboxRecord, FactoryOutboxState, FactoryRunClaimRecord,
+  FactoryRunCurrentProjection, StoreError, StoreInputError, StoreOperation,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -33,7 +33,7 @@ use crate::{
   discovery::{positive, timestamp},
 };
 
-pub(crate) use claim::{claim, claim_batch};
+pub(crate) use claim::{claim, claim_batch, try_claim, yield_claim};
 pub(crate) use control::apply_control;
 pub(crate) use diagnostics::list_diagnostics;
 pub(crate) use history::{append_history, history_rows};
@@ -136,6 +136,8 @@ struct LifecycleDocument {
   awaiting_terminal_usage: Option<NodeAttemptId>,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   unavailable_executions: Vec<NodeAttemptId>,
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  recovering_actions: BTreeMap<NodeAttemptId, FactoryActionRecovery>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   input_rejection: Option<octacity_server_store::FactoryFlowInputRejection>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -168,6 +170,12 @@ struct LockedRun {
   lifecycle: FactoryLifecycleCheckpoint,
 }
 
+impl LockedRun {
+  fn has_publication_ack(&self) -> bool {
+    self.lifecycle.acknowledged_publications().next().is_some()
+  }
+}
+
 #[derive(Clone, FromRow)]
 struct OutboxRow {
   id: Vec<u8>,
@@ -197,6 +205,18 @@ struct FactoryAuditRow {
   request_identity_digest: Vec<u8>,
   outcome: String,
   recorded_at_millis: i64,
+}
+
+async fn locked_observation_time(
+  transaction: &mut Transaction<'_, Postgres>,
+  at: Timestamp,
+) -> Result<Timestamp, StoreError> {
+  let now: i64 = sqlx::query_scalar("SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT")
+    .fetch_one(&mut **transaction)
+    .await
+    .map_err(unavailable)?;
+  let now = Timestamp::from_unix_millis(now).map_err(|_| StoreError::Unavailable)?;
+  Ok(now.max(at))
 }
 
 async fn lock_run(transaction: &mut Transaction<'_, Postgres>, run_id: FactoryRunId) -> Result<LockedRun, StoreError> {
@@ -275,6 +295,7 @@ fn decode_locked_run(run_id: FactoryRunId, row: LockedRunRow) -> Result<LockedRu
     progress,
     awaiting_terminal_usage,
     unavailable_executions,
+    recovering_actions,
     input_rejection,
     flow_failure,
   } = row.lifecycle.0;
@@ -297,6 +318,7 @@ fn decode_locked_run(run_id: FactoryRunId, row: LockedRunRow) -> Result<LockedRu
       progress,
       awaiting_terminal_usage,
       unavailable_executions,
+      recovering_actions,
       input_rejection,
       flow_failure,
       cancellation_requested: row.cancellation_requested,
@@ -309,17 +331,38 @@ async fn read_claim(
   transaction: &mut Transaction<'_, Postgres>,
   id: FactoryDigest,
 ) -> Result<Option<FactoryRunClaimRecord>, StoreError> {
-  let row: Option<(uuid::Uuid, String, Vec<u8>, i64, i64)> = sqlx::query_as(
-    "SELECT run_id, owner, fence, \
-            FLOOR(EXTRACT(EPOCH FROM claimed_at) * 1000)::BIGINT, \
-            FLOOR(EXTRACT(EPOCH FROM expires_at) * 1000)::BIGINT \
-     FROM factory_run_claims WHERE id = $1",
+  Ok(
+    read_claim_with_mode(transaction, id, false)
+      .await?
+      .map(|(claim, _)| claim),
+  )
+}
+
+async fn read_claim_with_mode(
+  transaction: &mut Transaction<'_, Postgres>,
+  id: FactoryDigest,
+  has_publication_ack: bool,
+) -> Result<Option<(FactoryRunClaimRecord, bool)>, StoreError> {
+  let row: Option<(uuid::Uuid, String, Vec<u8>, i64, i64, bool)> = sqlx::query_as(
+    "SELECT claim.run_id, claim.owner, claim.fence, \
+            FLOOR(EXTRACT(EPOCH FROM claim.claimed_at) * 1000)::BIGINT, \
+            FLOOR(EXTRACT(EPOCH FROM claim.expires_at) * 1000)::BIGINT, \
+            CASE WHEN $2 THEN EXISTS (SELECT 1 FROM factory_audit_links AS audit \
+              WHERE audit.run_id = claim.run_id AND audit.operation = $3 AND audit.request_identity_digest = claim.id) \
+              ELSE false END \
+     FROM factory_run_claims AS claim WHERE claim.id = $1",
   )
   .bind(id.as_bytes().as_slice())
+  .bind(has_publication_ack)
+  .bind(ClaimFactoryRun::PUBLICATION_CONFIRMATION_OPERATION)
   .fetch_optional(&mut **transaction)
   .await
   .map_err(unavailable)?;
-  row.map(decode_claim).transpose()
+  row
+    .map(|(run, owner, fence, claimed, expires, confirmation)| {
+      Ok((decode_claim((run, owner, fence, claimed, expires))?, confirmation))
+    })
+    .transpose()
 }
 
 fn decode_claim(row: (uuid::Uuid, String, Vec<u8>, i64, i64)) -> Result<FactoryRunClaimRecord, StoreError> {
@@ -340,10 +383,36 @@ async fn insert_claim(
   run_id: FactoryRunId,
   record: &FactoryRunClaimRecord,
 ) -> Result<(), StoreError> {
-  sqlx::query(
+  if !try_insert_claim(transaction, run_id, record, ClaimInsertion::Direct).await? {
+    return Err(StoreError::Unavailable);
+  }
+  Ok(())
+}
+
+enum ClaimInsertion {
+  Direct,
+  Batch,
+}
+
+async fn try_insert_claim(
+  transaction: &mut Transaction<'_, Postgres>,
+  run_id: FactoryRunId,
+  record: &FactoryRunClaimRecord,
+  insertion: ClaimInsertion,
+) -> Result<bool, StoreError> {
+  let inserted = sqlx::query(
     "INSERT INTO factory_run_claims (id, run_id, owner, fence, claimed_at, expires_at) \
-     VALUES ($1, $2, $3, $4, to_timestamp($5::double precision / 1000.0), \
-             to_timestamp($6::double precision / 1000.0))",
+     SELECT $1, $2, $3, $4, to_timestamp($5::double precision / 1000.0), \
+            to_timestamp($6::double precision / 1000.0) \
+     WHERE NOT $7 OR NOT EXISTS ( \
+       SELECT 1 FROM factory_run_claims AS prior \
+       WHERE prior.run_id = $2 AND prior.owner = $3 \
+         AND prior.claimed_at = to_timestamp($5::double precision / 1000.0) \
+         AND prior.expires_at = to_timestamp($6::double precision / 1000.0) \
+         AND NOT EXISTS (SELECT 1 FROM factory_audit_links AS audit WHERE audit.run_id = prior.run_id \
+           AND audit.operation = $8 AND audit.request_identity_digest = prior.id) \
+     ) \
+     ON CONFLICT (id) DO NOTHING",
   )
   .bind(record.id.as_bytes().as_slice())
   .bind(run_id.as_uuid())
@@ -351,10 +420,12 @@ async fn insert_claim(
   .bind(record.claim.fence().digest().as_bytes().as_slice())
   .bind(record.claim.claimed_at().unix_millis())
   .bind(record.claim.expires_at().unix_millis())
+  .bind(matches!(insertion, ClaimInsertion::Batch))
+  .bind(ClaimFactoryRun::PUBLICATION_CONFIRMATION_OPERATION)
   .execute(&mut **transaction)
   .await
   .map_err(unavailable)?;
-  Ok(())
+  Ok(inserted.rows_affected() == 1)
 }
 
 pub(crate) async fn insert_audit(
@@ -600,4 +671,44 @@ const fn conflict() -> StoreError {
 
 fn version_number(version: FactoryRunVersion) -> Result<i64, StoreError> {
   i64::try_from(version.get()).map_err(|_| StoreError::Unavailable)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use octacity_server_factory::{FactoryPublicationPhase, FlowResultRejection};
+  use serde_json::json;
+
+  #[test]
+  fn lifecycle_documents_preserve_legacy_checkpoints_and_round_trip_action_recovery() {
+    let legacy = json!({"progress": {"FlowRunning": {"root": "11111111-1111-4111-8111-111111111111"}}});
+    let document: LifecycleDocument = serde_json::from_value(legacy.clone()).unwrap();
+    assert!(document.recovering_actions.is_empty());
+    assert_eq!(serde_json::to_value(document).unwrap(), legacy);
+
+    let id = "22222222-2222-4222-8222-222222222222";
+    let attempt: NodeAttemptId = serde_json::from_value(json!(id)).unwrap();
+    let mut saved = legacy;
+    saved["recovering_actions"] = json!({(id): {"kind":"publication_timed_out", "phase":"push_branch"}});
+    let document: LifecycleDocument = serde_json::from_value(saved.clone()).unwrap();
+    assert!(!document.recovering_actions[&attempt].requires_write_confirmation());
+    assert_eq!(
+      document.recovering_actions.get(&attempt).map(|state| &state.rejection),
+      Some(&FlowResultRejection::PublicationTimedOut {
+        phase: FactoryPublicationPhase::PushBranch,
+      }),
+    );
+    assert_eq!(serde_json::to_value(document).unwrap(), saved);
+
+    saved["recovering_actions"][id] = json!({
+      "kind":"publication_unconfirmed", "write_may_have_applied":true, "retry_at":3000
+    });
+    let document: LifecycleDocument = serde_json::from_value(saved.clone()).unwrap();
+    assert!(document.recovering_actions[&attempt].requires_write_confirmation());
+    assert_eq!(
+      document.recovering_actions[&attempt].retry_at.unwrap().unix_millis(),
+      3000
+    );
+    assert_eq!(serde_json::to_value(document).unwrap(), saved);
+  }
 }

@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction, types::Json};
 
 use super::{
-  conflict, digest, insert_audit,
-  snapshot::read_snapshot_in_transaction,
+  conflict, digest, insert_audit, lock_run,
+  snapshot::restore_snapshot,
   transition::{insert_budget, insert_lifecycle},
   version_number,
 };
@@ -47,8 +47,11 @@ pub(crate) async fn apply_control(
       return Ok(outcome);
     }
   };
-  let snapshot = read_snapshot_in_transaction(&mut transaction, request.run_id).await?;
-  let (count, _) = super::snapshot::snapshot_record_counts(&mut transaction, request.run_id).await?;
+  let locked = lock_run(&mut transaction, request.run_id).await?;
+  if super::publication_checkpoint::review_handoff_active(&mut transaction, request.run_id).await? {
+    return Err(conflict());
+  }
+  let (snapshot, count) = restore_snapshot(&mut transaction, request.run_id, locked).await?;
   let change = prepare_factory_run_control(&snapshot, &request, &context, count)?;
   if let Some(role) = &change.selected_role {
     crate::factory::authoring::factory_role_deletion::require_roles_available(

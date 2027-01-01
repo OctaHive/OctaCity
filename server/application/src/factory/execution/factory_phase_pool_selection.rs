@@ -53,7 +53,7 @@ impl<S: FactoryPhasePoolStore> FactoryPhasePoolCoordination for FactoryPhasePool
     for policy in &policies {
       let bytes = serde_json::to_vec(&(policy, owner, at, expires, &self.capabilities, remaining))
         .map_err(|_| StoreError::Unavailable)?;
-      let selected = self
+      let selected = match self
         .store
         .select_phase_ready(SelectPhasePool {
           policy_digest: *policy,
@@ -64,9 +64,15 @@ impl<S: FactoryPhasePoolStore> FactoryPhasePoolCoordination for FactoryPhasePool
           capabilities: self.capabilities.clone(),
           limit: remaining,
         })
-        .await?;
+        .await
+      {
+        Ok(selected) => selected.len(),
+        // A contended capacity decision is retried in this policy's next pass.
+        Err(StoreError::CapacityUnavailable) => 0,
+        Err(error) => return Err(error),
+      };
       remaining = remaining
-        .checked_sub(u16::try_from(selected.len()).map_err(|_| StoreError::Unavailable)?)
+        .checked_sub(u16::try_from(selected).map_err(|_| StoreError::Unavailable)?)
         .ok_or(StoreError::Unavailable)?;
       last_processed = Some(*policy);
       if remaining == 0 {

@@ -2248,7 +2248,7 @@ export const enMessages = {
   'factory.noDelivery': 'No recorded delivery',
   'factory.actualConsumption': 'Actual Run consumption',
   'factory.budgetUsageLimit':
-    'Recorded usage / admitted budget for the whole Run, not one step. Running steps may not be accounted for yet. Unknown usage is not zero.',
+    'Usage / admitted budget for the whole Run. Active steps can report later. Unknown usage is unmeasured.',
   'factory.budgetAttempts': 'Attempts',
   'factory.budgetTokens': 'Tokens',
   'factory.budgetCost': 'Cost, micro-units',
@@ -2387,6 +2387,22 @@ export const enMessages = {
     'The pull request title or description is invalid.',
   'factory.publicationFailure.publication_conflict':
     'The repository state conflicts with the prepared pull request.',
+  'factory.publicationTimeout': 'Publication timed out while {operation}.',
+  'factory.publicationUnconfirmed': 'Publication could not be confirmed.',
+  'factory.publicationPreparation.directory_unavailable':
+    'The private directory for publication inputs is unavailable.',
+  'factory.publicationPreparation.artifact_size_limit':
+    'The combined size of the publication inputs exceeds the allowed limit.',
+  'factory.prNotSent': 'PR not sent. No time to confirm.',
+  'factory.publicationPhase.adapter': 'waiting for the repository provider',
+  'factory.publicationPhase.prepare_candidate': 'preparing the candidate',
+  'factory.publicationPhase.fetch_base': 'fetching the base commit',
+  'factory.publicationPhase.read_base_ref': 'reading the base branch',
+  'factory.publicationPhase.read_candidate_ref': 'reading the candidate branch',
+  'factory.publicationPhase.read_pull_request': 'reading the pull request',
+  'factory.publicationPhase.push_branch': 'pushing the candidate branch',
+  'factory.publicationPhase.create_pull_request': 'creating the pull request',
+  'factory.publicationPhase.update_pull_request': 'updating the pull request',
   'factory.openStepDiagnostics': 'Open step diagnostics',
   'factory.runStopped':
     'Run stopped because a step failed. Review the failed step; retry it if permitted, or cancel this Run.',
@@ -2477,7 +2493,6 @@ export const enMessages = {
   'factory.cancellationRequested': 'Cancellation requested.',
   'factory.commandRecorded': 'Command recorded.',
   'factory.runDiagnostics': 'Run diagnostics',
-  'factory.authoritativeRun': 'State, candidate and decisions below are recorded by the server.',
   'factory.pinnedClosure': 'Pinned definition closure',
   'factory.pinnedNodes': 'Pinned nodes',
   'factory.diagnosticCollection': 'Diagnostic collection',

@@ -575,14 +575,16 @@ impl NodeAttempt {
     let claimed_at = owner.claim().claimed_at();
     claimed_at >= self.claim().expires_at()
       || (claimed_at >= self.claim().claimed_at()
-        && (owner.owner() == self.owner() || self.node_kind() == crate::FlowNodeKind::HumanGate))
+        && (owner.owner() == self.owner()
+          || matches!(
+            self.node_kind(),
+            crate::FlowNodeKind::HumanGate | crate::FlowNodeKind::TrustedAction
+          )))
   }
 
-  /// Verifies the worker's lease against the attempt's original ownership.
-  /// The current Run owner can observe a HumanGate immediately because its result
-  /// comes from a durable operator response and there is no external execution to take over.
-  /// Other nodes require the same worker or a successor after expiry. The durable
-  /// Flow owner must still verify that the presented fence is the current one.
+  /// Validates the observer's ownership for a retained receipt. HumanGate and
+  /// TrustedAction receipts can belong to a successor before the original expiry.
+  /// Live reconciliation additionally verifies the current fence and any action handoff.
   pub fn verify_observer(&self, owner: &FactoryClaimOwnership, at: Timestamp) -> Result<(), FactoryError> {
     if !self.accepts_completion_owner(owner) {
       return Err(FactoryError::InvalidReference {
@@ -590,6 +592,26 @@ impl NodeAttempt {
       });
     }
     owner.claim().verify_fence(owner.claim().fence(), at)
+  }
+
+  /// Validates a live observation against the original lease and the retained
+  /// recovery checkpoint. The caller must verify the current Run fence separately.
+  pub fn verify_reconciliation_observer(
+    &self,
+    owner: &FactoryClaimOwnership,
+    at: Timestamp,
+    recovering: bool,
+  ) -> Result<(), FactoryError> {
+    if self.node_kind() == crate::FlowNodeKind::TrustedAction
+      && owner.owner() != self.owner()
+      && owner.claim().claimed_at() < self.claim().expires_at()
+      && !recovering
+    {
+      return Err(FactoryError::InvalidReference {
+        relationship: "Node Attempt action recovery",
+      });
+    }
+    self.verify_observer(owner, at)
   }
 
   /// Returns the losslessly preserved Node Attempt identity.

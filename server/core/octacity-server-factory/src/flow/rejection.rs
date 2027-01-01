@@ -39,6 +39,75 @@ pub enum FlowResultRejection {
   ValidationInputsUnavailable,
   /// The verified report could no longer qualify a result at observation time.
   ValidationEvidenceExpired,
+  /// The trusted publication operation exceeded its deadline.
+  PublicationTimedOut {
+    /// The publication stage that exhausted its time budget.
+    phase: FactoryPublicationPhase,
+  },
+  /// Local staging failed while preparing the inputs to the publication command.
+  PublicationPreparationFailed {
+    /// Safe cause that requires no local paths or artifact contents.
+    failure: FactoryPublicationPreparationFailure,
+  },
+  /// The original publication result is still unknown after a read-back attempt.
+  PublicationUnconfirmed,
+}
+
+/// Local preparation failures that cannot be attributed to the candidate proof.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FactoryPublicationPreparationFailure {
+  /// The installed private directory or an existing staged file is inaccessible.
+  DirectoryUnavailable,
+  /// The retained inputs exceed the permitted size.
+  ArtifactSizeLimit,
+}
+
+impl FactoryPublicationPreparationFailure {
+  /// Complete public vocabulary used by the API schema.
+  pub const ALL: [Self; 2] = [Self::DirectoryUnavailable, Self::ArtifactSizeLimit];
+}
+
+/// Secret-free publication stages exposed by Run diagnostics.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FactoryPublicationPhase {
+  /// The adapter did not report a specific operation.
+  Adapter,
+  /// Dispatch was refused because the remaining time could not fit confirmation.
+  ConfirmationWindow,
+  /// Preparing or verifying the local candidate.
+  PrepareCandidate,
+  /// Fetching the pinned base commit.
+  FetchBase,
+  /// Reading the base branch ref.
+  ReadBaseRef,
+  /// Reading the candidate branch ref.
+  ReadCandidateRef,
+  /// Reading the pull request.
+  ReadPullRequest,
+  /// Pushing the verified candidate branch.
+  PushBranch,
+  /// Creating the pull request.
+  CreatePullRequest,
+  /// Updating the existing pull request's managed metadata.
+  UpdatePullRequest,
+}
+
+impl FactoryPublicationPhase {
+  /// Complete public vocabulary used by the API schema.
+  pub const ALL: [Self; 10] = [
+    Self::Adapter,
+    Self::ConfirmationWindow,
+    Self::PrepareCandidate,
+    Self::FetchBase,
+    Self::ReadBaseRef,
+    Self::ReadCandidateRef,
+    Self::ReadPullRequest,
+    Self::PushBranch,
+    Self::CreatePullRequest,
+    Self::UpdatePullRequest,
+  ];
 }
 
 impl FlowResultRejection {
@@ -56,7 +125,10 @@ impl FlowResultRejection {
       | Self::PrReworkVerificationUnavailable
       | Self::PrReworkVerificationMismatch
       | Self::ValidationInputsUnavailable
-      | Self::ValidationEvidenceExpired => true,
+      | Self::ValidationEvidenceExpired
+      | Self::PublicationTimedOut { .. }
+      | Self::PublicationPreparationFailed { .. }
+      | Self::PublicationUnconfirmed => true,
       Self::StringBytes {
         minimum,
         maximum,

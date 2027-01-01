@@ -4,6 +4,7 @@ use crate::ApplicationError;
 use async_trait::async_trait;
 use octacity_server_domain::Timestamp;
 use octacity_server_factory::*;
+use octacity_server_store::{FactoryActionRecovery, FactoryPublicationWrite};
 use std::sync::Arc;
 
 /// Scoped plugin input with no parent transcript, credentials or routing authority.
@@ -40,6 +41,8 @@ pub struct FactoryFlowActionRequest<'a> {
   pub claim_fence: FactoryClaimFence,
   /// Trusted observation time used to enforce input validity before effects.
   pub observed_at: Timestamp,
+  /// Retained observations for the same attempt, when recovering a publication.
+  pub recovery: Option<&'a FactoryActionRecovery>,
 }
 
 /// Trusted plugin execution facts; the Flow validates the declared outcome again.
@@ -62,6 +65,11 @@ pub struct FactoryFlowActionObservation {
 pub trait FactoryFlowActionPlugin: Send + Sync {
   /// Returns the exact installed plugin version and content identity.
   fn identity(&self) -> ImmutableReference;
+  /// Checks dependencies that must be wired before the action is installed.
+  fn validate_installation(&self) -> Result<(), ApplicationError> {
+    Ok(())
+  }
+
   /// Validates action parameters and every possible result before external effects.
   fn validate(&self, binding: &FlowActionBinding, outcomes: &[FlowOutcomeDefinition]) -> Result<(), ApplicationError>;
   /// Stops or observes only the original operation; never dispatches an absent one.
@@ -71,11 +79,30 @@ pub trait FactoryFlowActionPlugin: Send + Sync {
     request: FactoryFlowActionRequest<'_>,
     requested_at: Timestamp,
   ) -> Result<Option<BudgetUsage>, ApplicationError>;
+
+  /// Stops or observes the action with the same frozen proofs used to execute it.
+  async fn cancel_in_snapshot(
+    &self,
+    request: FactoryFlowActionRequest<'_>,
+    requested_at: Timestamp,
+    _snapshot: crate::FactoryActionSnapshot<'_>,
+  ) -> Result<Option<BudgetUsage>, ApplicationError> {
+    self.cancel(request, requested_at).await
+  }
   /// Executes idempotently within the supplied permissions, budget and deadline.
   async fn execute(
     &self,
     request: FactoryFlowActionRequest<'_>,
   ) -> Result<FactoryFlowActionObservation, ApplicationError>;
+
+  /// Executes or recovers using the owner-verified snapshot when persisted proofs are needed.
+  async fn execute_in_snapshot(
+    &self,
+    request: FactoryFlowActionRequest<'_>,
+    _snapshot: crate::FactoryActionSnapshot<'_>,
+  ) -> Result<FactoryFlowActionObservation, ApplicationError> {
+    self.execute(request).await
+  }
 }
 
 /// Validates a generic attempt and invokes its exact installed action plugin.
@@ -151,37 +178,92 @@ impl FactoryFlowActionAdapter {
       authority_expires_at: request.ownership.claim().expires_at(),
       claim_fence: request.ownership.claim().fence(),
       observed_at: request.observed_at,
+      recovery: None,
     })
   }
 }
 
 #[async_trait]
 impl crate::FactoryNodeExecutor for FactoryFlowActionAdapter {
+  fn validate_installation(&self) -> Result<(), ApplicationError> {
+    self.plugin.validate_installation()
+  }
+
   async fn cancel(
     &self,
     request: crate::FactoryNodeExecutionRequest<'_>,
     requested_at: Timestamp,
   ) -> Result<crate::FactoryNodeCancellationStep, ApplicationError> {
-    if requested_at > request.observed_at {
-      return Err(ApplicationError::invalid());
-    }
-    let scoped = self.scoped_request(&request, false)?;
-    match self.plugin.cancel(scoped, requested_at).await? {
-      None => Ok(crate::FactoryNodeCancellationStep::Waiting { execution: None }),
-      Some(usage) if usage.attempts == 0 => Ok(crate::FactoryNodeCancellationStep::Stopped { execution: None, usage }),
-      Some(_) => Err(ApplicationError::invalid()),
-    }
+    self.cancel_action(request, requested_at, None).await
+  }
+
+  async fn cancel_in_snapshot(
+    &self,
+    request: crate::FactoryNodeExecutionRequest<'_>,
+    requested_at: Timestamp,
+    snapshot: crate::FactoryActionSnapshot<'_>,
+  ) -> Result<crate::FactoryNodeCancellationStep, ApplicationError> {
+    self.cancel_action(request, requested_at, Some(snapshot)).await
   }
 
   async fn observe(
     &self,
     request: crate::FactoryNodeExecutionRequest<'_>,
   ) -> Result<crate::FactoryNodeExecutionStep, ApplicationError> {
+    self.observe_action(request, None, None).await
+  }
+
+  async fn observe_recovery(
+    &self,
+    request: crate::FactoryNodeExecutionRequest<'_>,
+    recovery: &FactoryActionRecovery,
+  ) -> Result<crate::FactoryNodeExecutionStep, ApplicationError> {
+    self.observe_action(request, Some(recovery), None).await
+  }
+
+  async fn observe_in_snapshot(
+    &self,
+    request: crate::FactoryNodeExecutionRequest<'_>,
+    recovery: Option<&FactoryActionRecovery>,
+    snapshot: crate::FactoryActionSnapshot<'_>,
+  ) -> Result<crate::FactoryNodeExecutionStep, ApplicationError> {
+    self.observe_action(request, recovery, Some(snapshot)).await
+  }
+}
+
+impl FactoryFlowActionAdapter {
+  async fn cancel_action(
+    &self,
+    request: crate::FactoryNodeExecutionRequest<'_>,
+    requested_at: Timestamp,
+    snapshot: Option<crate::FactoryActionSnapshot<'_>>,
+  ) -> Result<crate::FactoryNodeCancellationStep, ApplicationError> {
+    if requested_at > request.observed_at {
+      return Err(ApplicationError::invalid());
+    }
+    let scoped = self.scoped_request(&request, false)?;
+    let usage = match snapshot {
+      Some(snapshot) => self.plugin.cancel_in_snapshot(scoped, requested_at, snapshot).await?,
+      None => self.plugin.cancel(scoped, requested_at).await?,
+    };
+    match usage {
+      None => Ok(crate::FactoryNodeCancellationStep::Waiting { execution: None }),
+      Some(usage) if usage.attempts == 0 => Ok(crate::FactoryNodeCancellationStep::Stopped { execution: None, usage }),
+      Some(_) => Err(ApplicationError::invalid()),
+    }
+  }
+
+  async fn observe_action(
+    &self,
+    request: crate::FactoryNodeExecutionRequest<'_>,
+    recovery: Option<&FactoryActionRecovery>,
+    snapshot: Option<crate::FactoryActionSnapshot<'_>>,
+  ) -> Result<crate::FactoryNodeExecutionStep, ApplicationError> {
     if request.observed_at >= request.attempt.deadline() {
       // A lost response can leave an external effect outstanding. Settle only
       // that original operation and its measured usage; never dispatch it again.
       let deadline = request.attempt.deadline();
-      return match self.cancel(request, deadline).await? {
+      return match self.cancel_action(request, deadline, snapshot).await? {
         crate::FactoryNodeCancellationStep::StoppedWithoutUsage { .. } => Err(ApplicationError::invalid()),
         crate::FactoryNodeCancellationStep::Waiting { execution } => {
           Ok(crate::FactoryNodeExecutionStep::Waiting { execution })
@@ -200,16 +282,59 @@ impl crate::FactoryNodeExecutor for FactoryFlowActionAdapter {
         }
       };
     }
-    let scoped = self.scoped_request(&request, true)?;
+    let mut scoped = self.scoped_request(&request, true)?;
+    scoped.recovery = recovery;
     let definition = request
       .admitted
       .closure()
       .definition(request.input.definition())
       .ok_or_else(ApplicationError::invalid)?;
-    let result = match self.plugin.execute(scoped).await {
-      Ok(result) => result,
+    let execution = match snapshot {
+      Some(snapshot) => self.plugin.execute_in_snapshot(scoped, snapshot).await,
+      None => self.plugin.execute(scoped).await,
+    };
+    let (result, reservation) = match execution {
+      Ok(result) => (result, None),
       Err(ApplicationError::PublicationDeferred(_)) => {
         return Ok(crate::FactoryNodeExecutionStep::Waiting { execution: None });
+      }
+      Err(ApplicationError::PublicationTimedOut(phase)) => {
+        let recovery = FlowResultRejection::PublicationTimedOut { phase }.into();
+        return Ok(action_recovery(request.attempt, recovery, None));
+      }
+      Err(ApplicationError::PublicationUnconfirmed) => {
+        return Ok(action_recovery(
+          request.attempt,
+          FlowResultRejection::PublicationUnconfirmed.into(),
+          None,
+        ));
+      }
+      Err(ApplicationError::PublicationWriteAccepted(review_identity)) => {
+        let recovery = FactoryActionRecovery {
+          accepted_write: Some(FactoryPublicationWrite { review_identity }),
+          ..FlowResultRejection::PublicationUnconfirmed.into()
+        };
+        return Ok(action_recovery(request.attempt, recovery, None));
+      }
+      Err(ApplicationError::PublicationRecovery(recovery)) => {
+        return Ok(action_recovery(request.attempt, *recovery, None));
+      }
+      Err(ApplicationError::PublicationReservationRecovery(observation)) => {
+        let (recovery, release) = *observation;
+        return Ok(action_recovery(request.attempt, recovery, Some(release)));
+      }
+      Err(ApplicationError::PublicationRejectionWithReservation(rejection)) => {
+        let (outcome, payload, release) = *rejection;
+        (
+          FactoryFlowActionObservation {
+            discovery: None,
+            outcome,
+            payload,
+            usage: BudgetUsage::default(),
+            outbox: vec![],
+          },
+          Some(release),
+        )
       }
       Err(error) => {
         if let Some(rejection) = error.rework_verification_rejection() {
@@ -253,6 +378,12 @@ impl crate::FactoryNodeExecutor for FactoryFlowActionAdapter {
     .map_err(|_| ApplicationError::invalid())?;
     if let Some(facts) = result.discovery {
       record = record.with_discovery(facts).map_err(|_| ApplicationError::invalid())?;
+    }
+    if let Some(release) = reservation {
+      return Ok(crate::FactoryNodeExecutionStep::PublicationRejectedBeforeWrite {
+        record: Box::new(record),
+        release,
+      });
     }
     Ok(crate::FactoryNodeExecutionStep::Completed {
       execution: None,
@@ -527,4 +658,13 @@ impl<P: FactoryWorkStatusProjector> FactoryFlowActionPlugin for FactoryWorkStatu
       outbox: vec![],
     })
   }
+}
+
+fn action_recovery(
+  attempt: &octacity_server_factory::NodeAttempt,
+  mut recovery: FactoryActionRecovery,
+  release: Option<octacity_server_store::FactoryPublicationWriteClaim>,
+) -> crate::FactoryNodeExecutionStep {
+  recovery.retry_at = recovery.retry_at.map(|retry_at| retry_at.min(attempt.deadline()));
+  crate::FactoryNodeExecutionStep::RecoveringAction { recovery, release }
 }

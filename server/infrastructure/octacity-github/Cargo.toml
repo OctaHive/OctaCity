@@ -17,6 +17,7 @@ chrono.workspace = true
 octocrab = { version = "0.54.9", default-features = false, features = ["reqwest"] }
 http-body-util = "0.1.5"
 http.workspace = true
+octacity-server-adapter-host = { path = "../octacity-server-adapter-host" }
 octacity-delivery-protocol = { path = "../../protocols/octacity-delivery-protocol" }
 octacity-work-source-protocol = { path = "../../protocols/octacity-work-source-protocol" }
 octacity-protocol = { path = "../../../shared/octacity-protocol" }

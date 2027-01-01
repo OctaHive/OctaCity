@@ -258,6 +258,8 @@ where
     }
     Ok(match self.observe(request).await? {
       FactoryNodeExecutionStep::Waiting { .. } => Waiting,
+      FactoryNodeExecutionStep::RecoveringAction { .. }
+      | FactoryNodeExecutionStep::PublicationRejectedBeforeWrite { .. } => return Err(ApplicationError::invalid()),
       FactoryNodeExecutionStep::ExecutionStopped { .. } | FactoryNodeExecutionStep::StoppedWithoutUsage { .. } => {
         Stopped
       }

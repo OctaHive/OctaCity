@@ -1,10 +1,12 @@
-use std::num::NonZeroU16;
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, num::NonZeroU16};
 
 use octacity_server_domain::Timestamp;
 use octacity_server_factory::{
-  AdmittedFlow, BudgetUsage, FactoryClaim, FactoryClaimFence, FactoryDigest, FactoryKey, FactoryLifecycleProgress,
-  FactoryRun, FactoryRunId, FactoryRunVersion, FactoryWipUsage, FlowRun, NodeAttempt, NodeAttemptCompletion,
-  NodeAttemptId, WorkEnvelope, WorkflowCycle,
+  AdmittedFlow, BudgetUsage, ContextManifest, FactoryClaim, FactoryClaimFence, FactoryDigest, FactoryError, FactoryKey,
+  FactoryLifecycleProgress, FactoryPermissionSet, FactoryPublicationPhase, FactoryRoleProfileRef, FactoryRun,
+  FactoryRunId, FactoryRunState, FactoryRunVersion, FactorySafeText, FactoryWipUsage, FlowBuildProfile,
+  FlowResultRejection, FlowRun, NodeAttempt, NodeAttemptCompletion, NodeAttemptId, WorkEnvelope, WorkflowCycle,
 };
 
 use crate::{AuditActorKind, MutationDisposition, StoreError, StoreInputError, StoreOperation};
@@ -195,6 +197,130 @@ pub struct FactoryFlowFailure {
   pub reason: Option<FactoryFlowFailureReason>,
 }
 
+/// A provider accepted a PR write whose result still needs observation.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct FactoryPublicationWrite {
+  /// Exact existing PR for a repair. Creation may be acknowledged without a number.
+  pub review_identity: Option<FactorySafeText>,
+}
+
+/// Durable observation state for one trusted action attempt.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct FactoryActionRecovery {
+  /// Original diagnosis retained if observation cannot finish before the deadline.
+  #[serde(flatten)]
+  pub rejection: FlowResultRejection,
+  /// An acknowledged write permits only read-back for this publication.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub accepted_write: Option<FactoryPublicationWrite>,
+  /// A dispatched PR write may have reached the provider despite a lost response.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub write_may_have_applied: bool,
+  /// Before-write evidence lets an empty read settle expiry after a retry delay.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub write_ruled_out: bool,
+  /// Earliest provider call, capped by the original attempt deadline for settlement.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub retry_at: Option<Timestamp>,
+}
+
+impl From<FlowResultRejection> for FactoryActionRecovery {
+  fn from(rejection: FlowResultRejection) -> Self {
+    Self {
+      rejection,
+      accepted_write: None,
+      write_may_have_applied: false,
+      write_ruled_out: false,
+      retry_at: None,
+    }
+  }
+}
+
+impl FactoryActionRecovery {
+  /// Requires positive proof before an attempt loses its write reservation.
+  #[must_use]
+  pub fn confirms_no_write(&self) -> bool {
+    self.write_ruled_out && !self.requires_write_confirmation()
+  }
+
+  /// Confines recovery to read-back once a PR write could have taken effect.
+  #[must_use]
+  pub fn requires_write_confirmation(&self) -> bool {
+    self.accepted_write.is_some()
+      || self.write_may_have_applied
+      || matches!(
+        self.rejection,
+        FlowResultRejection::PublicationTimedOut {
+          phase: FactoryPublicationPhase::CreatePullRequest | FactoryPublicationPhase::UpdatePullRequest,
+        }
+      )
+  }
+
+  /// Incorporates a later observation while retaining write evidence and refining the diagnosis when possible.
+  #[must_use]
+  pub fn after(mut self, previous: &Self) -> Self {
+    self.accepted_write = previous.accepted_write.clone().or(self.accepted_write);
+    self.write_may_have_applied |= previous.write_may_have_applied;
+    if !self.preserves_reason(previous) {
+      self.rejection = previous.rejection.clone();
+    }
+    self.write_ruled_out = (self.write_ruled_out || previous.write_ruled_out) && !self.requires_write_confirmation();
+    self.retry_at = self.retry_at.max(previous.retry_at);
+    self
+  }
+
+  /// Requires monotonic recovery evidence while allowing a more specific pre-write diagnosis.
+  pub(super) fn preserves(&self, previous: &Self) -> bool {
+    self.preserves_reason(previous)
+      && (!previous.write_may_have_applied || self.write_may_have_applied)
+      && previous
+        .accepted_write
+        .as_ref()
+        .is_none_or(|accepted| self.accepted_write.as_ref() == Some(accepted))
+      && (!previous.write_ruled_out || self.write_ruled_out || self.requires_write_confirmation())
+      && self.retry_at >= previous.retry_at
+  }
+
+  fn preserves_reason(&self, previous: &Self) -> bool {
+    // Older checkpoints may encode no-dispatch only in the preparation phase.
+    let previous_pre_write_timeout = match previous.rejection {
+      FlowResultRejection::PublicationTimedOut {
+        phase: FactoryPublicationPhase::PrepareCandidate,
+      } => !previous.requires_write_confirmation(),
+      FlowResultRejection::PublicationTimedOut { .. } => previous.confirms_no_write(),
+      _ => false,
+    };
+    self.rejection == previous.rejection
+      || (previous.rejection == FlowResultRejection::PublicationUnconfirmed
+        && matches!(
+          self.rejection,
+          FlowResultRejection::PublicationTimedOut { .. } | FlowResultRejection::PublicationPreparationFailed { .. }
+        ))
+      || (previous_pre_write_timeout
+        && self.confirms_no_write()
+        && matches!(self.rejection, FlowResultRejection::PublicationPreparationFailed { .. }))
+      || (previous.rejection == Self::CONFIRMATION_WINDOW && self.requires_write_confirmation())
+  }
+
+  const CONFIRMATION_WINDOW: FlowResultRejection = FlowResultRejection::PublicationTimedOut {
+    phase: FactoryPublicationPhase::ConfirmationWindow,
+  };
+
+  /// Indicates what remains unresolved, including older checkpoints that kept a pre-write refusal after an ACK.
+  #[must_use]
+  pub fn diagnostic_rejection(&self) -> &FlowResultRejection {
+    if matches!(
+      self.rejection,
+      Self::CONFIRMATION_WINDOW | FlowResultRejection::PublicationPreparationFailed { .. }
+    ) && self.requires_write_confirmation()
+    {
+      &FlowResultRejection::PublicationUnconfirmed
+    } else {
+      &self.rejection
+    }
+  }
+}
+
 /// Immutable lifecycle checkpoint published for one aggregate version.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FactoryLifecycleCheckpoint {
@@ -211,6 +337,8 @@ pub struct FactoryLifecycleCheckpoint {
   /// Active attempts whose exact retained implementation could not be resolved.
   /// This is availability metadata, never terminal usage or retry authority.
   pub unavailable_executions: Vec<NodeAttemptId>,
+  /// Retained diagnostics and observation state for recovering trusted actions.
+  pub recovering_actions: BTreeMap<NodeAttemptId, FactoryActionRecovery>,
   /// Deterministic input rejection, retained until the Run is cancelled.
   pub input_rejection: Option<FactoryFlowInputRejection>,
   /// Permanent reconciliation failure; retained until cancellation finishes.
@@ -239,6 +367,7 @@ impl FactoryLifecycleCheckpoint {
       progress,
       awaiting_terminal_usage: None,
       unavailable_executions: vec![],
+      recovering_actions: BTreeMap::new(),
       input_rejection: None,
       flow_failure: None,
       cancellation_requested,
@@ -256,6 +385,23 @@ impl FactoryLifecycleCheckpoint {
       recorded_at,
       ..self.clone()
     }
+  }
+
+  /// Whether this checkpoint starts recovery or records new observation information.
+  #[must_use]
+  pub fn records_action_recovery(&self, previous: &Self) -> bool {
+    self
+      .recovering_actions
+      .iter()
+      .any(|(attempt, recovery)| previous.recovering_actions.get(attempt) != Some(recovery))
+  }
+
+  /// Attempts awaiting a receipt after the provider acknowledged a write.
+  pub fn acknowledged_publications(&self) -> impl Iterator<Item = NodeAttemptId> + '_ {
+    self
+      .recovering_actions
+      .iter()
+      .filter_map(|(attempt, recovery)| recovery.accepted_write.as_ref().map(|_| *attempt))
   }
 
   fn identity(run_id: FactoryRunId, run_version: FactoryRunVersion, recorded_at: Timestamp) -> FactoryDigest {
@@ -851,6 +997,25 @@ pub struct FactoryRunSnapshot {
 }
 
 impl FactoryRunSnapshot {
+  /// Returns the reason to retain if recovery of this exact action is exhausted.
+  #[must_use]
+  pub fn recovering_action(&self, attempt: NodeAttemptId) -> Option<&FlowResultRejection> {
+    self
+      .action_recovery(attempt)
+      .map(FactoryActionRecovery::diagnostic_rejection)
+  }
+
+  /// Returns durable publication observations for this exact attempt.
+  #[must_use]
+  pub fn action_recovery(&self, attempt: NodeAttemptId) -> Option<&FactoryActionRecovery> {
+    self
+      .lifecycle_checkpoints
+      .iter()
+      .find(|row| row.id == self.current.lifecycle_checkpoint_id)?
+      .recovering_actions
+      .get(&attempt)
+  }
+
   /// Current retained dependency waits; historical waits do not survive recovery.
   #[must_use]
   pub fn execution_unavailable(&self, attempt: NodeAttemptId) -> bool {
@@ -1037,7 +1202,7 @@ impl TryFrom<&octacity_server_factory::FlowNodeRecord> for FactoryDomainDiagnost
 pub struct FactoryCallProfileDiagnostic {
   /// Exact selected Role Profile pin; static legacy Build bindings have no Role Profile.
   #[serde(default, skip_serializing_if = "Option::is_none")]
-  pub selected_profile: Option<octacity_server_factory::FactoryRoleProfileRef>,
+  pub selected_profile: Option<FactoryRoleProfileRef>,
   /// Complete immutable external request identity.
   pub operation_id: FactoryDigest,
   /// Selected immutable context identity without entries or protected references.
@@ -1057,28 +1222,42 @@ pub struct FactoryCallProfileDiagnostic {
   /// Immutable ordinary Build definition selected for this request.
   pub build_configuration: octacity_server_factory::BuildConfigurationRef,
 }
-impl TryFrom<&octacity_server_factory::FlowBuildIntent> for FactoryCallProfileDiagnostic {
-  type Error = octacity_server_factory::FactoryError;
-  fn try_from(intent: &octacity_server_factory::FlowBuildIntent) -> Result<Self, Self::Error> {
-    let context = intent
-      .input()
-      .context()
-      .ok_or(octacity_server_factory::FactoryError::InvalidConfiguration {
-        field: "call profile Context",
-      })?;
-    let profile = intent.profile();
+impl FactoryCallProfileDiagnostic {
+  /// Projects frozen call metadata using the operation identity retained in the journal.
+  pub fn from_frozen_metadata(
+    operation_id: FactoryDigest,
+    selected_profile: Option<FactoryRoleProfileRef>,
+    profile: &FlowBuildProfile,
+    context: &ContextManifest,
+    permissions: &FactoryPermissionSet,
+  ) -> Result<Self, FactoryError> {
     Ok(Self {
-      selected_profile: intent.selected_profile().cloned(),
-      operation_id: intent.operation_id()?,
+      selected_profile,
+      operation_id,
       context_id: context.id(),
       context_digest: context.digest()?,
       tool: profile.tool.clone(),
       plugin: profile.plugin.clone(),
       model_or_tool: profile.model_or_tool.clone(),
       task_digest: profile.task_digest,
-      permission_digest: intent.permissions().digest(),
+      permission_digest: permissions.digest(),
       build_configuration: profile.build_configuration.clone(),
     })
+  }
+}
+impl TryFrom<&octacity_server_factory::FlowBuildIntent> for FactoryCallProfileDiagnostic {
+  type Error = FactoryError;
+  fn try_from(intent: &octacity_server_factory::FlowBuildIntent) -> Result<Self, Self::Error> {
+    let context = intent.input().context().ok_or(FactoryError::InvalidConfiguration {
+      field: "call profile Context",
+    })?;
+    Self::from_frozen_metadata(
+      intent.operation_id()?,
+      intent.selected_profile().cloned(),
+      intent.profile(),
+      context,
+      intent.permissions(),
+    )
   }
 }
 
@@ -1384,6 +1563,109 @@ impl ClaimFactoryRuns {
       limit,
     })
   }
+
+  /// Builds the fenced claim and its audit for one exact Run and version.
+  pub fn for_run(
+    &self,
+    run_id: FactoryRunId,
+    expected_version: FactoryRunVersion,
+  ) -> Result<ClaimFactoryRun, StoreError> {
+    ClaimFactoryRun::for_reconciliation(
+      run_id,
+      expected_version,
+      &self.owner,
+      self.observed_at,
+      self.claim_expires_at,
+    )
+  }
+
+  /// Matches the immutable poll coordinates, independently of the Run version.
+  #[must_use]
+  pub fn matches_claim(&self, record: &FactoryRunClaimRecord) -> bool {
+    self.owner == record.owner
+      && self.observed_at == record.claim.claimed_at()
+      && self.claim_expires_at == record.claim.expires_at()
+  }
+}
+
+impl ClaimFactoryRun {
+  /// Audit operation that identifies a preemptible, read-only PR confirmation fence.
+  pub const PUBLICATION_CONFIRMATION_OPERATION: &'static str = "factory.publication-confirmation.claimed";
+
+  /// Builds a deterministic single-Run claim for worker reconciliation.
+  pub fn for_reconciliation(
+    run_id: FactoryRunId,
+    expected_version: FactoryRunVersion,
+    owner: &FactoryKey,
+    observed_at: Timestamp,
+    expires_at: Timestamp,
+  ) -> Result<Self, StoreError> {
+    Self::reconciliation_claim(run_id, expected_version, owner, observed_at, expires_at, false)
+  }
+
+  /// Builds a distinct fence for read-only confirmation of an acknowledged publication.
+  pub fn for_publication_confirmation(
+    run_id: FactoryRunId,
+    expected_version: FactoryRunVersion,
+    owner: &FactoryKey,
+    observed_at: Timestamp,
+    expires_at: Timestamp,
+  ) -> Result<Self, StoreError> {
+    Self::reconciliation_claim(run_id, expected_version, owner, observed_at, expires_at, true)
+  }
+
+  fn reconciliation_claim(
+    run_id: FactoryRunId,
+    expected_version: FactoryRunVersion,
+    owner: &FactoryKey,
+    observed_at: Timestamp,
+    expires_at: Timestamp,
+    confirmation: bool,
+  ) -> Result<Self, StoreError> {
+    let (domain, operation) = if confirmation {
+      (
+        "octacity.factory.publication-confirmation-fence.v1",
+        Self::PUBLICATION_CONFIRMATION_OPERATION,
+      )
+    } else {
+      ("octacity.factory.reconciliation-fence.v1", "factory.claimed")
+    };
+    let fence = FactoryClaimFence::new(FactoryDigest::sha256(
+      domain,
+      &[
+        run_id.as_uuid().as_bytes(),
+        owner.as_str().as_bytes(),
+        &expected_version.get().to_be_bytes(),
+        &observed_at.unix_millis().to_be_bytes(),
+        &expires_at.unix_millis().to_be_bytes(),
+      ],
+    ));
+    let claim = FactoryClaim::new(fence, observed_at, expires_at).map_err(|_| {
+      StoreError::invalid(
+        StoreOperation::ClaimFactoryRuns,
+        StoreInputError::InvalidFactoryRunClaim,
+      )
+    })?;
+    let record = FactoryRunClaimRecord::new(run_id, owner.clone(), claim);
+    let audit = FactoryAuditFact::new(
+      run_id,
+      AuditActorKind::Worker,
+      Some(FactoryDigest::sha256(
+        "octacity.factory.audit-worker.v1",
+        &[owner.as_str().as_bytes()],
+      )),
+      FactoryKey::new(operation).expect("static Factory key is valid"),
+      record.id,
+      FactoryKey::new("accepted").expect("static Factory key is valid"),
+      observed_at,
+    );
+    Ok(ClaimFactoryRun {
+      run_id,
+      expected_version,
+      record,
+      audit,
+    })
+  }
 }
 
 /// One Factory Run durably owned by a bounded reconciliation pass.
@@ -1397,6 +1679,8 @@ pub struct ClaimedFactoryRun {
   pub expected_version: FactoryRunVersion,
   /// Immutable fenced claim record.
   pub record: FactoryRunClaimRecord,
+  /// Earliest retained acknowledged publication deadline, available before loading Run history.
+  pub publication_confirmation_deadline: Option<Timestamp>,
   /// Authoritative configuration-scoped WIP usage observed at claim time.
   pub wip_usage: FactoryWipUsage,
 }
@@ -1414,6 +1698,8 @@ pub struct CommitFactoryRunTransition {
   pub owner: FactoryKey,
   /// Fence presented by the current owner.
   pub fence: FactoryClaimFence,
+  /// Release the exact write reservation with a confirmed pre-write recovery or rejection.
+  pub release_publication_write: Option<super::factory_run_port::FactoryPublicationWriteClaim>,
   /// Authoritative commit time used for claim expiry checks.
   pub committed_at: Timestamp,
   /// Next Run projection with exactly the next aggregate version.
@@ -1430,6 +1716,15 @@ pub struct CommitFactoryRunTransition {
   pub audit: FactoryAuditFact,
   /// Same-transaction durable external work state.
   pub outbox: Vec<FactoryOutboxRecord>,
+}
+
+impl CommitFactoryRunTransition {
+  /// Release ownership when publishing recovery, including a confirmed retry of the same state.
+  #[must_use]
+  pub fn yields_recovering_claim(&self, previous: &FactoryLifecycleCheckpoint) -> bool {
+    (self.release_publication_write.is_some() && self.next_run.state() == FactoryRunState::Waiting)
+      || self.lifecycle_checkpoint.records_action_recovery(previous)
+  }
 }
 
 /// Result of one committed Factory transition.

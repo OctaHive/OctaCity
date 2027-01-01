@@ -208,7 +208,7 @@ async fn human_action_upgrade_rebuilds_old_deadlines_without_changing_run_author
   let before = sqlx::migrate::Migrator::with_migrations(
     octacity_server_store_postgres::MIGRATOR
       .iter()
-      .filter(|m| m.version < 128)
+      .filter(|m| m.version < 128 || m.version == 171)
       .cloned()
       .collect(),
   );
@@ -266,7 +266,7 @@ async fn diagnostics_upgrade_rebuilds_the_action_index_for_the_same_waiting_run_
   let before = sqlx::migrate::Migrator::with_migrations(
     octacity_server_store_postgres::MIGRATOR
       .iter()
-      .filter(|m| m.version < 130)
+      .filter(|m| m.version < 130 || m.version == 171)
       .cloned()
       .collect(),
   );
@@ -423,7 +423,7 @@ async fn action_diagnostics_upgrade_preserves_valid_rows_and_rebuilds_invalid_ro
   let before = sqlx::migrate::Migrator::with_migrations(
     octacity_server_store_postgres::MIGRATOR
       .iter()
-      .filter(|m| m.version <= 137)
+      .filter(|m| m.version <= 137 || m.version == 171)
       .cloned()
       .collect(),
   );

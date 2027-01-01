@@ -153,7 +153,7 @@ fn harness_in_store(
   harness_for_input_with_store(
     binding,
     permissions,
-    schema,
+    (schema, None),
     store_testing::factory_node_journal_contract_fixture().admission.work,
     FlowDataSchema::new(key("action.input"), key("v1"), FlowValueSchema::Boolean).unwrap(),
     serde_json::json!(true),
@@ -185,7 +185,7 @@ fn harness_for_input(
   harness_for_input_with_store(
     binding,
     permissions,
-    schema,
+    (schema, None),
     work,
     input_schema,
     input_value,
@@ -195,19 +195,44 @@ fn harness_for_input(
 fn harness_for_input_with_store(
   binding: FlowActionBinding,
   permissions: FactoryPermissionSet,
-  schema: FlowDataSchema,
+  (schema, rejection): (FlowDataSchema, Option<(FactoryKey, FlowDataSchema)>),
   work: WorkEnvelope,
   input_schema: FlowDataSchema,
   input_value: serde_json::Value,
   store: Arc<store_testing::InMemoryFactoryConfigurationStore>,
 ) -> Harness {
   let outcome = FlowOutcomeDefinition::new(key("done"), FlowOutcomeKind::Success, schema.reference().clone());
+  let node_key = key("any_action_name");
+  let mut outcomes = vec![outcome.clone()];
+  let mut schemas = vec![input_schema.clone(), schema];
+  if let Some((rejected, schema)) = rejection {
+    outcomes.push(FlowOutcomeDefinition::new(
+      rejected,
+      FlowOutcomeKind::Failure,
+      schema.reference().clone(),
+    ));
+    schemas.push(schema);
+  }
+  let transitions = outcomes
+    .iter()
+    .map(|result| {
+      FlowTransition::new(
+        node_key.clone(),
+        result.key().clone(),
+        FlowTransitionTarget::Terminal(result.key().clone()),
+      )
+    })
+    .collect();
+  let terminals = outcomes
+    .iter()
+    .map(|result| FlowTerminalDefinition::new(result.key().clone(), result.schema().clone()))
+    .collect();
   let budget = BudgetLimit::new(4, 1000, 100, 100, 10000).unwrap();
   let node = FlowNodeDefinition::new(FlowNodeDefinitionInput {
-    key: key("any_action_name"),
+    key: node_key,
     kind: FlowNodeKind::TrustedAction,
     input_schema: Some(input_schema.reference().clone()),
-    outcomes: vec![outcome.clone()],
+    outcomes,
     budget: BudgetLimit::new(1, 500, 10, 10, 1000).unwrap(),
     permissions: permissions.clone(),
     required: true,
@@ -222,12 +247,8 @@ fn harness_for_input_with_store(
     input_schema: Some(input_schema.reference().clone()),
     entry: node.key().clone(),
     nodes: vec![node],
-    transitions: vec![FlowTransition::new(
-      key("any_action_name"),
-      key("done"),
-      FlowTransitionTarget::Terminal(key("done")),
-    )],
-    terminals: vec![FlowTerminalDefinition::new(key("done"), schema.reference().clone())],
+    transitions,
+    terminals,
     context_projections: vec![],
     data_projections: vec![],
     execution: FlowExecutionPolicy::new(budget, permissions.clone(), 1).unwrap(),
@@ -244,7 +265,7 @@ fn harness_for_input_with_store(
     octacity_server_factory::FactoryWipLimits::new(8, 16).unwrap(),
   )
   .unwrap()
-  .with_data_schemas(vec![input_schema.clone(), schema])
+  .with_data_schemas(schemas)
   .unwrap();
   let input = FlowNodeInput::new(
     &work,
@@ -1149,23 +1170,34 @@ impl FactoryFlowActionPlugin for Notification {
 }
 #[test]
 fn another_action_plugin_receives_the_common_projected_input_without_a_runtime_change() {
+  use crate::factory::execution::tests::factory_reconciliation_tests::MeasuredStore;
+
   let h = harness(
     binding("notification", "notify", serde_json::json!({"channel":"audit"})),
     permissions("notification"),
   );
   crate::factory::admission::tests::factory_admission_tests::run_ready(async {
-    let runner = FactoryNodeRunner::new(
-      h.store,
-      Arc::new(FactoryFlowActionAdapter::new(Arc::new(Notification))),
-      crate::factory_node_test_support::clock(),
-    );
+    let adapter = Arc::new(FactoryFlowActionAdapter::new(Arc::new(Notification)));
+    let clock = crate::factory_node_test_support::clock();
+    let runner = FactoryNodeRunner::new(h.store.clone(), adapter.clone(), clock.clone());
     runner
       .run_once(h.run, h.claim, h.target.clone(), Some(h.input), at(11))
       .await
       .unwrap();
-    let FactoryNodeStep::Completed(record) = runner.run_once(h.run, h.claim, h.target, None, at(12)).await.unwrap()
-    else {
-      panic!("completion required");
+    let runs = Arc::new(MeasuredStore::with_counted_publication_reads(h.store.clone()));
+    let owner = FactoryFlowRunner::new(runs.clone(), adapter, Arc::new(FrozenInputs), clock);
+    assert_eq!(
+      owner.reconcile_flow(h.run, h.claim, at(12)).await.unwrap(),
+      FactoryFlowStep::Advanced,
+    );
+    assert_eq!(
+      runs.snapshot_reads(),
+      1,
+      "an admitted action already has its frozen input"
+    );
+    let snapshot = h.store.factory_run_snapshot(h.run).await.unwrap();
+    let [record] = snapshot.flow.data.records.as_slice() else {
+      panic!("completion required")
     };
     assert_eq!(
       record.payload().value()["receipt"],
@@ -1393,10 +1425,16 @@ impl FactoryCandidatePublisher for Publisher {
   }
   async fn cancel(
     &self,
-    _: &FactoryCandidatePublicationRequest,
-    _: octacity_server_domain::Timestamp,
+    request: &FactoryCandidatePublicationRequest,
+    requested_at: octacity_server_domain::Timestamp,
   ) -> Result<Option<BudgetUsage>, ApplicationError> {
-    Ok(Some(BudgetUsage::default()))
+    if let Some(error) = self.first_recovery_error.lock().unwrap().take() {
+      return Err(error);
+    }
+    Ok(Some(BudgetUsage {
+      elapsed_millis: u64::try_from(requested_at.unix_millis() - request.started_at.unix_millis()).unwrap(),
+      ..Default::default()
+    }))
   }
 }
 fn publication_schema() -> FlowDataSchema {
@@ -1559,6 +1597,37 @@ fn installed_candidate_publisher_accepts_issue_display_on_its_exact_receipt() {
 }
 
 #[test]
+fn factory_installation_requires_a_run_journal_for_candidate_publication() {
+  let identity = reference("publisher");
+  let publisher = Arc::new(Publisher {
+    requests: Mutex::default(),
+    published: Mutex::default(),
+    publish_error: Mutex::default(),
+    first_recovery_error: Mutex::default(),
+  });
+  let outcome = FlowOutcomeDefinition::new(
+    key("published"),
+    FlowOutcomeKind::Success,
+    publication_schema().reference().clone(),
+  );
+  let action = || FactoryCandidatePublicationAction::new(identity.clone(), publisher.clone(), outcome.clone());
+  let install = |action| {
+    crate::FactoryNodeExecutorRegistry::new(vec![(
+      FlowNodeKind::TrustedAction,
+      NodeExecutionIdentity::External(identity.clone()),
+      Arc::new(FactoryFlowActionAdapter::new(Arc::new(action))),
+    )])
+  };
+  assert!(
+    install(action()).is_err(),
+    "Factory cannot advertise a publisher that has no durable write journal"
+  );
+  let store = Arc::new(store_testing::InMemoryFactoryConfigurationStore::new());
+  assert!(install(action().with_run_store(store)).is_ok());
+  assert!(publisher.requests.lock().unwrap().is_empty());
+}
+
+#[test]
 fn prepared_review_metadata_flows_through_the_trusted_publication_action() {
   crate::factory::admission::tests::factory_admission_tests::run_ready(async {
     let mut h = harness_with_result(
@@ -1580,11 +1649,10 @@ fn prepared_review_metadata_flows_through_the_trusted_publication_action() {
       publish_error: Mutex::new(None),
       first_recovery_error: Mutex::new(None),
     });
-    let adapter = FactoryFlowActionAdapter::new(Arc::new(FactoryCandidatePublicationAction::new(
-      reference("publisher"),
-      publisher.clone(),
-      h.outcome,
-    )));
+    let adapter = FactoryFlowActionAdapter::new(Arc::new(
+      FactoryCandidatePublicationAction::new(reference("publisher"), publisher.clone(), h.outcome)
+        .with_run_store(h.store.clone()),
+    ));
     let runner = FactoryNodeRunner::new(h.store, Arc::new(adapter), crate::factory_node_test_support::clock());
     runner
       .run_once(h.run, h.claim, h.target.clone(), Some(h.input), at(11))
@@ -1623,7 +1691,8 @@ fn exact_candidate_publication_recovers_a_lost_response_without_another_write() 
       first_recovery_error: Mutex::new(Some(ApplicationError::unavailable())),
     });
     let adapter = Arc::new(FactoryFlowActionAdapter::new(Arc::new(
-      FactoryCandidatePublicationAction::new(reference("publisher"), publisher.clone(), h.outcome.clone()),
+      FactoryCandidatePublicationAction::new(reference("publisher"), publisher.clone(), h.outcome.clone())
+        .with_run_store(h.store.clone()),
     )));
     let runner = FactoryNodeRunner::new(
       h.store.clone(),
@@ -1634,25 +1703,27 @@ fn exact_candidate_publication_recovers_a_lost_response_without_another_write() 
       .run_once(h.run, h.claim, h.target.clone(), Some(h.input.clone()), at(11))
       .await
       .unwrap();
-    assert!(
-      runner
-        .run_once(h.run, h.claim, h.target.clone(), None, at(12))
-        .await
-        .is_err()
-    );
-    assert!(
-      h.store
-        .factory_run_snapshot(h.run)
-        .await
-        .unwrap()
-        .flow
-        .data
-        .records
-        .is_empty()
-    );
+    let claim_at = |millis| ClaimFactoryRuns::new(key("worker"), at(millis), at(700), 1).unwrap();
+    let initial = h.store.claim_factory_runs(claim_at(12)).await.unwrap().remove(0);
+    let unknown = runner
+      .run_once(h.run, initial.record.id, h.target.clone(), None, at(12))
+      .await;
+    let waiting = h.store.factory_run_snapshot(h.run).await.unwrap();
+    assert!(waiting.flow.data.records.is_empty());
+    let diagnostics = FactoryRunSummaryDiagnostics::from_snapshot(&waiting).unwrap();
+    let recovery = diagnostics.publication_recovery.unwrap();
+    assert_eq!(recovery.node_attempt_id, waiting.flow.attempts[0].id());
+    assert_eq!(recovery.phase, None, "an interrupted response is not a timeout");
     let restarted = FactoryNodeRunner::new(h.store.clone(), adapter, crate::factory_node_test_support::clock());
+    let eligible = h.store.claim_factory_runs(claim_at(13)).await.unwrap();
+    assert_eq!(
+      eligible.len(),
+      1,
+      "the worker must retry the read before the original attempt deadline"
+    );
+    assert_eq!(unknown.unwrap(), FactoryNodeStep::Waiting);
     let FactoryNodeStep::Completed(record) = restarted
-      .run_once(h.run, h.claim, h.target, None, at(13))
+      .run_once(h.run, eligible[0].record.id, h.target, None, at(13))
       .await
       .unwrap()
     else {
@@ -1674,7 +1745,7 @@ fn exact_candidate_publication_recovers_a_lost_response_without_another_write() 
     assert_eq!(requests[0].accepted_input_digest, h.input.digest().unwrap());
     assert_eq!(requests[0].deadline, at(511));
     assert_eq!(requests[0].started_at, at(11));
-    assert_eq!(requests[0].authority_expires_at, at(100));
+    assert_eq!(requests[0].authority_expires_at, at(700));
   });
 }
 
@@ -1698,9 +1769,10 @@ fn publication_reports_conflict_confirmed_while_recovering_the_lost_response() {
       first_recovery_error: Mutex::new(Some(ApplicationError::PreconditionFailed)),
     });
     let runner = FactoryNodeRunner::new(
-      h.store,
+      h.store.clone(),
       Arc::new(FactoryFlowActionAdapter::new(Arc::new(
-        FactoryCandidatePublicationAction::new(reference("publisher"), publisher.clone(), h.outcome),
+        FactoryCandidatePublicationAction::new(reference("publisher"), publisher.clone(), h.outcome)
+          .with_run_store(h.store.clone()),
       ))),
       crate::factory_node_test_support::clock(),
     );
@@ -1712,6 +1784,191 @@ fn publication_reports_conflict_confirmed_while_recovering_the_lost_response() {
       runner.run_once(h.run, h.claim, h.target, None, at(12)).await,
       Err(ApplicationError::PreconditionFailed)
     ));
+    assert_eq!(publisher.requests.lock().unwrap().len(), 1);
+  });
+}
+
+#[test]
+fn publication_timeout_recovers_the_original_pr_under_a_new_claim_after_review_expiry() {
+  check_publication_timeout_recovery(101, false, None, []);
+}
+
+#[test]
+fn publication_timeout_recovers_after_repeated_transient_reads_before_the_attempt_deadline() {
+  check_publication_timeout_recovery(
+    101,
+    false,
+    None,
+    [
+      ApplicationError::PublicationTimedOut(FactoryPublicationPhase::ReadPullRequest),
+      ApplicationError::unavailable(),
+    ],
+  );
+}
+
+#[test]
+fn publication_timeout_retains_the_original_phase_and_confirmed_usage_at_the_attempt_deadline() {
+  check_publication_timeout_recovery(512, true, None, []);
+}
+
+#[test]
+fn publication_timeout_failed_cancellation_keeps_the_wait_without_appending_history() {
+  check_publication_timeout_recovery(512, true, None, [ApplicationError::unavailable()]);
+}
+
+#[test]
+fn publication_timeout_retains_the_phase_when_the_first_recovery_read_is_throttled() {
+  check_publication_timeout_recovery(18, false, Some(18), []);
+}
+
+fn check_publication_timeout_recovery(
+  first_retry_at: i64,
+  expired: bool,
+  first_retry_after: Option<i64>,
+  read_failures: impl IntoIterator<Item = ApplicationError>,
+) {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    use octacity_server_factory::{FactoryPublicationPhase, FlowResultRejection};
+
+    let mut h = publication_expiry_fixture();
+    attach_candidate(&mut h);
+    let publisher = Arc::new(Publisher {
+      requests: Mutex::new(vec![]),
+      published: Mutex::new(None),
+      publish_error: Mutex::new(Some(ApplicationError::PublicationTimedOut(
+        FactoryPublicationPhase::PushBranch,
+      ))),
+      first_recovery_error: Mutex::new(Some(
+        first_retry_after.map_or_else(ApplicationError::unavailable, |retry| {
+          ApplicationError::PublicationDeferred(at(retry))
+        }),
+      )),
+    });
+    let runner = || {
+      FactoryNodeRunner::new(
+        h.store.clone(),
+        Arc::new(FactoryFlowActionAdapter::new(Arc::new(
+          FactoryCandidatePublicationAction::new(reference("publisher"), publisher.clone(), h.outcome.clone())
+            .with_run_store(h.store.clone()),
+        ))),
+        crate::factory_node_test_support::clock(),
+      )
+    };
+    let initial = runner();
+    initial
+      .run_once(h.run, h.claim, h.target.clone(), Some(h.input.clone()), at(11))
+      .await
+      .unwrap();
+    assert_eq!(
+      initial
+        .run_once(h.run, h.claim, h.target.clone(), None, at(12))
+        .await
+        .unwrap(),
+      FactoryNodeStep::Waiting,
+    );
+    let snapshot = h.store.factory_run_snapshot(h.run).await.unwrap();
+    assert!(snapshot.flow.data.stops.is_empty());
+    let attempt = snapshot.flow.attempts[0].id();
+    let diagnostics = FactoryRunSummaryDiagnostics::from_snapshot(&snapshot).unwrap();
+    let wire = serde_json::to_value(diagnostics).unwrap();
+    assert!(wire.get("execution_failure").is_none());
+    assert_eq!(
+      wire["publication_recovery"],
+      serde_json::json!({
+        "node_attempt_id": attempt,
+        "node": h.target.node,
+        "phase": "push_branch"
+      })
+    );
+    if let Some(retry_at) = first_retry_after {
+      assert!(
+        h.store
+          .claim_factory_runs(ClaimFactoryRuns::new(key("early-worker"), at(retry_at - 1), at(700), 1).unwrap())
+          .await
+          .unwrap()
+          .is_empty()
+      );
+    }
+    drop(initial);
+    let mut reclaimed_at = first_retry_at;
+    let mut read_failures = read_failures.into_iter();
+    let step = loop {
+      let claimed = h
+        .store
+        .claim_factory_runs(
+          ClaimFactoryRuns::new(key("replacement"), at(reclaimed_at), at(reclaimed_at + 600), 1).unwrap(),
+        )
+        .await
+        .unwrap();
+      assert_eq!(
+        claimed.len(),
+        1,
+        "a failed read must allow another poll before the lease ends"
+      );
+      let failure = read_failures.next();
+      let retry = failure.is_some();
+      *publisher.first_recovery_error.lock().unwrap() = failure;
+      let step = runner()
+        .run_once(h.run, claimed[0].record.id, h.target.clone(), None, at(reclaimed_at))
+        .await;
+      if !retry {
+        break step.unwrap();
+      }
+      let after_retry = h.store.factory_run_snapshot(h.run).await.unwrap();
+      assert_eq!(
+        after_retry.run.version(),
+        snapshot.run.version(),
+        "another observation must not advance the Run version"
+      );
+      assert_eq!(after_retry.budgets, snapshot.budgets);
+      assert_eq!(after_retry.lifecycle_checkpoints, snapshot.lifecycle_checkpoints);
+      assert_eq!(
+        after_retry.recovering_action(attempt),
+        Some(&FlowResultRejection::PublicationTimedOut {
+          phase: FactoryPublicationPhase::PushBranch
+        })
+      );
+      if expired {
+        assert!(matches!(step, Err(ApplicationError::Store(StoreError::Unavailable))));
+        assert_eq!(after_retry.current_claim, Some(claimed[0].record.clone()));
+        reclaimed_at += 600;
+      } else {
+        assert_eq!(step.unwrap(), FactoryNodeStep::Waiting);
+        reclaimed_at += 1;
+      }
+    };
+    let snapshot = h.store.factory_run_snapshot(h.run).await.unwrap();
+    assert!(snapshot.recovering_action(attempt).is_none());
+    let diagnostics = FactoryRunSummaryDiagnostics::from_snapshot(&snapshot).unwrap();
+    assert!(
+      serde_json::to_value(&diagnostics)
+        .unwrap()
+        .get("publication_recovery")
+        .is_none()
+    );
+    if expired {
+      assert_eq!(step, FactoryNodeStep::ExecutionStopped);
+      let stop = &snapshot.flow.data.stops[0];
+      assert_eq!(stop.usage().elapsed_millis, 500);
+      let failure = diagnostics.execution_failure.unwrap();
+      assert_eq!(failure.node_attempt_id, attempt);
+      assert_eq!(
+        failure.rejection,
+        Some(FlowResultRejection::PublicationTimedOut {
+          phase: FactoryPublicationPhase::PushBranch
+        }),
+      );
+    } else {
+      let FactoryNodeStep::Completed(record) = step else {
+        panic!("the replacement observer must recover the original PR");
+      };
+      assert_eq!(record.node_attempt_id(), attempt);
+      assert_eq!(record.payload().value()["external"]["review_identity"], "23");
+      assert_eq!(
+        record.payload().value()["receipt"],
+        serde_json::json!(FactoryDigest::from_bytes([88; 32]))
+      );
+    }
     assert_eq!(publisher.requests.lock().unwrap().len(), 1);
   });
 }
@@ -1736,7 +1993,8 @@ fn publication_rejects_an_unversioned_target_policy_before_external_effects() {
       first_recovery_error: Mutex::new(None),
     });
     let adapter = Arc::new(FactoryFlowActionAdapter::new(Arc::new(
-      FactoryCandidatePublicationAction::new(reference("publisher"), publisher.clone(), h.outcome.clone()),
+      FactoryCandidatePublicationAction::new(reference("publisher"), publisher.clone(), h.outcome.clone())
+        .with_run_store(h.store.clone()),
     )));
     let runner = FactoryNodeRunner::new(h.store.clone(), adapter, crate::factory_node_test_support::clock());
     runner
@@ -1775,7 +2033,8 @@ fn publication_rejects_an_incompatible_receipt_contract_before_any_external_writ
     let runner = FactoryNodeRunner::new(
       h.store.clone(),
       Arc::new(FactoryFlowActionAdapter::new(Arc::new(
-        FactoryCandidatePublicationAction::new(reference("publisher"), publisher.clone(), h.outcome),
+        FactoryCandidatePublicationAction::new(reference("publisher"), publisher.clone(), h.outcome)
+          .with_run_store(h.store.clone()),
       ))),
       crate::factory_node_test_support::clock(),
     );
@@ -1815,7 +2074,8 @@ fn lost_publication_can_be_observed_after_review_expiry_without_republishing() {
       first_recovery_error: Mutex::new(Some(ApplicationError::unavailable())),
     });
     let adapter = Arc::new(FactoryFlowActionAdapter::new(Arc::new(
-      FactoryCandidatePublicationAction::new(reference("publisher"), publisher.clone(), h.outcome),
+      FactoryCandidatePublicationAction::new(reference("publisher"), publisher.clone(), h.outcome)
+        .with_run_store(h.store.clone()),
     )));
     let runner = FactoryNodeRunner::new(
       h.store.clone(),
@@ -1826,15 +2086,22 @@ fn lost_publication_can_be_observed_after_review_expiry_without_republishing() {
       .run_once(h.run, h.claim, h.target.clone(), Some(h.input), at(11))
       .await
       .unwrap();
-    assert!(
+    assert_eq!(
       runner
         .run_once(h.run, h.claim, h.target.clone(), None, at(12))
         .await
-        .is_err()
+        .unwrap(),
+      FactoryNodeStep::Waiting
     );
+    let replacement = h
+      .store
+      .claim_factory_runs(ClaimFactoryRuns::new(key("replacement"), at(14), at(700), 1).unwrap())
+      .await
+      .unwrap()
+      .remove(0);
     let restarted = FactoryNodeRunner::new(h.store, adapter, crate::factory_node_test_support::clock());
     let FactoryNodeStep::Completed(record) = restarted
-      .run_once(h.run, h.claim, h.target, None, at(14))
+      .run_once(h.run, replacement.record.id, h.target, None, at(14))
       .await
       .unwrap()
     else {
@@ -1851,12 +2118,1454 @@ fn lost_publication_can_be_observed_after_review_expiry_without_republishing() {
 
 #[test]
 fn publication_recovers_the_original_pr_when_write_authority_expires_after_observation() {
+  check_publication_recovers_after_write_expiry(None);
+}
+
+#[test]
+fn publication_retries_an_unavailable_read_after_write_authority_expires() {
+  check_publication_recovers_after_write_expiry(Some(ApplicationError::unavailable()));
+}
+
+#[test]
+fn accepted_publication_only_reads_after_restart_even_when_the_review_is_hidden() {
+  check_initial_publication_recovery(
+    [Ok(false), Ok(false), Ok(false), Ok(true)],
+    [12, 13, 14, 15],
+    None,
+    None,
+    1,
+  );
+}
+
+#[test]
+fn a_lost_pr_write_reply_only_retries_reads_while_writing_is_still_allowed() {
+  for failure in [
+    ApplicationError::PublicationTimedOut(FactoryPublicationPhase::CreatePullRequest),
+    ApplicationError::unavailable(),
+  ] {
+    check_initial_publication_recovery(
+      [Ok(false), Ok(false), Ok(false), Ok(true)],
+      [12, 13, 14],
+      None,
+      Some(failure),
+      1,
+    );
+  }
+}
+
+#[test]
+fn an_acknowledged_pr_is_confirmed_while_another_run_in_the_batch_is_busy() {
+  check_publication_confirmation_pass(None);
+}
+
+#[test]
+fn a_confirmation_deadline_leaves_the_ack_available_for_the_next_worker() {
+  // The attempt starts at 11 and has a 500 ms budget. Resume at 13 with each deadline first.
+  for (lease_end, expected_timeout) in [(101, 88), (1_000, 498)] {
+    check_publication_confirmation_pass(Some((lease_end, expected_timeout)));
+  }
+}
+
+struct FrozenInputs;
+#[async_trait]
+impl FactoryFlowInputPreparer for FrozenInputs {
+  async fn prepare(&self, _: &FactoryRunSnapshot, _: &FactoryNodeTarget) -> Result<FlowNodeInput, ApplicationError> {
+    panic!("the Run already has frozen inputs")
+  }
+}
+
+struct ConfirmationClock(Timestamp);
+
+impl FactoryExecutionClock for ConfirmationClock {
+  fn now(&self) -> Result<Timestamp, ApplicationError> {
+    Ok(self.0)
+  }
+}
+
+async fn start_publication_with_ack(
+  first_recovery_error: Option<ApplicationError>,
+) -> (Harness, Arc<Publisher>, Arc<FactoryFlowActionAdapter>) {
+  let mut h = publication_expiry_fixture();
+  attach_candidate(&mut h);
+  let publisher = Arc::new(Publisher {
+    requests: Mutex::default(),
+    published: Mutex::default(),
+    publish_error: Mutex::new(Some(ApplicationError::PublicationWriteAccepted(Some(
+      FactorySafeText::new("23").unwrap(),
+    )))),
+    first_recovery_error: Mutex::new(first_recovery_error),
+  });
+  let adapter = Arc::new(FactoryFlowActionAdapter::new(Arc::new(
+    FactoryCandidatePublicationAction::new(reference("publisher"), publisher.clone(), h.outcome.clone())
+      .with_run_store(h.store.clone()),
+  )));
+  FactoryNodeRunner::new(
+    h.store.clone(),
+    adapter.clone(),
+    crate::factory_node_test_support::clock(),
+  )
+  .run_once(h.run, h.claim, h.target.clone(), Some(h.input.clone()), at(11))
+  .await
+  .unwrap();
+  (h, publisher, adapter)
+}
+
+#[test]
+fn losing_the_first_confirmation_claim_does_not_stop_the_replacement_workers_run() {
+  use crate::factory::execution::tests::factory_reconciliation_tests::{MeasuredStore, run_to_completion};
+
+  run_to_completion(async {
+    let (h, publisher, adapter) = start_publication_with_ack(None).await;
+    let measured = Arc::new(MeasuredStore::with_confirmation_takeover(h.store.clone()));
+    let flow = FactoryFlowRunner::new(
+      measured,
+      adapter,
+      Arc::new(FrozenInputs),
+      Arc::new(ConfirmationClock(at(12))),
+    )
+    .with_publication_confirmation_timer(|_| Box::pin(std::future::pending()));
+
+    let first = flow.reconcile_flow(h.run, h.claim, at(12)).await.unwrap();
+    let snapshot = h.store.factory_run_snapshot(h.run).await.unwrap();
+    assert_eq!(snapshot.run.state(), FactoryRunState::Waiting);
+    assert_eq!(first, FactoryFlowStep::Waiting);
+    assert!(
+      snapshot
+        .action_recovery(snapshot.flow.attempts[0].id())
+        .unwrap()
+        .accepted_write
+        .is_some()
+    );
+    let replacement = snapshot.current_claim.unwrap();
+    assert_eq!(replacement.owner, key("replacement"));
+
+    let resumed = flow.reconcile_flow(h.run, replacement.id, at(13)).await.unwrap();
+    assert_eq!(resumed, FactoryFlowStep::Advanced);
+    let snapshot = h.store.factory_run_snapshot(h.run).await.unwrap();
+    assert_eq!(
+      snapshot.flow.data.records[0].payload().value()["external"]["review_identity"],
+      "23"
+    );
+    assert_eq!(publisher.requests.lock().unwrap().len(), 1);
+  });
+}
+
+#[test]
+fn first_and_resumed_confirmation_settle_without_a_followup_read() {
+  use crate::factory::execution::tests::factory_reconciliation_tests::MeasuredStore;
+  use std::{
+    future::Future as _,
+    task::{Context, Poll, Waker},
+  };
+
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    for restart in [false, true] {
+      let (h, publisher, adapter) = start_publication_with_ack(None).await;
+      let (owner, now) = if restart {
+        FactoryNodeRunner::new(
+          h.store.clone(),
+          adapter.clone(),
+          crate::factory_node_test_support::clock(),
+        )
+        .run_once(h.run, h.claim, h.target.clone(), None, at(12))
+        .await
+        .unwrap();
+        (key("replacement"), at(13))
+      } else {
+        (key("worker"), at(12))
+      };
+      let clock = Arc::new(ConfirmationClock(now));
+      let measured = Arc::new(MeasuredStore::new(h.store.clone()));
+      let flow = FactoryFlowRunner::new(h.store.clone(), adapter, Arc::new(FrozenInputs), clock.clone())
+        .with_publication_confirmation_timer(|_| Box::pin(std::future::pending()));
+      let worker = FactoryReconciler::with_clock(measured.clone(), owner, 1, 1, clock, Arc::new(flow)).unwrap();
+      let shutdown = FactoryReconciliationShutdown::new();
+      let mut pass = std::pin::pin!(worker.run_once(now, at(100), &shutdown));
+      let mut context = Context::from_waker(Waker::noop());
+      assert!(pass.as_mut().poll(&mut context).is_pending());
+      let result = pass.as_mut().poll(&mut context);
+      let snapshot = h.store.factory_run_snapshot(h.run).await.unwrap();
+      assert_eq!(
+        snapshot.flow.data.records[0].payload().value()["external"]["review_identity"],
+        "23"
+      );
+      let Poll::Ready(Ok(outcome)) = result else {
+        panic!("a durable receipt must release the worker without waiting for a version read");
+      };
+      assert_eq!(outcome.failed, 0);
+      assert_eq!(outcome.waiting, 0);
+      assert_eq!(measured.snapshot_reads(), 1);
+      assert_eq!(publisher.requests.lock().unwrap().len(), 1);
+    }
+  });
+}
+
+#[test]
+fn permanent_confirmation_errors_are_retained_on_first_ack_and_after_restart() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    for restart in [true, false] {
+      let (h, publisher, adapter) = start_publication_with_ack(Some(ApplicationError::invalid())).await;
+      let clock = crate::factory_node_test_support::clock();
+      let (claim_id, now) = if restart {
+        FactoryNodeRunner::new(h.store.clone(), adapter.clone(), clock.clone())
+          .run_once(h.run, h.claim, h.target.clone(), None, at(12))
+          .await
+          .unwrap();
+        let replacement = h
+          .store
+          .claim_factory_runs(ClaimFactoryRuns::new(key("replacement"), at(13), at(101), 1).unwrap())
+          .await
+          .unwrap()
+          .remove(0);
+        (replacement.record.id, at(13))
+      } else {
+        (h.claim, at(12))
+      };
+      let flow = FactoryFlowRunner::new(h.store.clone(), adapter, Arc::new(FrozenInputs), clock)
+        .with_publication_confirmation_timer(|_| Box::pin(std::future::pending()));
+      let step = flow.reconcile_flow(h.run, claim_id, now).await.unwrap();
+      let snapshot = h.store.factory_run_snapshot(h.run).await.unwrap();
+      crate::factory_node_test_support::assert_stopped_at_node(&snapshot, h.target.node.as_str());
+      assert_eq!(step, FactoryFlowStep::Advanced);
+      assert_eq!(publisher.requests.lock().unwrap().len(), 1);
+    }
+  });
+}
+
+fn check_publication_confirmation_pass(replacement_window: Option<(i64, u128)>) {
+  use std::{
+    future::{Future as _, poll_fn},
+    sync::atomic::{AtomicBool, Ordering},
+    task::{Context, Poll, Waker},
+  };
+
+  struct BatchExecutor {
+    delivery: FactoryFlowActionAdapter,
+    busy: FactoryRunId,
+    started: AtomicBool,
+    released: AtomicBool,
+    stall_confirmation: bool,
+    confirmation_started: AtomicBool,
+  }
+  #[async_trait]
+  impl FactoryNodeExecutor for BatchExecutor {
+    async fn observe(
+      &self,
+      request: FactoryNodeExecutionRequest<'_>,
+    ) -> Result<FactoryNodeExecutionStep, ApplicationError> {
+      if request.run_id == self.busy {
+        self.started.store(true, Ordering::SeqCst);
+        poll_fn(|_| {
+          if self.released.load(Ordering::SeqCst) {
+            Poll::Ready(())
+          } else {
+            Poll::Pending
+          }
+        })
+        .await;
+        return Ok(FactoryNodeExecutionStep::Waiting { execution: None });
+      }
+      poll_fn(|_| {
+        if self.started.load(Ordering::SeqCst) {
+          Poll::Ready(())
+        } else {
+          Poll::Pending
+        }
+      })
+      .await;
+      self.delivery.observe(request).await
+    }
+
+    async fn observe_recovery(
+      &self,
+      request: FactoryNodeExecutionRequest<'_>,
+      recovery: &FactoryActionRecovery,
+    ) -> Result<FactoryNodeExecutionStep, ApplicationError> {
+      self.confirmation_started.store(true, Ordering::SeqCst);
+      if self.stall_confirmation {
+        std::future::pending::<()>().await;
+      }
+      self.delivery.observe_recovery(request, recovery).await
+    }
+
+    async fn cancel(
+      &self,
+      _: FactoryNodeExecutionRequest<'_>,
+      _: Timestamp,
+    ) -> Result<FactoryNodeCancellationStep, ApplicationError> {
+      panic!("both Runs still have time left")
+    }
+  }
+  let stall_confirmation = replacement_window.is_some();
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let mut delivery = publication_expiry_fixture();
+    attach_candidate(&mut delivery);
+    let busy = harness_in_store(
+      binding("other", "set_status", serde_json::json!({"status":"ready"})),
+      permissions("other"),
+      delivery.store.clone(),
+    );
+    let publisher = Arc::new(Publisher {
+      requests: Mutex::default(),
+      published: Mutex::default(),
+      publish_error: Mutex::new(Some(ApplicationError::PublicationWriteAccepted(Some(
+        FactorySafeText::new("23").unwrap(),
+      )))),
+      first_recovery_error: Mutex::default(),
+    });
+    let executor = Arc::new(BatchExecutor {
+      delivery: FactoryFlowActionAdapter::new(Arc::new(
+        FactoryCandidatePublicationAction::new(reference("publisher"), publisher.clone(), delivery.outcome)
+          .with_run_store(delivery.store.clone()),
+      )),
+      busy: busy.run,
+      started: AtomicBool::new(false),
+      released: AtomicBool::new(false),
+      stall_confirmation,
+      confirmation_started: AtomicBool::new(false),
+    });
+    let runner = FactoryNodeRunner::new(
+      delivery.store.clone(),
+      executor.clone(),
+      crate::factory_node_test_support::clock(),
+    );
+    for (run, claim, target, input) in [
+      (delivery.run, delivery.claim, delivery.target, delivery.input),
+      (busy.run, busy.claim, busy.target, busy.input),
+    ] {
+      runner.run_once(run, claim, target, Some(input), at(11)).await.unwrap();
+    }
+    let clock = Arc::new(ConfirmationClock(at(12)));
+    let timer_executor = executor.clone();
+    let durations = Arc::new(Mutex::new(Vec::new()));
+    let timer_durations = durations.clone();
+    let flow = Arc::new(
+      FactoryFlowRunner::new(
+        delivery.store.clone(),
+        executor.clone(),
+        Arc::new(FrozenInputs),
+        clock.clone(),
+      )
+      .with_publication_confirmation_timer(move |remaining| {
+        timer_durations.lock().unwrap().push(remaining.as_millis());
+        let executor = timer_executor.clone();
+        Box::pin(poll_fn(move |_| {
+          if stall_confirmation && executor.confirmation_started.load(Ordering::SeqCst) {
+            Poll::Ready(())
+          } else {
+            Poll::Pending
+          }
+        }))
+      }),
+    );
+    let worker =
+      FactoryReconciler::with_clock(delivery.store.clone(), key("worker"), 2, 2, clock, flow.clone()).unwrap();
+    let shutdown = FactoryReconciliationShutdown::new();
+    let mut pass = std::pin::pin!(worker.run_once(at(12), at(100), &shutdown));
+    let mut context = Context::from_waker(Waker::noop());
+    assert!(pass.as_mut().poll(&mut context).is_pending());
+    assert!(executor.started.load(Ordering::SeqCst));
+    assert!(pass.as_mut().poll(&mut context).is_pending());
+
+    let snapshot = delivery.store.factory_run_snapshot(delivery.run).await.unwrap();
+    assert!(executor.confirmation_started.load(Ordering::SeqCst));
+    let receipt = snapshot
+      .flow
+      .data
+      .records
+      .iter()
+      .any(|record| record.payload().value()["external"]["review_identity"] == "23");
+    if let Some((lease_end, expected_timeout)) = replacement_window {
+      assert!(!receipt);
+      assert!(
+        snapshot
+          .action_recovery(snapshot.flow.attempts[0].id())
+          .unwrap()
+          .accepted_write
+          .is_some()
+      );
+      let replacement = delivery
+        .store
+        .claim_factory_runs(ClaimFactoryRuns::new(key("replacement"), at(13), at(lease_end), 2).unwrap())
+        .await
+        .unwrap();
+      let replacement = replacement.iter().find(|claim| claim.run_id == delivery.run).unwrap();
+      executor.confirmation_started.store(false, Ordering::SeqCst);
+      let replacement_clock = ConfirmationClock(at(13));
+      let measured =
+        crate::factory::execution::tests::factory_reconciliation_tests::MeasuredStore::new(delivery.store.clone());
+      let mut resumed = std::pin::pin!(flow.reconcile_claimed_flow(&measured, replacement, &replacement_clock));
+      assert!(resumed.as_mut().poll(&mut context).is_pending());
+      assert!(!executor.confirmation_started.load(Ordering::SeqCst));
+      assert_eq!(
+        durations.lock().unwrap().get(1),
+        Some(&expected_timeout),
+        "the resumed confirmation must start its timer before the state load completes"
+      );
+      assert!(
+        matches!(
+          resumed.as_mut().poll(&mut context),
+          Poll::Ready(Ok(FactoryFlowStep::Waiting))
+        ),
+        "the restarted worker must stop a stalled confirmation at the original deadline"
+      );
+      assert!(
+        executor.confirmation_started.load(Ordering::SeqCst),
+        "the replacement must read the PR"
+      );
+      let snapshot = delivery.store.factory_run_snapshot(delivery.run).await.unwrap();
+      assert!(
+        snapshot
+          .action_recovery(snapshot.flow.attempts[0].id())
+          .unwrap()
+          .accepted_write
+          .is_some()
+      );
+      if lease_end == 1_000 {
+        assert!(
+          snapshot.current_claim.is_none(),
+          "an expired attempt must not wait for the rest of the replacement lease"
+        );
+      }
+    } else {
+      assert!(
+        receipt,
+        "the PR receipt must be committed while the other Run still holds the batch"
+      );
+    }
+    assert_eq!(publisher.requests.lock().unwrap().len(), 1);
+    executor.released.store(true, Ordering::SeqCst);
+    let Poll::Ready(Ok(outcome)) = pass.as_mut().poll(&mut context) else {
+      panic!("the batch must finish after releasing the other Run, even if the PR read stalled");
+    };
+    assert_eq!(outcome.claimed, 2);
+  });
+}
+
+#[test]
+fn a_replacement_worker_does_not_repeat_a_pr_write_interrupted_before_checkpointing() {
+  use std::{
+    future::Future as _,
+    sync::atomic::{AtomicBool, Ordering},
+    task::{Context, Waker},
+  };
+
+  struct InterruptedPublisher {
+    remote: Publisher,
+    visible: AtomicBool,
+    interrupted: AtomicBool,
+  }
+
+  #[async_trait]
+  impl FactoryCandidatePublisher for InterruptedPublisher {
+    async fn observe(
+      &self,
+      request: &FactoryCandidatePublicationRequest,
+    ) -> Result<Option<FactoryCandidatePublication>, ApplicationError> {
+      if self.visible.load(Ordering::SeqCst) {
+        self.remote.observe(request).await
+      } else {
+        Ok(None)
+      }
+    }
+
+    async fn publish(
+      &self,
+      request: &FactoryCandidatePublicationRequest,
+    ) -> Result<FactoryCandidatePublication, ApplicationError> {
+      let accepted = self.remote.publish(request).await;
+      if !self.interrupted.swap(true, Ordering::SeqCst) {
+        std::future::pending::<()>().await;
+      }
+      accepted?;
+      Err(ApplicationError::PublicationWriteAccepted(None))
+    }
+
+    async fn cancel(
+      &self,
+      _: &FactoryCandidatePublicationRequest,
+      _: octacity_server_domain::Timestamp,
+    ) -> Result<Option<BudgetUsage>, ApplicationError> {
+      panic!("the receipt can be read before the original attempt deadline")
+    }
+  }
+
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let mut h = harness_with_result(
+      binding(
+        "publisher",
+        "publish_candidate",
+        serde_json::json!({
+          "bundle":"candidate_bytes", "manifest":"candidate_manifest", "target":reference("review_branch")
+        }),
+      ),
+      permissions("publisher"),
+      publication_schema(),
+    );
+    attach_candidate(&mut h);
+    let publisher = Arc::new(InterruptedPublisher {
+      remote: Publisher {
+        requests: Mutex::default(),
+        published: Mutex::default(),
+        publish_error: Mutex::default(),
+        first_recovery_error: Mutex::default(),
+      },
+      visible: AtomicBool::new(false),
+      interrupted: AtomicBool::new(false),
+    });
+    let runner = || {
+      FactoryNodeRunner::new(
+        h.store.clone(),
+        Arc::new(FactoryFlowActionAdapter::new(Arc::new(
+          FactoryCandidatePublicationAction::new(reference("publisher"), publisher.clone(), h.outcome.clone())
+            .with_run_store(h.store.clone()),
+        ))),
+        crate::factory_node_test_support::clock(),
+      )
+    };
+    let first = runner();
+    first
+      .run_once(h.run, h.claim, h.target.clone(), Some(h.input.clone()), at(11))
+      .await
+      .unwrap();
+    {
+      let mut in_flight = std::pin::pin!(first.run_once(h.run, h.claim, h.target.clone(), None, at(12)));
+      assert!(
+        in_flight
+          .as_mut()
+          .poll(&mut Context::from_waker(Waker::noop()))
+          .is_pending()
+      );
+      assert_eq!(publisher.remote.requests.lock().unwrap().len(), 1);
+    }
+    drop(first);
+
+    let claim = |time| ClaimFactoryRuns::new(key("replacement"), at(time), at(700), 1).unwrap();
+    let replacement = h.store.claim_factory_runs(claim(101)).await.unwrap().remove(0);
+    assert_eq!(
+      runner()
+        .run_once(h.run, replacement.record.id, h.target.clone(), None, at(101))
+        .await
+        .unwrap(),
+      FactoryNodeStep::Waiting
+    );
+    assert_eq!(
+      publisher.remote.requests.lock().unwrap().len(),
+      1,
+      "an empty read must not trigger a second POST"
+    );
+    publisher.visible.store(true, Ordering::SeqCst);
+    let replacement = h.store.claim_factory_runs(claim(102)).await.unwrap().remove(0);
+    let FactoryNodeStep::Completed(record) = runner()
+      .run_once(h.run, replacement.record.id, h.target.clone(), None, at(102))
+      .await
+      .unwrap()
+    else {
+      panic!("the existing PR should complete the attempt");
+    };
+    assert_eq!(record.payload().value()["external"]["review_identity"], "23");
+  });
+}
+
+#[test]
+fn a_confirmed_failure_before_the_pr_write_allows_a_successor_to_publish_after_cooldown() {
+  check_initial_publication_recovery(
+    [Ok(false), Ok(false), Ok(true)],
+    [12, 13, 14],
+    Some(12),
+    Some(ApplicationError::PublicationBeforeWrite(Box::new(
+      FactoryActionRecovery {
+        retry_at: Some(at(13)),
+        ..FlowResultRejection::PublicationTimedOut {
+          phase: FactoryPublicationPhase::ReadPullRequest,
+        }
+        .into()
+      },
+    ))),
+    1,
+  );
+}
+
+#[test]
+fn a_deferred_pr_write_resumes_by_reading_before_the_write_cutoff() {
+  check_initial_publication_recovery(
+    [Ok(false), Ok(false), Ok(true)],
+    [12, 13, 14],
+    None,
+    Some(ApplicationError::PublicationDeferred(at(13))),
+    1,
+  );
+}
+
+#[test]
+fn legacy_publication_keeps_reading_if_evidence_expires_during_preparation() {
+  check_initial_publication_recovery(
+    [Ok(false), Ok(false), Ok(false), Ok(true)],
+    [12, 14, 15],
+    None,
+    Some(ApplicationError::PublicationRejected(
+      FactoryPublicationRejection::ValidationExpired,
+    )),
+    0,
+  );
+}
+
+#[test]
+fn an_acknowledged_pr_that_closes_before_confirmation_uses_the_configured_conflict_outcome() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let binding = binding(
+      "publisher",
+      "publish_candidate",
+      serde_json::json!({"bundle":"candidate_bytes","manifest":"candidate_manifest","target":reference("review_branch"),"conflict_outcome":"conflict"}),
+    );
+    let mut h = harness_with_result(binding.clone(), permissions("publisher"), publication_schema());
+    let candidate = attach_candidate(&mut h);
+    let operation_id = FactoryDigest::from_bytes([31; 32]);
+    let review = FactorySafeText::new("23").unwrap();
+    let publisher = Arc::new(Publisher {
+      requests: Mutex::default(),
+      published: Mutex::new(Some(FactoryCandidatePublication {
+        operation_id,
+        receipt: FactoryDigest::from_bytes([88; 32]),
+        facts: FactoryPublicationFacts::new(
+          "refs/heads/reviewed-candidate".into(),
+          candidate.candidate_revision().clone(),
+          review.as_str().into(),
+          FactoryReviewState::Closed,
+        )
+        .unwrap(),
+        candidate,
+        usage: BudgetUsage::default(),
+      })),
+      publish_error: Mutex::default(),
+      first_recovery_error: Mutex::default(),
+    });
+    let conflict_schema = FlowDataSchema::new(
+      key("publication.conflict"),
+      key("v1"),
+      FlowValueSchema::Object {
+        fields: std::collections::BTreeMap::from([(
+          key("reason"),
+          FlowFieldSchema::required(FlowValueSchema::Enum {
+            values: vec![serde_json::json!("publication_conflict")],
+          }),
+        )]),
+      },
+    )
+    .unwrap();
+    let outcomes = [
+      h.outcome.clone(),
+      FlowOutcomeDefinition::new(
+        key("conflict"),
+        FlowOutcomeKind::Failure,
+        conflict_schema.reference().clone(),
+      ),
+    ];
+    let recovery = octacity_server_store::FactoryActionRecovery {
+      accepted_write: Some(octacity_server_store::FactoryPublicationWrite {
+        review_identity: Some(review),
+      }),
+      ..FlowResultRejection::PublicationUnconfirmed.into()
+    };
+    let snapshot = h.store.factory_run_snapshot(h.run).await.unwrap();
+    let result = FactoryCandidatePublicationAction::new(reference("publisher"), publisher.clone(), h.outcome)
+      .execute(FactoryFlowActionRequest {
+        operation_id,
+        work_id: snapshot.work.id(),
+        node_attempt_id: NodeAttemptId::generate(),
+        external_identity: snapshot.work.external_identity(),
+        subject: snapshot.work.subject(),
+        binding: &binding,
+        input: &h.input,
+        schemas: &[publication_schema(), conflict_schema],
+        outcomes: &outcomes,
+        permissions: permissions("publisher"),
+        budget: BudgetLimit::new(1, 500, 10, 10, 1000).unwrap(),
+        deadline: at(511),
+        started_at: at(11),
+        authority_expires_at: at(100),
+        claim_fence: snapshot.current_claim.unwrap().claim.fence(),
+        observed_at: at(13),
+        recovery: Some(&recovery),
+      })
+      .await
+      .unwrap();
+    assert_eq!(result.outcome, key("conflict"));
+    assert_eq!(
+      result.payload.value(),
+      &serde_json::json!({"reason":"publication_conflict"})
+    );
+    assert!(publisher.requests.lock().unwrap().is_empty());
+  });
+}
+
+#[test]
+fn the_first_unavailable_read_after_restart_yields_for_another_observation() {
+  check_initial_publication_recovery(
+    [Err(ApplicationError::unavailable()), Ok(false), Ok(true)],
+    [101, 102, 103],
+    None,
+    None,
+    0,
+  );
+}
+
+#[test]
+fn an_initial_publication_read_honors_the_retained_provider_retry_time() {
+  check_initial_publication_recovery(
+    [Err(ApplicationError::PublicationDeferred(at(18))), Ok(true)],
+    [12, 18],
+    Some(13),
+    None,
+    0,
+  );
+}
+
+#[test]
+fn a_read_only_cooldown_that_outlasts_review_returns_validation_expired() {
+  check_read_only_cooldown_after_expiry(false);
+}
+
+#[test]
+fn a_read_only_cooldown_after_refusing_to_write_returns_validation_expired() {
+  check_read_only_cooldown_after_expiry(true);
+}
+
+fn expiring_publication_with_rejected_outcome() -> Harness {
+  let rejected = key("publication_blocked");
+  let binding = binding(
+    "publisher",
+    "publish_candidate",
+    serde_json::json!({
+      "bundle":"candidate_bytes", "manifest":"candidate_manifest", "target":reference("review_branch"),
+      "valid_until":{"value":{"mapping":"constant","value":14}}, "rejected_outcome":rejected, "conflict_outcome":rejected,
+    }),
+  );
+  let schema = FlowDataSchema::new(
+    key("publication.rejection"),
+    key("v1"),
+    FlowValueSchema::Object {
+      fields: std::collections::BTreeMap::from([(
+        key("reason"),
+        FlowFieldSchema::required(FlowValueSchema::Enum {
+          values: FactoryPublicationRejection::ALL
+            .iter()
+            .map(|reason| serde_json::json!(reason))
+            .collect(),
+        }),
+      )]),
+    },
+  )
+  .unwrap();
+  let mut h = harness_for_input_with_store(
+    binding,
+    permissions("publisher"),
+    (publication_schema(), Some((rejected, schema))),
+    store_testing::factory_node_journal_contract_fixture().admission.work,
+    FlowDataSchema::new(key("action.input"), key("v1"), FlowValueSchema::Boolean).unwrap(),
+    serde_json::json!(true),
+    Arc::new(store_testing::InMemoryFactoryConfigurationStore::new()),
+  );
+  attach_candidate(&mut h);
+  h
+}
+
+#[test]
+fn expired_reservation_checkout_retains_no_dispatch_and_reports_validation_expiry() {
+  check_expiry_after_reservation_refusal(true);
+}
+
+#[test]
+fn expiry_during_preparation_releases_the_reservation_with_the_configured_rejection() {
+  assert_expired_publication_releases_reservation(ExpiryReadback::Absent, Some("validation_expired"));
+}
+
+#[test]
+fn expiry_during_preparation_releases_the_reservation_when_the_read_rejects_publication() {
+  assert_expired_publication_releases_reservation(ExpiryReadback::Conflict, Some("publication_conflict"));
+  assert_expired_publication_releases_reservation(ExpiryReadback::ProviderRejected, Some("provider_rejected"));
+}
+
+#[test]
+fn expiry_during_preparation_releases_the_reservation_when_the_pr_was_closed() {
+  assert_expired_publication_releases_reservation(ExpiryReadback::Closed, Some("publication_conflict"));
+}
+
+#[test]
+fn expiry_during_preparation_retains_no_dispatch_for_legacy_flow_on_conflict() {
+  assert_expired_publication_releases_reservation(ExpiryReadback::Conflict, None);
+}
+
+#[test]
+fn rejected_preparation_releases_the_reservation_without_another_provider_read() {
+  for (reason, outcome) in [
+    (FactoryPublicationRejection::ProviderRejected, Some("provider_rejected")),
+    (
+      FactoryPublicationRejection::CandidateProofMismatch,
+      Some("candidate_proof_mismatch"),
+    ),
+    (FactoryPublicationRejection::CandidateProofMismatch, None),
+  ] {
+    assert_pre_write_refusal_releases_reservation(
+      ExpiryReadback::NoFollowup,
+      ApplicationError::PublicationBeforeWriteRejected(reason),
+      outcome,
+    );
+  }
+}
+
+#[derive(Clone, Copy)]
+enum ExpiryReadback {
+  Absent,
+  Closed,
+  Conflict,
+  NoFollowup,
+  ProviderRejected,
+}
+
+fn assert_expired_publication_releases_reservation(followup: ExpiryReadback, reason: Option<&str>) {
+  assert_pre_write_refusal_releases_reservation(
+    followup,
+    ApplicationError::PublicationRejected(FactoryPublicationRejection::ValidationExpired),
+    reason,
+  );
+}
+
+fn assert_pre_write_refusal_releases_reservation(
+  followup: ExpiryReadback,
+  refusal: ApplicationError,
+  reason: Option<&str>,
+) {
+  struct RefusedBeforeWrite {
+    refusal: Mutex<Option<ApplicationError>>,
+    followup: ExpiryReadback,
+  }
+
+  #[async_trait]
+  impl FactoryCandidatePublisher for RefusedBeforeWrite {
+    async fn observe(
+      &self,
+      request: &FactoryCandidatePublicationRequest,
+    ) -> Result<Option<FactoryCandidatePublication>, ApplicationError> {
+      if self.refusal.lock().unwrap().is_some() {
+        return Ok(None);
+      }
+      match self.followup {
+        ExpiryReadback::Absent => Ok(None),
+        ExpiryReadback::Conflict => Err(ApplicationError::PreconditionFailed),
+        ExpiryReadback::NoFollowup => panic!("a permanent refusal before dispatch needs no confirmation"),
+        ExpiryReadback::ProviderRejected => Err(ApplicationError::PublicationRejected(
+          FactoryPublicationRejection::ProviderRejected,
+        )),
+        ExpiryReadback::Closed => Ok(Some(FactoryCandidatePublication {
+          operation_id: request.operation_id,
+          candidate: request.candidate.clone(),
+          receipt: request.operation_id,
+          facts: FactoryPublicationFacts::new(
+            "refs/heads/review".into(),
+            request.candidate.candidate_revision().clone(),
+            "23".into(),
+            FactoryReviewState::Closed,
+          )
+          .unwrap(),
+          usage: BudgetUsage::default(),
+        })),
+      }
+    }
+
+    async fn publish(
+      &self,
+      _: &FactoryCandidatePublicationRequest,
+    ) -> Result<FactoryCandidatePublication, ApplicationError> {
+      Err(self.refusal.lock().unwrap().take().expect("only one publish call"))
+    }
+
+    async fn cancel(
+      &self,
+      _: &FactoryCandidatePublicationRequest,
+      _: Timestamp,
+    ) -> Result<Option<BudgetUsage>, ApplicationError> {
+      panic!("a refusal before dispatch can be settled directly")
+    }
+  }
+
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let h = if reason.is_some() {
+      expiring_publication_with_rejected_outcome()
+    } else {
+      let mut h = publication_expiry_fixture();
+      attach_candidate(&mut h);
+      h
+    };
+    let adapter = Arc::new(RefusedBeforeWrite {
+      refusal: Mutex::new(Some(refusal)),
+      followup,
+    });
+    let action = FactoryCandidatePublicationAction::new(reference("publisher"), adapter, h.outcome)
+      .with_run_store(h.store.clone());
+    let runner = FactoryNodeRunner::new(
+      h.store.clone(),
+      Arc::new(FactoryFlowActionAdapter::new(Arc::new(action))),
+      crate::factory_node_test_support::clock(),
+    );
+    runner
+      .run_once(h.run, h.claim, h.target.clone(), Some(h.input), at(11))
+      .await
+      .unwrap();
+    let observed = runner.run_once(h.run, h.claim, h.target, None, at(12)).await.unwrap();
+    let retained = h.store.factory_run_snapshot(h.run).await.unwrap();
+    let attempt = retained.flow.attempts[0].id();
+    if let Some(reason) = reason {
+      let FactoryNodeStep::Completed(record) = observed else {
+        panic!("a proved pre-write refusal must record the configured rejection");
+      };
+      assert_eq!(record.outcome(), &key("publication_blocked"));
+      assert_eq!(record.payload().value()["reason"], reason);
+    } else {
+      assert_eq!(observed, FactoryNodeStep::Waiting);
+      assert!(retained.action_recovery(attempt).unwrap().confirms_no_write());
+    }
+    assert!(
+      !h.store
+        .factory_publication_write_reserved(h.run, attempt, at(100))
+        .await
+        .unwrap(),
+      "settling a known pre-dispatch failure must release the reservation"
+    );
+  });
+}
+
+#[test]
+fn legacy_publication_keeps_reading_after_reservation_refusal_and_review_expiry() {
+  check_expiry_after_reservation_refusal(false);
+}
+
+fn check_expiry_after_reservation_refusal(configured_rejection: bool) {
+  use crate::factory::execution::tests::factory_reconciliation_tests::MeasuredStore;
+
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let h = if configured_rejection {
+      expiring_publication_with_rejected_outcome()
+    } else {
+      let mut h = publication_expiry_fixture();
+      attach_candidate(&mut h);
+      h
+    };
+    let publisher = Arc::new(Publisher {
+      requests: Mutex::default(),
+      published: Mutex::default(),
+      publish_error: Mutex::default(),
+      first_recovery_error: Mutex::default(),
+    });
+    let measured = Arc::new(MeasuredStore::with_publication_checkout_timeout(h.store.clone()));
+    let action = FactoryCandidatePublicationAction::new(reference("publisher"), publisher.clone(), h.outcome)
+      .with_run_store(measured);
+    let runner = FactoryNodeRunner::new(
+      h.store.clone(),
+      Arc::new(FactoryFlowActionAdapter::new(Arc::new(action))),
+      crate::factory_node_test_support::clock(),
+    );
+    runner
+      .run_once(h.run, h.claim, h.target.clone(), Some(h.input), at(11))
+      .await
+      .unwrap();
+    assert_eq!(
+      runner
+        .run_once(h.run, h.claim, h.target.clone(), None, at(12))
+        .await
+        .unwrap(),
+      FactoryNodeStep::Waiting
+    );
+    let waiting = h.store.factory_run_snapshot(h.run).await.unwrap();
+    let recovery = waiting.action_recovery(waiting.flow.attempts[0].id()).unwrap();
+    assert!(
+      recovery.confirms_no_write(),
+      "checkout expiry happened before any SQL or POST"
+    );
+    let replacement = h
+      .store
+      .claim_factory_runs(ClaimFactoryRuns::new(key("replacement"), at(14), at(700), 1).unwrap())
+      .await
+      .unwrap()
+      .remove(0);
+    let step = runner
+      .run_once(h.run, replacement.record.id, h.target, None, at(14))
+      .await
+      .unwrap();
+    if configured_rejection {
+      let FactoryNodeStep::Completed(record) = step else {
+        panic!("an empty read after review expiry must record the rejection");
+      };
+      assert_eq!(record.outcome(), &key("publication_blocked"));
+      assert_eq!(record.payload().value()["reason"], "validation_expired");
+    } else {
+      assert_eq!(step, FactoryNodeStep::Waiting);
+      let resumed = h.store.factory_run_snapshot(h.run).await.unwrap();
+      assert!(
+        resumed
+          .action_recovery(waiting.flow.attempts[0].id())
+          .unwrap()
+          .confirms_no_write()
+      );
+    }
+    assert!(publisher.requests.lock().unwrap().is_empty());
+  });
+}
+
+#[test]
+fn a_successor_can_settle_expiry_after_reservation_checkout_outlives_the_lease() {
+  use crate::factory::execution::tests::factory_reconciliation_tests::MeasuredStore;
+  use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+
+  #[derive(Default)]
+  struct Provider {
+    reads: AtomicUsize,
+    time: AtomicI64,
+  }
+
+  impl FactoryExecutionClock for Provider {
+    fn now(&self) -> Result<Timestamp, ApplicationError> {
+      Ok(at(self.time.load(Ordering::SeqCst)))
+    }
+  }
+
+  #[async_trait]
+  impl FactoryCandidatePublisher for Provider {
+    async fn observe(
+      &self,
+      request: &FactoryCandidatePublicationRequest,
+    ) -> Result<Option<FactoryCandidatePublication>, ApplicationError> {
+      match self.reads.fetch_add(1, Ordering::SeqCst) {
+        0 => Err(ApplicationError::unavailable()),
+        1 => {
+          self
+            .time
+            .store(request.authority_expires_at.unix_millis(), Ordering::SeqCst);
+          Ok(None)
+        }
+        2 => Ok(None),
+        _ => panic!("a settled publication must not read again"),
+      }
+    }
+
+    async fn publish(
+      &self,
+      _: &FactoryCandidatePublicationRequest,
+    ) -> Result<FactoryCandidatePublication, ApplicationError> {
+      panic!("an unavailable reservation or expired review never dispatches POST");
+    }
+
+    async fn cancel(
+      &self,
+      _: &FactoryCandidatePublicationRequest,
+      _: Timestamp,
+    ) -> Result<Option<BudgetUsage>, ApplicationError> {
+      panic!("the attempt is still within its own deadline");
+    }
+  }
+
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let h = expiring_publication_with_rejected_outcome();
+    let provider = Arc::new(Provider::default());
+    let runs = Arc::new(MeasuredStore::with_publication_checkout_timeout(h.store.clone()));
+    let action =
+      FactoryCandidatePublicationAction::new(reference("publisher"), provider.clone(), h.outcome).with_run_store(runs);
+    let runner = FactoryNodeRunner::new(
+      h.store.clone(),
+      Arc::new(FactoryFlowActionAdapter::new(Arc::new(action))),
+      provider,
+    );
+    runner
+      .run_once(h.run, h.claim, h.target.clone(), Some(h.input), at(11))
+      .await
+      .unwrap();
+    assert_eq!(
+      runner
+        .run_once(h.run, h.claim, h.target.clone(), None, at(12))
+        .await
+        .unwrap(),
+      FactoryNodeStep::Waiting
+    );
+    let claim = |start, end| ClaimFactoryRuns::new(key("replacement"), at(start), at(end), 1).unwrap();
+    let interrupted = h.store.claim_factory_runs(claim(12, 13)).await.unwrap().remove(0);
+    assert!(
+      runner
+        .run_once(h.run, interrupted.record.id, h.target.clone(), None, at(12))
+        .await
+        .is_err(),
+      "the expired lease cannot write a checkpoint"
+    );
+    let successor = h.store.claim_factory_runs(claim(14, 700)).await.unwrap().remove(0);
+    let FactoryNodeStep::Completed(record) = runner
+      .run_once(h.run, successor.record.id, h.target, None, at(14))
+      .await
+      .unwrap()
+    else {
+      panic!("an empty PR read and no retained reservation prove review expiry");
+    };
+    assert_eq!(record.outcome(), &key("publication_blocked"));
+    assert_eq!(record.payload().value()["reason"], "validation_expired");
+  });
+}
+
+fn check_read_only_cooldown_after_expiry(expiry_on_dispatch: bool) {
+  use std::sync::atomic::{AtomicBool, Ordering};
+
+  struct ThrottledRead {
+    reads: Mutex<std::collections::VecDeque<Result<(), ApplicationError>>>,
+    expiry_on_dispatch: bool,
+    dispatch: AtomicBool,
+  }
+
+  #[async_trait]
+  impl FactoryCandidatePublisher for ThrottledRead {
+    async fn observe(
+      &self,
+      _: &FactoryCandidatePublicationRequest,
+    ) -> Result<Option<FactoryCandidatePublication>, ApplicationError> {
+      self
+        .reads
+        .lock()
+        .unwrap()
+        .pop_front()
+        .expect("only the scheduled reads may run")?;
+      Ok(None)
+    }
+
+    async fn publish(
+      &self,
+      request: &FactoryCandidatePublicationRequest,
+    ) -> Result<FactoryCandidatePublication, ApplicationError> {
+      assert!(self.expiry_on_dispatch && !self.dispatch.swap(true, Ordering::SeqCst));
+      assert_eq!(request.publish_until, Some(at(14)));
+      Err(ApplicationError::PublicationRejected(
+        FactoryPublicationRejection::ValidationExpired,
+      ))
+    }
+
+    async fn cancel(
+      &self,
+      _: &FactoryCandidatePublicationRequest,
+      _: octacity_server_domain::Timestamp,
+    ) -> Result<Option<BudgetUsage>, ApplicationError> {
+      panic!("the expired evidence can be classified within the original attempt")
+    }
+  }
+
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let rejected = key("publication_blocked");
+    let h = expiring_publication_with_rejected_outcome();
+    let publisher = Arc::new(ThrottledRead {
+      reads: Mutex::new(if expiry_on_dispatch {
+        [Ok(()), Err(ApplicationError::PublicationDeferred(at(18))), Ok(())].into()
+      } else {
+        [Err(ApplicationError::PublicationDeferred(at(18))), Ok(())].into()
+      }),
+      expiry_on_dispatch,
+      dispatch: AtomicBool::new(false),
+    });
+    let runner = FactoryNodeRunner::new(
+      h.store.clone(),
+      Arc::new(FactoryFlowActionAdapter::new(Arc::new(
+        FactoryCandidatePublicationAction::new(reference("publisher"), publisher.clone(), h.outcome)
+          .with_run_store(h.store.clone()),
+      ))),
+      crate::factory_node_test_support::clock(),
+    );
+    runner
+      .run_once(h.run, h.claim, h.target.clone(), Some(h.input), at(11))
+      .await
+      .unwrap();
+    assert_eq!(
+      runner
+        .run_once(h.run, h.claim, h.target.clone(), None, at(12))
+        .await
+        .unwrap(),
+      FactoryNodeStep::Waiting,
+    );
+    let claim = |time| ClaimFactoryRuns::new(key("replacement"), at(time), at(700), 1).unwrap();
+    assert!(h.store.claim_factory_runs(claim(17)).await.unwrap().is_empty());
+    let replacement = h.store.claim_factory_runs(claim(18)).await.unwrap().remove(0);
+    let FactoryNodeStep::Completed(record) = runner
+      .run_once(h.run, replacement.record.id, h.target, None, at(18))
+      .await
+      .unwrap()
+    else {
+      panic!("an empty read after the cooldown must finish without waiting for a write receipt");
+    };
+    assert_eq!(record.outcome(), &rejected);
+    assert_eq!(
+      record.payload().value(),
+      &serde_json::json!({"reason":"validation_expired"})
+    );
+    assert_eq!(publisher.dispatch.load(Ordering::SeqCst), expiry_on_dispatch);
+  });
+}
+
+#[test]
+fn a_later_write_ack_supersedes_a_refusal_before_dispatch() {
+  let no_window = FlowResultRejection::PublicationTimedOut {
+    phase: FactoryPublicationPhase::ConfirmationWindow,
+  };
+  let phases = check_initial_publication_recovery(
+    [Ok(false), Ok(false), Ok(false), Ok(true)],
+    [12, 13, 14, 15],
+    None,
+    Some(ApplicationError::PublicationBeforeWrite(Box::new(
+      no_window.clone().into(),
+    ))),
+    1,
+  );
+  assert_eq!(
+    phases,
+    [
+      no_window,
+      FlowResultRejection::PublicationUnconfirmed,
+      FlowResultRejection::PublicationUnconfirmed
+    ]
+  );
+}
+
+#[test]
+fn preparation_failure_refines_an_initial_pr_read_timeout_before_any_write() {
+  let phase = FactoryPublicationPhase::ReadPullRequest;
+  let preparation_failure = FlowResultRejection::PublicationPreparationFailed {
+    failure: FactoryPublicationPreparationFailure::DirectoryUnavailable,
+  };
+  let phases = check_initial_publication_recovery(
+    [Err(ApplicationError::PublicationTimedOut(phase)), Ok(false), Ok(true)],
+    [12, 13, 14],
+    None,
+    Some(ApplicationError::PublicationBeforeWrite(Box::new(
+      preparation_failure.clone().into(),
+    ))),
+    0,
+  );
+  assert_eq!(
+    phases,
+    [FlowResultRejection::PublicationTimedOut { phase }, preparation_failure]
+  );
+}
+
+#[test]
+fn a_generic_cooldown_can_be_refined_to_the_first_known_write_timeout_phase() {
+  let phases = check_initial_publication_recovery(
+    [
+      Err(ApplicationError::PublicationDeferred(at(13))),
+      Ok(false),
+      Err(ApplicationError::PublicationDeferred(at(15))),
+      Ok(true),
+    ],
+    [12, 13, 15],
+    None,
+    Some(ApplicationError::PublicationTimedOut(
+      FactoryPublicationPhase::CreatePullRequest,
+    )),
+    1,
+  );
+  assert_eq!(
+    phases,
+    [
+      FlowResultRejection::PublicationUnconfirmed,
+      FlowResultRejection::PublicationTimedOut {
+        phase: FactoryPublicationPhase::CreatePullRequest,
+      }
+    ]
+  );
+}
+
+fn check_initial_publication_recovery(
+  reads: impl IntoIterator<Item = Result<bool, ApplicationError>>,
+  polls: impl IntoIterator<Item = i64>,
+  cooldown_poll: Option<i64>,
+  first_write_error: Option<ApplicationError>,
+  expected_writes: usize,
+) -> Vec<FlowResultRejection> {
+  struct RecoveryPublisher {
+    reads: Mutex<std::collections::VecDeque<Result<bool, ApplicationError>>>,
+    writes: Mutex<Vec<FactoryDigest>>,
+    first_write_error: Mutex<Option<ApplicationError>>,
+  }
+
+  #[async_trait]
+  impl FactoryCandidatePublisher for RecoveryPublisher {
+    async fn observe(
+      &self,
+      request: &FactoryCandidatePublicationRequest,
+    ) -> Result<Option<FactoryCandidatePublication>, ApplicationError> {
+      let found = self.reads.lock().unwrap().pop_front().expect("unexpected PR read")?;
+      Ok(found.then(|| {
+        FactoryCandidatePublication {
+          operation_id: request.operation_id,
+          candidate: request.candidate.clone(),
+          receipt: FactoryDigest::from_bytes([88; 32]),
+          facts: FactoryPublicationFacts::new(
+            "refs/heads/original-candidate".into(),
+            request.candidate.candidate_revision().clone(),
+            "23".into(),
+            FactoryReviewState::Open,
+          )
+          .unwrap(),
+          usage: BudgetUsage::default(),
+        }
+      }))
+    }
+
+    async fn publish(
+      &self,
+      request: &FactoryCandidatePublicationRequest,
+    ) -> Result<FactoryCandidatePublication, ApplicationError> {
+      let error = self
+        .first_write_error
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap_or(ApplicationError::PublicationWriteAccepted(None));
+      if !matches!(
+        error,
+        ApplicationError::PublicationBeforeWrite(_)
+          | ApplicationError::PublicationRejected(FactoryPublicationRejection::ValidationExpired)
+      ) {
+        self.writes.lock().unwrap().push(request.operation_id);
+      }
+      Err(error)
+    }
+
+    async fn cancel(
+      &self,
+      _: &FactoryCandidatePublicationRequest,
+      _: octacity_server_domain::Timestamp,
+    ) -> Result<Option<BudgetUsage>, ApplicationError> {
+      panic!("the receipt can be read before the original attempt deadline")
+    }
+  }
+
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let mut h = publication_expiry_fixture();
+    attach_candidate(&mut h);
+    let publisher = Arc::new(RecoveryPublisher {
+      reads: Mutex::new(reads.into_iter().collect()),
+      writes: Mutex::default(),
+      first_write_error: Mutex::new(first_write_error),
+    });
+    let runner = || {
+      FactoryNodeRunner::new(
+        h.store.clone(),
+        Arc::new(FactoryFlowActionAdapter::new(Arc::new(
+          FactoryCandidatePublicationAction::new(reference("publisher"), publisher.clone(), h.outcome.clone())
+            .with_run_store(h.store.clone()),
+        ))),
+        crate::factory_node_test_support::clock(),
+      )
+    };
+    runner()
+      .run_once(h.run, h.claim, h.target.clone(), Some(h.input.clone()), at(11))
+      .await
+      .unwrap();
+    let mut polls = polls.into_iter().peekable();
+    let mut phases = vec![];
+    let claim_at = |millis| ClaimFactoryRuns::new(key("replacement"), at(millis), at(millis + 600), 1).unwrap();
+    while let Some(millis) = polls.next() {
+      let current = h.store.factory_run_snapshot(h.run).await.unwrap().current_claim;
+      let claim = match current {
+        Some(claim) if millis == 12 => claim,
+        _ => {
+          h.store
+            .claim_factory_runs(claim_at(millis))
+            .await
+            .unwrap()
+            .remove(0)
+            .record
+        }
+      };
+      let step = runner()
+        .run_once(h.run, claim.id, h.target.clone(), None, at(millis))
+        .await
+        .unwrap();
+      if polls.peek().is_some() {
+        assert_eq!(step, FactoryNodeStep::Waiting);
+        let snapshot = h.store.factory_run_snapshot(h.run).await.unwrap();
+        assert!(snapshot.current_claim.is_none());
+        phases.push(
+          snapshot
+            .action_recovery(snapshot.flow.attempts[0].id())
+            .unwrap()
+            .rejection
+            .clone(),
+        );
+        if millis == 12
+          && let Some(before_due) = cooldown_poll
+        {
+          assert!(
+            h.store
+              .claim_factory_runs(claim_at(before_due))
+              .await
+              .unwrap()
+              .is_empty()
+          );
+        }
+      } else {
+        let FactoryNodeStep::Completed(record) = step else {
+          panic!("the original PR must be confirmed")
+        };
+        assert_eq!(record.payload().value()["external"]["review_identity"], "23");
+      }
+    }
+    assert_eq!(publisher.writes.lock().unwrap().len(), expected_writes);
+    assert!(publisher.reads.lock().unwrap().is_empty());
+    phases
+  })
+}
+
+#[test]
+fn a_replacement_cannot_observe_a_trusted_action_early_without_recovery() {
+  crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+    let mut h = publication_expiry_fixture();
+    attach_candidate(&mut h);
+    let publisher = Arc::new(Publisher {
+      requests: Mutex::default(),
+      published: Mutex::default(),
+      publish_error: Mutex::default(),
+      first_recovery_error: Mutex::default(),
+    });
+    let adapter = Arc::new(FactoryFlowActionAdapter::new(Arc::new(
+      FactoryCandidatePublicationAction::new(reference("publisher"), publisher.clone(), h.outcome)
+        .with_run_store(h.store.clone()),
+    )));
+    let runner = FactoryNodeRunner::new(h.store.clone(), adapter, crate::factory_node_test_support::clock());
+    runner
+      .run_once(h.run, h.claim, h.target.clone(), Some(h.input), at(11))
+      .await
+      .unwrap();
+    let snapshot = h.store.factory_run_snapshot(h.run).await.unwrap();
+    h.store
+      .yield_factory_run_claim(h.run, snapshot.run.version(), h.claim, at(12))
+      .await
+      .unwrap();
+    let replacement = h
+      .store
+      .claim_factory_runs(ClaimFactoryRuns::new(key("replacement"), at(13), at(700), 1).unwrap())
+      .await
+      .unwrap()
+      .remove(0);
+    assert!(matches!(
+      runner
+        .run_once(h.run, replacement.record.id, h.target, None, at(13))
+        .await,
+      Err(ApplicationError::InvalidInput)
+    ));
+    assert!(publisher.requests.lock().unwrap().is_empty());
+  });
+}
+
+fn check_publication_recovers_after_write_expiry(first_recovery_error: Option<ApplicationError>) {
   struct ExpiringRepair {
     candidate: CandidateSubject,
     existing_review: FactoryPublicationFacts,
     receipt: FactoryDigest,
     reads: Mutex<Vec<FactoryDigest>>,
     rejected_repairs: Mutex<Vec<FactoryDigest>>,
+    first_recovery_error: Mutex<Option<ApplicationError>>,
   }
   #[async_trait]
   impl FactoryCandidatePublisher for ExpiringRepair {
@@ -1868,15 +3577,19 @@ fn publication_recovers_the_original_pr_when_write_authority_expires_after_obser
       self.reads.lock().unwrap().push(request.operation_id);
       // The first read finds a PR that still needs a metadata repair. Once the
       // write cutoff passes, observation can return the unchanged receipt.
-      Ok(
-        (!self.rejected_repairs.lock().unwrap().is_empty()).then(|| FactoryCandidatePublication {
-          operation_id: request.operation_id,
-          candidate: self.candidate.clone(),
-          receipt: self.receipt,
-          facts: self.existing_review.clone(),
-          usage: BudgetUsage::default(),
-        }),
-      )
+      if self.rejected_repairs.lock().unwrap().is_empty() {
+        return Ok(None);
+      }
+      if let Some(error) = self.first_recovery_error.lock().unwrap().take() {
+        return Err(error);
+      }
+      Ok(Some(FactoryCandidatePublication {
+        operation_id: request.operation_id,
+        candidate: self.candidate.clone(),
+        receipt: self.receipt,
+        facts: self.existing_review.clone(),
+        usage: BudgetUsage::default(),
+      }))
     }
     async fn publish(
       &self,
@@ -1900,6 +3613,7 @@ fn publication_recovers_the_original_pr_when_write_authority_expires_after_obser
   crate::factory::admission::tests::factory_admission_tests::run_ready(async {
     let mut h = publication_expiry_fixture();
     let candidate = attach_candidate(&mut h);
+    let retry = first_recovery_error.is_some();
     let publisher = Arc::new(ExpiringRepair {
       existing_review: FactoryPublicationFacts::new(
         "refs/heads/original-candidate".into(),
@@ -1912,17 +3626,47 @@ fn publication_recovers_the_original_pr_when_write_authority_expires_after_obser
       receipt: FactoryDigest::from_bytes([37; 32]),
       reads: Mutex::default(),
       rejected_repairs: Mutex::default(),
+      first_recovery_error: Mutex::new(first_recovery_error),
     });
     let adapter = Arc::new(FactoryFlowActionAdapter::new(Arc::new(
-      FactoryCandidatePublicationAction::new(reference("publisher"), publisher.clone(), h.outcome),
+      FactoryCandidatePublicationAction::new(reference("publisher"), publisher.clone(), h.outcome)
+        .with_run_store(h.store.clone()),
     )));
-    let runner = FactoryNodeRunner::new(h.store, adapter, crate::factory_node_test_support::clock());
+    let runner = FactoryNodeRunner::new(
+      h.store.clone(),
+      adapter.clone(),
+      crate::factory_node_test_support::clock(),
+    );
     runner
       .run_once(h.run, h.claim, h.target.clone(), Some(h.input), at(11))
       .await
       .unwrap();
-    let FactoryNodeStep::Completed(record) = runner.run_once(h.run, h.claim, h.target, None, at(12)).await.unwrap()
-    else {
+    let first = runner
+      .run_once(h.run, h.claim, h.target.clone(), None, at(12))
+      .await
+      .unwrap();
+    let result = if retry {
+      assert_eq!(first, FactoryNodeStep::Waiting);
+      let waiting = h.store.factory_run_snapshot(h.run).await.unwrap();
+      assert!(
+        waiting.current_claim.is_none(),
+        "the recovery commit must release its lease"
+      );
+      let claimed = h
+        .store
+        .claim_factory_runs(ClaimFactoryRuns::new(key("replacement"), at(14), at(700), 1).unwrap())
+        .await
+        .unwrap();
+      assert_eq!(claimed.len(), 1, "the worker must retry the read before the lease ends");
+      let restarted = FactoryNodeRunner::new(h.store, adapter, crate::factory_node_test_support::clock());
+      restarted
+        .run_once(h.run, claimed[0].record.id, h.target, None, at(14))
+        .await
+        .unwrap()
+    } else {
+      first
+    };
+    let FactoryNodeStep::Completed(record) = result else {
       panic!("a rejected repair must recover the pre-existing review");
     };
     assert_eq!(record.payload().value()["external"]["review_identity"], "37");
@@ -1934,7 +3678,10 @@ fn publication_recovers_the_original_pr_when_write_authority_expires_after_obser
     let [operation] = repairs.as_slice() else {
       panic!("expected one rejected repair");
     };
-    assert_eq!(*publisher.reads.lock().unwrap(), [*operation, *operation]);
+    assert_eq!(
+      *publisher.reads.lock().unwrap(),
+      vec![*operation; if retry { 3 } else { 2 }]
+    );
   });
 }
 
@@ -1958,18 +3705,20 @@ fn a_receipt_for_another_publication_cannot_authorize_the_same_candidate() {
       first_recovery_error: Mutex::new(Some(ApplicationError::unavailable())),
     });
     let adapter = Arc::new(FactoryFlowActionAdapter::new(Arc::new(
-      FactoryCandidatePublicationAction::new(reference("publisher"), publisher.clone(), h.outcome),
+      FactoryCandidatePublicationAction::new(reference("publisher"), publisher.clone(), h.outcome)
+        .with_run_store(h.store.clone()),
     )));
     let runner = FactoryNodeRunner::new(h.store.clone(), adapter, crate::factory_node_test_support::clock());
     runner
       .run_once(h.run, h.claim, h.target.clone(), Some(h.input), at(11))
       .await
       .unwrap();
-    assert!(
+    assert_eq!(
       runner
         .run_once(h.run, h.claim, h.target.clone(), None, at(12))
         .await
-        .is_err()
+        .unwrap(),
+      FactoryNodeStep::Waiting
     );
     publisher.published.lock().unwrap().as_mut().unwrap().operation_id = FactoryDigest::from_bytes([99; 32]);
     assert!(runner.run_once(h.run, h.claim, h.target, None, at(13)).await.is_err());
@@ -2018,7 +3767,8 @@ fn publication_rejects_a_probe_only_receipt_schema_before_any_external_write() {
     let runner = FactoryNodeRunner::new(
       h.store.clone(),
       Arc::new(FactoryFlowActionAdapter::new(Arc::new(
-        FactoryCandidatePublicationAction::new(reference("publisher"), publisher.clone(), h.outcome.clone()),
+        FactoryCandidatePublicationAction::new(reference("publisher"), publisher.clone(), h.outcome.clone())
+          .with_run_store(h.store.clone()),
       ))),
       crate::factory_node_test_support::clock(),
     );

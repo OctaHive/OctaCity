@@ -1,16 +1,18 @@
 //! Shared GitHub HTTP translation; provider representations stay in this plugin.
 use crate::config::{Config, Credential, Repository};
 use crate::issue_pagination::{Page, PaginationMode, next_page};
-use http_body_util::BodyExt as _;
+use http_body_util::BodyExt;
 use octacity_delivery_protocol::{
-  DeliveryIntent, DeliveryReceipt, Failure, FailureClass, ReviewBranchObservation, ReviewBranchReconciliation,
-  ReviewBranchUpdateIntent, ReviewBranchUpdateReceipt, ReviewReference, ReviewState, ReviewSummaryStatus,
+  DeliveryIntent, DeliveryReceipt, Failure, FailureClass, PublicationPhase, ReviewBranchObservation,
+  ReviewBranchReconciliation, ReviewBranchUpdateIntent, ReviewBranchUpdateReceipt, ReviewReference, ReviewState,
+  ReviewSummaryStatus,
 };
 use reqwest::{
   Client, Method, StatusCode,
   header::{AUTHORIZATION, HeaderMap, HeaderValue},
 };
 use serde_json::Value;
+use std::{future::Future, time::Duration};
 use zeroize::Zeroizing;
 
 const MAX_API_BODY_BYTES: usize = 1024 * 1024;
@@ -54,7 +56,7 @@ impl GithubApi {
     repository_id: u64,
   ) -> Result<(ReviewState, String), Failure> {
     let review = self
-      .request_with_retry(Method::GET, self.url(&["pulls", &intent.review_identity])?, None)
+      .request(Method::GET, self.url(&["pulls", &intent.review_identity])?, None)
       .await?
       .ok_or(FailureClass::Conflict)?;
     let full_name = format!("{}/{}", self.owner, self.repository);
@@ -98,7 +100,7 @@ impl GithubApi {
   ) -> Result<Option<ReviewBranchObservation>, Failure> {
     let (state, head) = self.review_branch(update, number, repository_id).await?;
     if state == ReviewState::Open {
-      let actual = self.reference_with_retry(&update.target.candidate_reference).await?;
+      let actual = self.reference(&update.target.candidate_reference).await?;
       if head == update.expected_head && actual.as_deref() == Some(&update.expected_head) {
         return Ok(None);
       }
@@ -133,11 +135,7 @@ impl GithubApi {
     let status = if found || state != ReviewState::Open {
       summary_status(found)
     } else if head == update.candidate_revision
-      && self
-        .reference_with_retry(&update.target.candidate_reference)
-        .await?
-        .as_deref()
-        == Some(&update.candidate_revision)
+      && self.reference(&update.target.candidate_reference).await?.as_deref() == Some(&update.candidate_revision)
     {
       ReviewSummaryStatus::Missing
     } else {
@@ -203,7 +201,7 @@ impl GithubApi {
     update: &ReviewBranchUpdateIntent,
   ) -> Result<ReviewSummaryStatus, Failure> {
     let result = self
-      .request_with_retry(
+      .request(
         Method::POST,
         comment.url.clone(),
         Some(serde_json::json!({"body":comment.body})),
@@ -251,7 +249,7 @@ impl GithubApi {
             octacity_work_source_protocol::FailureClass::Conflict => FailureClass::Conflict,
             _ => FailureClass::Transient,
           },
-          retry_after_millis: failure.retry_after_millis,
+          retry_after_millis: failure.retry_after_millis.map(u64::from),
         })?;
       let comments = comments
         .as_array()
@@ -279,31 +277,57 @@ impl GithubApi {
     Err(FailureClass::Transient.into())
   }
 
-  pub(crate) async fn repair_review(&self, intent: &DeliveryIntent, identity: &str) -> Result<(), FailureClass> {
+  pub(crate) async fn repair_review(&self, intent: &DeliveryIntent, identity: &str) -> Result<(), Failure> {
     let body = serde_json::json!({"title":intent.review.title,"body":review_body(intent)});
     self
-      .request(Method::PATCH, self.url(&["pulls", identity])?, Some(body))
-      .await?
-      .ok_or(FailureClass::ProtocolFault)?;
-    Ok(())
+      .write_review(Method::PATCH, self.url(&["pulls", identity])?, body)
+      .await
+      .map(drop)
   }
-  pub(crate) async fn create_review(&self, intent: &DeliveryIntent) -> Result<(), FailureClass> {
+  pub(crate) async fn create_review(
+    &self,
+    intent: &DeliveryIntent,
+  ) -> Result<impl Future<Output = Option<String>>, Failure> {
     let body = serde_json::json!({"title":intent.review.title,
       "body":review_body(intent),
       "head":branch(&intent.target.candidate_reference)?,"base":branch(&intent.target.base_reference)?,"draft":intent.review.draft});
-    self
-      .request(Method::POST, self.url(&["pulls"])?, Some(body))
-      .await?
-      .ok_or(FailureClass::ProtocolFault)?;
-    Ok(())
+    let response = self.write_review(Method::POST, self.url(&["pulls"])?, body).await?;
+    // The status already confirms the write. Only the optional number needs the body.
+    Ok(async move {
+      read_response_json(response)
+        .await
+        .ok()?
+        .get("number")?
+        .as_u64()
+        .filter(|number| *number > 0)
+        .map(|number| number.to_string())
+    })
   }
-  pub(crate) fn new(config: &Config, repo: &Repository, credential: &Credential) -> Result<Self, FailureClass> {
+  async fn write_review(
+    &self,
+    method: Method,
+    url: url::Url,
+    body: Value,
+  ) -> Result<http::Response<impl BodyExt<Data: AsRef<[u8]>> + Unpin>, Failure> {
+    // The caller confirms the exact PR with a separate read after this acknowledgment.
+    self
+      .send_request(method, url, Some(body))
+      .await?
+      .ok_or_else(|| FailureClass::ProtocolFault.into())
+  }
+  pub(crate) fn new(
+    config: &Config,
+    repo: &Repository,
+    credential: &Credential,
+    timeout: Option<Duration>,
+  ) -> Result<Self, FailureClass> {
     Ok(Self {
-      client: client(
+      client: client_with_timeout(
         &config.api_base,
         &config.api_version,
         &config.api_root_certificates,
         credential,
+        timeout,
       )
       .map_err(|_| FailureClass::Permanent)?,
       base: config.api_base.clone(),
@@ -312,98 +336,139 @@ impl GithubApi {
       version: config.api_version.clone(),
     })
   }
-  pub(crate) async fn observe(&self, intent: &DeliveryIntent) -> Result<Option<DeliveryReceipt>, FailureClass> {
-    self
-      .inspect(intent)
-      .await
-      .map(|observation| observation.map(|observation| observation.receipt))
-  }
-  pub(crate) async fn inspect(&self, intent: &DeliveryIntent) -> Result<Option<Observation>, FailureClass> {
-    let base = self
-      .reference(&intent.target.base_reference)
-      .await?
-      .ok_or(FailureClass::Conflict)?;
-    let Some(head) = self.reference(&intent.target.candidate_reference).await? else {
-      return if base == intent.base_revision {
+  pub(crate) async fn inspect(
+    &self,
+    intent: &DeliveryIntent,
+    review_identity: Option<&str>,
+    phase: &mut Option<PublicationPhase>,
+  ) -> Result<Option<Observation>, Failure> {
+    let review_number = review_identity
+      .map(|identity| crate::native_id(identity).ok_or(FailureClass::InvalidRequest))
+      .transpose()?;
+    *phase = Some(PublicationPhase::ReadBaseRef);
+    let base = self.reference(&intent.target.base_reference).await?;
+    let original_base = base.as_deref() == Some(intent.base_revision.as_str());
+    if base.is_none() && review_number.is_none() {
+      return Err(FailureClass::Conflict.into());
+    }
+    *phase = Some(PublicationPhase::ReadCandidateRef);
+    let head = self.reference(&intent.target.candidate_reference).await?;
+    if head.is_none() && review_number.is_none() {
+      return if original_base {
         Ok(None)
       } else {
-        Err(FailureClass::Conflict)
+        Err(FailureClass::Conflict.into())
       };
-    };
-    if head != intent.candidate_revision {
-      return Err(FailureClass::Conflict);
     }
-    let mut url = self.url(&["pulls"])?;
-    url
-      .query_pairs_mut()
-      .append_pair("state", "all")
-      .append_pair(
-        "head",
-        &format!("{}:{}", self.owner, branch(&intent.target.candidate_reference)?),
-      )
-      .append_pair("base", branch(&intent.target.base_reference)?)
-      .append_pair("per_page", "100");
-    let reviews = self
-      .request(Method::GET, url, None)
-      .await?
-      .ok_or(FailureClass::ProtocolFault)?;
-    let reviews = reviews.as_array().ok_or(FailureClass::ProtocolFault)?;
+    let head_changed = head.as_ref().is_some_and(|head| head != &intent.candidate_revision);
+    if review_number.is_none() && head_changed {
+      return Err(FailureClass::Conflict.into());
+    }
+    let head_ref = branch(&intent.target.candidate_reference)?;
+    let base_ref = branch(&intent.target.base_reference)?;
+    let url = if let Some(number) = review_number {
+      self.url(&["pulls", &number.to_string()])?
+    } else {
+      let mut url = self.url(&["pulls"])?;
+      url
+        .query_pairs_mut()
+        .append_pair("state", "all")
+        .append_pair("head", &format!("{}:{head_ref}", self.owner))
+        .append_pair("base", base_ref)
+        .append_pair("per_page", "100");
+      url
+    };
+    *phase = Some(PublicationPhase::ReadPullRequest);
+    let response = self.request(Method::GET, url, None).await?;
+    let reviews = if review_number.is_some() {
+      let Some(review) = response.as_ref() else {
+        // A live ref cannot determine the state of a numbered PR during a missing read.
+        return Ok(None);
+      };
+      std::slice::from_ref(review)
+    } else {
+      response
+        .as_ref()
+        .and_then(Value::as_array)
+        .ok_or(FailureClass::ProtocolFault)?
+    };
     if reviews.len() > 100 {
-      return Err(FailureClass::ProtocolFault);
+      return Err(FailureClass::ProtocolFault.into());
     }
     let mut selected = None;
     let mut metadata_matches = false;
+    let expected_repo = format!("{}/{}", self.owner, self.repository);
     for review in reviews {
-      let expected_repo = format!("{}/{}", self.owner, self.repository);
       if text(review, "/head/sha")? != intent.candidate_revision
-        || text(review, "/head/ref")? != branch(&intent.target.candidate_reference)?
-        || text(review, "/base/ref")? != branch(&intent.target.base_reference)?
+        || text(review, "/head/ref")? != head_ref
+        || text(review, "/base/ref")? != base_ref
         || !text(review, "/head/repo/full_name")?.eq_ignore_ascii_case(&expected_repo)
         || !text(review, "/base/repo/full_name")?.eq_ignore_ascii_case(&expected_repo)
-        || !text(review, "/body")?.lines().any(|line| line == marker(intent))
       {
-        return Err(FailureClass::Conflict);
+        return Err(FailureClass::Conflict.into());
       }
       if selected.is_some() {
-        return Err(FailureClass::Conflict);
+        return Err(FailureClass::Conflict.into());
       }
       let number = review
         .get("number")
         .and_then(Value::as_u64)
         .filter(|number| *number > 0)
         .ok_or(FailureClass::ProtocolFault)?;
+      if let Some(expected) = review_number {
+        if expected != number {
+          return Err(FailureClass::Conflict.into());
+        }
+      } else {
+        let body = text(review, "/body")?;
+        if !body.lines().any(|line| line == marker(intent)) {
+          return Err(FailureClass::Conflict.into());
+        }
+        metadata_matches = review.get("title").and_then(Value::as_str) == Some(intent.review.title.as_str())
+          && body == review_body(intent);
+      }
       let state = if review.get("merged_at").is_some_and(|at| !at.is_null()) {
         ReviewState::MergedExternally
       } else {
         match text(review, "/state")? {
           "open" => ReviewState::Open,
           "closed" => ReviewState::Closed,
-          _ => return Err(FailureClass::ProtocolFault),
+          _ => return Err(FailureClass::ProtocolFault.into()),
         }
       };
       let review_base = text(review, "/base/sha")?;
       if !object_id(review_base)
         || (state != ReviewState::MergedExternally
-          && (base != intent.base_revision || review_base != intent.base_revision))
+          && (head_changed || !original_base || review_base != intent.base_revision))
+        || (state == ReviewState::Closed && head.is_none())
       {
-        return Err(FailureClass::Conflict);
+        return Err(FailureClass::Conflict.into());
       }
       selected = Some(ReviewReference {
         identity: number.to_string(),
         state,
-        head: head.clone(),
+        head: intent.candidate_revision.clone(),
         base: review_base.to_owned(),
       });
-      metadata_matches = review.get("title").and_then(Value::as_str) == Some(intent.review.title.as_str())
-        && text(review, "/body")? == review_body(intent);
     }
-    if base != intent.base_revision
+    if !original_base
       && selected
         .as_ref()
         .is_none_or(|review| review.state != ReviewState::MergedExternally)
     {
-      return Err(FailureClass::Conflict);
+      return Err(FailureClass::Conflict.into());
     }
+    let head = if selected
+      .as_ref()
+      .is_some_and(|review| review.state == ReviewState::MergedExternally)
+    {
+      // The verified merge records the candidate even if its old branch name is reused.
+      intent.candidate_revision.clone()
+    } else if let Some(head) = head {
+      head
+    } else {
+      return Ok(None);
+    };
     let receipt = DeliveryReceipt {
       delivery_id: intent.delivery_id.clone(),
       repository_id: intent.repository.repository_id.clone(),
@@ -423,10 +488,7 @@ impl GithubApi {
       metadata_matches,
     }))
   }
-  pub(crate) async fn reference(&self, reference: &str) -> Result<Option<String>, FailureClass> {
-    self.reference_with_retry(reference).await.map_err(|error| error.class)
-  }
-  async fn reference_with_retry(&self, reference: &str) -> Result<Option<String>, Failure> {
+  async fn reference(&self, reference: &str) -> Result<Option<String>, Failure> {
     branch(reference)?;
     let mut parts = vec!["git", "ref"];
     parts.extend(
@@ -435,7 +497,7 @@ impl GithubApi {
         .ok_or(FailureClass::InvalidRequest)?
         .split('/'),
     );
-    let Some(value) = self.request_with_retry(Method::GET, self.url(&parts)?, None).await? else {
+    let Some(value) = self.request(Method::GET, self.url(&parts)?, None).await? else {
       return Ok(None);
     };
     if text(&value, "/ref")? != reference || text(&value, "/object/type")? != "commit" {
@@ -462,24 +524,28 @@ impl GithubApi {
     }
     Ok(url)
   }
-  pub(crate) async fn request(
-    &self,
-    method: Method,
-    url: url::Url,
-    body: Option<Value>,
-  ) -> Result<Option<Value>, FailureClass> {
-    self
-      .request_with_retry(method, url, body)
-      .await
-      .map_err(|error| error.class)
+  async fn request(&self, method: Method, url: url::Url, body: Option<Value>) -> Result<Option<Value>, Failure> {
+    let Some(response) = self.send_request(method, url, body).await? else {
+      return Ok(None);
+    };
+    // Never qualify a partial list while another page could contain a conflicting review.
+    if response
+      .headers()
+      .get("link")
+      .and_then(|header| header.to_str().ok())
+      .is_some_and(|links| links.contains("rel=\"next\""))
+    {
+      return Err(FailureClass::ProtocolFault.into());
+    }
+    read_response_json(response).await.map(Some)
   }
 
-  async fn request_with_retry(
+  async fn send_request(
     &self,
     method: Method,
     url: url::Url,
     body: Option<Value>,
-  ) -> Result<Option<Value>, Failure> {
+  ) -> Result<Option<http::Response<impl BodyExt<Data: AsRef<[u8]>>>>, Failure> {
     // Raw SDK responses retain status/pagination and let us bound the body
     // before deserializing. The SDK's convenience JSON methods buffer freely.
     if !matches!(method, Method::GET | Method::POST | Method::PATCH) {
@@ -495,54 +561,56 @@ impl GithubApi {
       .execute(request)
       .await
       .map_err(|_| FailureClass::Transient)?;
-    if crate::work_api::is_throttled(response.status(), response.headers()) {
-      let retry = crate::work_api::throttled(response.headers());
+    let status = response.status();
+    let headers = response.headers();
+    if crate::work_api::is_throttled(status, headers)
+      || (status == StatusCode::SERVICE_UNAVAILABLE && headers.contains_key(http::header::RETRY_AFTER))
+    {
+      let retry_after_millis = crate::work_api::retry_delay_millis(headers);
       return Err(Failure {
-        class: if retry.retry_after_millis.is_some() {
+        class: if retry_after_millis.is_some() || status == StatusCode::SERVICE_UNAVAILABLE {
           FailureClass::Transient
         } else {
           FailureClass::Permanent
         },
-        retry_after_millis: retry.retry_after_millis,
+        retry_after_millis,
       });
     }
-    match response.status() {
-      StatusCode::NOT_FOUND => return Ok(None),
-      StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Err(FailureClass::Permanent.into()),
-      StatusCode::CONFLICT | StatusCode::UNPROCESSABLE_ENTITY => return Err(FailureClass::Conflict.into()),
-      status if status.is_server_error() => return Err(FailureClass::Transient.into()),
-      status if !status.is_success() => return Err(FailureClass::ProtocolFault.into()),
-      _ => {}
+    match status {
+      StatusCode::NOT_FOUND => Ok(None),
+      StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(FailureClass::Permanent.into()),
+      StatusCode::CONFLICT | StatusCode::UNPROCESSABLE_ENTITY => Err(FailureClass::Conflict.into()),
+      status if status.is_server_error() => Err(FailureClass::Transient.into()),
+      status if !status.is_success() => Err(FailureClass::ProtocolFault.into()),
+      _ => Ok(Some(response)),
     }
-    // Never qualify a partial list while another page could contain a conflicting review.
-    if response
-      .headers()
-      .get("link")
-      .and_then(|header| header.to_str().ok())
-      .is_some_and(|links| links.contains("rel=\"next\""))
-      || response
-        .headers()
-        .get("content-length")
-        .and_then(|header| header.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok())
-        .is_some_and(|bytes| bytes > MAX_API_BODY_BYTES as u64)
-    {
+  }
+}
+
+async fn read_response_json(
+  response: http::Response<impl BodyExt<Data: AsRef<[u8]>> + Unpin>,
+) -> Result<Value, Failure> {
+  if response
+    .headers()
+    .get("content-length")
+    .and_then(|header| header.to_str().ok())
+    .and_then(|value| value.parse::<u64>().ok())
+    .is_some_and(|bytes| bytes > MAX_API_BODY_BYTES as u64)
+  {
+    return Err(FailureClass::ProtocolFault.into());
+  }
+  let mut bytes = Vec::new();
+  let mut body = response.into_body();
+  while let Some(frame) = body.frame().await {
+    let frame = frame.map_err(|_| FailureClass::Transient)?;
+    let Ok(chunk) = frame.into_data() else { continue };
+    let chunk = chunk.as_ref();
+    if bytes.len().saturating_add(chunk.len()) > MAX_API_BODY_BYTES {
       return Err(FailureClass::ProtocolFault.into());
     }
-    let mut bytes = Vec::new();
-    let mut body = response.into_body();
-    while let Some(frame) = body.frame().await {
-      let frame = frame.map_err(|_| FailureClass::Transient)?;
-      let Ok(chunk) = frame.into_data() else { continue };
-      if bytes.len().saturating_add(chunk.len()) > MAX_API_BODY_BYTES {
-        return Err(FailureClass::ProtocolFault.into());
-      }
-      bytes.extend_from_slice(&chunk);
-    }
-    serde_json::from_slice(&bytes)
-      .map(Some)
-      .map_err(|_| FailureClass::ProtocolFault.into())
+    bytes.extend_from_slice(chunk);
   }
+  serde_json::from_slice(&bytes).map_err(|_| FailureClass::ProtocolFault.into())
 }
 
 fn branch_observation(
@@ -632,6 +700,16 @@ pub(crate) fn client(
   roots: &[reqwest::Certificate],
   credential: &Credential,
 ) -> Result<octocrab::Octocrab, crate::GithubConfigError> {
+  client_with_timeout(base, version, roots, credential, Some(crate::DEFAULT_REQUEST_TIMEOUT))
+}
+
+fn client_with_timeout(
+  base: &url::Url,
+  version: &str,
+  roots: &[reqwest::Certificate],
+  credential: &Credential,
+  timeout: Option<Duration>,
+) -> Result<octocrab::Octocrab, crate::GithubConfigError> {
   let mut bearer = Zeroizing::new(String::from("Bearer "));
   bearer.push_str(&credential.token);
   let mut authorization = HeaderValue::from_str(&bearer).map_err(|_| crate::GithubConfigError)?;
@@ -643,15 +721,16 @@ pub(crate) fn client(
     "x-github-api-version",
     HeaderValue::from_str(version).map_err(|_| crate::GithubConfigError)?,
   );
-  let client = Client::builder()
+  let mut builder = Client::builder()
     .tls_certs_merge(roots.iter().cloned())
     .default_headers(headers)
     .user_agent("octacity-github")
-    .timeout(std::time::Duration::from_secs(30))
     .redirect(reqwest::redirect::Policy::none())
-    .retry(reqwest::retry::never())
-    .build()
-    .map_err(|_| crate::GithubConfigError)?;
+    .retry(reqwest::retry::never());
+  if let Some(timeout) = timeout {
+    builder = builder.timeout(timeout);
+  }
+  let client = builder.build().map_err(|_| crate::GithubConfigError)?;
   // No SDK retry, redirect or tracing features: the Delivery contract owns
   // observe-before-retry and prevents token/URL exposure in diagnostics.
   let client = octocrab::Octocrab::builder()

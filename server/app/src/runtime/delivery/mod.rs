@@ -9,18 +9,22 @@ pub(in crate::runtime) mod factory_delivery_file;
 
 use octacity_delivery_protocol::{
   ArtifactInput, Command, CredentialClass, CredentialHandle, DELIVERY_PROTOCOL_VERSION, DeliveryIntent,
-  DeliveryReceipt, FailureClass, Outcome, REVIEW_BRANCH_UPDATE_PROTOCOL_VERSION, REVIEW_SUMMARY_PROTOCOL_VERSION,
-  RepositoryAccess, Request, ReviewBranchObservation, ReviewBranchReconciliation, ReviewBranchUpdateIntent,
-  ReviewMetadata, ReviewState, ReviewSummaryStatus, TargetPolicy,
+  DeliveryReceipt, FailureClass, Outcome, PUBLICATION_CONFIRMATION_PROTOCOL_VERSION,
+  REVIEW_BRANCH_UPDATE_PROTOCOL_VERSION, REVIEW_SUMMARY_PROTOCOL_VERSION, RepositoryAccess, Request,
+  ReviewBranchObservation, ReviewBranchReconciliation, ReviewBranchUpdateIntent, ReviewMetadata, ReviewState,
+  ReviewSummaryStatus, TargetPolicy,
 };
+use octacity_server_adapter_host::{ProcessDispatchGate, ProcessFrameDispatch};
 use octacity_server_application::{
   ApplicationError, FactoryCandidatePublication, FactoryCandidatePublicationRequest, FactoryCandidatePublisher,
-  FactoryExecutionClock, FactoryPublicationRejection, FactoryReviewSummaryObservation,
+  FactoryExecutionClock, FactoryPublicationRejection, FactoryReviewSummaryObservation, FactoryReviewUpdateAdmission,
 };
-use octacity_server_delivery::DeliveryAdapterRegistry;
+use octacity_server_delivery::{
+  DeliveryAdapterRegistry, HostError, HostFailureClass, OperationBudget, delivery_time_budget,
+};
 use octacity_server_domain::{ProjectId, RepositoryId, Timestamp};
 use octacity_server_factory::*;
-use octacity_server_store::FactoryOutboxFailure;
+use octacity_server_store::{FactoryActionRecovery, FactoryOutboxFailure};
 use std::{
   collections::BTreeMap,
   sync::{Arc, Mutex},
@@ -174,6 +178,7 @@ pub(super) fn delivery_artifact_input(
 #[async_trait::async_trait]
 pub trait FactoryDeliveryMaterializer: Send + Sync {
   /// Stages only the exact selected artifacts, never source-provided paths or tokens.
+  /// A proof rejection reports its explicit reason. A local preparation failure carries pre-write evidence.
   async fn stage(
     &self,
     request: &FactoryCandidatePublicationRequest,
@@ -181,6 +186,19 @@ pub trait FactoryDeliveryMaterializer: Send + Sync {
   ) -> Result<(), ApplicationError>;
 }
 /// Trusted publication capability backed by the common Delivery process host.
+///
+/// A custom Factory installer can pass the actual worker interval from its runtime resources:
+///
+/// ```
+/// use octacity_server::{FactoryRuntimeResources, HostedFactoryCandidatePublisher};
+///
+/// fn configure_delivery(
+///   publisher: HostedFactoryCandidatePublisher,
+///   resources: &FactoryRuntimeResources,
+/// ) -> HostedFactoryCandidatePublisher {
+///   publisher.with_factory_poll_interval(resources.reconciliation_poll_interval)
+/// }
+/// ```
 pub struct HostedFactoryCandidatePublisher {
   registry: Arc<DeliveryAdapterRegistry>,
   policies: BTreeMap<ImmutableReference, FactoryDeliveryPolicy>,
@@ -188,15 +206,32 @@ pub struct HostedFactoryCandidatePublisher {
   clock: Arc<dyn FactoryExecutionClock>,
   timeout: Duration,
   grace: Duration,
+  poll_interval: Duration,
   cancellation: CancellationToken,
   active: Mutex<BTreeMap<FactoryDigest, (CancellationToken, u32)>>,
 }
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum DeliveryEffect {
+enum DeliveryEffect<'a> {
   Observe,
+  ConfirmWrite(Option<&'a FactorySafeText>),
   ObserveSummary,
   Publish,
   Summarize,
+}
+
+struct ReviewUpdateDispatch<'a> {
+  admission: FactoryReviewUpdateAdmission<'a>,
+  clock: &'a dyn FactoryExecutionClock,
+}
+
+impl ProcessDispatchGate for ReviewUpdateDispatch<'_> {
+  fn dispatch<'a>(&'a self, write: ProcessFrameDispatch<'a>) -> ProcessFrameDispatch<'a> {
+    Box::pin(async move {
+      let authorization_error = |error| HostError::DispatchAuthorization(Box::new(error));
+      let now = self.clock.now().map_err(authorization_error)?;
+      self.admission.dispatch(now, write).await.map_err(authorization_error)?
+    })
+  }
 }
 impl HostedFactoryCandidatePublisher {
   /// Installs exact policies and protected materialization without resolving credentials.
@@ -225,9 +260,16 @@ impl HostedFactoryCandidatePublisher {
       clock,
       timeout,
       grace,
+      poll_interval: Duration::ZERO,
       cancellation,
       active: Mutex::new(BTreeMap::new()),
     })
+  }
+  /// Reserves the configured delay before the Factory worker can confirm an accepted write.
+  #[must_use]
+  pub fn with_factory_poll_interval(mut self, poll_interval: Duration) -> Self {
+    self.poll_interval = poll_interval;
+    self
   }
   fn active_operation(&self, id: FactoryDigest) -> Result<ActiveDelivery<'_>, ApplicationError> {
     let mut active = self.active.lock().map_err(|_| ApplicationError::unavailable())?;
@@ -262,7 +304,7 @@ impl HostedFactoryCandidatePublisher {
     request: &FactoryCandidatePublicationRequest,
     policy: &FactoryDeliveryPolicy,
     inputs: &FactoryDeliveryInputs,
-    effect: DeliveryEffect,
+    effect: DeliveryEffect<'_>,
     protocol_version: u16,
   ) -> Result<Command, ApplicationError> {
     let draft = &policy.draft;
@@ -358,7 +400,15 @@ impl HostedFactoryCandidatePublisher {
       review,
     };
     match effect {
-      DeliveryEffect::Observe => Ok(Command::Observe(intent)),
+      DeliveryEffect::ConfirmWrite(Some(review_identity))
+        if protocol_version == PUBLICATION_CONFIRMATION_PROTOCOL_VERSION =>
+      {
+        Ok(Command::ConfirmPublication {
+          intent,
+          review_identity: review_identity.as_str().to_owned(),
+        })
+      }
+      DeliveryEffect::Observe | DeliveryEffect::ConfirmWrite(_) => Ok(Command::Observe(intent)),
       DeliveryEffect::Publish => Ok(Command::Publish(intent)),
       DeliveryEffect::ObserveSummary | DeliveryEffect::Summarize => Err(ApplicationError::invalid()),
     }
@@ -366,9 +416,17 @@ impl HostedFactoryCandidatePublisher {
   async fn execute(
     &self,
     request: &FactoryCandidatePublicationRequest,
-    effect: DeliveryEffect,
+    effect: DeliveryEffect<'_>,
+    rework_dispatch: Option<&dyn ProcessDispatchGate>,
   ) -> Result<Option<FactoryCandidatePublication>, ApplicationError> {
+    if (effect == DeliveryEffect::Publish && request.rework.is_some()) != rework_dispatch.is_some() {
+      return Err(ApplicationError::invalid());
+    }
     let publish = matches!(effect, DeliveryEffect::Publish | DeliveryEffect::Summarize);
+    let initial_publish = effect == DeliveryEffect::Publish && request.rework.is_none();
+    let before_write_timeout = |phase| {
+      ApplicationError::PublicationBeforeWrite(Box::new(FlowResultRejection::PublicationTimedOut { phase }.into()))
+    };
     let elapsed_error = || {
       if matches!(effect, DeliveryEffect::ObserveSummary | DeliveryEffect::Summarize) {
         ApplicationError::unavailable()
@@ -381,32 +439,29 @@ impl HostedFactoryCandidatePublisher {
     if now < request.started_at {
       return Err(ApplicationError::invalid());
     }
-    let budget_millis = i64::try_from(request.budget.max_elapsed_millis()).map_err(|_| ApplicationError::invalid())?;
-    let budget_end = request.started_at.unix_millis().saturating_add(budget_millis);
-    let authority_end = Timestamp::from_unix_millis(
-      request
-        .deadline
-        .min(request.authority_expires_at)
-        .unix_millis()
-        .min(budget_end),
-    )
-    .map_err(|_| ApplicationError::invalid())?;
-    if now >= authority_end {
-      return Err(elapsed_error());
+    let attempt_end = request.attempt_deadline()?;
+    let lease_end = request.authority_expires_at;
+    let run_end = attempt_end.min(lease_end);
+    if now >= run_end {
+      return Err(if initial_publish {
+        before_write_timeout(FactoryPublicationPhase::Adapter)
+      } else {
+        elapsed_error()
+      });
     }
-    let dispatch_end = if publish && let Some(cutoff) = request.publish_until {
+    let effect_end = if publish && let Some(cutoff) = request.publish_until {
       if now >= cutoff {
         return Err(ApplicationError::PublicationRejected(
           FactoryPublicationRejection::ValidationExpired,
         ));
       }
-      authority_end.min(cutoff)
+      lease_end.min(cutoff)
     } else {
-      authority_end
+      lease_end
     };
-    let timeout = self.timeout.min(Duration::from_millis(
-      (dispatch_end.unix_millis() - now.unix_millis()) as u64,
-    ));
+    let dispatch_end = run_end.min(effect_end);
+    let remaining =
+      |until: Timestamp, from: Timestamp| Duration::from_millis((until.unix_millis() - from.unix_millis()) as u64);
     let adapter = self
       .registry
       .resolve(
@@ -417,6 +472,18 @@ impl HostedFactoryCandidatePublisher {
     if adapter.manifest.capabilities.configuration_digest != policy.draft.configuration_digest.to_string() {
       return Err(ApplicationError::invalid());
     }
+    let legacy_publication = request.rework.is_none() && !adapter.manifest.capabilities.write_acknowledgment;
+    let reserve_confirmation = initial_publish && !legacy_publication;
+    // The next pass has a new lease. Reserve its poll delay against the attempt,
+    // while dispatch and settlement still have to fit the current lease.
+    let settlement_remaining = |from: Timestamp| {
+      let lease = remaining(lease_end, from);
+      if reserve_confirmation {
+        lease.min(remaining(attempt_end, from).saturating_sub(self.poll_interval))
+      } else {
+        lease
+      }
+    };
     let review_links = if request.require_review_url {
       Some(policy.review_links.as_deref().ok_or_else(ApplicationError::invalid)?)
     } else {
@@ -427,7 +494,14 @@ impl HostedFactoryCandidatePublisher {
       manifest: delivery_artifact_input(request.operation_id, "manifest", &request.manifest),
     };
     let protocol_version = if request.rework.is_none() {
-      DELIVERY_PROTOCOL_VERSION
+      if matches!(effect, DeliveryEffect::ConfirmWrite(Some(_)))
+        && (adapter.manifest.protocol.min..=adapter.manifest.protocol.max)
+          .contains(&PUBLICATION_CONFIRMATION_PROTOCOL_VERSION)
+      {
+        PUBLICATION_CONFIRMATION_PROTOCOL_VERSION
+      } else {
+        DELIVERY_PROTOCOL_VERSION
+      }
     } else if (adapter.manifest.protocol.min..=adapter.manifest.protocol.max).contains(&REVIEW_SUMMARY_PROTOCOL_VERSION)
     {
       REVIEW_SUMMARY_PROTOCOL_VERSION
@@ -442,40 +516,131 @@ impl HostedFactoryCandidatePublisher {
     wire.validate().map_err(|_| ApplicationError::invalid())?;
     let active = self.active_operation(request.operation_id)?;
     if effect == DeliveryEffect::Publish {
-      tokio::select! {
+      let settlement = settlement_remaining(now).min(remaining(request.deadline, now));
+      if settlement.is_zero() {
+        return Err(before_write_timeout(FactoryPublicationPhase::ConfirmationWindow));
+      }
+      let until_dispatch = remaining(dispatch_end, now);
+      let stage_timeout = if reserve_confirmation {
+        delivery_time_budget(
+          self.timeout.min(until_dispatch),
+          self.grace,
+          remaining(effect_end, now),
+          settlement,
+        )
+        .0
+      } else {
+        // Preparation may use the manual step window. Only ownership needs time to settle a no-write result.
+        let lease = remaining(lease_end, now);
+        let settlement_grace = self.grace.min(lease / 3);
+        self.timeout.min(until_dispatch.min(lease - settlement_grace))
+      };
+      let stage_deadline = tokio::time::Instant::now() + stage_timeout;
+      let staged = tokio::select! {
         biased;
-        _=active.token.cancelled()=>return Err(ApplicationError::unavailable()),
-        staged=tokio::time::timeout(timeout,self.material.stage(request,&inputs))=> {
-          staged.map_err(|_|ApplicationError::unavailable())??;
+        _=active.token.cancelled()=>Err(ApplicationError::unavailable()),
+        staged = tokio::time::timeout_at(stage_deadline, self.material.stage(request, &inputs)) => {
+          match staged {
+            Ok(result) if tokio::time::Instant::now() < stage_deadline => result,
+            _ if initial_publish => {
+              let rejection = FlowResultRejection::PublicationTimedOut { phase: FactoryPublicationPhase::PrepareCandidate };
+              Err(ApplicationError::PublicationBeforeWrite(Box::new(rejection.into())))
+            }
+            _ => Err(ApplicationError::unavailable()),
+          }
         }
+      };
+      match staged {
+        Err(ApplicationError::PublicationRejected(reason)) if initial_publish => {
+          return Err(ApplicationError::PublicationBeforeWriteRejected(reason));
+        }
+        Err(ApplicationError::PublicationBeforeWrite(recovery)) if !initial_publish => {
+          return Err(ApplicationError::PublicationRecovery(recovery));
+        }
+        Err(
+          ApplicationError::InvalidInput
+          | ApplicationError::Store(
+            octacity_server_store::StoreError::Unavailable | octacity_server_store::StoreError::NotFound { .. },
+          ),
+        ) if initial_publish => {
+          return Err(ApplicationError::PublicationBeforeWrite(Box::new(
+            FlowResultRejection::PublicationUnconfirmed.into(),
+          )));
+        }
+        result => result?,
       }
     }
+    let budget_started = tokio::time::Instant::now();
     let end = self.clock.now()?;
     if end >= dispatch_end {
-      if publish && end < authority_end {
+      if publish && end < run_end {
         return Err(ApplicationError::PublicationRejected(
           FactoryPublicationRejection::ValidationExpired,
         ));
       }
-      return Err(elapsed_error());
+      return Err(if initial_publish {
+        before_write_timeout(FactoryPublicationPhase::Adapter)
+      } else {
+        elapsed_error()
+      });
     }
-    let timeout = timeout.min(Duration::from_millis(
-      (dispatch_end.unix_millis() - end.unix_millis()) as u64,
-    ));
+    let settlement = settlement_remaining(end);
+    if settlement.is_zero() {
+      return Err(before_write_timeout(FactoryPublicationPhase::ConfirmationWindow));
+    }
+    let budget = if legacy_publication {
+      let authority = remaining(dispatch_end, end);
+      let cutoff = budget_started
+        .checked_add(authority)
+        .ok_or_else(ApplicationError::invalid)?;
+      OperationBudget::new(self.timeout.min(authority), self.grace).map(|budget| budget.with_execution_cutoff(cutoff))
+    } else {
+      let (timeout, grace) = delivery_time_budget(
+        self.timeout.min(remaining(run_end, end)),
+        self.grace,
+        remaining(effect_end, end),
+        settlement,
+      );
+      OperationBudget::new(timeout, grace)
+    }
+    .map_err(|_| ApplicationError::invalid())?;
     let outcome = adapter
-      .execute(wire, timeout, self.grace, active.token.clone())
+      .execute_with_budget(wire, budget, active.token.clone(), rework_dispatch)
       .await
-      .map_err(|error| match error.class() {
-        octacity_server_delivery::HostFailureClass::Transient
-        | octacity_server_delivery::HostFailureClass::Cancelled => ApplicationError::unavailable(),
-        _ => ApplicationError::invalid(),
+      .map_err(|error| {
+        let error = match error {
+          HostError::DispatchAuthorization(source) => {
+            return source
+              .downcast::<ApplicationError>()
+              .map(|error| *error)
+              .unwrap_or_else(|_| ApplicationError::unavailable());
+          }
+          HostError::BeforeDispatch(cause) if initial_publish => {
+            return if matches!(*cause, HostError::TimedOut { .. }) {
+              before_write_timeout(FactoryPublicationPhase::Adapter)
+            } else {
+              ApplicationError::PublicationBeforeWrite(Box::new(FlowResultRejection::PublicationUnconfirmed.into()))
+            };
+          }
+          HostError::BeforeDispatch(cause) => *cause,
+          other => other,
+        };
+        match error {
+          HostError::TimedOut { .. } if request.rework.is_none() => {
+            ApplicationError::PublicationTimedOut(octacity_server_factory::FactoryPublicationPhase::Adapter)
+          }
+          error => match error.class() {
+            HostFailureClass::Transient | HostFailureClass::Cancelled => ApplicationError::unavailable(),
+            _ => ApplicationError::invalid(),
+          },
+        }
       })?;
     let response_usage = || {
       let observed_at = self.clock.now()?;
       if observed_at < request.started_at {
         return Err(ApplicationError::invalid());
       }
-      if observed_at >= authority_end {
+      if observed_at >= run_end {
         return Err(elapsed_error());
       }
       Ok(BudgetUsage {
@@ -486,10 +651,13 @@ impl HostedFactoryCandidatePublisher {
     match outcome {
       Outcome::Absent if !publish => Ok(None),
       Outcome::RepairRequired(receipt) if !publish => {
-        // Expiry prevents editing the PR, but the verified receipt still proves it exists.
-        if let Some(cutoff) = request.publish_until
-          && self.clock.now()? >= cutoff
-        {
+        // Confirmation needs the existing PR identity and candidate, even when its metadata has changed.
+        let read_back = matches!(effect, DeliveryEffect::ConfirmWrite(_))
+          || match request.publish_until {
+            Some(cutoff) => self.clock.now()? >= cutoff,
+            None => false,
+          };
+        if read_back {
           return self
             .publication(request, review_links, *receipt, response_usage()?)
             .map(Some);
@@ -501,6 +669,12 @@ impl HostedFactoryCandidatePublisher {
         .map(Some),
       // A partially published branch is repairable by the adapter's original identity.
       Outcome::Observed(_) if !publish => Ok(None),
+      Outcome::WriteAccepted { review_identity, .. } => Err(ApplicationError::PublicationWriteAccepted(
+        review_identity
+          .map(octacity_server_factory::FactorySafeText::new)
+          .transpose()
+          .map_err(|_| ApplicationError::invalid())?,
+      )),
       Outcome::ReviewBranchUpdated(receipt) => self
         .update_publication(
           request,
@@ -518,20 +692,40 @@ impl HostedFactoryCandidatePublisher {
         .update_publication(request, review_links, *observation, response_usage()?)
         .map(Some),
       Outcome::Failure(failure)
-        if request.rework.is_some()
-          && failure.class == FailureClass::Transient
+        if matches!(
+          failure.class,
+          FailureClass::BeforeWriteTransient | FailureClass::BeforeWriteTimeout(_)
+        ) =>
+      {
+        let retry_at = failure
+          .retry_after_millis
+          .map(|delay| self.provider_retry_at(delay))
+          .transpose()?;
+        let rejection = match failure.class {
+          FailureClass::BeforeWriteTimeout(phase) => FlowResultRejection::PublicationTimedOut {
+            phase: publication_phase(phase),
+          },
+          _ => FlowResultRejection::PublicationUnconfirmed,
+        };
+        Err(ApplicationError::PublicationBeforeWrite(Box::new(
+          FactoryActionRecovery {
+            retry_at,
+            ..rejection.into()
+          },
+        )))
+      }
+      Outcome::Failure(failure)
+        if failure.class == FailureClass::Transient
           && let Some(delay) = failure.retry_after_millis =>
       {
-        let retry_at = self
-          .clock
-          .now()?
-          .unix_millis()
-          .checked_add(i64::from(delay))
-          .and_then(|millis| Timestamp::from_unix_millis(millis).ok())
-          .ok_or_else(ApplicationError::invalid)?;
-        Err(ApplicationError::PublicationDeferred(retry_at))
+        Err(ApplicationError::PublicationDeferred(self.provider_retry_at(delay)?))
       }
       Outcome::Failure(failure) => Err(match failure.class {
+        FailureClass::Timeout(phase) => {
+          let phase = publication_phase(phase);
+          tracing::warn!(operation_id = %request.operation_id, ?phase, "Delivery publication operation timed out");
+          ApplicationError::PublicationTimedOut(phase)
+        }
         FailureClass::Transient | FailureClass::Cancelled => ApplicationError::unavailable(),
         FailureClass::Conflict => ApplicationError::PreconditionFailed,
         FailureClass::Permanent | FailureClass::Unsupported => {
@@ -542,6 +736,13 @@ impl HostedFactoryCandidatePublisher {
       _ => Err(ApplicationError::invalid()),
     }
   }
+
+  fn provider_retry_at(&self, delay: u64) -> Result<Timestamp, ApplicationError> {
+    let now = self.clock.now()?.unix_millis();
+    let delay = delay.min((octacity_server_domain::MAX_TIMESTAMP_MILLIS - now) as u64) as i64;
+    Timestamp::from_unix_millis(now + delay).map_err(|_| ApplicationError::invalid())
+  }
+
   fn publication(
     &self,
     request: &FactoryCandidatePublicationRequest,
@@ -641,20 +842,58 @@ impl HostedFactoryCandidatePublisher {
     })
   }
 }
+
+fn publication_phase(phase: octacity_delivery_protocol::PublicationPhase) -> FactoryPublicationPhase {
+  use octacity_delivery_protocol::PublicationPhase;
+
+  match phase {
+    PublicationPhase::PrepareCandidate => FactoryPublicationPhase::PrepareCandidate,
+    PublicationPhase::FetchBase => FactoryPublicationPhase::FetchBase,
+    PublicationPhase::ReadBaseRef => FactoryPublicationPhase::ReadBaseRef,
+    PublicationPhase::ReadCandidateRef => FactoryPublicationPhase::ReadCandidateRef,
+    PublicationPhase::ReadPullRequest => FactoryPublicationPhase::ReadPullRequest,
+    PublicationPhase::PushBranch => FactoryPublicationPhase::PushBranch,
+    PublicationPhase::CreatePullRequest => FactoryPublicationPhase::CreatePullRequest,
+    PublicationPhase::UpdatePullRequest => FactoryPublicationPhase::UpdatePullRequest,
+  }
+}
 #[async_trait::async_trait]
 impl FactoryCandidatePublisher for HostedFactoryCandidatePublisher {
   async fn observe(
     &self,
     request: &FactoryCandidatePublicationRequest,
   ) -> Result<Option<FactoryCandidatePublication>, ApplicationError> {
-    self.execute(request, DeliveryEffect::Observe).await
+    self.execute(request, DeliveryEffect::Observe, None).await
+  }
+  async fn confirm_write(
+    &self,
+    request: &FactoryCandidatePublicationRequest,
+    review_identity: Option<&FactorySafeText>,
+  ) -> Result<Option<FactoryCandidatePublication>, ApplicationError> {
+    self
+      .execute(request, DeliveryEffect::ConfirmWrite(review_identity), None)
+      .await
   }
   async fn publish(
     &self,
     request: &FactoryCandidatePublicationRequest,
   ) -> Result<FactoryCandidatePublication, ApplicationError> {
     self
-      .execute(request, DeliveryEffect::Publish)
+      .execute(request, DeliveryEffect::Publish, None)
+      .await?
+      .ok_or_else(ApplicationError::invalid)
+  }
+  async fn publish_rework(
+    &self,
+    request: &FactoryCandidatePublicationRequest,
+    admission: FactoryReviewUpdateAdmission<'_>,
+  ) -> Result<FactoryCandidatePublication, ApplicationError> {
+    let dispatch = ReviewUpdateDispatch {
+      admission,
+      clock: self.clock.as_ref(),
+    };
+    self
+      .execute(request, DeliveryEffect::Publish, Some(&dispatch))
       .await?
       .ok_or_else(ApplicationError::invalid)
   }
@@ -662,14 +901,14 @@ impl FactoryCandidatePublisher for HostedFactoryCandidatePublisher {
     &self,
     request: &FactoryCandidatePublicationRequest,
   ) -> Result<Option<FactoryCandidatePublication>, ApplicationError> {
-    self.execute(request, DeliveryEffect::ObserveSummary).await
+    self.execute(request, DeliveryEffect::ObserveSummary, None).await
   }
   async fn reconcile_summary(
     &self,
     request: &FactoryCandidatePublicationRequest,
   ) -> Result<FactoryCandidatePublication, ApplicationError> {
     self
-      .execute(request, DeliveryEffect::Summarize)
+      .execute(request, DeliveryEffect::Summarize, None)
       .await?
       .ok_or_else(ApplicationError::invalid)
   }
@@ -702,8 +941,9 @@ impl FactoryCandidatePublisher for HostedFactoryCandidatePublisher {
     if adapter.manifest.capabilities.configuration_digest != policy.draft.configuration_digest.to_string() {
       return Err(ApplicationError::invalid());
     }
+    let remaining = Duration::from_millis((request.authority_expires_at.unix_millis() - now.unix_millis()) as u64);
     let outcome = adapter
-      .execute(
+      .execute_before(
         Request {
           protocol_version: request
             .rework
@@ -720,6 +960,8 @@ impl FactoryCandidatePublisher for HostedFactoryCandidatePublisher {
         },
         self.timeout,
         self.grace,
+        remaining,
+        remaining,
         self.cancellation.child_token(),
       )
       .await

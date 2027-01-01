@@ -827,6 +827,34 @@ without v1 is rejected by the Delivery registry. The original v1 publication
 remains available to ordinary Issue Runs. Earlier Flow versions and their Runs retain their
 published contracts.
 
+When a write acknowledgment names the PR, a host with an installed Delivery v4
+adapter can use `confirm_publication`. This read-only command carries the original
+`DeliveryIntent` and the retained `review_identity`. Its observed receipt has the
+same shape as a v1 receipt and must carry the same PR identity as the command.
+The provider checks the repository, refs and verified revisions without depending
+on the editable PR description. A 404 for the retained number leaves the read
+pending within the original attempt deadline, even if the live ref has changed.
+A closed, unmerged PR remains a conflict after deletion of its head ref. For a
+merged PR, the exact recorded head can satisfy the receipt after that ref is
+deleted or recreated at another revision. A pinned v1–v3 adapter, or recovery
+without the PR identity, continues to use the original v1 observation and
+publication marker.
+
+The host requests a separate acknowledgment only when the installed Delivery
+manifest declares `write_acknowledgment = true`. For initial publication,
+Factory reserves shutdown and settlement time plus its configured poll interval
+inside the original attempt deadline.
+The current lease still bounds settlement. Existing manifests that omit the
+declaration keep their previous operation budget and can return a complete
+receipt in the publish response. The host can still retain a valid correlated
+acknowledgment if an adapter sends one on its own.
+
+Recovery details are negotiated independently of a separate write acknowledgment.
+GitHub can confirm a transient failure or timeout before it attempts a PR write
+while using the complete-receipt path. Factory may then release its write
+reservation and retry. A failure during read-back after attempting a POST or
+PATCH keeps the write state uncertain and allows only observation.
+
 The new rework path carries the original publication receipt and native
 repository into the trusted publication step. It appends one verified child
 commit only to the original branch after checking the open PR, its pinned

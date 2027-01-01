@@ -6,9 +6,21 @@ use std::collections::BTreeMap;
 pub fn factory_profile_selection_contract_fixture(
   candidate: Option<&str>,
 ) -> (PublishedFactoryAdmission, FlowNodeInput, FactoryClaimOwnership) {
-  factory_profile_selection_policy_contract_fixture(FlowProfileSelectionPolicy::Manual {
-    candidate: candidate.map(key),
-  })
+  factory_profile_selection_contract_fixture_with_input(candidate, None)
+}
+
+/// Builds the manual profile selection fixture with an optional custom Flow input.
+pub fn factory_profile_selection_contract_fixture_with_input(
+  candidate: Option<&str>,
+  input: Option<(FlowDataSchema, serde_json::Value)>,
+) -> (PublishedFactoryAdmission, FlowNodeInput, FactoryClaimOwnership) {
+  selection_fixture(
+    FlowProfileSelectionPolicy::Manual {
+      candidate: candidate.map(key),
+    },
+    FlowProfileSelectionFailure::ManualSelection,
+    input,
+  )
 }
 
 /// Reuses the ordinary manual stage with caller-reviewed profile settings.

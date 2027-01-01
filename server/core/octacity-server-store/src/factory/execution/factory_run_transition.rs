@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use octacity_server_factory::{
-  AdmittedFlow, BudgetUsage, FactoryRun, FlowRun, FlowRunId, FlowRuntimeHistory, NodeAttempt, NodeAttemptCompletion,
-  NodeAttemptId, WorkflowCycle, WorkflowCycleId, validate_flow_runtime_history, validate_lifecycle_progress,
+  AdmittedFlow, BudgetUsage, FactoryRun, FactoryRunState, FlowOutcomeKind, FlowRun, FlowRunId, FlowRuntimeHistory,
+  NodeAttempt, NodeAttemptCompletion, NodeAttemptId, WorkflowCycle, WorkflowCycleId, validate_flow_runtime_history,
+  validate_lifecycle_progress,
 };
 
 use crate::{
@@ -77,6 +78,37 @@ pub fn validate_factory_transition(
       != request.outbox.len()
   {
     return Err(invalid());
+  }
+  if let Some(release) = request.release_publication_write {
+    let confirmed_pre_write = match request.next_run.state() {
+      FactoryRunState::Waiting => request
+        .lifecycle_checkpoint
+        .recovering_actions
+        .get(&release.attempt_id)
+        .is_some_and(|recovery| recovery.confirms_no_write()),
+      FactoryRunState::Running => {
+        request
+          .append
+          .flow
+          .completions
+          .iter()
+          .any(|completion| completion.node_attempt_id() == release.attempt_id)
+          && request.append.flow.data.records.iter().any(|record| {
+            record.node_attempt_id() == release.attempt_id
+              && baseline
+                .admitted_flow
+                .closure()
+                .definition(record.input().definition())
+                .and_then(|definition| definition.node(record.input().node()))
+                .and_then(|node| node.outcome(record.outcome()))
+                .is_some_and(|outcome| outcome.kind() == FlowOutcomeKind::Failure)
+          })
+      }
+      _ => false,
+    };
+    if release.run_id != request.run_id || release.fence != request.fence || !confirmed_pre_write {
+      return Err(invalid());
+    }
   }
   let signal_usage = request
     .append
@@ -243,6 +275,57 @@ pub fn validate_factory_transition(
     return Err(invalid());
   }
   canonical_lifecycle.unavailable_executions = unavailable.clone();
+  let recovering = &request.lifecycle_checkpoint.recovering_actions;
+  if recovering.iter().any(|(id, recovery)| {
+    request.next_run.state().is_terminal()
+      || !history.active_nodes().any(|attempt| {
+        attempt.id() == *id
+          && history.is_current_cycle(attempt.workflow_cycle_id())
+          && attempt.node_kind() == octacity_server_factory::FlowNodeKind::TrustedAction
+          && recovery.retry_at.is_none_or(|retry| retry <= attempt.deadline())
+      })
+  }) || (!request.next_run.state().is_terminal()
+    && baseline.lifecycle.recovering_actions.iter().any(|(id, previous)| {
+      history
+        .active_nodes()
+        .any(|attempt| attempt.id() == *id && history.is_current_cycle(attempt.workflow_cycle_id()))
+        && recovering.get(id).is_none_or(|recovery| !recovery.preserves(previous))
+    }))
+  {
+    return Err(invalid());
+  }
+  let observer = octacity_server_factory::FactoryClaimOwnership::new(request.owner.clone(), baseline.claim.claim);
+  let new_recoveries = recovering
+    .keys()
+    .filter(|id| !baseline.lifecycle.recovering_actions.contains_key(id))
+    .copied();
+  if request
+    .append
+    .flow
+    .completions
+    .iter()
+    .map(NodeAttemptCompletion::node_attempt_id)
+    .chain(request.append.flow.data.stops.iter().map(|stop| stop.node_attempt_id()))
+    .chain(new_recoveries)
+    .any(|id| {
+      baseline
+        .node_attempts
+        .get(&id)
+        .or_else(|| request.append.flow.attempts.iter().find(|attempt| attempt.id() == id))
+        .is_none_or(|attempt| {
+          attempt
+            .verify_reconciliation_observer(
+              &observer,
+              request.committed_at,
+              baseline.lifecycle.recovering_actions.contains_key(&id),
+            )
+            .is_err()
+        })
+    })
+  {
+    return Err(invalid());
+  }
+  canonical_lifecycle.recovering_actions = recovering.clone();
   if !valid_input_rejection(baseline, request, history) {
     return Err(invalid());
   }

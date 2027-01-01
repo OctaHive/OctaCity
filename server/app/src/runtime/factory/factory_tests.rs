@@ -32,6 +32,8 @@ pub(in crate::runtime) fn resources() -> FactoryRuntimeResources {
   })
   .unwrap();
   FactoryRuntimeResources {
+    reconciliation_poll_interval: Duration::from_millis(10),
+    delivery_staging_slots: Arc::new(tokio::sync::Semaphore::new(4)),
     local_effects: octacity_server_application::FactoryReporterWorkerSettings::new(
       "test-local-effects".parse().unwrap(),
       1000,

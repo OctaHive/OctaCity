@@ -156,7 +156,8 @@ impl FactoryFileDeliveryProfile {
       Duration::from_millis(self.termination_grace_milliseconds),
       tokio_util::sync::CancellationToken::new(),
     )
-    .map_err(|_| Invalid)?;
+    .map_err(|_| Invalid)?
+    .with_factory_poll_interval(resources.reconciliation_poll_interval);
     let action = Arc::new(
       FactoryCandidatePublicationAction::new(self.identity.clone(), Arc::new(publisher), self.outcome.clone())
         .with_run_store(resources.runs.clone()),

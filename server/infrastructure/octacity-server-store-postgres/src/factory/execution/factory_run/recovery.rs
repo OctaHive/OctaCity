@@ -24,9 +24,12 @@ pub(crate) async fn recover_restored_ownership(
        JOIN factory_runs AS run ON run.id = current.run_id \
        WHERE run.visible AND current.claim_id IS NOT NULL \
        ORDER BY current.run_id FOR UPDATE OF current SKIP LOCKED LIMIT $1\
-     ) UPDATE factory_run_current AS current SET claim_id = NULL \
+     ), cleared_claims AS (UPDATE factory_run_current AS current SET claim_id = NULL \
        FROM candidates WHERE current.run_id = candidates.run_id \
-       RETURNING current.run_id, candidates.claim_id",
+       RETURNING current.run_id, candidates.claim_id \
+     ), cleared_handoffs AS (DELETE FROM factory_review_update_handoffs AS handoff \
+       USING cleared_claims WHERE handoff.run_id = cleared_claims.run_id \
+     ) SELECT run_id, claim_id FROM cleared_claims",
   )
   .bind(i64::from(limit))
   .fetch_all(&mut *transaction)

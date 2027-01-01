@@ -144,8 +144,8 @@ async fn approve_report(
       .run_once(time(10), time(20), &shutdown)
       .await
       .unwrap()
-      .actions_committed,
-    1
+      .failed,
+    0
   );
   let snapshot = store.factory_run_snapshot(run).await.unwrap();
   crate::ManagementCommandUseCase::execute_management_command(
@@ -168,13 +168,14 @@ async fn approve_report(
   )
   .await
   .unwrap();
+  // The operator action yielded the claim. This is a new poll after the action.
   assert_eq!(
     make_worker()
-      .run_once(time(10), time(20), &shutdown)
+      .run_once(time(11), time(20), &shutdown)
       .await
       .unwrap()
-      .actions_committed,
-    1
+      .failed,
+    0
   );
   (store, admission)
 }
@@ -214,7 +215,7 @@ fn reconciler_retains_rejected_input_as_blocked_without_retrying_or_fabricating_
     });
     assert!(store.commit_factory_run_transition(forged).await.is_err());
     assert_eq!(store.factory_run_snapshot(run).await.unwrap(), before);
-    let blocked = make_worker().run_once(time(10), time(20), &shutdown).await.unwrap();
+    let blocked = make_worker().run_once(time(11), time(20), &shutdown).await.unwrap();
     assert_eq!(
       blocked.failed, 0,
       "a deterministic input rejection must be persisted, not retried until claim expiry"
@@ -249,7 +250,7 @@ fn reconciler_retains_rejected_input_as_blocked_without_retrying_or_fabricating_
     );
     assert_eq!(
       make_worker()
-        .run_once(time(10), time(20), &shutdown)
+        .run_once(time(11), time(20), &shutdown)
         .await
         .unwrap()
         .failed,
@@ -318,11 +319,11 @@ async fn start_report_gate() -> (Arc<InMemoryFactoryConfigurationStore>, Factory
   let shutdown = FactoryReconciliationShutdown::new();
   assert_eq!(
     reconciler(store.clone(), "worker.schema", 1, 1, 12)
-      .run_once(time(10), time(20), &shutdown)
+      .run_once(time(12), time(20), &shutdown)
       .await
       .unwrap()
-      .actions_committed,
-    1
+      .failed,
+    0
   );
   let pending = store.factory_run_snapshot(run_id).await.unwrap();
   let gate = pending
@@ -366,8 +367,8 @@ fn expired_gate_persists_when_the_timeout_was_observed_in_run_details() {
         )
         .await
         .unwrap()
-        .actions_committed,
-      1
+        .failed,
+      0
     );
     let stopped = store.factory_run_snapshot(run_id).await.unwrap();
     assert_eq!(stopped.run.state(), FactoryRunState::Stopped);
@@ -418,7 +419,7 @@ fn gate_can_record_its_result_at_the_exact_deadline() {
       )
       .await
       .unwrap();
-    assert_eq!(result.actions_committed, 1);
+    assert_eq!(result.failed, 0);
     let snapshot = store.factory_run_snapshot(pending.run.id()).await.unwrap();
     assert!(
       snapshot

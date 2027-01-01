@@ -99,6 +99,10 @@ received a pending retry. Normal fencing and expiry workers perform
 the corresponding checks for Build leases and other work after startup;
 expired ownership is never revived by restore.
 
+The offline pass clears any PR update handoff attached to a restored Run
+claim in the transaction that expires the claim. A new worker can take over
+immediately and observe the original PR before deciding whether to update it.
+
 Factory Runs extend the protected recovery set. Reconciliation verifies every
 unreleased task, acceptance, specification, Build-output, ChangeSet, manifest,
 and evidence reference for each visible or partially cleaned Run. Where the

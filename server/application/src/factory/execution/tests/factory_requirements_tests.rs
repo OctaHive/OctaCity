@@ -52,6 +52,8 @@ impl QualifiedOutputs {
     report: Option<Value>,
     validation_fresh_until: Option<octacity_server_domain::Timestamp>,
   ) -> Option<FactoryNodeBuildOutputs> {
+    let verified_until = builds.artifact_retained_until();
+    let review_until = at(builds.created_at.unix_millis() + 500);
     let c = request.causality.as_ref();
     let p = &c.profile;
     let wire: Value = serde_json::from_slice(&c.input).unwrap();
@@ -144,7 +146,7 @@ impl QualifiedOutputs {
       );
       doc.plugin = requirement.plugin().clone();
       extra.insert(requirement.kind().clone(), doc);
-      let facts = json!({"accepted":true,"contract_exists":true,"requirements_preserved":true,"input_digest":c.input_digest,"handoff_digest":handoff_digest,"fresh_until":10000});
+      let facts = json!({"accepted":true,"contract_exists":true,"requirements_preserved":true,"input_digest":c.input_digest,"handoff_digest":handoff_digest,"fresh_until":verified_until});
       let requirement = requirements
         .iter()
         .find(|r| r.kind() == &key("specification_facts"))
@@ -191,9 +193,12 @@ impl QualifiedOutputs {
       let doc = if let Some(doc) = extra.remove(requirement.kind()) {
         doc
       } else {
-        let facts = if let Some(mut value) =
-          crate::factory_flow_tests::fixture_capture_or_validation_value(request, requirement, report_digest)
-        {
+        let facts = if let Some(mut value) = crate::factory_flow_tests::fixture_capture_or_validation_value(
+          request,
+          requirement,
+          report_digest,
+          verified_until,
+        ) {
           if requirement.kind() == &key("validation_facts")
             && let Some(cutoff) = validation_fresh_until
           {
@@ -201,9 +206,9 @@ impl QualifiedOutputs {
           }
           value
         } else if requirement.kind() == &key("specification_review_facts") {
-          json!({"accepted":true,"input_digest":c.input_digest,"report_digest":report_digest,"fresh_until":500})
+          json!({"accepted":true,"input_digest":c.input_digest,"report_digest":report_digest,"fresh_until":review_until})
         } else {
-          json!({"outcome":if report.get("requirements_defect").is_some(){"requirements_defect"}else{"observed"},"candidate_revision":if p.node==key("implementation") || report.get("specification").is_none() {json!(c.context.subject().candidate().map_or(request.subject.exact().unwrap().base_revision(),|candidate|candidate.candidate_revision()))} else {report["specification"]["manifest"]["candidate_revision"].clone()},"input_digest":c.input_digest,"report_digest":report_digest,"fresh_until":10000,"requirements_evidence":report["requirements_defect"].get("evidence").cloned().unwrap_or_else(||json!([]))})
+          json!({"outcome":if report.get("requirements_defect").is_some(){"requirements_defect"}else{"observed"},"candidate_revision":if p.node==key("implementation") || report.get("specification").is_none() {json!(c.context.subject().candidate().map_or(request.subject.exact().unwrap().base_revision(),|candidate|candidate.candidate_revision()))} else {report["specification"]["manifest"]["candidate_revision"].clone()},"input_digest":c.input_digest,"report_digest":report_digest,"fresh_until":verified_until,"requirements_evidence":report["requirements_defect"].get("evidence").cloned().unwrap_or_else(||json!([]))})
         };
         let mut doc = document_kind(
           builds,
@@ -247,11 +252,11 @@ impl QualifiedOutputs {
         ..Default::default()
       },
       verified_at: builds.created_at,
-      fresh_until: at(if p.result_output == key("specification_review") {
-        500
+      fresh_until: if p.result_output == key("specification_review") {
+        review_until
       } else {
-        10000
-      }),
+        verified_until
+      },
     })
   }
 }
@@ -291,6 +296,13 @@ impl FactoryCandidatePublisher for Publisher {
       return Err(ApplicationError::unavailable());
     }
     Ok(self.writes.lock().unwrap().get(&request.operation_id).cloned())
+  }
+  async fn publish_rework(
+    &self,
+    request: &FactoryCandidatePublicationRequest,
+    admission: crate::FactoryReviewUpdateAdmission<'_>,
+  ) -> Result<FactoryCandidatePublication, ApplicationError> {
+    admission.dispatch(request.started_at, self.publish(request)).await?
   }
   async fn publish(
     &self,
@@ -349,10 +361,17 @@ impl FactoryCandidatePublisher for Publisher {
   }
   async fn cancel(
     &self,
-    _: &FactoryCandidatePublicationRequest,
-    _: octacity_server_domain::Timestamp,
+    request: &FactoryCandidatePublicationRequest,
+    requested_at: octacity_server_domain::Timestamp,
   ) -> Result<Option<BudgetUsage>, ApplicationError> {
-    panic!("completed-publication contract fixture")
+    assert_eq!(requested_at, request.deadline);
+    let writes = self.writes.lock().unwrap();
+    Ok(Some(
+      writes
+        .get(&request.operation_id)
+        .expect("settle the original publication")
+        .usage,
+    ))
   }
 }
 
@@ -363,8 +382,37 @@ pub(crate) fn specified_fixture(
   feedback: Option<&str>,
   behavior: PublicationCase,
 ) -> (PublishedFactoryAdmission, Arc<Execution>) {
-  let mut wire: Value =
+  let wire = serde_json::to_value(crate::factory_node_test_support::fixtures::supplied_base_flow_template()).unwrap();
+  specified_fixture_from_template(wire, kind, size, route, feedback, behavior)
+}
+
+#[allow(dead_code, reason = "used by the PostgreSQL owner contract")]
+pub(crate) fn specified_fixture_with_live_time(feedback: Option<&str>) -> (PublishedFactoryAdmission, Arc<Execution>) {
+  let mut wire =
     serde_json::to_value(crate::factory_node_test_support::fixtures::supplied_base_flow_template()).unwrap();
+  // This fixture exercises publication with PostgreSQL's live lease clock. The
+  // original execution-facts fixture uses dates in the first day of the epoch.
+  *wire
+    .pointer_mut("/schemas/execution_facts/shape/fields/fresh_until/value/maximum")
+    .unwrap() = json!(octacity_server_domain::MAX_TIMESTAMP_MILLIS);
+  specified_fixture_from_template(
+    wire,
+    "feature_request",
+    "large",
+    "requirements",
+    feedback,
+    PublicationCase::LostResponse,
+  )
+}
+
+fn specified_fixture_from_template(
+  mut wire: Value,
+  kind: &str,
+  size: &str,
+  route: &str,
+  feedback: Option<&str>,
+  behavior: PublicationCase,
+) -> (PublishedFactoryAdmission, Arc<Execution>) {
   let plugin = reference("fixture.publisher");
   let permissions = FactoryPermissionSet::try_new(FactoryPermissionDraft {
     plugins: vec![plugin.clone()],
@@ -434,6 +482,16 @@ pub(crate) fn specified_fixture(
 }
 
 pub(crate) async fn claim_run<S: FactoryRunStore>(store: &S, run: FactoryRunId, time: i64) -> FactoryRunClaimRecord {
+  claim_run_at_tick(store, run, 0, time).await
+}
+
+async fn claim_run_at_tick<S: FactoryRunStore>(
+  store: &S,
+  run: FactoryRunId,
+  origin: i64,
+  tick: i64,
+) -> FactoryRunClaimRecord {
+  let time = origin + tick;
   let snapshot = store.factory_run_snapshot(run).await.unwrap();
   let claim = FactoryRunClaimRecord::new(
     run,
@@ -441,7 +499,7 @@ pub(crate) async fn claim_run<S: FactoryRunStore>(store: &S, run: FactoryRunId, 
     FactoryClaim::new(
       FactoryClaimFence::new(FactoryDigest::sha256("requirements.test.claim", &[&time.to_be_bytes()])),
       at(time),
-      at(2000.max(time + 1000)),
+      at(origin + 2000.max(tick + 1000)),
     )
     .unwrap(),
   );
@@ -469,6 +527,7 @@ fn publication_registry(
   admission: &PublishedFactoryAdmission,
   execution: Arc<Execution>,
   behavior: PublicationCase,
+  store: Arc<dyn FactoryRunStore>,
 ) -> (Arc<FactoryNodeExecutorRegistry>, Arc<Publisher>) {
   let publisher = Arc::new(Publisher {
     behavior,
@@ -491,7 +550,8 @@ fn publication_registry(
         .outcome(&key("published"))
         .unwrap()
         .clone(),
-    ),
+    )
+    .with_run_store(store),
   )));
   let build = Arc::new(FactoryNodeBuildAdapter::new(execution.clone(), execution.clone()));
   let tool = fixtures_build_tool(admission);
@@ -523,15 +583,16 @@ pub(crate) async fn verify_specified_owner<
   execution: Arc<Execution>,
   behavior: PublicationCase,
   feedback: Option<&str>,
+  origin: i64,
 ) {
-  let (registry, publisher) = publication_registry(admission, execution.clone(), behavior);
-  let mut claim = claim_run(store.as_ref(), admission.run.id(), 10).await;
+  let (registry, publisher) = publication_registry(admission, execution.clone(), behavior, store.clone());
+  let mut claim = claim_run_at_tick(store.as_ref(), admission.run.id(), origin, 10).await;
   let mut terminal = None;
   let mut blocked = false;
   let mut unknown_responses = 0;
   let mut contracts = BTreeMap::new();
   for time in 31..170 {
-    execution.clock.store(time, Ordering::SeqCst);
+    execution.clock.store(origin + time, Ordering::SeqCst);
     let backend = if time % 2 == 0 {
       store.clone()
     } else {
@@ -579,7 +640,7 @@ pub(crate) async fn verify_specified_owner<
       backend.as_ref(),
       admission.run.id(),
       claim.id,
-      at(if stale { 1500 } else { time }),
+      at(origin + if stale { 1500 } else { time }),
     )
     .await
     {
@@ -630,18 +691,30 @@ pub(crate) async fn verify_specified_owner<
               payload: input.payload().clone(),
               expected_version: snapshot.run.version(),
               idempotency_key: IdempotencyKey::new("declined-contract").unwrap(),
-              requested_at: at(time),
+              requested_at: at(origin + time),
             },
           )
           .await
           .unwrap();
-        claim = claim_run(backend.as_ref(), admission.run.id(), time).await;
+        claim = claim_run_at_tick(backend.as_ref(), admission.run.id(), origin, time).await;
       }
-      Err(ApplicationError::Store(StoreError::Unavailable))
+      Ok(FactoryFlowStep::Waiting)
         if behavior == PublicationCase::LostResponse
           && unknown_responses == 0
           && publisher.lost.load(Ordering::SeqCst) =>
       {
+        let waiting = backend.factory_run_snapshot(admission.run.id()).await.unwrap();
+        let attempt = waiting
+          .flow
+          .attempts
+          .iter()
+          .find(|row| row.node_key() == &key("specification_publication"))
+          .unwrap();
+        assert_eq!(
+          waiting.recovering_action(attempt.id()),
+          Some(&FlowResultRejection::PublicationUnconfirmed)
+        );
+        claim = claim_run_at_tick(backend.as_ref(), admission.run.id(), origin, time).await;
         unknown_responses += 1;
       }
       Err(ApplicationError::PreconditionFailed)
@@ -655,16 +728,13 @@ pub(crate) async fn verify_specified_owner<
         blocked = true;
         break;
       }
-      other => panic!(
-        "configured requirements for {behavior:?} at {time}: {other:?}; records {:?}",
-        snapshot
-          .flow
-          .data
-          .records
-          .iter()
-          .map(|row| (row.input().node().as_str(), row.metadata().unwrap()["outcome"].clone()))
-          .collect::<Vec<_>>()
-      ),
+      other => {
+        let snapshot = backend.factory_run_snapshot(admission.run.id()).await.unwrap();
+        panic!(
+          "configured requirements for {behavior:?} at {time}: {other:?}; diagnostics {:?}",
+          octacity_server_store::FactoryRunSummaryDiagnostics::from_snapshot(&snapshot).unwrap()
+        );
+      }
     }
   }
   let snapshot = restarted.factory_run_snapshot(admission.run.id()).await.unwrap();
@@ -866,6 +936,7 @@ fn accepted_specification_selects_the_author_and_implementation_execution_contex
     execution,
     PublicationCase::Normal,
     None,
+    0,
   ));
 }
 
@@ -892,6 +963,7 @@ fn specified_feature_defect_researched_and_small_work_reach_review_publication_a
       execution,
       PublicationCase::Normal,
       None,
+      0,
     ));
   }
 }
@@ -919,6 +991,7 @@ fn specification_publication_recovers_unknown_responses_and_blocks_conflicts_exp
       execution,
       behavior,
       None,
+      0,
     ));
   }
 }
@@ -947,6 +1020,7 @@ fn implementation_and_verification_defects_rerun_requirements_without_reusing_pr
       execution,
       PublicationCase::Normal,
       Some(feedback),
+      0,
     ));
   }
 }
@@ -982,7 +1056,7 @@ async fn validation_case_snapshot(
     .seed_factory_run(admission.clone(), FactoryDigest::from_bytes([1; 32]), &audit)
     .unwrap();
   let claim = claim_run(store.as_ref(), admission.run.id(), 10).await;
-  let (registry, _) = publication_registry(&admission, execution.clone(), PublicationCase::Normal);
+  let (registry, _) = publication_registry(&admission, execution.clone(), PublicationCase::Normal, store.clone());
   let mut resolved = None;
   for time in 31..220 {
     execution.clock.store(time, Ordering::SeqCst);

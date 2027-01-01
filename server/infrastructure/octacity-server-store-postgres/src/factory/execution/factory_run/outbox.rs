@@ -226,7 +226,7 @@ pub(crate) async fn settle_outbox(
   if current.state != FactoryOutboxState::Claimed || current.owner.as_ref() != Some(&request.owner) {
     return Err(conflict());
   }
-  let observed_at = locked_observation_time(&mut transaction, request.observed_at).await?;
+  let observed_at = super::locked_observation_time(&mut transaction, request.observed_at).await?;
   current
     .claim
     .ok_or_else(conflict)?
@@ -297,22 +297,10 @@ pub(crate) async fn reserve_outbox_write(
   .map_err(unavailable)?;
   // The caller's timestamp predates database waits. This check is under the
   // subject lock, after the insert, so an expired owner cannot consume the permit.
-  let now = locked_observation_time(&mut transaction, at).await?;
+  let now = super::locked_observation_time(&mut transaction, at).await?;
   claim.verify_fence(claim.fence(), now).map_err(|_| conflict())?;
   transaction.commit().await.map_err(unavailable)?;
   Ok(reservation.rows_affected() == 1)
-}
-
-async fn locked_observation_time(
-  transaction: &mut Transaction<'_, Postgres>,
-  at: octacity_server_domain::Timestamp,
-) -> Result<octacity_server_domain::Timestamp, StoreError> {
-  let now: i64 = sqlx::query_scalar("SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT")
-    .fetch_one(&mut **transaction)
-    .await
-    .map_err(unavailable)?;
-  let now = octacity_server_domain::Timestamp::from_unix_millis(now).map_err(|_| StoreError::Unavailable)?;
-  Ok(now.max(at))
 }
 
 pub(crate) async fn latest(

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use async_trait::async_trait;
-use octacity_server_domain::EntityKind;
+use octacity_server_domain::{EntityKind, Timestamp};
 use octacity_server_factory::{
   FactoryClaim, FactoryClaimFence, FactoryDigest, FactoryKey, FactoryLifecycleProgress, FactoryRun, FactoryRunId,
   FactoryRunState, FactoryRunVersion, FactoryWipUsage, FlowRun, FlowRunId, FlowRuntimeHistory, NodeAttempt,
@@ -19,7 +19,28 @@ use crate::{
   PublishedFactoryAdmission, SettleFactoryOutbox, StoreError, StoreInputError, StoreOperation,
 };
 
-use crate::factory::authoring::testing::factory_configuration_testing::InMemoryFactoryConfigurationStore;
+use crate::factory::authoring::testing::factory_configuration_testing::{
+  FactoryConfigurationMemoryState, InMemoryFactoryConfigurationStore,
+};
+
+struct ReviewHandoff<'a>(&'a InMemoryFactoryConfigurationStore, FactoryRunId);
+
+impl Drop for ReviewHandoff<'_> {
+  fn drop(&mut self) {
+    if let Ok(mut state) = self.0.lock() {
+      state.review_handoffs.remove(&self.1);
+    }
+  }
+}
+
+impl FactoryConfigurationMemoryState {
+  fn require_review_handoff_idle(&self, run: FactoryRunId) -> Result<(), StoreError> {
+    if self.review_handoffs.contains(&run) {
+      return Err(conflict());
+    }
+    Ok(())
+  }
+}
 
 impl InMemoryFactoryConfigurationStore {
   /// Seeds an outbox item whose attempt lookup will be temporarily unavailable.
@@ -54,6 +75,7 @@ pub(crate) struct StoredFactoryRun {
   flow_runs: BTreeMap<FlowRunId, FlowRun>,
   workflow_cycles: BTreeMap<WorkflowCycleId, WorkflowCycle>,
   node_attempts: BTreeMap<NodeAttemptId, NodeAttempt>,
+  publication_write_reservations: BTreeMap<NodeAttemptId, (FactoryClaimFence, FactoryDigest)>,
   node_attempt_completions: BTreeMap<NodeAttemptId, NodeAttemptCompletion>,
   node_inputs: BTreeMap<FactoryDigest, octacity_server_factory::FlowNodeInput>,
   profile_selections: BTreeMap<FactoryDigest, octacity_server_factory::FlowProfileSelectionRecord>,
@@ -63,8 +85,10 @@ pub(crate) struct StoredFactoryRun {
   node_records: BTreeMap<NodeAttemptId, octacity_server_factory::FlowNodeRecord>,
   incoming_data: BTreeMap<FactoryDigest, octacity_server_factory::FlowIncomingData>,
   admitted_at: octacity_server_domain::Timestamp,
+  last_claim_yielded_at: Option<octacity_server_domain::Timestamp>,
   pub(crate) current_claim_id: Option<FactoryDigest>,
   pub(crate) claims: BTreeMap<FactoryDigest, FactoryRunClaimRecord>,
+  publication_confirmation_claims: BTreeSet<FactoryDigest>,
   budgets: BTreeMap<FactoryDigest, FactoryBudgetRecord>,
   lifecycle_checkpoints: BTreeMap<FactoryDigest, FactoryLifecycleCheckpoint>,
   pub(crate) audit: BTreeMap<FactoryDigest, FactoryAuditFact>,
@@ -74,6 +98,67 @@ pub(crate) struct StoredFactoryRun {
 }
 
 impl StoredFactoryRun {
+  fn verify_publication_write_claim(
+    &self,
+    request: crate::FactoryPublicationWriteClaim,
+  ) -> Result<&NodeAttempt, StoreError> {
+    let claim = self
+      .current_claim_id
+      .and_then(|id| self.claims.get(&id))
+      .ok_or_else(conflict)?;
+    claim
+      .claim
+      .verify_fence(request.fence, request.observed_at)
+      .map_err(|_| conflict())?;
+    let attempt = self.node_attempts.get(&request.attempt_id).ok_or_else(conflict)?;
+    let lifecycle = self
+      .lifecycle_checkpoints
+      .get(&self.current.lifecycle_checkpoint_id)
+      .ok_or_else(conflict)?;
+    if self.run.state().is_terminal()
+      || lifecycle.cancellation_requested
+      || lifecycle.flow_failure.is_some()
+      || lifecycle.input_rejection.is_some()
+      || attempt.node_kind() != octacity_server_factory::FlowNodeKind::TrustedAction
+      || self.node_stops.contains_key(&request.attempt_id)
+      || self.node_attempt_completions.contains_key(&request.attempt_id)
+      || self
+        .workflow_cycles
+        .values()
+        .filter(|cycle| cycle.flow_run_id() == attempt.flow_run_id())
+        .max_by_key(|cycle| cycle.number())
+        .is_none_or(|cycle| cycle.id() != attempt.workflow_cycle_id())
+    {
+      return Err(conflict());
+    }
+    Ok(attempt)
+  }
+
+  fn release_publication_write(&mut self, request: crate::FactoryPublicationWriteClaim) -> Result<(), StoreError> {
+    self.verify_publication_write_claim(request)?;
+    if self.publication_write_reservations.get(&request.attempt_id) != Some(&(request.fence, request.reservation_id)) {
+      return Err(conflict());
+    }
+    self.publication_write_reservations.remove(&request.attempt_id);
+    Ok(())
+  }
+
+  fn verify_publication_dispatch(
+    &self,
+    request: crate::FactoryPublicationWriteClaim,
+    expires_at: Timestamp,
+  ) -> Result<(), StoreError> {
+    let attempt = self.verify_publication_write_claim(request)?;
+    if request.observed_at >= attempt.deadline().min(expires_at)
+      || self
+        .current_claim_id
+        .is_some_and(|id| self.publication_confirmation_claims.contains(&id))
+    {
+      return Err(conflict());
+    }
+    Ok(())
+  }
+
   pub(crate) fn source_reporting_diagnostics(
     &self,
     accepted: &BTreeSet<FactoryDigest>,
@@ -143,6 +228,12 @@ impl StoredFactoryRun {
   }
 
   pub(crate) fn updated_at(&self) -> Result<octacity_server_domain::Timestamp, StoreError> {
+    self
+      .progress_at()
+      .map(|at| at.max(self.last_claim_yielded_at.unwrap_or(self.admitted_at)))
+  }
+
+  fn progress_at(&self) -> Result<octacity_server_domain::Timestamp, StoreError> {
     self
       .lifecycle_checkpoints
       .get(&self.current.lifecycle_checkpoint_id)
@@ -241,8 +332,11 @@ impl StoredFactoryRun {
       node_records: BTreeMap::new(),
       incoming_data: BTreeMap::new(),
       admitted_at: admission.admitted_at,
+      last_claim_yielded_at: None,
+      publication_write_reservations: BTreeMap::new(),
       current_claim_id: None,
       claims: BTreeMap::new(),
+      publication_confirmation_claims: BTreeSet::new(),
       budgets: BTreeMap::from([(budget.id, budget)]),
       lifecycle_checkpoints: BTreeMap::from([(lifecycle_checkpoint.id, lifecycle_checkpoint)]),
       audit: BTreeMap::from([(audit.id, audit)]),
@@ -285,6 +379,21 @@ impl StoredFactoryRun {
   }
 
   fn append_transition(&mut self, request: &CommitFactoryRunTransition) -> Result<(), StoreError> {
+    let previous = self
+      .lifecycle_checkpoints
+      .get(&self.current.lifecycle_checkpoint_id)
+      .ok_or(StoreError::Unavailable)?;
+    let yield_claim =
+      request.yields_recovering_claim(previous) || self.publication_confirmation_claims.contains(&request.claim_id);
+    if let Some(release) = request.release_publication_write {
+      self.release_publication_write(crate::FactoryPublicationWriteClaim {
+        observed_at: release.observed_at.max(request.committed_at),
+        ..release
+      })?;
+    }
+    if yield_claim {
+      self.current_claim_id = None;
+    }
     append_unique(&mut self.budgets, request.budget.id, request.budget.clone())?;
     append_unique(
       &mut self.lifecycle_checkpoints,
@@ -601,6 +710,63 @@ fn diagnostic_records(
 
 #[async_trait]
 impl FactoryRunStore for InMemoryFactoryConfigurationStore {
+  async fn factory_publication_write_reserved(
+    &self,
+    run_id: FactoryRunId,
+    attempt_id: NodeAttemptId,
+    _expires_at: Timestamp,
+  ) -> Result<bool, StoreError> {
+    Ok(
+      self
+        .lock()?
+        .factory_runs
+        .get(&run_id)
+        .ok_or_else(conflict)?
+        .publication_write_reservations
+        .contains_key(&attempt_id),
+    )
+  }
+
+  async fn reserve_factory_publication_write(
+    &self,
+    request: crate::FactoryPublicationWriteClaim,
+    expires_at: Timestamp,
+  ) -> Result<crate::FactoryPublicationReservation, StoreError> {
+    use crate::FactoryPublicationReservation;
+
+    let mut state = self.lock()?;
+    let run = state.factory_runs.get_mut(&request.run_id).ok_or_else(conflict)?;
+    run.verify_publication_dispatch(request, expires_at)?;
+    let std::collections::btree_map::Entry::Vacant(reservation) =
+      run.publication_write_reservations.entry(request.attempt_id)
+    else {
+      return Ok(FactoryPublicationReservation::AlreadyReserved);
+    };
+    reservation.insert((request.fence, request.reservation_id));
+    Ok(FactoryPublicationReservation::Reserved)
+  }
+
+  async fn dispatch_factory_review_update<'dispatch>(
+    &self,
+    request: crate::FactoryPublicationWriteClaim,
+    expires_at: Timestamp,
+    dispatch: crate::FactoryReviewUpdateDispatch<'dispatch>,
+  ) -> Result<(), StoreError> {
+    let _handoff = {
+      let mut state = self.lock()?;
+      state.require_review_handoff_idle(request.run_id)?;
+      state
+        .factory_runs
+        .get(&request.run_id)
+        .ok_or_else(conflict)?
+        .verify_publication_dispatch(request, expires_at)?;
+      state.review_handoffs.insert(request.run_id);
+      ReviewHandoff(self, request.run_id)
+    };
+    dispatch.await;
+    Ok(())
+  }
+
   async fn factory_run_snapshot(&self, run_id: FactoryRunId) -> Result<FactoryRunSnapshot, StoreError> {
     let state = self.lock()?;
     if state.unavailable_factory_snapshots.contains(&run_id) {
@@ -636,71 +802,79 @@ impl FactoryRunStore for InMemoryFactoryConfigurationStore {
   }
 
   async fn claim_factory_run(&self, request: ClaimFactoryRun) -> Result<ClaimFactoryRunOutcome, StoreError> {
-    let mut state = self.lock()?;
-    let stored = state
-      .factory_runs
-      .get_mut(&request.run_id)
-      .ok_or(StoreError::NotFound {
-        entity: EntityKind::FactoryRun,
-      })?;
-    if let Some(existing) = stored.claims.get(&request.record.id) {
-      if existing != &request.record || stored.audit.get(&request.audit.id) != Some(&request.audit) {
-        return Err(conflict());
-      }
-      return Ok(ClaimFactoryRunOutcome {
-        disposition: MutationDisposition::Replayed,
-        record: existing.clone(),
-      });
-    }
-    validate_claim(stored, &request)?;
-    let mut next = stored.clone();
-    append_unique(&mut next.claims, request.record.id, request.record.clone())?;
-    append_unique(&mut next.audit, request.audit.id, request.audit)?;
-    next.current_claim_id = Some(request.record.id);
-    next.validate_integrity()?;
-    *stored = next;
-    Ok(ClaimFactoryRunOutcome {
-      disposition: MutationDisposition::Applied,
-      record: request.record,
-    })
+    claim_one(self, request, false)
+  }
+
+  async fn try_claim_publication_confirmation(
+    &self,
+    request: ClaimFactoryRun,
+    _timeout: std::time::Duration,
+  ) -> Result<ClaimFactoryRunOutcome, StoreError> {
+    claim_one(self, request, true)
   }
 
   async fn claim_factory_runs(&self, request: ClaimFactoryRuns) -> Result<Vec<ClaimedFactoryRun>, StoreError> {
     let mut state = self.lock()?;
     let mut staged_runs = state.factory_runs.clone();
-    let run_ids = staged_runs
+    let mut run_ids = staged_runs
       .iter()
+      .filter(|(id, _)| !state.review_handoffs.contains(id))
       .filter(|(_, stored)| stored.run.state().is_active())
+      .filter(|(_, stored)| {
+        stored.run.state() != FactoryRunState::Waiting
+          || stored
+            .lifecycle_checkpoints
+            .get(&stored.current.lifecycle_checkpoint_id)
+            .is_none_or(|checkpoint| {
+              checkpoint.cancellation_requested
+                || !checkpoint
+                  .recovering_actions
+                  .values()
+                  .any(|recovery| recovery.retry_at.is_some_and(|at| at > request.observed_at))
+            })
+      })
       .filter(|(_, stored)| claim_is_selectable(stored, &request))
-      .map(|(run_id, _)| *run_id)
-      .take(usize::from(request.limit.get()))
-      .collect::<Vec<_>>();
-    let mut claims = Vec::with_capacity(run_ids.len());
-    for run_id in run_ids {
+      .map(|(run_id, stored)| stored.updated_at().map(|at| (at, *run_id)))
+      .collect::<Result<Vec<_>, _>>()?;
+    run_ids.sort_unstable();
+    let limit = usize::from(request.limit.get());
+    let mut claims = Vec::with_capacity(run_ids.len().min(limit));
+    for (_, run_id) in run_ids.into_iter().take(limit) {
       let stored = staged_runs.get(&run_id).ok_or(StoreError::Unavailable)?;
       let expected_version = stored.run.version();
       let wip_usage = configuration_wip_usage(&staged_runs, stored.run.configuration());
+      let publication_confirmation_deadline = stored
+        .lifecycle_checkpoints
+        .get(&stored.current.lifecycle_checkpoint_id)
+        .into_iter()
+        .flat_map(FactoryLifecycleCheckpoint::acknowledged_publications)
+        .filter_map(|id| stored.node_attempts.get(&id).map(NodeAttempt::deadline))
+        .min();
       if let Some(existing) = exact_claim_replay(stored, &request) {
         claims.push(ClaimedFactoryRun {
           run_id,
           disposition: MutationDisposition::Replayed,
           expected_version,
           record: existing,
+          publication_confirmation_deadline,
           wip_usage,
         });
         continue;
       }
 
-      let claim = batch_claim(run_id, expected_version, &request)?;
-      let audit = batch_claim_audit(run_id, &request, claim.id);
-      let claim_request = ClaimFactoryRun {
-        run_id,
-        expected_version,
-        record: claim.clone(),
-        audit: audit.clone(),
-      };
+      if stored
+        .claims
+        .values()
+        .any(|claim| !stored.publication_confirmation_claims.contains(&claim.id) && request.matches_claim(claim))
+      {
+        continue;
+      }
+      let claim_request = request.for_run(run_id, expected_version)?;
       let stored = staged_runs.get_mut(&run_id).ok_or(StoreError::Unavailable)?;
-      validate_claim(stored, &claim_request)?;
+      validate_claim(stored, &claim_request, true)?;
+      let ClaimFactoryRun {
+        record: claim, audit, ..
+      } = claim_request;
       let mut next = stored.clone();
       append_unique(&mut next.claims, claim.id, claim.clone())?;
       append_unique(&mut next.audit, audit.id, audit)?;
@@ -712,6 +886,7 @@ impl FactoryRunStore for InMemoryFactoryConfigurationStore {
         disposition: MutationDisposition::Applied,
         expected_version,
         record: claim,
+        publication_confirmation_deadline,
         wip_usage,
       });
     }
@@ -719,11 +894,34 @@ impl FactoryRunStore for InMemoryFactoryConfigurationStore {
     Ok(claims)
   }
 
+  async fn yield_factory_run_claim(
+    &self,
+    run_id: FactoryRunId,
+    expected_version: FactoryRunVersion,
+    claim_id: FactoryDigest,
+    observed_at: octacity_server_domain::Timestamp,
+  ) -> Result<(), StoreError> {
+    let mut state = self.lock()?;
+    state.require_review_handoff_idle(run_id)?;
+    let stored = state.factory_runs.get_mut(&run_id).ok_or(StoreError::NotFound {
+      entity: EntityKind::FactoryRun,
+    })?;
+    if stored.run.version() != expected_version || stored.current_claim_id != Some(claim_id) {
+      return Err(conflict());
+    }
+    let claim = stored.claims.get(&claim_id).ok_or(StoreError::Unavailable)?.claim;
+    claim.verify_fence(claim.fence(), observed_at).map_err(|_| conflict())?;
+    stored.last_claim_yielded_at = Some(stored.updated_at()?.max(observed_at));
+    stored.current_claim_id = None;
+    Ok(())
+  }
+
   async fn commit_factory_run_transition(
     &self,
     request: CommitFactoryRunTransition,
   ) -> Result<CommitFactoryRunTransitionOutcome, StoreError> {
     let mut state = self.lock()?;
+    state.require_review_handoff_idle(request.run_id)?;
     let selection = crate::factory::execution::testing::factory_phase_pool_testing::retained_selection_for_claim(
       &state,
       request.run_id,
@@ -1015,6 +1213,7 @@ impl FactoryRunControlStore for InMemoryFactoryConfigurationStore {
       return Ok(outcome);
     }
 
+    state.require_review_handoff_idle(request.run_id)?;
     let stored = state.factory_runs.get(&request.run_id).ok_or(StoreError::NotFound {
       entity: EntityKind::FactoryRun,
     })?;
@@ -1069,14 +1268,13 @@ fn apply_control(
 fn claim_is_selectable(stored: &StoredFactoryRun, request: &ClaimFactoryRuns) -> bool {
   stored.current_claim_id.is_none_or(|id| {
     stored.claims.get(&id).is_none_or(|current| {
-      current.claim.expires_at() <= request.observed_at
-        || (current.owner == request.owner
-          && current.claim.claimed_at() == request.observed_at
-          && current.claim.expires_at() == request.claim_expires_at)
+      stored.publication_confirmation_claims.contains(&id)
+        || current.claim.expires_at() <= request.observed_at
+        || request.matches_claim(current)
         || (current.owner == request.owner
           && current.claim.claimed_at() <= request.observed_at
           && stored
-            .updated_at()
+            .progress_at()
             .is_ok_and(|at| at >= current.claim.claimed_at() && at <= request.observed_at))
     })
   })
@@ -1086,50 +1284,8 @@ fn exact_claim_replay(stored: &StoredFactoryRun, request: &ClaimFactoryRuns) -> 
   stored
     .current_claim_id
     .and_then(|id| stored.claims.get(&id))
-    .filter(|current| {
-      current.owner == request.owner
-        && current.claim.claimed_at() == request.observed_at
-        && current.claim.expires_at() == request.claim_expires_at
-    })
+    .filter(|current| !stored.publication_confirmation_claims.contains(&current.id) && request.matches_claim(current))
     .cloned()
-}
-
-fn batch_claim(
-  run_id: FactoryRunId,
-  version: FactoryRunVersion,
-  request: &ClaimFactoryRuns,
-) -> Result<FactoryRunClaimRecord, StoreError> {
-  let version = version.get().to_be_bytes();
-  let observed = request.observed_at.unix_millis().to_be_bytes();
-  let expires = request.claim_expires_at.unix_millis().to_be_bytes();
-  let fence = FactoryClaimFence::new(FactoryDigest::sha256(
-    "octacity.factory.reconciliation-fence.v1",
-    &[
-      run_id.as_uuid().as_bytes(),
-      request.owner.as_str().as_bytes(),
-      &version,
-      &observed,
-      &expires,
-    ],
-  ));
-  let claim = FactoryClaim::new(fence, request.observed_at, request.claim_expires_at)
-    .map_err(|_| invalid_claim(StoreOperation::ClaimFactoryRuns))?;
-  Ok(FactoryRunClaimRecord::new(run_id, request.owner.clone(), claim))
-}
-
-fn batch_claim_audit(run_id: FactoryRunId, request: &ClaimFactoryRuns, claim_id: FactoryDigest) -> FactoryAuditFact {
-  FactoryAuditFact::new(
-    run_id,
-    crate::AuditActorKind::Worker,
-    Some(FactoryDigest::sha256(
-      "octacity.factory.audit-worker.v1",
-      &[request.owner.as_str().as_bytes()],
-    )),
-    key("factory.claimed"),
-    claim_id,
-    key("accepted"),
-    request.observed_at,
-  )
 }
 
 fn configuration_wip_usage(
@@ -1184,7 +1340,69 @@ fn outbox_order(record: &FactoryOutboxRecord) -> (u16, u8, octacity_server_domai
   record.order_key()
 }
 
-fn validate_claim(stored: &StoredFactoryRun, request: &ClaimFactoryRun) -> Result<(), StoreError> {
+fn claim_one(
+  store: &InMemoryFactoryConfigurationStore,
+  request: ClaimFactoryRun,
+  confirmation: bool,
+) -> Result<ClaimFactoryRunOutcome, StoreError> {
+  if confirmation != (request.audit.operation.as_str() == ClaimFactoryRun::PUBLICATION_CONFIRMATION_OPERATION)
+    || confirmation && request.audit.request_identity_digest != request.record.id
+  {
+    return Err(conflict());
+  }
+  let mut state = store.lock()?;
+  state.require_review_handoff_idle(request.run_id)?;
+  let stored = state
+    .factory_runs
+    .get_mut(&request.run_id)
+    .ok_or(StoreError::NotFound {
+      entity: EntityKind::FactoryRun,
+    })?;
+  if confirmation
+    && (stored.current_claim_id.is_some_and(|id| id != request.record.id)
+      || stored
+        .lifecycle_checkpoints
+        .get(&stored.current.lifecycle_checkpoint_id)
+        .is_none_or(|checkpoint| {
+          checkpoint.cancellation_requested
+            || !checkpoint
+              .recovering_actions
+              .values()
+              .any(|recovery| recovery.accepted_write.is_some())
+        }))
+  {
+    return Err(conflict());
+  }
+  if let Some(existing) = stored.claims.get(&request.record.id) {
+    if existing != &request.record || stored.audit.get(&request.audit.id) != Some(&request.audit) {
+      return Err(conflict());
+    }
+    return Ok(ClaimFactoryRunOutcome {
+      disposition: MutationDisposition::Replayed,
+      record: existing.clone(),
+    });
+  }
+  validate_claim(stored, &request, false)?;
+  let mut next = stored.clone();
+  append_unique(&mut next.claims, request.record.id, request.record.clone())?;
+  append_unique(&mut next.audit, request.audit.id, request.audit)?;
+  next.current_claim_id = Some(request.record.id);
+  if confirmation {
+    next.publication_confirmation_claims.insert(request.record.id);
+  }
+  next.validate_integrity()?;
+  *stored = next;
+  Ok(ClaimFactoryRunOutcome {
+    disposition: MutationDisposition::Applied,
+    record: request.record,
+  })
+}
+
+fn validate_claim(
+  stored: &StoredFactoryRun,
+  request: &ClaimFactoryRun,
+  replace_confirmation: bool,
+) -> Result<(), StoreError> {
   if request.expected_version != stored.run.version() {
     return Err(conflict());
   }
@@ -1194,8 +1412,9 @@ fn validate_claim(stored: &StoredFactoryRun, request: &ClaimFactoryRun) -> Resul
         && !(current.owner == request.record.owner
           && current.claim.claimed_at() <= request.record.claim.claimed_at()
           && stored
-            .updated_at()
+            .progress_at()
             .is_ok_and(|at| at >= current.claim.claimed_at() && at <= request.record.claim.claimed_at()))
+        && !(replace_confirmation && stored.publication_confirmation_claims.contains(&id))
     })
   }) {
     return Err(conflict());
@@ -2681,6 +2900,7 @@ mod tests {
       claim_id: claim.record.id,
       owner: claim.record.owner.clone(),
       fence: claim.record.claim.fence(),
+      release_publication_write: None,
       committed_at: time(20),
       next_run: FactoryRun::restore(
         fixture.run.id(),
@@ -2990,6 +3210,43 @@ mod tests {
   }
 
   #[test]
+  fn batch_claim_replay_does_not_restore_a_yielded_fence() {
+    run_ready(
+      async {
+        let fixture = fixture();
+        let run = fixture.run.id();
+        let request = ClaimFactoryRuns::new(key("worker"), time(10), time(20), 1).unwrap();
+        let claim = fixture
+          .store
+          .claim_factory_runs(request.clone())
+          .await
+          .unwrap()
+          .remove(0);
+        let snapshot = fixture.store.factory_run_snapshot(run).await.unwrap();
+        let transition = crate::testing::factory_flow_contract_transition(&snapshot, &claim.record, 11);
+        let committed = fixture.store.commit_factory_run_transition(transition).await.unwrap();
+        assert_ne!(committed.version, claim.expected_version);
+        fixture
+          .store
+          .yield_factory_run_claim(run, committed.version, claim.record.id, time(12))
+          .await
+          .unwrap();
+        assert!(fixture.store.claim_factory_runs(request).await.unwrap().is_empty());
+        assert!(
+          fixture
+            .store
+            .factory_run_snapshot(run)
+            .await
+            .unwrap()
+            .current_claim
+            .is_none()
+        );
+      },
+      "a repeated batch must leave a yielded fence revoked",
+    );
+  }
+
+  #[test]
   fn batch_claim_failure_does_not_publish_an_earlier_staged_claim() {
     run_ready(
       async {
@@ -3293,6 +3550,7 @@ mod tests {
           claim_id: claim.record.id,
           owner: claim.record.owner.clone(),
           fence: claim.record.claim.fence(),
+          release_publication_write: None,
           committed_at: time(30),
           next_run,
           budget: budget.clone(),
@@ -3348,6 +3606,7 @@ mod tests {
           claim_id: claim.record.id,
           owner: claim.record.owner,
           fence: claim.record.claim.fence(),
+          release_publication_write: None,
           committed_at: time(30),
           next_run: FactoryRun::restore(
             fixture.run.id(),

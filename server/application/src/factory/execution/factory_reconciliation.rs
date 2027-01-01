@@ -1,3 +1,4 @@
+use crate::FactoryFlowStep;
 use octacity_server_domain::{EntityKind, Timestamp};
 use octacity_server_factory::{FactoryError, FactoryKey, FactoryRunId};
 use octacity_server_store::{
@@ -48,10 +49,6 @@ impl FactoryReconciliationShutdown {
 pub struct FactoryReconciliationBatchOutcome {
   /// Durable Run claims returned by the authoritative store.
   pub claimed: u16,
-  /// Newly committed logical next actions.
-  pub actions_committed: u16,
-  /// Previously committed logical actions observed after replay or restart.
-  pub actions_replayed: u16,
   /// Runs whose pure decision currently permits no mutation.
   pub waiting: u16,
   /// Individual Run failures retained for retry under their original claim expiry.
@@ -183,9 +180,8 @@ where
     outcome.shutdown_skipped += queue.fill(shutdown);
     while let Some((run_id, result)) = queue.next().await {
       match result {
-        Ok(ReconcileOne::Committed) => outcome.actions_committed += 1,
-        Ok(ReconcileOne::Replayed) => outcome.actions_replayed += 1,
-        Ok(ReconcileOne::Waiting) => outcome.waiting += 1,
+        Ok(FactoryFlowStep::Waiting | FactoryFlowStep::Ready(_)) => outcome.waiting += 1,
+        Ok(FactoryFlowStep::Advanced | FactoryFlowStep::Resolved(_) | FactoryFlowStep::Cancelled) => {}
         Err(error) => {
           outcome.failed += 1;
           let class = match &error {
@@ -213,15 +209,8 @@ where
   }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ReconcileOne {
-  Committed,
-  Replayed,
-  Waiting,
-}
-
-type ReconciliationFuture =
-  Pin<Box<dyn Future<Output = (FactoryRunId, Result<ReconcileOne, FactoryReconciliationError>)> + Send>>;
+type ReconciliationResult = (FactoryRunId, Result<FactoryFlowStep, FactoryReconciliationError>);
+type ReconciliationFuture = Pin<Box<dyn Future<Output = ReconciliationResult> + Send>>;
 
 struct ReconciliationQueue<S> {
   store: Arc<S>,
@@ -267,7 +256,9 @@ where
       self.in_flight.push(Box::pin(async move {
         (
           claim.run_id,
-          reconcile_one(store.as_ref(), claim, clock.as_ref(), flow.as_ref()).await,
+          flow
+            .reconcile_claimed_flow(store.as_ref(), &claim, clock.as_ref())
+            .await,
         )
       }));
     }
@@ -278,7 +269,7 @@ where
     }
   }
 
-  async fn next(&mut self) -> Option<(FactoryRunId, Result<ReconcileOne, FactoryReconciliationError>)> {
+  async fn next(&mut self) -> Option<ReconciliationResult> {
     if self.in_flight.is_empty() {
       return None;
     }
@@ -293,33 +284,6 @@ where
     .await;
     drop(self.in_flight.swap_remove(index));
     Some(result)
-  }
-}
-
-async fn reconcile_one<S>(
-  store: &S,
-  claimed: ClaimedFactoryRun,
-  clock: &dyn crate::FactoryExecutionClock,
-  flow: &dyn crate::FactoryFlowCoordinator,
-) -> Result<ReconcileOne, FactoryReconciliationError>
-where
-  S: FactoryRunStore,
-{
-  let snapshot = store.factory_run_snapshot(claimed.run_id).await?;
-  validate_claimed_snapshot(&snapshot, &claimed)?;
-  match flow
-    .reconcile_flow(snapshot.run.id(), claimed.record.id, clock.now()?)
-    .await?
-  {
-    crate::FactoryFlowStep::Advanced | crate::FactoryFlowStep::Resolved(_) | crate::FactoryFlowStep::Cancelled => {
-      let after = store.factory_run_snapshot(snapshot.run.id()).await?;
-      Ok(if after.run.version() > snapshot.run.version() {
-        ReconcileOne::Committed
-      } else {
-        ReconcileOne::Replayed
-      })
-    }
-    crate::FactoryFlowStep::Waiting | crate::FactoryFlowStep::Ready(_) => Ok(ReconcileOne::Waiting),
   }
 }
 

@@ -144,6 +144,10 @@ pub(super) fn insert(schemas: &mut Map<String, Value>) {
       tagged("kind", "pr_rework_verification_mismatch", [], &[]),
       tagged("kind", "validation_inputs_unavailable", [], &[]),
       tagged("kind", "validation_evidence_expired", [], &[]),
+      tagged("kind", "publication_timed_out", [("phase", schema_ref("FactoryPublicationPhase"))], &["phase"]),
+      tagged("kind", "publication_preparation_failed",
+        [("failure", schema_ref("FactoryPublicationPreparationFailure"))], &["failure"]),
+      tagged("kind", "publication_unconfirmed", [], &[]),
       tagged("kind", "repository_checks", [
         ("missing", json!({"type":"array","maxItems":64,"items":{"type":"string","maxLength":96}})),
         ("duplicated", json!({"type":"array","maxItems":64,"items":{"type":"string","maxLength":96}})),

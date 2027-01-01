@@ -115,6 +115,20 @@ The server SHALL expose durable phase-ready pools derived from authoritative Flo
 - **WHEN** multiple Flow Runs satisfy a phase-ready pool and capacity admits fewer than all of them
 - **THEN** the server selects them in the configured deterministic order and records the selection evidence
 
+#### Scenario: An unrelated Run is handing off a PR update
+- **WHEN** a queued Run has an active, committed PR write handoff and independent Work is ready
+- **THEN** selecting that Work SHALL progress without waiting for the guarded candidate's Run lock, including when admission becomes visible during selection. Selection SHALL recheck handoffs before claiming. If a necessary row is busy, the worker SHALL defer that policy while letting other policies proceed
+- **AND** a handoff or cursor observation that changes during selection SHALL defer only that policy. An inconsistent replay of the same selection request identifier SHALL still conflict
+- **AND** the continuation SHALL reconsider higher-priority Work when a live entry, its dependency, its handoff or a current capacity reservation changes. An undispatched profile whose selection window expires SHALL release its reservation even under a live Run lease or an unrelated Run lock. Expiry and attempt admission SHALL be mutually exclusive for that selection. A committed attempt SHALL retain capacity until completion or confirmed stop. Retained completed selections SHALL NOT influence continuation
+- **AND** PostgreSQL SHALL check the selected profile deadline after locking the reservation for admission
+- **AND** periodic expiry and capacity selection SHALL read current reservations. Capacity selection SHALL look up Run visibility and retained selection receipts by identity. It SHALL check expiry under the reservation lock. If the global WIP limit or a required pool budget leaves no capacity, it SHALL record an empty pass without reading candidate journals. Candidate qualification SHALL still enforce the configured Run and profile limits
+- **AND** the store SHALL update reservations in the same transaction as the selection receipt or Run journal. A pending reservation SHALL follow its Flow cycle, and a dispatched reservation SHALL follow its exact Attempt. An upgrade SHALL preserve original deadlines, admitted attempts, selection replay and the policy-ordered index used by older selectors. An older worker writing a receipt or Run journal after the upgrade SHALL maintain the same reservation state as a new worker
+
+#### Scenario: A worker commits a profiled Build intent
+- **WHEN** a worker appends a Build intent with a selected or inherited profile, with or without a phase reservation
+- **THEN** PostgreSQL SHALL check the exact Attempt deadline at commit, including for an older worker. A failed check SHALL roll back the Attempt, budget charge and any dispatch marker
+- **AND** a technical retry SHALL use its own Attempt deadline even when its new input has no separate profile selection
+
 ### Requirement: Defect and feature research are isolated typed subflows
 A Factory Configuration SHALL be able to route an accepted Triage Result into an immutable Research Flow with its own Context projections, model or command profile, budgets, permissions, attempts, and typed outcomes. A defect research branch SHALL bind the exact subject, symptoms, environment contract, and prior observations and SHALL produce deterministic reproduction evidence plus one declared outcome such as `reproduced`, `intermittent`, `environment_specific`, `cannot_reproduce`, or `needs_human_input`. A feature research branch SHALL produce a bounded proposal Artifact containing source references, assumptions, alternatives, and unresolved questions.
 

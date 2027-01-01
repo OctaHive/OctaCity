@@ -64,9 +64,44 @@ pub enum ApplicationError {
   /// Safe terminal Delivery failure. The publisher exposes no provider diagnostics.
   #[error("candidate publication was rejected: {0:?}")]
   PublicationRejected(crate::FactoryPublicationRejection),
+  /// A bounded publication operation timed out before it could return a receipt.
+  #[error("candidate publication timed out: {0:?}")]
+  PublicationTimedOut(octacity_server_factory::FactoryPublicationPhase),
+  /// Neither the publication call nor the first read established the remote result.
+  #[error("candidate publication result could not be confirmed")]
+  PublicationUnconfirmed,
+  /// The forge accepted the write. Only observation can complete this publication.
+  #[error("the forge accepted the publication write")]
+  PublicationWriteAccepted(Option<octacity_server_factory::FactorySafeText>),
   /// Absolute time before which the Delivery provider has asked callers to wait.
   #[error("candidate publication retry deferred")]
   PublicationDeferred(octacity_server_domain::Timestamp),
+  /// Initial PR publication must resume from the retained observation state.
+  #[error("candidate publication awaits observation")]
+  PublicationRecovery(Box<octacity_server_store::FactoryActionRecovery>),
+  /// The publisher has evidence that it stopped before attempting a PR write.
+  #[error("candidate publication stopped before sending the PR write")]
+  PublicationBeforeWrite(Box<octacity_server_store::FactoryActionRecovery>),
+  /// The publisher rejected candidate preparation before dispatching a PR write.
+  #[error("candidate publication was rejected before sending the PR write: {0:?}")]
+  PublicationBeforeWriteRejected(crate::FactoryPublicationRejection),
+  /// A reserved initial publication proved no PR write was dispatched.
+  #[error("reserved Factory publication requires recovery before writing")]
+  PublicationReservationRecovery(
+    Box<(
+      octacity_server_store::FactoryActionRecovery,
+      octacity_server_store::FactoryPublicationWriteClaim,
+    )>,
+  ),
+  /// A configured delivery rejection and the exact reservation for a write that was never sent.
+  #[error("reserved Factory publication was rejected before sending the write")]
+  PublicationRejectionWithReservation(
+    Box<(
+      octacity_server_factory::FactoryKey,
+      octacity_server_factory::FlowPayload,
+      octacity_server_store::FactoryPublicationWriteClaim,
+    )>,
+  ),
   /// Safe source dependency facts, preserving an original provider retry lower bound.
   #[error("source dependency failed: {class:?}")]
   SourceDependency {
@@ -162,8 +197,16 @@ impl ApplicationError {
       }
       Self::ReporterRejected(octacity_server_store::FactoryOutboxFailure::Conflict) => ApplicationFailure::Conflict,
       Self::ReporterRejected(_) => ApplicationFailure::Unavailable,
-      Self::PublicationRejected(_) => ApplicationFailure::Invalid,
-      Self::PublicationDeferred(_)
+      Self::PublicationRejected(_)
+      | Self::PublicationBeforeWriteRejected(_)
+      | Self::PublicationRejectionWithReservation(_) => ApplicationFailure::Invalid,
+      Self::PublicationTimedOut(_)
+      | Self::PublicationUnconfirmed
+      | Self::PublicationWriteAccepted(_)
+      | Self::PublicationDeferred(_)
+      | Self::PublicationRecovery(_)
+      | Self::PublicationBeforeWrite(_)
+      | Self::PublicationReservationRecovery(_)
       | Self::SourceDependency { .. }
       | Self::SourcePredecessorSearchPending(_)
       | Self::RetainedExecutionUnavailable => ApplicationFailure::Unavailable,

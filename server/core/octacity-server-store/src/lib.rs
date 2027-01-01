@@ -237,9 +237,9 @@ pub use factory::authoring::factory_discovery_model::{
   CurrentFactoryConfigurationPage, CurrentFactoryConfigurationSummary, FactoryConfigurationPagePosition,
   FactoryEligibilityObservation, FactoryRunBudgetSummary, FactoryRunCommandStatus, FactoryRunCompletionSummary,
   FactoryRunDecisionSummary, FactoryRunDeliverySummary, FactoryRunFailureSummary, FactoryRunFilter,
-  FactoryRunNodeSummary, FactoryRunPage, FactoryRunPagePosition, FactoryRunSummary, FactoryRunSummaryDiagnostics,
-  FactoryRunnerFailure, ListFactoryRuns, ListProjectFactoryConfigurations, MAX_FACTORY_CONFIGURATION_PAGE_SIZE,
-  MAX_FACTORY_RUN_PAGE_SIZE, MAX_FACTORY_RUN_SUMMARY_NODES,
+  FactoryRunNodeSummary, FactoryRunPage, FactoryRunPagePosition, FactoryRunPublicationRecovery, FactoryRunSummary,
+  FactoryRunSummaryDiagnostics, FactoryRunnerFailure, ListFactoryRuns, ListProjectFactoryConfigurations,
+  MAX_FACTORY_CONFIGURATION_PAGE_SIZE, MAX_FACTORY_RUN_PAGE_SIZE, MAX_FACTORY_RUN_SUMMARY_NODES,
 };
 pub use factory::authoring::factory_discovery_port::{FactoryDiscoveryStore, FactoryRunnerFailureReadStore};
 pub use factory::authoring::factory_execution_diagnostics::{
@@ -253,8 +253,8 @@ pub use factory::execution::factory_admission_port::FactoryAdmissionStore;
 pub use factory::execution::factory_phase_pool::{
   FactoryPhasePoolStore, PhasePoolCandidate, PhasePoolDependency, PhasePoolEntry, PhasePoolInput, PhasePoolSelection,
   SelectPhasePool, compare_phase_pool_entries, configured_phase_pool_input, derive_phase_pool_entry,
-  observe_phase_pool_candidate, phase_pool_dependency_ready, phase_pool_run_budget_ready, phase_pool_selection,
-  phase_pool_selection_active, phase_pool_work_digest, plan_phase_pool_selection,
+  observe_phase_pool_candidate, phase_pool_dependency_ready, phase_pool_has_capacity, phase_pool_run_budget_ready,
+  phase_pool_selection, phase_pool_selection_active, phase_pool_work_digest, plan_phase_pool_selection,
 };
 pub use factory::execution::factory_record_source::SelectedFlowRecordSource;
 pub use factory::execution::factory_retention_model::{
@@ -272,18 +272,21 @@ pub use factory::execution::factory_run_control::{
 pub use factory::execution::factory_run_control_port::FactoryRunControlStore;
 pub use factory::execution::factory_run_model::{
   ClaimFactoryOutbox, ClaimFactoryRun, ClaimFactoryRunOutcome, ClaimFactoryRuns, ClaimedFactoryOutbox,
-  ClaimedFactoryRun, CommitFactoryRunTransition, CommitFactoryRunTransitionOutcome, FactoryAuditFact,
-  FactoryBudgetRecord, FactoryBuildExecutionDiagnostic, FactoryCallProfileDiagnostic, FactoryDomainDiagnostic,
-  FactoryEffectDeliveryDiagnostic, FactoryExecutionTraceFailure, FactoryFlowFailure, FactoryFlowFailurePhase,
-  FactoryFlowFailureReason, FactoryFlowHistory, FactoryFlowInputRejection, FactoryLifecycleCheckpoint,
-  FactoryOutboxFailure, FactoryOutboxRecord, FactoryOutboxSettlement, FactoryOutboxState, FactoryOutboxSubject,
-  FactoryRunClaimRecord, FactoryRunCurrentProjection, FactoryRunDiagnosticKind, FactoryRunDiagnosticPage,
-  FactoryRunDiagnosticRecord, FactoryRunHistoryAppend, FactoryRunSnapshot, ListFactoryRunDiagnostics,
-  MAX_FACTORY_OUTBOX_BATCH_SIZE, MAX_FACTORY_RECONCILIATION_BATCH_SIZE, MAX_FACTORY_RUN_DIAGNOSTIC_PAGE_SIZE,
-  MAX_FACTORY_RUN_SNAPSHOT_RECORDS, MAX_FACTORY_TRANSITION_OUTBOX_RECORDS, MAX_FACTORY_TRANSITION_RECORDS,
-  SettleFactoryOutbox,
+  ClaimedFactoryRun, CommitFactoryRunTransition, CommitFactoryRunTransitionOutcome, FactoryActionRecovery,
+  FactoryAuditFact, FactoryBudgetRecord, FactoryBuildExecutionDiagnostic, FactoryCallProfileDiagnostic,
+  FactoryDomainDiagnostic, FactoryEffectDeliveryDiagnostic, FactoryExecutionTraceFailure, FactoryFlowFailure,
+  FactoryFlowFailurePhase, FactoryFlowFailureReason, FactoryFlowHistory, FactoryFlowInputRejection,
+  FactoryLifecycleCheckpoint, FactoryOutboxFailure, FactoryOutboxRecord, FactoryOutboxSettlement, FactoryOutboxState,
+  FactoryOutboxSubject, FactoryPublicationWrite, FactoryRunClaimRecord, FactoryRunCurrentProjection,
+  FactoryRunDiagnosticKind, FactoryRunDiagnosticPage, FactoryRunDiagnosticRecord, FactoryRunHistoryAppend,
+  FactoryRunSnapshot, ListFactoryRunDiagnostics, MAX_FACTORY_OUTBOX_BATCH_SIZE, MAX_FACTORY_RECONCILIATION_BATCH_SIZE,
+  MAX_FACTORY_RUN_DIAGNOSTIC_PAGE_SIZE, MAX_FACTORY_RUN_SNAPSHOT_RECORDS, MAX_FACTORY_TRANSITION_OUTBOX_RECORDS,
+  MAX_FACTORY_TRANSITION_RECORDS, SettleFactoryOutbox,
 };
-pub use factory::execution::factory_run_port::{FactoryReviewPublicationCheckpoint, FactoryRunStore};
+pub use factory::execution::factory_run_port::{
+  FactoryPublicationReservation, FactoryPublicationWriteClaim, FactoryReviewPublicationCheckpoint,
+  FactoryReviewUpdateDispatch, FactoryRunStore,
+};
 pub use factory::execution::factory_run_transition::{
   FactoryTransitionBaseline, factory_profile_selection_roles, validate_factory_transition,
 };

@@ -10,13 +10,13 @@ use std::{
 use crate::FactoryExecutionClock;
 use crate::{FactoryReconciler, FactoryReconciliationError, FactoryReconciliationShutdown};
 use async_trait::async_trait;
-use octacity_server_factory::{FactoryDigest, FactoryKey, PhasePoolPolicy};
+use octacity_server_factory::{FactoryDigest, FactoryKey, FactoryRunId, NodeAttemptId, PhasePoolPolicy};
 use octacity_server_store::{
   ClaimFactoryOutbox, ClaimFactoryRun, ClaimFactoryRunOutcome, ClaimFactoryRuns, ClaimedFactoryOutbox,
   ClaimedFactoryRun, CommitFactoryRunTransition, CommitFactoryRunTransitionOutcome, FactoryOutboxRecord,
-  FactoryPhasePoolStore, FactoryRunDiagnosticPage, FactoryRunSnapshot, FactoryRunStore, ListFactoryRunDiagnostics,
-  PhasePoolEntry, PhasePoolInput, PhasePoolSelection, SelectPhasePool, SettleFactoryOutbox, StoreError,
-  testing::InMemoryFactoryConfigurationStore,
+  FactoryPhasePoolStore, FactoryPublicationReservation, FactoryPublicationWriteClaim, FactoryRunDiagnosticPage,
+  FactoryRunSnapshot, FactoryRunStore, ListFactoryRunDiagnostics, PhasePoolEntry, PhasePoolInput, PhasePoolSelection,
+  SelectPhasePool, SettleFactoryOutbox, StoreError, testing::InMemoryFactoryConfigurationStore,
 };
 
 mod access_profile_conflict;
@@ -95,7 +95,7 @@ fn configured_owner_restores_the_same_frozen_attempt_after_restart() {
     let running = FactoryReconciliationShutdown::new();
     let committed = first.run_once(time(10), time(20), &running).await.unwrap();
     assert_eq!(committed.claimed, 1);
-    assert_eq!(committed.actions_committed, 1);
+    assert_eq!(committed.failed, 0);
 
     let external_action = first.run_once(time(10), time(20), &running).await.unwrap();
     assert_eq!(external_action.waiting, 1);
@@ -143,14 +143,14 @@ fn batch_concurrency_and_graceful_shutdown_are_bounded() {
       .await
       .unwrap();
     assert_eq!(outcome.claimed, 3);
-    assert_eq!(outcome.actions_committed, 3);
+    assert_eq!(measured.committed.load(Ordering::SeqCst), 3);
     assert_eq!(measured.max_active.load(Ordering::SeqCst), 2);
 
     let shutdown = Arc::new(FactoryReconciliationShutdown::new());
     let draining = Arc::new(MeasuredStore::with_shutdown(seeded_store(3), Arc::clone(&shutdown)));
-    let worker = reconciler(draining, "worker.draining", 3, 1, 11);
+    let worker = reconciler(draining.clone(), "worker.draining", 3, 1, 11);
     let outcome = worker.run_once(time(10), time(20), shutdown.as_ref()).await.unwrap();
-    assert_eq!(outcome.actions_committed, 1);
+    assert_eq!(draining.committed.load(Ordering::SeqCst), 1);
     assert_eq!(outcome.shutdown_skipped, 2);
   });
 }
@@ -181,28 +181,65 @@ fn invalid_worker_bounds_fail_before_claiming() {
   ));
 }
 
-struct MeasuredStore {
+pub(crate) struct MeasuredStore {
   inner: Arc<InMemoryFactoryConfigurationStore>,
   active: AtomicUsize,
   max_active: AtomicUsize,
   cancel_once: AtomicBool,
   fail_snapshot_once: AtomicBool,
+  forbid_snapshot_after_commit: bool,
+  yield_before_snapshot: bool,
+  snapshot_reads: AtomicUsize,
+  replace_confirmation_claim: bool,
+  publication_checkout_expires: bool,
   fail_claim: bool,
+  busy_phase_policy: Option<FactoryDigest>,
   committed: AtomicUsize,
   shutdown: Option<Arc<FactoryReconciliationShutdown>>,
 }
 
 impl MeasuredStore {
-  fn new(inner: Arc<InMemoryFactoryConfigurationStore>) -> Self {
+  pub(crate) fn new(inner: Arc<InMemoryFactoryConfigurationStore>) -> Self {
     Self {
       inner,
       active: AtomicUsize::new(0),
       max_active: AtomicUsize::new(0),
       cancel_once: AtomicBool::new(false),
       fail_snapshot_once: AtomicBool::new(false),
+      forbid_snapshot_after_commit: false,
+      yield_before_snapshot: true,
+      snapshot_reads: AtomicUsize::new(0),
+      replace_confirmation_claim: false,
+      publication_checkout_expires: false,
       fail_claim: false,
+      busy_phase_policy: None,
       committed: AtomicUsize::new(0),
       shutdown: None,
+    }
+  }
+
+  pub(crate) fn snapshot_reads(&self) -> usize {
+    self.snapshot_reads.load(Ordering::SeqCst)
+  }
+
+  pub(crate) fn with_counted_publication_reads(inner: Arc<InMemoryFactoryConfigurationStore>) -> Self {
+    Self {
+      yield_before_snapshot: false,
+      ..Self::new(inner)
+    }
+  }
+
+  pub(crate) fn with_confirmation_takeover(inner: Arc<InMemoryFactoryConfigurationStore>) -> Self {
+    Self {
+      replace_confirmation_claim: true,
+      ..Self::new(inner)
+    }
+  }
+
+  pub(crate) fn with_publication_checkout_timeout(inner: Arc<InMemoryFactoryConfigurationStore>) -> Self {
+    Self {
+      publication_checkout_expires: true,
+      ..Self::new(inner)
     }
   }
 
@@ -218,40 +255,65 @@ impl MeasuredStore {
     shutdown: Arc<FactoryReconciliationShutdown>,
   ) -> Self {
     Self {
-      inner,
-      active: AtomicUsize::new(0),
-      max_active: AtomicUsize::new(0),
       cancel_once: AtomicBool::new(true),
-      fail_snapshot_once: AtomicBool::new(false),
-      fail_claim: false,
-      committed: AtomicUsize::new(0),
       shutdown: Some(shutdown),
+      ..Self::new(inner)
     }
   }
 }
 
 #[async_trait]
 impl FactoryRunStore for MeasuredStore {
+  async fn factory_publication_write_reserved(
+    &self,
+    run: FactoryRunId,
+    attempt: NodeAttemptId,
+    expires_at: crate::Timestamp,
+  ) -> Result<bool, StoreError> {
+    self
+      .inner
+      .factory_publication_write_reserved(run, attempt, expires_at)
+      .await
+  }
+
+  async fn reserve_factory_publication_write(
+    &self,
+    claim: FactoryPublicationWriteClaim,
+    expires_at: crate::Timestamp,
+  ) -> Result<FactoryPublicationReservation, StoreError> {
+    if self.publication_checkout_expires {
+      return Ok(FactoryPublicationReservation::NotDispatched);
+    }
+    self.inner.reserve_factory_publication_write(claim, expires_at).await
+  }
+
   async fn factory_run_snapshot(
     &self,
     run_id: octacity_server_factory::FactoryRunId,
   ) -> Result<FactoryRunSnapshot, StoreError> {
+    self.snapshot_reads.fetch_add(1, Ordering::SeqCst);
+    assert!(
+      !self.forbid_snapshot_after_commit || self.committed.load(Ordering::SeqCst) == 0,
+      "accounting for a completed action must not restore the full Run history"
+    );
     let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
     self.max_active.fetch_max(active, Ordering::SeqCst);
     if self.cancel_once.swap(false, Ordering::SeqCst) {
       self.shutdown.as_ref().expect("shutdown token is configured").request();
     }
-    let mut yielded = false;
-    poll_fn(|context| {
-      if yielded {
-        Poll::Ready(())
-      } else {
-        yielded = true;
-        context.waker().wake_by_ref();
-        Poll::Pending
-      }
-    })
-    .await;
+    if self.yield_before_snapshot {
+      let mut yielded = false;
+      poll_fn(|context| {
+        if yielded {
+          Poll::Ready(())
+        } else {
+          yielded = true;
+          context.waker().wake_by_ref();
+          Poll::Pending
+        }
+      })
+      .await;
+    }
     let result = if self.fail_snapshot_once.swap(false, Ordering::SeqCst) {
       Err(StoreError::Unavailable)
     } else {
@@ -270,6 +332,26 @@ impl FactoryRunStore for MeasuredStore {
 
   async fn claim_factory_run(&self, request: ClaimFactoryRun) -> Result<ClaimFactoryRunOutcome, StoreError> {
     self.inner.claim_factory_run(request).await
+  }
+
+  async fn try_claim_publication_confirmation(
+    &self,
+    request: ClaimFactoryRun,
+    timeout: std::time::Duration,
+  ) -> Result<ClaimFactoryRunOutcome, StoreError> {
+    let outcome = self.inner.try_claim_publication_confirmation(request, timeout).await?;
+    if self.replace_confirmation_claim {
+      let replacement = ClaimFactoryRuns::new(
+        key("replacement"),
+        outcome.record.claim.claimed_at(),
+        outcome.record.claim.expires_at(),
+        1,
+      )?;
+      let claimed = self.inner.claim_factory_runs(replacement).await?;
+      assert_eq!(claimed.len(), 1);
+      assert_ne!(claimed[0].record.id, outcome.record.id);
+    }
+    Ok(outcome)
   }
 
   async fn claim_factory_runs(&self, request: ClaimFactoryRuns) -> Result<Vec<ClaimedFactoryRun>, StoreError> {
@@ -298,6 +380,22 @@ impl FactoryRunStore for MeasuredStore {
 }
 
 #[test]
+fn committed_actions_return_even_when_a_second_read_would_stall() {
+  run_to_completion(async {
+    let measured = Arc::new(MeasuredStore {
+      forbid_snapshot_after_commit: true,
+      ..MeasuredStore::new(seeded_store(1))
+    });
+    let outcome = reconciler(measured.clone(), "worker.version", 1, 1, 11)
+      .run_once(time(10), time(20), &FactoryReconciliationShutdown::new())
+      .await
+      .unwrap();
+    assert_eq!(measured.committed.load(Ordering::SeqCst), 1);
+    assert_eq!(outcome.failed, 0);
+  });
+}
+
+#[test]
 fn a_run_failure_does_not_skip_other_claimed_runs() {
   run_to_completion(async {
     for concurrency in [1, 2] {
@@ -309,7 +407,6 @@ fn a_run_failure_does_not_skip_other_claimed_runs() {
         .await
         .expect("a failed Run must not back off the shared worker and starve the next batch");
       assert_eq!(outcome.claimed, 3);
-      assert_eq!(outcome.actions_committed, 2);
       assert_eq!(outcome.failed, 1);
       assert_eq!(measured.committed.load(Ordering::SeqCst), 2);
       assert_eq!(measured.active.load(Ordering::SeqCst), 0);
@@ -327,7 +424,7 @@ fn an_individual_failure_leaves_the_next_batch_eligible_without_waiting_for_clai
       .await
       .expect("a local failure must not open the shared worker circuit");
     assert_eq!(first.claimed, 1);
-    assert_eq!(first.actions_committed, 0);
+    assert_eq!(measured.committed.load(Ordering::SeqCst), 0);
     assert_eq!(first.failed, 1);
     let next = reconciler(measured.clone(), "worker.next-batch", 1, 1, 12)
       .run_once(time(12), time(42), &shutdown)
@@ -336,7 +433,8 @@ fn an_individual_failure_leaves_the_next_batch_eligible_without_waiting_for_clai
     assert_eq!(next.claimed, 1);
     assert_eq!(next.failed, 0);
     assert_eq!(
-      next.actions_committed, 1,
+      measured.committed.load(Ordering::SeqCst),
+      1,
       "the unrelated Run advances while the failed Run's original lease remains live"
     );
   });
@@ -392,6 +490,9 @@ impl FactoryPhasePoolStore for MeasuredStore {
     self.inner.phase_ready_entries(policy, after, limit).await
   }
   async fn select_phase_ready(&self, request: SelectPhasePool) -> Result<Vec<PhasePoolSelection>, StoreError> {
+    if Some(request.policy_digest) == self.busy_phase_policy {
+      return Err(StoreError::CapacityUnavailable);
+    }
     self.inner.select_phase_ready(request).await
   }
 }
@@ -466,7 +567,7 @@ fn an_admitted_flow_continues_without_reloading_its_configuration() {
       .run_once(time(10), time(100), &FactoryReconciliationShutdown::new())
       .await
       .unwrap();
-    assert_eq!(result.actions_committed, 1);
+    assert_eq!(result.failed, 0);
     let snapshot = store.factory_run_snapshot(run_id).await.unwrap();
     assert_eq!(snapshot.flow.attempts.len(), 1);
     assert_eq!(snapshot.flow.attempts[0].node_key().as_str(), "legal_review");
@@ -657,6 +758,15 @@ fn phase_admission_accepts_the_full_installed_executor_catalog_bound() {
 
 #[test]
 fn native_phase_pass_does_not_skip_policies_when_its_batch_fills_early() {
+  check_native_phase_policy_pagination(false);
+}
+
+#[test]
+fn native_phase_pass_continues_past_a_contended_policy() {
+  check_native_phase_policy_pagination(true);
+}
+
+fn check_native_phase_policy_pagination(first_policy_contended: bool) {
   run_to_completion(async {
     use crate::FactoryPhasePoolCoordination as _;
     use octacity_server_factory::{AdmittedFlow, FactoryPermissionSet, FlowAdmissionLimits};
@@ -710,7 +820,11 @@ fn native_phase_pass_does_not_skip_policies_when_its_batch_fills_early() {
       3,
       "three independently admitted policy queues are ready"
     );
-    let selector = crate::FactoryPhasePoolSelector::new(store.clone(), Default::default(), 2).unwrap();
+    let measured = Arc::new(MeasuredStore {
+      busy_phase_policy: first_policy_contended.then_some(policies[0]),
+      ..MeasuredStore::new(store.clone())
+    });
+    let selector = crate::FactoryPhasePoolSelector::new(measured, Default::default(), 2).unwrap();
     selector
       .select_once(&key("worker.selector"), time(100), time(200))
       .await
@@ -727,7 +841,12 @@ fn native_phase_pass_does_not_skip_policies_when_its_batch_fills_early() {
       };
       assert_eq!(
         selection.is_some(),
-        policies[..2].contains(&policy),
+        (if first_policy_contended {
+          &policies[1..]
+        } else {
+          &policies[..2]
+        })
+        .contains(&policy),
         "the next pass resumes at the next unprocessed policy"
       );
     }

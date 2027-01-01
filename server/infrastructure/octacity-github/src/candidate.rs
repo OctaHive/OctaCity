@@ -1,13 +1,25 @@
 //! Exact retained candidate verification and non-overwriting branch publication.
 use crate::config::{Config, Credential, read_private};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use octacity_delivery_protocol::{ArtifactInput, DeliveryIntent, FailureClass, ReviewBranchUpdateIntent};
+use octacity_delivery_protocol::{
+  ArtifactInput, DELIVERY_HOST_CONTAINS_PROCESSES_ENV, DeliveryIntent, FailureClass, PublicationPhase,
+  ReviewBranchUpdateIntent,
+};
 use octacity_protocol::CapturedChangeSetManifestV1;
-use processkit::{Command, OutputBufferPolicy, OverflowMode, ProcessResult};
+use octacity_server_adapter_host::wait_and_drain_child_output;
+use processkit::{Command, OutputBufferPolicy, OverflowMode};
 use sha2::{Digest as _, Sha256};
-use std::{fs, time::Duration};
+use std::{fs, process::Stdio, time::Duration};
+use tokio::io::{AsyncRead, AsyncReadExt as _};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
+
+const MAX_GIT_OUTPUT_BYTES: usize = 4096;
+
+struct GitOutput {
+  success: bool,
+  stdout: Vec<u8>,
+}
 
 pub(crate) struct Candidate<'a> {
   scratch: tempfile::TempDir,
@@ -15,6 +27,7 @@ pub(crate) struct Candidate<'a> {
   credential: &'a Credential,
   cancellation: &'a CancellationToken,
   remote: &'a str,
+  command_timeout: Option<Duration>,
 }
 
 pub(crate) struct CandidateProof<'a> {
@@ -53,7 +66,10 @@ impl<'a> Candidate<'a> {
     remote: &'a str,
     proof: CandidateProof<'_>,
     cancellation: &'a CancellationToken,
+    phase: &mut Option<PublicationPhase>,
+    command_timeout: Option<Duration>,
   ) -> Result<Self, FailureClass> {
+    *phase = Some(PublicationPhase::PrepareCandidate);
     let manifest_bytes = input(config, proof.manifest)?;
     let manifest =
       CapturedChangeSetManifestV1::decode_canonical(&manifest_bytes).map_err(|_| FailureClass::InvalidRequest)?;
@@ -89,19 +105,28 @@ impl<'a> Candidate<'a> {
       credential,
       cancellation,
       remote,
+      command_timeout,
     };
     fs::write(candidate.scratch.path().join("candidate.bundle"), &*bundle).map_err(|_| FailureClass::Permanent)?;
     fs::create_dir(candidate.scratch.path().join("hooks")).map_err(|_| FailureClass::Permanent)?;
     candidate.run(&["init", "--bare", "repository.git"]).await?;
-    candidate
-      .transfer(&[
-        "fetch",
-        "--no-tags",
-        "--no-write-fetch-head",
-        candidate.remote,
-        &format!("{}:refs/octacity/base", proof.base),
-      ])
-      .await?;
+    *phase = Some(PublicationPhase::FetchBase);
+    let refspec = format!("{}:refs/octacity/base", proof.base);
+    let mut fetch = vec!["fetch", "--no-tags", "--no-write-fetch-head"];
+    // Merge history in a retained bundle can also require ancestors of the
+    // pinned base. Git verifies all prerequisites after this scoped fetch.
+    let has_other_prerequisite = bundle
+      .split(|byte| *byte == b'\n')
+      .skip(1)
+      .take_while(|line| !line.is_empty())
+      .filter_map(|line| line.strip_prefix(b"-"))
+      .any(|line| line.split(|byte| *byte == b' ').next() != Some(proof.base.as_bytes()));
+    if !has_other_prerequisite {
+      fetch.push("--depth=1");
+    }
+    fetch.extend([candidate.remote, refspec.as_str()]);
+    candidate.transfer(&fetch).await?;
+    *phase = Some(PublicationPhase::PrepareCandidate);
     let bundle_path = candidate.scratch.path().join("candidate.bundle");
     let bundle_path = bundle_path.to_str().ok_or(FailureClass::Permanent)?;
     candidate.run(&["bundle", "verify", bundle_path]).await?;
@@ -171,13 +196,13 @@ impl<'a> Candidate<'a> {
         &refspec,
       ])
       .await?;
-    let stdout = std::str::from_utf8(output.stdout()).map_err(|_| FailureClass::Transient)?;
+    let stdout = std::str::from_utf8(&output.stdout).map_err(|_| FailureClass::Transient)?;
     let mut updates = stdout.lines().filter_map(|line| {
       let (status, rest) = line.split_once('\t')?;
       let (spec, summary) = rest.split_once('\t')?;
       (spec == refspec).then_some((status, summary))
     });
-    match (output.is_success(), updates.next(), updates.next()) {
+    match (output.success, updates.next(), updates.next()) {
       (true, Some((" ", _)), None) => Ok(()),
       // Git saw the exact candidate already at the ref. Recovery must still
       // observe the original PR before it can return a receipt.
@@ -196,12 +221,12 @@ impl<'a> Candidate<'a> {
   }
   async fn command(&self, args: &[&str], nonzero: FailureClass) -> Result<String, FailureClass> {
     let output = self.output(args).await?;
-    if !output.is_success() {
+    if !output.success {
       return Err(nonzero);
     }
-    String::from_utf8(output.stdout().to_vec()).map_err(|_| FailureClass::ProtocolFault)
+    String::from_utf8(output.stdout).map_err(|_| FailureClass::ProtocolFault)
   }
-  async fn output(&self, args: &[&str]) -> Result<ProcessResult<Vec<u8>>, FailureClass> {
+  async fn output(&self, args: &[&str]) -> Result<GitOutput, FailureClass> {
     self.config.verify_git().map_err(|_| FailureClass::Permanent)?;
     let basic = Zeroizing::new(format!("x-access-token:{}", self.credential.token.as_str()));
     let header = Zeroizing::new(format!("Authorization: Basic {}", STANDARD.encode(basic.as_bytes())));
@@ -234,28 +259,96 @@ impl<'a> Candidate<'a> {
         "gc.auto=0",
       ])
       .current_dir(self.scratch.path())
-      .timeout(Duration::from_secs(30))
       .cancel_on(self.cancellation.clone())
       .output_buffer(
         OutputBufferPolicy::unbounded()
-          .with_max_bytes(4096)
+          .with_max_bytes(MAX_GIT_OUTPUT_BYTES)
           .with_overflow(OverflowMode::Error),
       );
+    if let Some(timeout) = self.command_timeout {
+      command = command.timeout(timeout);
+    }
     // Bundle reads are confined local files. The selected remote is HTTPS-only
     // in installed configuration; no user Git config, helper or hook is loaded.
     if self.scratch.path().join("repository.git").is_dir() {
       command = command.arg("--git-dir=repository.git");
     }
-    let output = command.args(args.iter().copied()).output_bytes().await.map_err(|_| {
-      if self.cancellation.is_cancelled() {
-        FailureClass::Cancelled
-      } else {
-        FailureClass::Transient
+    let command = command.args(args.iter().copied());
+    let output = if cfg!(unix) && std::env::var_os(DELIVERY_HOST_CONTAINS_PROCESSES_ENV).is_some_and(|flag| flag == "1")
+    {
+      // Reuse the host's group on Unix so a forced adapter exit also stops Git and its helpers.
+      self.hosted_output(&command).await?
+    } else {
+      let output = command.output_bytes().await.map_err(|_| {
+        if self.cancellation.is_cancelled() {
+          FailureClass::Cancelled
+        } else {
+          FailureClass::Transient
+        }
+      })?;
+      GitOutput {
+        success: output.is_success(),
+        stdout: output.stdout().to_vec(),
       }
-    })?;
+    };
     self.config.verify_git().map_err(|_| FailureClass::Permanent)?;
     Ok(output)
   }
+
+  async fn hosted_output(&self, command: &Command) -> Result<GitOutput, FailureClass> {
+    let mut command = command.to_tokio_command().map_err(|_| FailureClass::Transient)?;
+    command
+      .stdin(Stdio::null())
+      .stdout(Stdio::piped())
+      .stderr(Stdio::piped())
+      .kill_on_drop(true);
+    if self.cancellation.is_cancelled() {
+      return Err(FailureClass::Cancelled);
+    }
+    let mut child = command.spawn().map_err(|_| FailureClass::Transient)?;
+    let stdout_pipe = child.stdout.take().ok_or(FailureClass::Transient)?;
+    let stderr_pipe = child.stderr.take().ok_or(FailureClass::Transient)?;
+    let capture = async {
+      let mut stdout = Vec::new();
+      let mut stderr = Vec::new();
+      let output = async {
+        tokio::try_join!(
+          read_output(stdout_pipe, &mut stdout),
+          read_output(stderr_pipe, &mut stderr)
+        )?;
+        std::io::Result::Ok(())
+      };
+      let status = wait_and_drain_child_output(&mut child, output)
+        .await
+        .map_err(|_| FailureClass::Transient)?;
+      Ok(GitOutput {
+        success: status.success(),
+        stdout,
+      })
+    };
+    tokio::select! {
+      biased;
+      _ = self.cancellation.cancelled() => Err(FailureClass::Cancelled),
+      result = async {
+        if let Some(timeout) = self.command_timeout {
+          tokio::time::timeout(timeout, capture).await.map_err(|_| FailureClass::Transient)?
+        } else {
+          capture.await
+        }
+      } => result,
+    }
+  }
+}
+
+async fn read_output(reader: impl AsyncRead + Unpin, output: &mut Vec<u8>) -> std::io::Result<()> {
+  reader
+    .take((MAX_GIT_OUTPUT_BYTES + 1) as u64)
+    .read_to_end(output)
+    .await?;
+  if output.len() > MAX_GIT_OUTPUT_BYTES {
+    return Err(std::io::ErrorKind::InvalidData.into());
+  }
+  Ok(())
 }
 fn input(config: &Config, input: &ArtifactInput) -> Result<Zeroizing<Vec<u8>>, FailureClass> {
   let path = config

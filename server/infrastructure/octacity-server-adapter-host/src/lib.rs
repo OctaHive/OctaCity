@@ -7,12 +7,15 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod child_output;
 mod process;
 mod registry;
 
+pub use child_output::{PROCESS_CLEANUP_TIMEOUT, wait_and_drain_child_output};
 pub use process::{
-  HostError, HostFailureClass, OperationBudget, ProcessRequest, cancel_request_id, classify_host_telemetry,
-  execute_process, execute_process_with_budget,
+  HostError, HostFailureClass, OperationBudget, ProcessDispatchGate, ProcessFrameDispatch, ProcessRequest,
+  cancel_request_id, classify_host_telemetry, execute_process, execute_process_with_budget,
+  execute_process_with_response_recovery,
 };
 pub use registry::{
   AdapterRegistry, MAX_EXECUTABLE_BYTES, RegistryAdapter, RegistryError, VerifiedExecutable, load_verified_adapter,

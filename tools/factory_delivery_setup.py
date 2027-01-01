@@ -2170,16 +2170,22 @@ def stage_publication(directory: Path, catalog: dict, project: dict, repository:
         f'[repositories.{json.dumps(remote)}]\nrepository_id = "{repository["id"]}"\n'
         f'owner = "{owner}"\nname = "{name}"\nremote = "{remote}"\n').encode()
     digest = hashlib.sha256(configuration).hexdigest()
-    manifest = (f'manifest_version = 1\nadapter_id = "github"\nexecutable = "octacity-github"\n'
-        f'executable_sha256 = "{plugin["digest"]}"\n[protocol]\nmin = 1\nmax = 3\n[capabilities]\n'
-        f'observe = true\npublish = true\ncancel = true\nidempotency = "observe_before_retry"\n'
-        f'credential_class = "delivery_write"\nconfiguration_digest = "{digest}"\n').encode()
+    def adapter_manifest(protocol_max: int) -> bytes:
+        return (f'manifest_version = 1\nadapter_id = "github"\nexecutable = "octacity-github"\n'
+            f'executable_sha256 = "{plugin["digest"]}"\n[protocol]\nmin = 1\nmax = {protocol_max}\n[capabilities]\n'
+            f'observe = true\npublish = true\ncancel = true\nidempotency = "observe_before_retry"\n'
+            f'credential_class = "delivery_write"\nconfiguration_digest = "{digest}"\n').encode("utf-8")
+
+    manifest = adapter_manifest(4) + b"write_acknowledgment = true\n"
+    legacy_manifests = (adapter_manifest(3), adapter_manifest(4))
     for filename, content, mode in (("octacity-github", plugin_bytes, 0o700), ("github-plugin.toml", configuration, 0o600),
                                     ("adapter.toml", manifest, 0o600)):
         path = adapter / filename
         if not state.publish_exclusive_private_file(path, content):
-            if state.read_regular_file(path, "installed Delivery adapter", max_bytes=256 * 1024**2,
-                                       modes=frozenset({mode})) != content:
+            existing = state.read_regular_file(path, "installed Delivery adapter", max_bytes=256 * 1024**2,
+                                               modes=frozenset({mode}))
+            # A replay with the same executable keeps its original timing contract.
+            if existing != content and not (filename == "adapter.toml" and existing in legacy_manifests):
                 raise ValueError("Delivery conflicts with an existing GitHub adapter")
         path.chmod(mode)
     credential = "stand-delivery-github"

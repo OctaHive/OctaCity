@@ -26,9 +26,9 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 sqlx = { workspace = true, features = ["chrono"] }
+tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
 octacity-server-store = { path = "../../core/octacity-server-store", features = ["test-support"] }
-tokio.workspace = true

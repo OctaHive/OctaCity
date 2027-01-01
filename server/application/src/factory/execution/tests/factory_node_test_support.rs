@@ -78,6 +78,7 @@ pub(crate) fn retained_action_request<'a>(
     authority_expires_at: attempt.claim().expires_at(),
     claim_fence: attempt.claim().fence(),
     observed_at,
+    recovery: None,
   }
 }
 
@@ -269,6 +270,10 @@ impl Builds {
       lose_response: std::sync::atomic::AtomicBool::new(false),
       after_attempt_read: None,
     }
+  }
+
+  pub(crate) fn artifact_retained_until(&self) -> octacity_server_domain::Timestamp {
+    time(10_000.max(self.created_at.unix_millis() + 1_000))
   }
 }
 #[async_trait]
@@ -603,7 +608,7 @@ fn document_kind_at(
     media_type: ArtifactMediaType::new("application/json").unwrap(),
     size_bytes: bytes.len() as u64,
     digest: ArtifactContentDigest::from_bytes(FactoryDigest::content_sha256(&bytes).as_bytes()),
-    retention: ArtifactRetentionPolicy::DeleteAfter(time(10000).max(time(builds.created_at.unix_millis() + 1000))),
+    retention: ArtifactRetentionPolicy::DeleteAfter(builds.artifact_retained_until()),
   };
   let record = ArtifactRecord::pending(identity.clone(), builds.created_at).unwrap();
   let record = record

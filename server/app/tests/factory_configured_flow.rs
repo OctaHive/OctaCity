@@ -3211,19 +3211,15 @@ async fn declared_correction_cycles_retain_exact_causality_across_postgres_resta
 async fn specification_publication_and_correction_recover_exact_contracts_in_postgres() {
   for feedback in [None, Some("implementation"), Some("verification")] {
     let database = postgres_support::TestDatabase::migrated().await;
-    let (admission, execution) = requirements_contract::specified_fixture(
-      "feature_request",
-      "large",
-      "requirements",
-      feedback,
-      requirements_contract::PublicationCase::LostResponse,
-    );
+    let (admission, execution) = requirements_contract::specified_fixture_with_live_time(feedback);
     let store = admit(&database.pool, &admission).await;
     let mut execution = Arc::try_unwrap(execution).ok().unwrap();
     execution.seeder = Some(Arc::new(Seeder {
       pool: database.pool.clone(),
       seeded: Mutex::new(Default::default()),
     }));
+    // Keep deterministic fixture ticks inside valid publication leases even on slow runners.
+    let origin = database.database_time_millis().await + 15 * 60 * 1000;
     requirements_contract::verify_specified_owner(
       store,
       Arc::new(PostgresStore::new(database.pool.clone())),
@@ -3231,6 +3227,7 @@ async fn specification_publication_and_correction_recover_exact_contracts_in_pos
       Arc::new(execution),
       requirements_contract::PublicationCase::LostResponse,
       feedback,
+      origin,
     )
     .await;
     database.cleanup().await;

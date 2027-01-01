@@ -435,6 +435,14 @@ pub(super) fn insert_factory_schemas(schemas: &mut Map<String, Value>) {
     ),
   );
   schemas.insert(
+    "FactoryPublicationPhase".to_owned(),
+    json!({"type":"string","enum":octacity_server_application::FactoryPublicationPhase::ALL}),
+  );
+  schemas.insert(
+    "FactoryPublicationPreparationFailure".to_owned(),
+    json!({"type":"string","enum":octacity_server_application::FactoryPublicationPreparationFailure::ALL}),
+  );
+  schemas.insert(
     "FactoryRunSummaryDiagnostics".to_owned(),
     object(
       [
@@ -452,6 +460,12 @@ pub(super) fn insert_factory_schemas(schemas: &mut Map<String, Value>) {
           ),
         ),
         ("execution_unavailable", nullable(node_summary)),
+        ("publication_recovery", nullable(object([
+          ("node_attempt_id", non_empty_string()),
+          ("node", key()),
+          ("phase", schema_ref("FactoryPublicationPhase")),
+          ("preparation_failure", schema_ref("FactoryPublicationPreparationFailure")),
+        ], &["node_attempt_id", "node"]))),
         (
           "input_rejection",
           nullable(object(

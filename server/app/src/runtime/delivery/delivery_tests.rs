@@ -42,6 +42,14 @@ impl FactoryExecutionClock for Clock {
     ))
   }
 }
+#[cfg(unix)]
+struct ElapsedClock(tokio::time::Instant);
+#[cfg(unix)]
+impl FactoryExecutionClock for ElapsedClock {
+  fn now(&self) -> Result<Timestamp, ApplicationError> {
+    Ok(at(10 + i64::try_from(self.0.elapsed().as_millis()).unwrap()))
+  }
+}
 struct NoMaterial;
 #[async_trait::async_trait]
 impl FactoryDeliveryMaterializer for NoMaterial {
@@ -149,6 +157,7 @@ async fn delivery_cannot_resolve_credentials_outside_the_frozen_ceiling() {
 struct Material {
   staged: std::sync::atomic::AtomicUsize,
   expire_during_stage: Option<(Arc<Clock>, Timestamp)>,
+  fail_once: std::sync::atomic::AtomicBool,
 }
 #[cfg(unix)]
 #[async_trait::async_trait]
@@ -161,6 +170,9 @@ impl FactoryDeliveryMaterializer for Material {
     assert_eq!(inputs.bundle.sha256, request.bundle.content_digest().to_string());
     assert_eq!(inputs.manifest.sha256, request.manifest.content_digest().to_string());
     assert_ne!(inputs.bundle.handle, inputs.manifest.handle);
+    if self.fail_once.swap(false, Ordering::SeqCst) {
+      return Err(ApplicationError::unavailable());
+    }
     self.staged.fetch_add(1, Ordering::SeqCst);
     if let Some((clock, cutoff)) = &self.expire_during_stage {
       clock.0.store(cutoff.unix_millis(), Ordering::SeqCst);
@@ -171,20 +183,440 @@ impl FactoryDeliveryMaterializer for Material {
 #[cfg(unix)]
 #[tokio::test]
 async fn exact_delivery_is_hosted_under_its_ceiling_and_retains_remote_facts() {
-  hosted_publication(false, false, Some("refs/heads/production")).await;
+  hosted_publication(false, false, Some("refs/heads/production"), 1).await;
 }
 #[cfg(unix)]
 #[tokio::test]
+async fn hosted_initial_publication_returns_a_write_ack_and_preserves_read_cooldown() {
+  let configuration = FactoryDigest::from_bytes([5; 32]);
+  let operation = "01".repeat(32);
+  let ack = serde_json::json!({"protocol_version":1,"request_id":operation,"outcome":{
+    "status":"write_accepted", "payload":{"delivery_id":operation,"review_identity":"23"}
+  }});
+  let throttled = serde_json::json!({"protocol_version":1,"request_id":operation,"outcome":{
+    "status":"failure", "payload":{"class":"transient","retry_after_millis":19}
+  }});
+  let prewrite = serde_json::json!({"protocol_version":1,"request_id":operation,"outcome":{
+    "status":"failure", "payload":{"class":"before_write_transient","retry_after_millis":19}
+  }});
+  let root = tempfile::tempdir().unwrap();
+  let interpreter = root.path().join("fixture-shell");
+  let shell = interpreter.display();
+  let script = format!(
+    r#"#!{shell}
+IFS= read -r frame || exit 91
+case "$frame" in
+  *'"operation":"publish"'*)
+    [ "$OCTACITY_DELIVERY_WRITE_ACK" = 1 ] || exit 92
+    if [ -e prepared ]; then reply='{ack}'; else : > prepared; reply='{prewrite}'; fi ;;
+  *'"operation":"observe"'*) reply='{throttled}' ;;
+  *) exit 93 ;;
+esac
+printf '%s\n' "$reply"
+"#
+  );
+  let directory = root.path().join("provider-plugin");
+  std::fs::create_dir(&directory).unwrap();
+  let plugin = install_publication_fixture(&directory, &script, configuration, 1);
+  declare_write_acknowledgment(&directory);
+  let (policy, mut request) = fixture(plugin);
+  request.permissions = policy.required_permissions(None).unwrap();
+  let publisher = HostedFactoryCandidatePublisher::new(
+    Arc::new(DeliveryAdapterRegistry::discover(root.path()).unwrap()),
+    vec![policy],
+    Arc::new(Material {
+      fail_once: std::sync::atomic::AtomicBool::new(true),
+      ..Material::default()
+    }),
+    Arc::new(Clock::default()),
+    Duration::from_secs(3),
+    Duration::from_millis(50),
+    CancellationToken::new(),
+  )
+  .unwrap();
+  assert!(matches!(publisher.publish(&request).await,
+    Err(ApplicationError::PublicationBeforeWrite(state)) if !state.requires_write_confirmation()
+  ));
+  assert!(
+    !directory.join("prepared").exists(),
+    "a staging error must occur before adapter dispatch"
+  );
+  assert!(
+    matches!(publisher.publish(&request).await,
+      Err(ApplicationError::PublicationBeforeWrite(state)) if !state.requires_write_confirmation()
+    ),
+    "a failure to start the adapter must permit another attempt"
+  );
+  assert!(!directory.join("prepared").exists());
+  std::os::unix::fs::symlink("/bin/sh", interpreter).unwrap();
+  assert!(matches!(publisher.publish(&request).await,
+    Err(ApplicationError::PublicationBeforeWrite(state)) if !state.requires_write_confirmation() && state.retry_at == Some(at(29))
+  ));
+  assert!(matches!(publisher.publish(&request).await,
+    Err(ApplicationError::PublicationWriteAccepted(Some(review))) if review.as_str() == "23"
+  ));
+  assert!(matches!(publisher.confirm_write(&request, None).await,
+    Err(ApplicationError::PublicationDeferred(retry_at)) if retry_at == at(29)
+  ));
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn staging_timeout_leaves_time_to_record_a_proven_pre_write_failure() {
+  struct StalledMaterializer;
+  #[async_trait::async_trait]
+  impl FactoryDeliveryMaterializer for StalledMaterializer {
+    async fn stage(
+      &self,
+      _: &FactoryCandidatePublicationRequest,
+      _: &FactoryDeliveryInputs,
+    ) -> Result<(), ApplicationError> {
+      std::future::pending().await
+    }
+  }
+
+  let root = tempfile::tempdir().unwrap();
+  let directory = root.path().join("provider-plugin");
+  std::fs::create_dir(&directory).unwrap();
+  let plugin = install_publication_fixture(
+    &directory,
+    "#!/bin/sh\nexit 90\n",
+    FactoryDigest::from_bytes([5; 32]),
+    1,
+  );
+  let registry = Arc::new(DeliveryAdapterRegistry::discover(root.path()).unwrap());
+  for (deadline, lease_end) in [(4000, 1000), (1000, 4000)] {
+    let (policy, mut request) = fixture(plugin.clone());
+    request.permissions = policy.required_permissions(None).unwrap();
+    request.budget = BudgetLimit::new(1, 6000, 1, 1, 1_048_576).unwrap();
+    request.deadline = at(deadline);
+    request.authority_expires_at = at(lease_end);
+    let clock = Arc::new(ElapsedClock(tokio::time::Instant::now()));
+    let publisher = HostedFactoryCandidatePublisher::new(
+      registry.clone(),
+      vec![policy],
+      Arc::new(StalledMaterializer),
+      clock.clone(),
+      Duration::from_secs(5),
+      Duration::from_millis(150),
+      CancellationToken::new(),
+    )
+    .unwrap()
+    .with_factory_poll_interval(Duration::from_secs(8));
+    assert!(matches!(
+      publisher.publish(&request).await,
+      Err(ApplicationError::PublicationBeforeWrite(recovery)) if !recovery.requires_write_confirmation()
+        && recovery.rejection == FlowResultRejection::PublicationTimedOut { phase: FactoryPublicationPhase::PrepareCandidate }
+    ));
+    let observed = clock.now().unwrap();
+    assert!(
+      observed < request.authority_expires_at,
+      "the worker still needs authority to commit the failed preparation"
+    );
+    if deadline < lease_end {
+      assert_eq!(
+        observed, request.deadline,
+        "legacy staging may use the full manual step window"
+      );
+    }
+  }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn invalid_staged_candidate_is_a_confirmed_pre_write_rejection() {
+  struct MismatchedMaterializer;
+  #[async_trait::async_trait]
+  impl FactoryDeliveryMaterializer for MismatchedMaterializer {
+    async fn stage(
+      &self,
+      _: &FactoryCandidatePublicationRequest,
+      _: &FactoryDeliveryInputs,
+    ) -> Result<(), ApplicationError> {
+      Err(ApplicationError::PublicationRejected(
+        FactoryPublicationRejection::CandidateProofMismatch,
+      ))
+    }
+  }
+
+  let root = tempfile::tempdir().unwrap();
+  let directory = root.path().join("provider-plugin");
+  std::fs::create_dir(&directory).unwrap();
+  let plugin = install_publication_fixture(
+    &directory,
+    "#!/bin/sh\n: > published\nexit 90\n",
+    FactoryDigest::from_bytes([5; 32]),
+    1,
+  );
+  let (policy, mut request) = fixture(plugin);
+  request.permissions = policy.required_permissions(None).unwrap();
+  let publisher = HostedFactoryCandidatePublisher::new(
+    Arc::new(DeliveryAdapterRegistry::discover(root.path()).unwrap()),
+    vec![policy],
+    Arc::new(MismatchedMaterializer),
+    Arc::new(Clock::default()),
+    Duration::from_secs(3),
+    Duration::from_millis(50),
+    CancellationToken::new(),
+  )
+  .unwrap();
+  let error = publisher.publish(&request).await.unwrap_err();
+  assert!(!directory.join("published").exists());
+  assert!(
+    matches!(
+      error,
+      ApplicationError::PublicationBeforeWriteRejected(FactoryPublicationRejection::CandidateProofMismatch)
+    ),
+    "lost explicit proof of no write: {error:?}"
+  );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn hosted_initial_publication_leaves_time_for_confirmation_when_the_step_ends_before_the_lease() {
+  let poll_interval = Duration::from_millis(900);
+  let operation = "01".repeat(32);
+  let ack = serde_json::json!({"protocol_version":1,"request_id":operation,"outcome":{
+    "status":"write_accepted", "payload":{"delivery_id":operation,"review_identity":"23"}
+  }});
+  let absent = serde_json::json!({"protocol_version":1,"request_id":operation,"outcome":{"status":"absent"}});
+  let script = format!(
+    r#"#!/bin/sh
+IFS= read -r frame || exit 91
+case "$frame" in
+  *'"operation":"publish"'*)
+    IFS= read -r cancel || exit 92
+    case "$cancel" in *'"operation":"cancel"'*) ;; *) exit 93 ;; esac
+    printf '%s\n' '{ack}'
+    /bin/sleep 10;;
+  *'"operation":"observe"'*) printf '%s\n' '{absent}';;
+  *) exit 95;;
+esac
+"#,
+  );
+  let root = tempfile::tempdir().unwrap();
+  let directory = root.path().join("provider-plugin");
+  std::fs::create_dir(&directory).unwrap();
+  let plugin = install_publication_fixture(&directory, &script, FactoryDigest::from_bytes([5; 32]), 1);
+  declare_write_acknowledgment(&directory);
+  let (policy, mut request) = fixture(plugin);
+  request.permissions = policy.required_permissions(None).unwrap();
+  request.budget = BudgetLimit::new(1, 2500, 1, 1, 1_048_576).unwrap();
+  request.deadline = at(2300);
+  request.authority_expires_at = at(15_000);
+  let clock = Arc::new(ElapsedClock(tokio::time::Instant::now()));
+  let publisher = HostedFactoryCandidatePublisher::new(
+    Arc::new(DeliveryAdapterRegistry::discover(root.path()).unwrap()),
+    vec![policy],
+    Arc::new(Material::default()),
+    clock.clone(),
+    Duration::from_secs(3),
+    Duration::from_millis(650),
+    CancellationToken::new(),
+  )
+  .unwrap()
+  .with_factory_poll_interval(poll_interval);
+  let mut short_request = request.clone();
+  short_request.deadline = at(500);
+  let Err(ApplicationError::PublicationBeforeWrite(refusal)) = publisher.publish(&short_request).await else {
+    panic!("publication must not start when the attempt cannot fit the confirmation window");
+  };
+  assert_eq!(
+    serde_json::to_value(refusal.rejection).unwrap(),
+    serde_json::json!({"kind":"publication_timed_out", "phase":"confirmation_window"}),
+  );
+  let Err(ApplicationError::PublicationWriteAccepted(Some(review))) = publisher.publish(&request).await else {
+    panic!("shutdown must retain the successful write");
+  };
+  assert_eq!(review.as_str(), "23");
+  assert!(
+    clock.now().unwrap() < request.deadline,
+    "there must be time to settle the ACK"
+  );
+  // The worker has stored the ACK and waits a full interval before its next pass.
+  tokio::time::sleep(poll_interval).await;
+  assert!(
+    publisher
+      .confirm_write(&request, Some(&review))
+      .await
+      .unwrap()
+      .is_none()
+  );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn legacy_initial_publication_cannot_run_during_cleanup_after_authority_expires() {
+  let configuration = FactoryDigest::from_bytes([5; 32]);
+  let root = tempfile::tempdir().unwrap();
+  let directory = root.path().join("provider-plugin");
+  std::fs::create_dir(&directory).unwrap();
+  let plugin = install_publication_fixture(
+    &directory,
+    "#!/bin/sh\nIFS= read -r frame || exit 91\n: > started\nIFS= read -r cancel || exit 92\n: > cleanup-effect\n",
+    configuration,
+    1,
+  );
+  let (policy, mut request) = fixture(plugin);
+  request.permissions = policy.required_permissions(None).unwrap();
+  request.budget = BudgetLimit::new(1, 5_000, 1, 1, 1_048_576).unwrap();
+  request.deadline = at(5000);
+  request.authority_expires_at = at(5000);
+  request.publish_until = Some(at(1200));
+  let publisher = HostedFactoryCandidatePublisher::new(
+    Arc::new(DeliveryAdapterRegistry::discover(root.path()).unwrap()),
+    vec![policy],
+    Arc::new(Material::default()),
+    Arc::new(ElapsedClock(tokio::time::Instant::now())),
+    Duration::from_secs(5),
+    Duration::from_secs(1),
+    CancellationToken::new(),
+  )
+  .unwrap();
+  let error = publisher.publish(&request).await.unwrap_err();
+  assert!(
+    matches!(
+      error,
+      ApplicationError::PublicationTimedOut(FactoryPublicationPhase::Adapter)
+    ),
+    "{error:?}"
+  );
+  assert!(
+    directory.join("started").exists(),
+    "fixture must receive the publication request"
+  );
+  assert!(
+    !directory.join("cleanup-effect").exists(),
+    "the adapter must be stopped at the evidence deadline before cooperative cleanup"
+  );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_legacy_adapter_can_read_and_publish_a_receipt_within_the_manual_limit() {
+  let configuration = FactoryDigest::from_bytes([5; 32]);
+  let manual_limit_millis = 15_000;
+  let manual_limit = Duration::from_millis(manual_limit_millis);
+  for protocol_max in [1, 4] {
+    let repository = RepositoryId::generate();
+    let response = publication_receipt_fixture(repository, configuration, "refs/heads/main", "observed");
+    let script = format!(
+      "#!/bin/sh\nIFS= read -r frame || exit 91\n\
+       [ \"$OCTACITY_DELIVERY_WRITE_ACK\" != 1 ] || exit 92\n\
+       /bin/sleep 1.8\n\
+       printf '%s\\n' '{response}'\n"
+    );
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("provider-plugin");
+    std::fs::create_dir(&directory).unwrap();
+    let plugin = install_publication_fixture(&directory, &script, configuration, protocol_max);
+    let (policy, mut request) = fixture_for(
+      plugin,
+      ProjectId::generate(),
+      repository,
+      "refs/heads/main",
+      configuration,
+    );
+    request.permissions = policy.required_permissions(None).unwrap();
+    request.budget = BudgetLimit::new(1, manual_limit_millis, 1, 1, 1_048_576).unwrap();
+    request.deadline = at(i64::try_from(manual_limit_millis).unwrap());
+    if protocol_max == 1 {
+      request.authority_expires_at = at(2400);
+    } else {
+      request.authority_expires_at = at(60_000);
+      request.publish_until = Some(at(2400));
+    }
+    let publisher = HostedFactoryCandidatePublisher::new(
+      Arc::new(DeliveryAdapterRegistry::discover(root.path()).unwrap()),
+      vec![policy],
+      Arc::new(Material::default()),
+      Arc::new(ElapsedClock(tokio::time::Instant::now())),
+      manual_limit,
+      Duration::from_millis(800),
+      CancellationToken::new(),
+    )
+    .unwrap()
+    .with_factory_poll_interval(manual_limit);
+    for read_back in [false, true] {
+      if protocol_max == 1 {
+        request.authority_expires_at = at(publisher.clock.now().unwrap().unix_millis() + 2400);
+      }
+      request.publish_until = (protocol_max == 4).then(|| at(publisher.clock.now().unwrap().unix_millis() + 2400));
+      let publication = if read_back {
+        publisher.observe(&request).await.unwrap().expect("existing PR")
+      } else {
+        publisher.publish(&request).await.unwrap()
+      };
+      assert_eq!(
+        serde_json::to_value(publication.facts).unwrap()["review_identity"],
+        "23"
+      );
+    }
+  }
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn hosted_repair_recovers_the_existing_review_when_staging_reaches_the_cutoff() {
-  hosted_publication(true, false, Some("refs/heads/production")).await;
+  hosted_publication(true, false, Some("refs/heads/production"), 1).await;
+  hosted_publication(true, false, Some("refs/heads/production"), 4).await;
 }
 #[cfg(unix)]
 #[tokio::test]
 async fn one_installed_publication_policy_supports_distinct_operations_and_stable_replay() {
-  hosted_publication(false, true, None).await;
+  hosted_publication(false, true, None, 1).await;
 }
 #[cfg(unix)]
-async fn hosted_publication(repair_required: bool, distinct_operations: bool, prepared_target: Option<&str>) {
+fn install_publication_fixture(
+  directory: &std::path::Path,
+  script: &str,
+  configuration_digest: FactoryDigest,
+  protocol_max: u16,
+) -> ImmutableReference {
+  use sha2::{Digest as _, Sha256};
+  use std::{fs, os::unix::fs::PermissionsExt as _};
+  let sha = hex::encode(Sha256::digest(script.as_bytes()));
+  fs::write(directory.join("plugin"), script).unwrap();
+  fs::set_permissions(directory.join("plugin"), fs::Permissions::from_mode(0o700)).unwrap();
+  fs::write(directory.join("adapter.toml"),format!("manifest_version = 1\nadapter_id = \"provider-plugin\"\nexecutable = \"plugin\"\nexecutable_sha256 = {sha:?}\n[protocol]\nmin = 1\nmax = {protocol_max}\n[capabilities]\nobserve = true\npublish = true\ncancel = true\nidempotency = \"observe_before_retry\"\ncredential_class = \"delivery_write\"\nconfiguration_digest = {:?}\n",configuration_digest.to_string())).unwrap();
+  ImmutableReference::new(key("provider-plugin"), key("v1"), sha.parse().unwrap())
+}
+
+#[cfg(unix)]
+fn declare_write_acknowledgment(directory: &std::path::Path) {
+  use std::io::Write as _;
+  let mut manifest = std::fs::OpenOptions::new()
+    .append(true)
+    .open(directory.join("adapter.toml"))
+    .unwrap();
+  manifest.write_all(b"write_acknowledgment = true\n").unwrap();
+}
+
+#[cfg(unix)]
+fn publication_receipt_fixture(
+  repository: RepositoryId,
+  configuration: FactoryDigest,
+  base_reference: &str,
+  status: &str,
+) -> serde_json::Value {
+  let operation = "01".repeat(32);
+  let reference = format!("refs/heads/review/accepted-candidate-{operation}");
+  serde_json::json!({"protocol_version":1,"request_id":operation,"outcome":{"status":status,"payload":{
+    "delivery_id":operation,"repository_id":repository,
+    "base_revision":"1".repeat(40),"candidate_revision":"2".repeat(40),"changeset_digest":"02".repeat(32),
+    "decision_digest":"06".repeat(32),"configuration_digest":configuration,
+    "target":{"base_reference":base_reference,"candidate_reference":reference},
+    "branch_reference":reference,"remote_head":"2".repeat(40),
+    "review":{"identity":"23","state":"open","head":"2".repeat(40),"base":"1".repeat(40)}}}})
+}
+
+#[cfg(unix)]
+async fn hosted_publication(
+  repair_required: bool,
+  distinct_operations: bool,
+  prepared_target: Option<&str>,
+  protocol_max: u16,
+) {
   use sha2::{Digest as _, Sha256};
   use std::{fs, os::unix::fs::PermissionsExt as _};
   let root = tempfile::tempdir().unwrap();
@@ -244,13 +676,12 @@ remote = "https://forge.example/team/actual-repository.git"
   } else {
     String::new()
   };
-  let response = serde_json::json!({"protocol_version":1,"request_id":"01".repeat(32),"outcome":{"status":if repair_required {"repair_required"} else {"observed"},"payload":{
-    "delivery_id":"01".repeat(32),"repository_id":original.candidate.exact().repository_id(),
-    "base_revision":"1".repeat(40),"candidate_revision":"2".repeat(40),"changeset_digest":"02".repeat(32),
-    "decision_digest":"06".repeat(32),"configuration_digest":configuration_digest,
-    "target":{"base_reference":base_reference,"candidate_reference":format!("refs/heads/review/accepted-candidate-{}","01".repeat(32))},
-    "branch_reference":format!("refs/heads/review/accepted-candidate-{}","01".repeat(32)),"remote_head":"2".repeat(40),
-    "review":{"identity":"23","state":"open","head":"2".repeat(40),"base":"1".repeat(40)}}}});
+  let response = publication_receipt_fixture(
+    original.candidate.exact().repository_id(),
+    configuration_digest,
+    base_reference,
+    if repair_required { "repair_required" } else { "observed" },
+  );
   let mut second_response = response.clone();
   if distinct_operations {
     second_response["request_id"] = serde_json::json!("08".repeat(32));
@@ -267,14 +698,14 @@ remote = "https://forge.example/team/actual-repository.git"
   let ack = serde_json::json!({"protocol_version":1,"request_id":"01".repeat(32),"outcome":{"status":"acknowledged","payload":{"delivery_id":"01".repeat(32)}}});
   let denied = serde_json::json!({"protocol_version":1,"request_id":"01".repeat(32),
     "outcome":{"status":"failure","payload":{"class":"permanent","retry_after_millis":null}}});
+  let mut confirmation = response.clone();
+  confirmation["protocol_version"] = serde_json::json!(4);
+  confirmation["outcome"]["status"] = serde_json::json!("observed");
   let script = format!(
-    "#!/bin/sh\nIFS= read -r frame || exit 91\nif [ \"${{HOME+x}}\" = x ]; then exit 92; fi\ncase \"$frame\" in *'\"operation\":\"publish\"'*) {check_publish} : ;; esac\ncase \"$frame\" in\n*'\"operation\":\"cancel\"'*) printf '%s\\n' '{ack}';;\n*'\"title\":\"Blocked by provider\"'*) printf '%s\\n' '{denied}';;\n*'\"title\":\"Long description\"'*) printf '%s' \"$frame\" > observed-review.json && printf '%s\\n' '{response}';;\n*'0808080808080808080808080808080808080808080808080808080808080808'*) printf '%s\\n' '{second_response}';;\n*) printf '%s\\n' '{response}';;\nesac\n"
+    "#!/bin/sh\nIFS= read -r frame || exit 91\nif [ \"${{HOME+x}}\" = x ]; then exit 92; fi\ncase \"$frame\" in *'\"operation\":\"publish\"'*) {check_publish} : ;; esac\ncase \"$frame\" in\n*'\"operation\":\"cancel\"'*) printf '%s\\n' '{ack}';;\n*'\"operation\":\"confirm_publication\"'*'\"review_identity\":\"23\"'*) printf '%s' \"$frame\" > confirmation-request.json && printf '%s\\n' '{confirmation}';;\n*'\"title\":\"Blocked by provider\"'*) printf '%s\\n' '{denied}';;\n*'\"title\":\"Long description\"'*) printf '%s' \"$frame\" > observed-review.json && printf '%s\\n' '{response}';;\n*'0808080808080808080808080808080808080808080808080808080808080808'*) printf '%s\\n' '{second_response}';;\n*) printf '%s\\n' '{response}';;\nesac\n"
   );
-  let sha = hex::encode(Sha256::digest(script.as_bytes()));
-  fs::write(directory.join("plugin"), &script).unwrap();
-  fs::set_permissions(directory.join("plugin"), fs::Permissions::from_mode(0o700)).unwrap();
-  fs::write(directory.join("adapter.toml"),format!("manifest_version = 1\nadapter_id = \"provider-plugin\"\nexecutable = \"plugin\"\nexecutable_sha256 = {sha:?}\n[protocol]\nmin = 1\nmax = 1\n[capabilities]\nobserve = true\npublish = true\ncancel = true\nidempotency = \"observe_before_retry\"\ncredential_class = \"delivery_write\"\nconfiguration_digest = {:?}\n",configuration_digest.to_string())).unwrap();
-  let plugin = ImmutableReference::new(key("provider-plugin"), key("v1"), sha.parse().unwrap());
+  let plugin = install_publication_fixture(&directory, &script, configuration_digest, protocol_max);
+  let sha = plugin.digest().to_string();
   let (mut policy, mut request) = fixture_for(
     plugin.clone(),
     original.candidate.exact().project_id(),
@@ -294,8 +725,8 @@ remote = "https://forge.example/team/actual-repository.git"
   let clock = Arc::new(Clock::default());
   let cutoff = at(100);
   let material = Arc::new(Material {
-    staged: Default::default(),
     expire_during_stage: repair_required.then(|| (clock.clone(), cutoff)),
+    ..Material::default()
   });
   let registry = DeliveryAdapterRegistry::discover(root.path()).unwrap();
   if prepared_target.is_some() {
@@ -321,6 +752,7 @@ remote = "https://forge.example/team/actual-repository.git"
     fs::remove_file(directory.join("github-plugin.toml")).unwrap();
   }
   if repair_required {
+    let known_review = FactorySafeText::new("23").unwrap();
     request.publish_until = Some(cutoff);
     assert!(clock.now().unwrap() < cutoff);
     assert!(
@@ -330,6 +762,11 @@ remote = "https://forge.example/team/actual-repository.git"
         .expect("repair observation must remain recoverable")
         .is_none()
     );
+    let confirmed_before_cutoff = publisher
+      .confirm_write(&request, Some(&known_review))
+      .await
+      .unwrap()
+      .expect("read-only confirmation can use the existing PR even when its description has changed");
     assert!(matches!(
       publisher.publish(&request).await,
       Err(ApplicationError::PublicationRejected(
@@ -352,8 +789,14 @@ remote = "https://forge.example/team/actual-repository.git"
       facts["review_url"],
       "https://forge.example/team/actual-repository/pull/23"
     );
-    let replayed = publisher.observe(&request).await.unwrap().unwrap();
-    assert_eq!(replayed.receipt, recovered.receipt);
+    let confirmed_after_cutoff = publisher
+      .confirm_write(&request, Some(&known_review))
+      .await
+      .unwrap()
+      .unwrap();
+    assert_eq!(confirmed_before_cutoff.receipt, recovered.receipt);
+    assert_eq!(confirmed_after_cutoff.receipt, recovered.receipt);
+    assert_eq!(directory.join("confirmation-request.json").exists(), protocol_max == 4);
     assert!(!directory.join("publish-request.json").exists());
     return;
   }
@@ -553,6 +996,8 @@ async fn hosted_v3_observes_branch_and_managed_summary_independently() {
 
 #[cfg(unix)]
 async fn hosted_review_publication(version: u16) {
+  use super::DeliveryEffect;
+  use octacity_server_adapter_host::{HostError, ProcessDispatchGate, ProcessFrameDispatch};
   use octacity_server_application::{
     FactoryPublicationReview, FactoryReviewBranchUpdate, FactoryReviewSummaryObservation,
   };
@@ -621,7 +1066,7 @@ async fn hosted_review_publication(version: u16) {
 IFS= read -r frame || exit 91
 if [ -f throttled ]; then printf '%s\n' '{throttled}'; exit 0; fi
 case "$frame" in
-  *'"operation":"update_review_branch"'*) reply='{pushed}' ;;
+  *'"operation":"update_review_branch"'*) touch write-received; reply='{pushed}' ;;
   *'"operation":"observe_review_branch"'*) reply='{branch_only}' ;;
   *'"operation":"{summary_operation}"'*'fixture.public_test'*) touch observed; reply='{missing}' ;;
   *'"operation":"reconcile_review_branch_summary"'*'fixture.public_test'*) reply='{done}' ;;
@@ -668,10 +1113,46 @@ printf '%s\n' "$reply"
     "Verified changes",
     "Addressed feedback".into(),
   ));
+  let staged_before_unguarded_call = material.staged.load(Ordering::SeqCst);
+  assert!(
+    matches!(publisher.publish(&request).await, Err(ApplicationError::InvalidInput)),
+    "publishing a rework without Run authority must fail before staging"
+  );
+  assert_eq!(material.staged.load(Ordering::SeqCst), staged_before_unguarded_call);
+  struct TestDispatch(bool);
+  impl ProcessDispatchGate for TestDispatch {
+    fn dispatch<'a>(&'a self, write: ProcessFrameDispatch<'a>) -> ProcessFrameDispatch<'a> {
+      if self.0 {
+        write
+      } else {
+        Box::pin(async {
+          Err(HostError::DispatchAuthorization(Box::new(ApplicationError::Store(
+            octacity_server_store::StoreError::Conflict {
+              entity: octacity_server_domain::EntityKind::FactoryRun,
+            },
+          ))))
+        })
+      }
+    }
+  }
+  assert!(matches!(
+    publisher
+      .execute(&request, DeliveryEffect::Publish, Some(&TestDispatch(false)))
+      .await,
+    Err(ApplicationError::Store(
+      octacity_server_store::StoreError::Conflict { .. }
+    ))
+  ));
+  assert!(
+    !dir.join("write-received").exists(),
+    "a refused handoff must send no command"
+  );
+  let allowed = TestDispatch(true);
+  let publish = || publisher.execute(&request, DeliveryEffect::Publish, Some(&allowed));
   if version == 3 {
     fs::write(dir.join("throttled"), []).unwrap();
     assert!(matches!(
-      publisher.publish(&request).await,
+      publish().await,
       Err(ApplicationError::PublicationDeferred(retry_at)) if retry_at == at(29)
     ));
     assert!(matches!(
@@ -681,7 +1162,8 @@ printf '%s\n' "$reply"
     fs::remove_file(dir.join("throttled")).unwrap();
   }
   let staged_before_push = material.staged.load(Ordering::SeqCst);
-  let pushed = publisher.publish(&request).await.unwrap();
+  let pushed = publish().await.unwrap().unwrap();
+  assert!(dir.join("write-received").exists());
   assert!(
     !dir.join("observed").exists(),
     "a push acknowledgment must not wait for the comment lookup"

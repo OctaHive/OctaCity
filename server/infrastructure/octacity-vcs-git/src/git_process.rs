@@ -1,16 +1,10 @@
 //! Bounded Git execution within the host's containment, or a private group when standalone.
 
-use std::{future::Future, time::Duration};
-
+use octacity_server_adapter_host::{PROCESS_CLEANUP_TIMEOUT, wait_and_drain_child_output};
 use processkit::{Command, ProcessGroup};
-use tokio::{
-  io::{self, AsyncRead, AsyncReadExt as _},
-  process,
-};
+use tokio::io::{self, AsyncRead, AsyncReadExt as _};
 use tokio_util::sync::CancellationToken;
 
-/// Time allowed to drain output after exit or confirm a forced exit.
-const PROCESS_CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
 /// Maximum private stderr retained for classifying a Git failure.
 const MAX_DIAGNOSTIC_BYTES: usize = 64 * 1024;
 
@@ -18,6 +12,12 @@ pub(super) enum GitProcessError {
   Failed,
   OutputLimit,
   Cancelled,
+}
+
+impl From<io::Error> for GitProcessError {
+  fn from(_: io::Error) -> Self {
+    Self::Failed
+  }
 }
 
 pub(super) struct GitOutput {
@@ -62,7 +62,7 @@ pub(super) async fn capture(
   let code = tokio::select! {
     biased;
     () = cancellation.cancelled() => Err(Cancelled),
-    result = wait_and_drain(&mut child, output) => result,
+    result = wait_and_drain_child_output(&mut child, output) => result.map(|status| status.code()),
   };
   if code.is_err()
     && let Some(group) = private_group
@@ -83,29 +83,6 @@ pub(super) async fn capture(
     stderr.truncate(complete);
   }
   Ok(GitOutput { code, stdout, stderr })
-}
-
-async fn wait_and_drain(
-  child: &mut process::Child,
-  output: impl Future<Output = Result<(), GitProcessError>>,
-) -> Result<Option<i32>, GitProcessError> {
-  tokio::pin!(output);
-  let status = tokio::select! {
-    status = child.wait() => {
-      let status = status.map_err(|_| GitProcessError::Failed)?;
-      // Helpers can keep a pipe open after Git exits. Retain the output already
-      // collected and let the host reap the remaining group after the response.
-      if let Ok(drained) = tokio::time::timeout(PROCESS_CLEANUP_TIMEOUT, output).await {
-        drained?;
-      }
-      status
-    }
-    drained = &mut output => {
-      drained?;
-      child.wait().await.map_err(|_| GitProcessError::Failed)?
-    }
-  };
-  Ok(status.code())
 }
 
 /// Returns whether stderr reached EOF within the retention limit.

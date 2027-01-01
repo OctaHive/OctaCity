@@ -8,14 +8,45 @@ use octacity_server_domain::{ImmutableRevision, Timestamp};
 pub(crate) use octacity_server_factory::PUBLISH_CANDIDATE_ACTION;
 use octacity_server_factory::*;
 use octacity_server_store::{
-  FactoryOutboxFailure, FactoryRunSnapshot, FactoryRunStore, PrReworkIntent, SelectedFlowRecordSource,
+  FactoryActionRecovery, FactoryOutboxFailure, FactoryPublicationReservation, FactoryPublicationWriteClaim,
+  FactoryRunSnapshot, FactoryRunStore, PrReworkIntent, SelectedFlowRecordSource,
 };
 use serde::Deserialize;
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 mod review_summary;
 pub use review_summary::FactoryReviewSummaryWorker;
 pub(crate) use review_summary::effect_kind as review_summary_effect_kind;
+
+/// Live Run authority for dispatching a rework update after preparation.
+pub struct FactoryReviewUpdateAdmission<'a> {
+  runs: &'a dyn FactoryRunStore,
+  claim: FactoryPublicationWriteClaim,
+  expires_at: Timestamp,
+}
+
+impl FactoryReviewUpdateAdmission<'_> {
+  /// Hands off a prepared command while the exact attempt and owner are protected from revocation.
+  pub async fn dispatch<T: Send>(
+    &self,
+    observed_at: Timestamp,
+    handoff: impl std::future::Future<Output = T> + Send,
+  ) -> Result<T, ApplicationError> {
+    let mut result = None;
+    self
+      .runs
+      .dispatch_factory_review_update(
+        FactoryPublicationWriteClaim {
+          observed_at: observed_at.max(self.claim.observed_at),
+          ..self.claim
+        },
+        self.expires_at,
+        Box::pin(async { result = Some(handoff.await) }),
+      )
+      .await?;
+    result.ok_or_else(ApplicationError::unavailable)
+  }
+}
 
 /// Frozen publication intent; the connector receives no reasoning session.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -56,6 +87,16 @@ pub struct FactoryCandidatePublicationRequest {
   /// Current observer authority; a replacement observer cannot extend the hard deadline.
   pub authority_expires_at: Timestamp,
 }
+
+impl FactoryCandidatePublicationRequest {
+  /// Returns the original attempt deadline capped by its elapsed-time budget.
+  pub fn attempt_deadline(&self) -> Result<Timestamp, ApplicationError> {
+    let budget_millis = i64::try_from(self.budget.max_elapsed_millis()).map_err(|_| ApplicationError::invalid())?;
+    let budget_end = self.started_at.unix_millis().saturating_add(budget_millis);
+    Timestamp::from_unix_millis(self.deadline.unix_millis().min(budget_end)).map_err(|_| ApplicationError::invalid())
+  }
+}
+
 /// Trusted destination and proof for an append to an already published review.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FactoryReviewBranchUpdate {
@@ -286,12 +327,30 @@ pub trait FactoryCandidatePublisher: Send + Sync {
     &self,
     request: &FactoryCandidatePublicationRequest,
   ) -> Result<Option<FactoryCandidatePublication>, ApplicationError>;
+  /// Confirms the receipt of a write already accepted by the provider.
+  async fn confirm_write(
+    &self,
+    request: &FactoryCandidatePublicationRequest,
+    _review_identity: Option<&FactorySafeText>,
+  ) -> Result<Option<FactoryCandidatePublication>, ApplicationError> {
+    self.observe(request).await
+  }
   /// Validates the projected review metadata before effects and publishes the verified
   /// exact candidate after observing absence. No merge authority.
   async fn publish(
     &self,
     request: &FactoryCandidatePublicationRequest,
   ) -> Result<FactoryCandidatePublication, ApplicationError>;
+  /// Publishes an exact branch update under the current Run lease.
+  /// Publishers opting in must use admission for the command handoff only.
+  /// Preparation and waiting for the provider remain outside the Run lock.
+  async fn publish_rework(
+    &self,
+    _request: &FactoryCandidatePublicationRequest,
+    _admission: FactoryReviewUpdateAdmission<'_>,
+  ) -> Result<FactoryCandidatePublication, ApplicationError> {
+    Err(ApplicationError::capability_unavailable())
+  }
   /// Recovers a managed comment for an accepted branch receipt.
   /// Legacy publishers may use their combined observation.
   async fn observe_summary(
@@ -911,11 +970,62 @@ impl<P> FactoryCandidatePublicationAction<P> {
     }
   }
 
-  /// Reads exact, frozen source records for publication that requires independent review.
+  /// Supplies durable write reservations and exact, frozen review records.
   #[must_use]
   pub fn with_run_store(mut self, runs: Arc<dyn FactoryRunStore>) -> Self {
     self.runs = Some(runs);
     self
+  }
+
+  async fn publish_with_reservation(
+    &self,
+    intent: &FactoryCandidatePublicationRequest,
+    claim: FactoryPublicationWriteClaim,
+    expires_at: Timestamp,
+  ) -> Result<FactoryCandidatePublication, ApplicationError>
+  where
+    P: FactoryCandidatePublisher,
+  {
+    let runs = self.runs.as_ref().ok_or_else(ApplicationError::invalid)?;
+    if intent.rework.is_some() {
+      return self
+        .publisher
+        .publish_rework(
+          intent,
+          FactoryReviewUpdateAdmission {
+            runs: runs.as_ref(),
+            claim,
+            expires_at: intent.authority_expires_at,
+          },
+        )
+        .await;
+    }
+    let reserved = runs
+      .reserve_factory_publication_write(claim, expires_at)
+      .await
+      .map_err(|error| match error {
+        StoreError::Unavailable => ApplicationError::PublicationUnconfirmed,
+        other => other.into(),
+      })?;
+    match reserved {
+      FactoryPublicationReservation::Reserved => {}
+      FactoryPublicationReservation::AlreadyReserved => return Err(ApplicationError::PublicationUnconfirmed),
+      FactoryPublicationReservation::NotDispatched => {
+        return Err(ApplicationError::PublicationRecovery(Box::new(FactoryActionRecovery {
+          write_ruled_out: true,
+          ..FlowResultRejection::PublicationUnconfirmed.into()
+        })));
+      }
+    }
+    match self.publisher.publish(intent).await {
+      Err(ApplicationError::PublicationBeforeWrite(mut recovery)) => {
+        recovery.write_ruled_out = true;
+        Err(ApplicationError::PublicationReservationRecovery(Box::new((
+          *recovery, claim,
+        ))))
+      }
+      result => result,
+    }
   }
 
   fn check_review_record(
@@ -1151,32 +1261,37 @@ impl<P> FactoryCandidatePublicationAction<P> {
     serde_json::from_value(data["external"]["review_identity"].clone()).map_err(|_| mismatch())
   }
 
+  async fn proof_snapshot<'a>(
+    &self,
+    run: FactoryRunId,
+    snapshot: Option<&'a FactoryRunSnapshot>,
+  ) -> Result<Cow<'a, FactoryRunSnapshot>, ApplicationError> {
+    if let Some(snapshot) = snapshot {
+      if snapshot.run.id() != run {
+        return Err(ApplicationError::invalid());
+      }
+      return Ok(Cow::Borrowed(snapshot));
+    }
+    let runs = self.runs.as_ref().ok_or(ApplicationError::PublicationRejected(
+      FactoryPublicationRejection::CandidateProofMismatch,
+    ))?;
+    Ok(Cow::Owned(runs.factory_run_snapshot(run).await?))
+  }
+
   async fn prepare_review_record(
     &self,
     request: &FactoryFlowActionRequest<'_>,
     parameters: &Parameters,
     intent: &mut FactoryCandidatePublicationRequest,
-    accepted: Option<(&FactoryRunSnapshot, &FlowNodeRecord)>,
+    snapshot: Option<&FactoryRunSnapshot>,
+    accepted: Option<&FlowNodeRecord>,
   ) -> Result<Option<Timestamp>, ApplicationError> {
     let Some(review) = &parameters.review_record else {
       return Ok(None);
     };
-    let loaded;
-    let snapshot = if let Some((snapshot, _)) = accepted {
-      snapshot
-    } else {
-      loaded = self
-        .runs
-        .as_ref()
-        .ok_or(ApplicationError::PublicationRejected(
-          FactoryPublicationRejection::CandidateProofMismatch,
-        ))?
-        .factory_run_snapshot(request.input.factory_run_id())
-        .await?;
-      &loaded
-    };
+    let snapshot = self.proof_snapshot(request.input.factory_run_id(), snapshot).await?;
     let proofs = Self::check_candidate_proofs(
-      snapshot,
+      &snapshot,
       request.input,
       &intent.candidate,
       parameters.valid_until.as_ref(),
@@ -1189,13 +1304,13 @@ impl<P> FactoryCandidatePublicationAction<P> {
       // The persisted output digest binds the review identity already checked
       // before publication. Retry needs only the accepted rework and its inputs.
       let accepted_review = accepted
-        .map(|(_, record)| {
+        .map(|record| {
           serde_json::from_value(record.payload().value()["external"]["review_identity"].clone())
             .map_err(|_| ApplicationError::invalid())
         })
         .transpose()?;
       self
-        .rework_intent(snapshot, request.input, intent, &proofs, accepted_review)
+        .rework_intent(&snapshot, request.input, intent, &proofs, accepted_review)
         .await?
     } else {
       None
@@ -1314,6 +1429,10 @@ impl<P: FactoryCandidatePublisher> FactoryFlowActionPlugin for FactoryCandidateP
   fn identity(&self) -> ImmutableReference {
     self.identity.clone()
   }
+
+  fn validate_installation(&self) -> Result<(), ApplicationError> {
+    self.runs.as_ref().map(|_| ()).ok_or_else(ApplicationError::invalid)
+  }
   fn validate(&self, binding: &FlowActionBinding, outcomes: &[FlowOutcomeDefinition]) -> Result<(), ApplicationError> {
     let parameters = Parameters::parse(binding)?;
     if binding.action().as_str() != PUBLISH_CANDIDATE_ACTION {
@@ -1326,16 +1445,51 @@ impl<P: FactoryCandidatePublisher> FactoryFlowActionPlugin for FactoryCandidateP
     request: FactoryFlowActionRequest<'_>,
     requested_at: Timestamp,
   ) -> Result<Option<BudgetUsage>, ApplicationError> {
-    let parameters = Parameters::parse(request.binding)?;
-    let mut intent = self.request(&request, &parameters)?;
-    self
-      .prepare_review_record(&request, &parameters, &mut intent, None)
-      .await?;
-    self.publisher.cancel(&intent, requested_at).await
+    self.cancel_publication(request, requested_at, None).await
+  }
+  async fn cancel_in_snapshot(
+    &self,
+    request: FactoryFlowActionRequest<'_>,
+    requested_at: Timestamp,
+    snapshot: crate::FactoryActionSnapshot<'_>,
+  ) -> Result<Option<BudgetUsage>, ApplicationError> {
+    self.cancel_publication(request, requested_at, Some(snapshot.0)).await
   }
   async fn execute(
     &self,
     request: FactoryFlowActionRequest<'_>,
+  ) -> Result<FactoryFlowActionObservation, ApplicationError> {
+    self.execute_publication(request, None).await
+  }
+
+  async fn execute_in_snapshot(
+    &self,
+    request: FactoryFlowActionRequest<'_>,
+    snapshot: crate::FactoryActionSnapshot<'_>,
+  ) -> Result<FactoryFlowActionObservation, ApplicationError> {
+    self.execute_publication(request, Some(snapshot.0)).await
+  }
+}
+
+impl<P: FactoryCandidatePublisher> FactoryCandidatePublicationAction<P> {
+  async fn cancel_publication(
+    &self,
+    request: FactoryFlowActionRequest<'_>,
+    requested_at: Timestamp,
+    snapshot: Option<&FactoryRunSnapshot>,
+  ) -> Result<Option<BudgetUsage>, ApplicationError> {
+    let parameters = Parameters::parse(request.binding)?;
+    let mut intent = self.request(&request, &parameters)?;
+    self
+      .prepare_review_record(&request, &parameters, &mut intent, snapshot, None)
+      .await?;
+    self.publisher.cancel(&intent, requested_at).await
+  }
+
+  async fn execute_publication(
+    &self,
+    request: FactoryFlowActionRequest<'_>,
+    snapshot: Option<&FactoryRunSnapshot>,
   ) -> Result<FactoryFlowActionObservation, ApplicationError> {
     let parameters = Parameters::parse(request.binding)?;
     let conflict = parameters
@@ -1343,29 +1497,41 @@ impl<P: FactoryCandidatePublisher> FactoryFlowActionPlugin for FactoryCandidateP
       .as_ref()
       .map(|key| publication_failure(&request, key, FactoryPublicationRejection::PublicationConflict))
       .transpose()?;
-    let rejected = parameters
-      .rejected_outcome
-      .as_ref()
-      .map(|key| {
-        parameters
-          .rejection_reasons()
-          .map(|reason| publication_failure(&request, key, reason).map(|result| (reason, result)))
-          .collect::<Result<Vec<_>, _>>()
-      })
-      .transpose()?;
+    let rejected = parameters.rejected_outcome.as_ref();
+    if let Some(key) = rejected {
+      for reason in parameters.rejection_reasons() {
+        publication_failure_payload(request.outcomes, request.schemas, key, reason)?;
+      }
+    }
     let observed_at = request.observed_at;
     let mut intent = self.request(&request, &parameters)?;
+    let write_claim = FactoryPublicationWriteClaim {
+      run_id: request.input.factory_run_id(),
+      attempt_id: request.node_attempt_id,
+      fence: request.claim_fence,
+      reservation_id: FactoryDigest::sha256(
+        "octacity.factory.publication-write.v1",
+        &[uuid::Uuid::new_v4().as_bytes()],
+      ),
+      observed_at,
+    };
     if observed_at >= intent.deadline {
       return Err(ApplicationError::invalid());
     }
+    if let Some(recovery) = request.recovery
+      && recovery.retry_at.is_some_and(|retry_at| observed_at < retry_at)
+    {
+      return Err(ApplicationError::PublicationRecovery(Box::new(recovery.clone())));
+    }
     let prepared = self
-      .prepare_review_record(&request, &parameters, &mut intent, None)
+      .prepare_review_record(&request, &parameters, &mut intent, snapshot, None)
       .await;
     if let Ok(Some(retry_at)) = &prepared
       && observed_at < *retry_at
     {
       return Err(ApplicationError::PublicationDeferred(*retry_at));
     }
+    let mut refused_before_write = None;
     let published = async {
       prepared?;
       let (_, schema) = self.selected_receipt(&request, &parameters, intent.rework.is_some())?;
@@ -1382,21 +1548,64 @@ impl<P: FactoryCandidatePublisher> FactoryFlowActionPlugin for FactoryCandidateP
       )?) {
         return Err(ApplicationError::invalid());
       }
+      let expires_at = intent.attempt_deadline()?.min(intent.authority_expires_at);
+      let confirmation = request.recovery.filter(|state| state.requires_write_confirmation());
+      let reserved = if intent.rework.is_none()
+        && confirmation.is_none()
+        && let Some(runs) = self.runs.as_ref()
+      {
+        Some(
+          runs
+            .factory_publication_write_reserved(write_claim.run_id, write_claim.attempt_id, expires_at)
+            .await?,
+        )
+      } else {
+        None
+      };
+      if confirmation.is_some() || reserved == Some(true) {
+        let review_identity = confirmation
+          .and_then(|state| state.accepted_write.as_ref())
+          .and_then(|write| write.review_identity.as_ref());
+        return match self.publisher.confirm_write(&intent, review_identity).await {
+          Ok(Some(publication))
+            if review_identity.is_none_or(|review| &publication.facts.review_identity == review) =>
+          {
+            Ok(publication)
+          }
+          Ok(Some(_)) => Err(ApplicationError::PreconditionFailed),
+          Ok(None) | Err(ApplicationError::Store(StoreError::Unavailable)) => {
+            Err(ApplicationError::PublicationUnconfirmed)
+          }
+          Err(error) => Err(error),
+        };
+      }
       match self.publisher.observe(&intent).await {
         Ok(Some(publication)) => Ok(publication),
-        Ok(None) if intent.publish_until.is_some_and(|cutoff| observed_at >= cutoff) => Err(
-          ApplicationError::PublicationRejected(FactoryPublicationRejection::ValidationExpired),
-        ),
+        Ok(None) if intent.publish_until.is_some_and(|cutoff| observed_at >= cutoff) => {
+          // A legacy Flow cannot route expiry without a configured rejection outcome.
+          // A retained reservation or ACK was already routed to confirmation above.
+          if intent.rework.is_none()
+            && (rejected.is_none()
+              || (reserved != Some(false) && request.recovery.is_some_and(|state| !state.confirms_no_write())))
+          {
+            Err(ApplicationError::PublicationUnconfirmed)
+          } else {
+            Err(ApplicationError::PublicationRejected(
+              FactoryPublicationRejection::ValidationExpired,
+            ))
+          }
+        }
         Ok(None) => match async {
           if let Some(review) = &parameters.review_valid_until {
             let snapshot = self
-              .runs
-              .as_ref()
-              .ok_or(ApplicationError::PublicationRejected(
-                FactoryPublicationRejection::CandidateProofMismatch,
-              ))?
-              .factory_run_snapshot(request.input.factory_run_id())
-              .await?;
+              .proof_snapshot(request.input.factory_run_id(), snapshot)
+              .await
+              .map_err(|error| match error {
+                ApplicationError::Store(StoreError::Unavailable) if intent.rework.is_none() => {
+                  ApplicationError::PublicationUnconfirmed
+                }
+                other => other,
+              })?;
             Self::check_candidate_proofs(
               &snapshot,
               request.input,
@@ -1407,29 +1616,123 @@ impl<P: FactoryCandidatePublisher> FactoryFlowActionPlugin for FactoryCandidateP
               parameters.require_project_checks,
             )?;
           }
-          self.publisher.publish(&intent).await
+          self.publish_with_reservation(&intent, write_claim, expires_at).await
         }
         .await
         {
+          Err(ApplicationError::PublicationBeforeWriteRejected(reason)) if intent.rework.is_none() => {
+            refused_before_write = Some(write_claim);
+            Err(ApplicationError::PublicationRejected(reason))
+          }
+          Err(ApplicationError::PublicationDeferred(retry_at)) if intent.rework.is_none() => {
+            // After a publish command, throttling can mask the result of a PR write.
+            Err(ApplicationError::PublicationRecovery(Box::new(FactoryActionRecovery {
+              write_may_have_applied: true,
+              retry_at: Some(retry_at),
+              ..FlowResultRejection::PublicationUnconfirmed.into()
+            })))
+          }
           Err(
             error @ (ApplicationError::Store(StoreError::Unavailable)
+            | ApplicationError::PublicationTimedOut(_)
             | ApplicationError::PublicationRejected(FactoryPublicationRejection::ValidationExpired)),
           ) => {
             // A write may lose its reply, or the write deadline may expire after the first read.
             // Recover only by observing the original intent under the remaining authority.
-            match self.publisher.observe(&intent).await {
+            let before_write_expiry = intent.rework.is_none()
+              && matches!(
+                error,
+                ApplicationError::PublicationRejected(FactoryPublicationRejection::ValidationExpired)
+              );
+            if before_write_expiry {
+              refused_before_write = Some(write_claim);
+            }
+            let pending = match (intent.rework.is_none(), before_write_expiry) {
+              (_, true) => Some(FactoryActionRecovery {
+                write_ruled_out: true,
+                ..FlowResultRejection::PublicationUnconfirmed.into()
+              }),
+              (true, false) => publication_write_recovery(&error),
+              (false, false) => None,
+            };
+            let observation = if pending
+              .as_ref()
+              .is_some_and(FactoryActionRecovery::requires_write_confirmation)
+            {
+              self.publisher.confirm_write(&intent, None).await
+            } else {
+              self.publisher.observe(&intent).await
+            };
+            if before_write_expiry && rejected.is_some() && matches!(observation, Ok(None)) {
+              return Err(error);
+            }
+            if let Some(mut pending) = pending
+              && matches!(
+                observation,
+                Ok(None)
+                  | Err(
+                    ApplicationError::Store(StoreError::Unavailable)
+                      | ApplicationError::PublicationTimedOut(_)
+                      | ApplicationError::PublicationDeferred(_)
+                  )
+              )
+            {
+              match observation {
+                Err(ApplicationError::PublicationDeferred(retry_at)) => pending.retry_at = Some(retry_at),
+                Err(ApplicationError::PublicationTimedOut(phase))
+                  if pending.rejection == FlowResultRejection::PublicationUnconfirmed =>
+                {
+                  pending.rejection = FlowResultRejection::PublicationTimedOut { phase };
+                }
+                _ => {}
+              }
+              return Err(if before_write_expiry {
+                ApplicationError::PublicationReservationRecovery(Box::new((pending, write_claim)))
+              } else {
+                ApplicationError::PublicationRecovery(Box::new(pending))
+              });
+            }
+            match observation {
               Ok(Some(publication)) => Ok(publication),
               Err(
                 error @ (ApplicationError::PreconditionFailed
                 | ApplicationError::PublicationRejected(_)
-                | ApplicationError::Store(StoreError::Unavailable)
                 | ApplicationError::PublicationDeferred(_)),
               ) => Err(error),
+              Ok(None) if matches!(error, ApplicationError::Store(StoreError::Unavailable)) => {
+                Err(ApplicationError::PublicationUnconfirmed)
+              }
+              Err(ApplicationError::Store(StoreError::Unavailable))
+                if !matches!(error, ApplicationError::PublicationTimedOut(_)) =>
+              {
+                Err(ApplicationError::PublicationUnconfirmed)
+              }
+              Err(recovery @ ApplicationError::PublicationTimedOut(_))
+                if !matches!(error, ApplicationError::PublicationTimedOut(_)) =>
+              {
+                Err(recovery)
+              }
               _ => Err(error),
             }
           }
           result => result,
         },
+        Err(ApplicationError::PublicationDeferred(retry_at)) if intent.rework.is_none() => {
+          Err(ApplicationError::PublicationRecovery(Box::new(FactoryActionRecovery {
+            write_ruled_out: true,
+            retry_at: Some(retry_at),
+            ..FlowResultRejection::PublicationUnconfirmed.into()
+          })))
+        }
+        Err(ApplicationError::PublicationTimedOut(phase)) if reserved == Some(false) => {
+          Err(ApplicationError::PublicationRecovery(Box::new(FactoryActionRecovery {
+            write_ruled_out: true,
+            ..FlowResultRejection::PublicationTimedOut { phase }.into()
+          })))
+        }
+        Err(ApplicationError::Store(StoreError::Unavailable)) if intent.rework.is_none() => {
+          Err(ApplicationError::PublicationUnconfirmed)
+        }
         Err(error) => Err(error),
       }
     }
@@ -1451,16 +1754,22 @@ impl<P: FactoryCandidatePublisher> FactoryFlowActionPlugin for FactoryCandidateP
         )
         .await?;
     }
-    let mut publication = match (published, conflict) {
-      (Err(ApplicationError::PreconditionFailed), Some(conflict)) => return Ok(conflict),
-      (Err(ApplicationError::PublicationRejected(reason)), _) => {
-        return rejected
-          .into_iter()
-          .flatten()
-          .find_map(|(candidate, result)| (candidate == reason).then_some(result))
-          .ok_or_else(ApplicationError::invalid);
+    let mut publication = match published {
+      Err(ApplicationError::PublicationDeferred(retry_at)) if intent.rework.is_none() => {
+        return Err(ApplicationError::PublicationRecovery(Box::new(FactoryActionRecovery {
+          retry_at: Some(retry_at),
+          ..FlowResultRejection::PublicationUnconfirmed.into()
+        })));
       }
-      (result, _) => result?,
+      Err(ApplicationError::PreconditionFailed) => {
+        return settle_publication_rejection(conflict, refused_before_write, ApplicationError::PreconditionFailed);
+      }
+      Err(ApplicationError::PublicationRejected(reason)) => {
+        // The frozen outcome schema also decides whether it can represent newer safe reasons.
+        let configured = rejected.and_then(|key| publication_failure(&request, key, reason).ok());
+        return settle_publication_rejection(configured, refused_before_write, ApplicationError::invalid());
+      }
+      result => result?,
     };
     if !intent.require_review_url {
       publication.facts.review_url = None;
@@ -1470,10 +1779,7 @@ impl<P: FactoryCandidatePublisher> FactoryFlowActionPlugin for FactoryCandidateP
       || publication.facts.remote_head != *intent.candidate.candidate_revision()
       || (intent.require_review_url && publication.facts.review_url.is_none())
       || intent.rework.as_ref().map_or_else(
-        || {
-          publication.facts.review_state == FactoryReviewState::Closed
-            || publication.facts.summary_observation.is_some()
-        },
+        || publication.facts.summary_observation.is_some(),
         |update| {
           publication.facts.branch_reference != update.branch
             || publication.facts.review_identity != update.review
@@ -1484,6 +1790,9 @@ impl<P: FactoryCandidatePublisher> FactoryFlowActionPlugin for FactoryCandidateP
       || publication.usage.validate(intent.budget).is_err()
     {
       return Err(ApplicationError::invalid());
+    }
+    if intent.rework.is_none() && publication.facts.review_state == FactoryReviewState::Closed {
+      return settle_publication_rejection(conflict, refused_before_write, ApplicationError::PreconditionFailed);
     }
     let discovery = if let Some(update) = &intent.rework {
       let verified = intent
@@ -1539,6 +1848,50 @@ fn publication_checkpoint_key(update: FactoryDigest, target: &ImmutableReference
       &target.digest().as_bytes(),
     ],
   )
+}
+
+fn publication_write_recovery(error: &ApplicationError) -> Option<FactoryActionRecovery> {
+  let (reason, write_may_have_applied) = match *error {
+    ApplicationError::PublicationTimedOut(phase) => (
+      FlowResultRejection::PublicationTimedOut { phase },
+      matches!(
+        phase,
+        FactoryPublicationPhase::Adapter
+          | FactoryPublicationPhase::ReadPullRequest
+          | FactoryPublicationPhase::CreatePullRequest
+          | FactoryPublicationPhase::UpdatePullRequest
+      ),
+    ),
+    ApplicationError::Store(StoreError::Unavailable) => (FlowResultRejection::PublicationUnconfirmed, true),
+    _ => return None,
+  };
+  Some(FactoryActionRecovery {
+    write_may_have_applied,
+    ..reason.into()
+  })
+}
+
+fn settle_publication_rejection(
+  configured: Option<FactoryFlowActionObservation>,
+  reservation: Option<FactoryPublicationWriteClaim>,
+  fallback: ApplicationError,
+) -> Result<FactoryFlowActionObservation, ApplicationError> {
+  match (configured, reservation) {
+    (Some(result), None) => Ok(result),
+    (Some(result), Some(claim)) => Err(ApplicationError::PublicationRejectionWithReservation(Box::new((
+      result.outcome,
+      result.payload,
+      claim,
+    )))),
+    (None, Some(claim)) => Err(ApplicationError::PublicationReservationRecovery(Box::new((
+      FactoryActionRecovery {
+        write_ruled_out: true,
+        ..FlowResultRejection::PublicationUnconfirmed.into()
+      },
+      claim,
+    )))),
+    (None, None) => Err(fallback),
+  }
 }
 
 fn publication_failure(
@@ -1706,4 +2059,93 @@ pub(crate) fn review_branch_receipt_shape(mut receipt: FlowValueSchema) -> Resul
     FlowFieldSchema::required(FlowValueSchema::Object { fields: external }),
   );
   Ok(receipt)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use octacity_server_store::testing::{InMemoryFactoryConfigurationStore, factory_node_journal_contract_fixture};
+
+  #[test]
+  fn an_unsplit_publisher_cannot_accept_a_rework_handoff() {
+    struct UnsplitPublisher;
+
+    #[async_trait]
+    impl FactoryCandidatePublisher for UnsplitPublisher {
+      async fn observe(
+        &self,
+        _: &FactoryCandidatePublicationRequest,
+      ) -> Result<Option<FactoryCandidatePublication>, ApplicationError> {
+        unreachable!()
+      }
+
+      async fn publish(
+        &self,
+        _: &FactoryCandidatePublicationRequest,
+      ) -> Result<FactoryCandidatePublication, ApplicationError> {
+        panic!("ordinary provider calls must never execute under the rework handoff")
+      }
+
+      async fn cancel(
+        &self,
+        _: &FactoryCandidatePublicationRequest,
+        _: Timestamp,
+      ) -> Result<Option<BudgetUsage>, ApplicationError> {
+        unreachable!()
+      }
+    }
+
+    crate::factory::admission::tests::factory_admission_tests::run_ready(async {
+      let fixture = factory_node_journal_contract_fixture();
+      let store = InMemoryFactoryConfigurationStore::new();
+      let work = &fixture.admission.work;
+      let attempt = &fixture.attempt;
+      let id = FactoryDigest::from_bytes([41; 32]);
+      let exact = work.subject().repository().unwrap();
+      let request = FactoryCandidatePublicationRequest {
+        operation_id: id,
+        work_id: work.id(),
+        cycle_id: attempt.workflow_cycle_id(),
+        accepted_input_digest: id,
+        candidate: CandidateSubject::new(exact.clone(), ImmutableRevision::new("new-head").unwrap(), id),
+        bundle: work.artifacts().task().clone(),
+        manifest: work.artifacts().task().clone(),
+        target: ImmutableReference::new("published-branch".parse().unwrap(), "v1".parse().unwrap(), id),
+        review_metadata: None,
+        rework: Some(FactoryReviewBranchUpdate {
+          update_id: id,
+          publication: id,
+          repository: "417".parse().unwrap(),
+          review: FactorySafeText::new("23").unwrap(),
+          branch: FactorySafeText::new("refs/heads/review").unwrap(),
+          head: exact.base_revision().clone(),
+          decision: id,
+          verification: id,
+        }),
+        require_review_url: false,
+        permissions: FactoryPermissionSet::deny_all(),
+        budget: attempt.budget(),
+        deadline: attempt.deadline(),
+        publish_until: None,
+        started_at: attempt.started_at(),
+        authority_expires_at: attempt.claim().expires_at(),
+      };
+      let admission = FactoryReviewUpdateAdmission {
+        runs: &store,
+        claim: FactoryPublicationWriteClaim {
+          run_id: fixture.admission.run.id(),
+          attempt_id: attempt.id(),
+          fence: attempt.claim().fence(),
+          reservation_id: id,
+          observed_at: attempt.started_at(),
+        },
+        expires_at: request.authority_expires_at,
+      };
+      let result = UnsplitPublisher.publish_rework(&request, admission).await;
+      assert!(
+        matches!(result, Err(ApplicationError::CapabilityUnavailable)),
+        "{result:?}"
+      );
+    });
+  }
 }

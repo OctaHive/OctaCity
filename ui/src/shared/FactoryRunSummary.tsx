@@ -13,12 +13,14 @@ import { FactoryActionDetails } from './FactoryActionDetails';
 import styles from './FactoryRead.module.css';
 import notice from './QueryStateNotice.module.css';
 
-const budgetResourceMessages = {
-  attempts: 'factory.budgetAttempts',
-  elapsed_time: 'factory.budgetTime',
-  tokens: 'factory.budgetTokens',
-  cost: 'factory.budgetCost',
-  output_bytes: 'factory.budgetOutput',
+const failureNotice = `${notice.notice} ${notice.failure}`;
+
+const metrics = {
+  attempts: ['attempts', 'max_attempts', 'factory.budgetAttempts'],
+  tokens: ['tokens', 'max_tokens', 'factory.budgetTokens'],
+  cost: ['cost_micro_units', 'max_cost_micro_units', 'factory.budgetCost'],
+  elapsed_time: ['elapsed_millis', 'max_elapsed_millis', 'factory.budgetTime'],
+  output_bytes: ['output_bytes', 'max_output_bytes', 'factory.budgetOutput'],
 } as const;
 
 const executionTraceMessages = {
@@ -28,29 +30,26 @@ const executionTraceMessages = {
   integrity_mismatch: 'factory.flowExecutionTraceIntegrity',
 } as const;
 
-const metrics = [
-  ['attempts', 'max_attempts', 'factory.budgetAttempts'],
-  ['tokens', 'max_tokens', 'factory.budgetTokens'],
-  ['cost_micro_units', 'max_cost_micro_units', 'factory.budgetCost'],
-  ['elapsed_millis', 'max_elapsed_millis', 'factory.budgetTime'],
-  ['output_bytes', 'max_output_bytes', 'factory.budgetOutput'],
-] as const;
-
 /** Summarises recorded facts without reconstructing decisions or execution policy in the browser. */
 export function FactoryRunSummary({ run }: { run: FactoryRun }) {
   const { locale, t } = usePresentation();
   const { diagnostics, id, state } = run;
+  const runRoute = `/factory/${encodeURIComponent(id)}`;
   const { usage, limit: budgetLimit, usage_incomplete: incompleteUsage } = diagnostics.budget;
   const association = run.issue_association;
+  const issuePath =
+    association &&
+    `/projects/${encodeURIComponent(association.project_id)}/issues/${encodeURIComponent(association.issue_id)}`;
   const failure = diagnostics.execution_failure;
   const preparationFailure = failure?.preparation_failure;
   const credentialFailure = failure?.credential_check_failure;
   const unavailableExecution = diagnostics.execution_unavailable;
+  const recoveringPublication = diagnostics.publication_recovery;
   const rejection = failure?.rejection;
   const budgetExceeded = failure?.budget_exceeded;
   const budgetCause = budgetExceeded
     ? t('factory.executionBudgetExceeded', {
-        resource: t(budgetResourceMessages[budgetExceeded.resource]),
+        resource: t(metrics[budgetExceeded.resource][2]),
         actual: budgetExceeded.actual,
         limit: budgetExceeded.limit,
       })
@@ -67,14 +66,27 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
           : failure?.execution_not_started
             ? t('factory.executionEnvironmentNotStarted')
             : null;
-  const verifierEvidenceCause =
+  const publicationTimeout = (phase: components['schemas']['FactoryPublicationPhase']) =>
+    phase === 'confirmation_window'
+      ? t('factory.prNotSent')
+      : t('factory.publicationTimeout', { operation: t(`factory.publicationPhase.${phase}`) });
+  const publicationPreparation = (
+    failure: components['schemas']['FactoryPublicationPreparationFailure'],
+  ) => t(`factory.publicationPreparation.${failure}`);
+  const rejectionCause =
     rejection?.kind === 'pr_rework_verification_unavailable' ||
     rejection?.kind === 'pr_rework_verification_mismatch'
       ? t(`factory.buildPreparation.${rejection.kind}`)
       : rejection?.kind === 'validation_inputs_unavailable' ||
           rejection?.kind === 'validation_evidence_expired'
         ? t(`factory.validationRejection.${rejection.kind}`)
-        : null;
+        : rejection?.kind === 'publication_timed_out'
+          ? publicationTimeout(rejection.phase)
+          : rejection?.kind === 'publication_preparation_failed'
+            ? publicationPreparation(rejection.failure)
+            : rejection?.kind === 'publication_unconfirmed'
+              ? t('factory.publicationUnconfirmed')
+              : null;
   const execution = diagnostics.failure_context;
   const buildLimitConflict = execution?.limits.some((limit) =>
     limit.sources.some((source) => source.kind === 'build_configuration'),
@@ -105,9 +117,24 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
     completionFailed &&
     (completion.preparation_failure ||
       completion.public_check_failures?.some((check) => check.blocker_reason));
+  const runState = blocked
+    ? 'blocked'
+    : (completion?.outcome ?? (state === 'stopped' ? t('factory.executionFailed') : state));
+  const facts = [
+    ['factory.state', `${runState} · v${run.version}`, false],
+    ['factory.currentActiveAttempts', diagnostics.active_node_count, false],
+    ['factory.baseRevision', diagnostics.base_revision, true],
+    [
+      'factory.candidate',
+      diagnostics.candidate?.candidate_revision ?? t('factory.noCandidate'),
+      true,
+    ],
+    ['factory.decision', diagnostics.latest_decision?.outcome ?? t('factory.noDecision'), false],
+    ['factory.delivery', diagnostics.delivery?.state ?? t('factory.noDelivery'), false],
+  ] as const;
   const stepHref = (attempt: string) => {
     const encoded = encodeURIComponent(attempt);
-    return `/factory/${encodeURIComponent(id)}?diagnostic=node-attempts&diagnostic_id=${encoded}&node_attempt_id=${encoded}`;
+    return `${runRoute}?diagnostic=node-attempts&diagnostic_id=${encoded}&node_attempt_id=${encoded}`;
   };
   const selection = association
     ? new URLSearchParams({
@@ -120,7 +147,6 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
   return (
     <section className={styles.panel} aria-label={t('factory.runOverview')}>
       <h2>{t('factory.runOverview')}</h2>
-      <p className={styles.supportingText}>{t('factory.authoritativeRun')}</p>
       {diagnostics.human_actions?.map((action) => (
         <div key={action.node_attempt_id} className={notice.notice}>
           <p role="status">{t('factoryActions.waitingAt', { node: action.node_key })}</p>
@@ -128,7 +154,7 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
           <Link
             to={
               association
-                ? `/projects/${encodeURIComponent(association.project_id)}/issues/${encodeURIComponent(association.issue_id)}?section=actions&action_run=${encodeURIComponent(run.id)}&action_attempt=${encodeURIComponent(action.node_attempt_id)}`
+                ? `${issuePath}?section=actions&action_run=${encodeURIComponent(run.id)}&action_attempt=${encodeURIComponent(action.node_attempt_id)}`
                 : `/factory-actions?project_id=${encodeURIComponent(run.project_id)}&action_run=${encodeURIComponent(run.id)}&action_attempt=${encodeURIComponent(action.node_attempt_id)}`
             }
           >
@@ -136,9 +162,24 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
           </Link>
         </div>
       ))}
+      {recoveringPublication && (
+        <div className={notice.notice} role="status">
+          {!recoveringPublication.preparation_failure &&
+            recoveringPublication.phase !== 'confirmation_window' && (
+              <strong>{t('factory.projection.pending')}</strong>
+            )}
+          {recoveringPublication.phase && <p>{publicationTimeout(recoveringPublication.phase)}</p>}
+          {recoveringPublication.preparation_failure && (
+            <p>{publicationPreparation(recoveringPublication.preparation_failure)}</p>
+          )}
+          <Link to={stepHref(recoveringPublication.node_attempt_id)}>
+            {t('factory.nodeTarget', { name: recoveringPublication.node })}
+          </Link>
+        </div>
+      )}
       {(state === 'waiting' || state === 'running' || state === 'stopped') &&
       unavailableExecution ? (
-        <div role="alert" className={`${notice.notice} ${notice.failure}`}>
+        <div role="alert" className={failureNotice}>
           <div className={notice.content}>
             <strong>{t('factory.executionBlocked')}</strong>
             <p>{t('factory.retainedExecutionUnavailable')}</p>
@@ -164,7 +205,7 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
             <Link
               to={
                 hasCompletionCause
-                  ? `/factory/${encodeURIComponent(id)}?diagnostic=node-completions&node_attempt_id=${encodeURIComponent(completion.node_attempt_id)}`
+                  ? `${runRoute}?diagnostic=node-completions&node_attempt_id=${encodeURIComponent(completion.node_attempt_id)}`
                   : stepHref(execution?.node_attempt_id ?? completion.node_attempt_id)
               }
             >
@@ -188,7 +229,7 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
         </p>
       ) : null}
       {state === 'stopped' && flowFailure ? (
-        <div role="alert" className={`${notice.notice} ${notice.failure}`}>
+        <div role="alert" className={failureNotice}>
           <div className={notice.content}>
             <strong>{t('factory.executionBlocked')}</strong>
             {flowFailure.node ? (
@@ -210,7 +251,7 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
                       : t(flowFailureMessages[flowFailure.phase])}
             </p>
             <Link
-              to={`/factory/${encodeURIComponent(run.id)}?${new URLSearchParams({
+              to={`${runRoute}?${new URLSearchParams({
                 diagnostic: 'flow-runs',
                 diagnostic_id: flowFailure.flow_run_id,
               })}`}
@@ -220,7 +261,7 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
           </div>
         </div>
       ) : state === 'stopped' && inputRejection ? (
-        <div role="alert" className={`${notice.notice} ${notice.failure}`}>
+        <div role="alert" className={failureNotice}>
           <div className={notice.content}>
             <strong>{t('factory.executionBlocked')}</strong>
             <p>{t('factory.failureStep', { node: inputRejection.node })}</p>
@@ -232,11 +273,7 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
           </div>
         </div>
       ) : state === 'stopped' ? (
-        <div
-          role="alert"
-          aria-label={t('factory.failureHeading')}
-          className={`${notice.notice} ${notice.failure}`}
-        >
+        <div role="alert" aria-label={t('factory.failureHeading')} className={failureNotice}>
           <div className={notice.content}>
             <strong>{t(blocked ? 'factory.executionBlocked' : 'factory.failureHeading')}</strong>
             <p role="status">{t('factory.runStopped')}</p>
@@ -257,11 +294,11 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
                   {t('factory.reviewAccessProfile')}
                 </Link>
               </>
-            ) : verifierEvidenceCause ? (
+            ) : rejectionCause ? (
               <>
                 {budgetCause ? <p className={notice.requestIdentity}>{budgetCause}</p> : null}
                 {executionCause ? <p>{executionCause}</p> : null}
-                <p>{verifierEvidenceCause}</p>
+                <p>{rejectionCause}</p>
               </>
             ) : rejection?.kind === 'repository_check_targets' ? (
               <p>{t('factory.repositoryCheckTargetsMismatch')}</p>
@@ -320,89 +357,44 @@ export function FactoryRunSummary({ run }: { run: FactoryRun }) {
         </div>
       ) : null}
       {state === 'stopped' ? <p>{t('factory.stoppedHoldsSlot')}</p> : null}
-      {association ? (
-        <Link
-          to={`/projects/${encodeURIComponent(association.project_id)}/issues/${encodeURIComponent(association.issue_id)}?${selection}`}
-        >
-          {t('factoryActions.task')}
-        </Link>
+      {issuePath ? (
+        <Link to={`${issuePath}?${selection}`}>{t('factoryActions.task')}</Link>
       ) : run.issue_association === null ? (
         <p>{t('issues.taskLinkUnavailable')}</p>
       ) : null}
       <dl className={styles.runFacts}>
-        <div>
-          <dt>{t('factory.state')}</dt>
-          <dd>
-            {blocked
-              ? 'blocked'
-              : completion
-                ? completion.outcome
-                : state === 'stopped'
-                  ? t('factory.executionFailed')
-                  : state}{' '}
-            · v{run.version}
-          </dd>
-        </div>
-        <div>
-          <dt>{t('factory.currentActiveAttempts')}</dt>
-          <dd>{diagnostics.active_node_count}</dd>
-        </div>
-        <div>
-          <dt>{t('factory.baseRevision')}</dt>
-          <dd className={styles.identity}>{diagnostics.base_revision}</dd>
-        </div>
-        <div>
-          <dt>{t('factory.candidate')}</dt>
-          <dd className={styles.identity}>
-            {diagnostics.candidate?.candidate_revision ?? t('factory.noCandidate')}
-          </dd>
-        </div>
-        <div>
-          <dt>{t('factory.decision')}</dt>
-          <dd>{diagnostics.latest_decision?.outcome ?? t('factory.noDecision')}</dd>
-        </div>
-        <div>
-          <dt>{t('factory.delivery')}</dt>
-          <dd>{diagnostics.delivery?.state ?? t('factory.noDelivery')}</dd>
-        </div>
+        {facts.map(([label, value, identity]) => (
+          <div key={label}>
+            <dt>{t(label)}</dt>
+            <dd className={identity ? styles.identity : undefined}>{value}</dd>
+          </div>
+        ))}
       </dl>
       <section aria-label={t('factory.actualConsumption')}>
         <h3>{t('factory.actualConsumption')}</h3>
         <p className={styles.supportingText}>{t('factory.budgetUsageLimit')}</p>
         <dl className={styles.budgetMetrics}>
-          {metrics.map(([used, limit, label]) => {
+          {Object.values(metrics).map(([used, limit, label]) => {
             const amount = usage[used];
             const known = typeof amount === 'number' ? amount : amount.known_micro_units;
+            const incomplete = incompleteUsage && used !== 'attempts';
+            const totalKnown = !incomplete && typeof amount === 'number';
             return (
               <div key={used}>
                 <dt>{t(label)}</dt>
                 <dd>
-                  {incompleteUsage && used !== 'attempts' ? (
-                    <>
-                      <span>{t('factory.costUnknown')}</span>
-                      <span> / {budgetLimit[limit]}</span>
-                      {known > 0 ? (
-                        <span> · {t('factory.knownUsageSubtotal', { used: known })}</span>
-                      ) : null}
-                    </>
-                  ) : typeof amount === 'number' ? (
-                    <>
-                      {amount} <span>/ {budgetLimit[limit]}</span>
-                    </>
-                  ) : (
-                    <>
-                      <span>{t('factory.costUnknown')}</span>
-                      {known > 0 ? (
-                        <span>
-                          {' '}
-                          ·{' '}
-                          {t('factory.knownCostSubtotal', {
+                  {totalKnown ? amount : <span>{t('factory.costUnknown')}</span>}
+                  {(totalKnown || incomplete) && <span> / {budgetLimit[limit]}</span>}
+                  {!totalKnown && known > 0 && (
+                    <span>
+                      {' · '}
+                      {incomplete
+                        ? t('factory.knownUsageSubtotal', { used: known })
+                        : t('factory.knownCostSubtotal', {
                             used: known,
                             limit: budgetLimit[limit],
                           })}
-                        </span>
-                      ) : null}
-                    </>
+                    </span>
                   )}
                 </dd>
               </div>

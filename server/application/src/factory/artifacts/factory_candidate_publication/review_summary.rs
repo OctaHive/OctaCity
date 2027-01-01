@@ -101,12 +101,13 @@ impl<P: FactoryCandidatePublisher> FactoryReviewSummaryWorker<P> {
       authority_expires_at: claim.expires_at(),
       claim_fence: claim.fence(),
       observed_at: at,
+      recovery: None,
     };
     let parameters = Parameters::parse(binding)?;
     let mut request = self.action.request(&scoped, &parameters)?;
     self
       .action
-      .prepare_review_record(&scoped, &parameters, &mut request, Some((&snapshot, record)))
+      .prepare_review_record(&scoped, &parameters, &mut request, Some(&snapshot), Some(record))
       .await?;
     let update = request
       .rework

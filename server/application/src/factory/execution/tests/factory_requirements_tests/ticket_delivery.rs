@@ -1,6 +1,6 @@
 //! Ticket-delivery qualification against the common Factory owner.
 use super::*;
-use crate::FactoryFlowActionPlugin;
+use crate::{FactoryFlowActionPlugin, FactoryNodeExecutor as _};
 
 fn delivery_context() -> ManagementRequestContext {
   ManagementRequestContext::trusted_network(ManagementRequestId::new(uuid::Uuid::new_v4()).unwrap())
@@ -3379,7 +3379,7 @@ impl FactoryTestOutputBuilder for TicketDeliveryChecks {
       self
         .validation_ttl_millis
         .map(|ttl| at(builds.created_at.unix_millis() + ttl))
-        .or_else(|| Some(at(10000.max(builds.created_at.unix_millis() + 1000)))),
+        .or_else(|| Some(builds.artifact_retained_until())),
     )?;
     outputs.fresh_until = outputs.fresh_until.max(at(builds.created_at.unix_millis() + 1000));
     // The stand retains these public capture outputs; report freshness is separate.
@@ -3758,12 +3758,23 @@ async fn run_development(
     )
     .await;
     if expects_delayed_observation
-      && matches!(&step, Err(ApplicationError::Store(StoreError::Unavailable)))
+      && matches!(&step, Ok(FactoryFlowStep::Waiting))
       && restart_after_write
         .as_ref()
         .is_some_and(|publisher| publisher.lost.load(Ordering::SeqCst))
     {
       let snapshot = store.factory_run_snapshot(run).await.unwrap();
+      let publication = snapshot
+        .flow
+        .attempts
+        .iter()
+        .find(|row| row.node_key() == &key("publish_pull_request"))
+        .unwrap();
+      assert_eq!(
+        snapshot.recovering_action(publication.id()),
+        Some(&FlowResultRejection::PublicationUnconfirmed)
+      );
+      assert!(snapshot.current_claim.is_none());
       assert!(
         snapshot
           .flow
@@ -4194,6 +4205,65 @@ fn ticket_delivery_publication_keeps_the_configured_review_provenance_and_deadli
         Some(review.primary_build_output().unwrap().fresh_until),
         "a delayed connector must receive the review cutoff, not only the later validation cutoff"
       );
+
+      let publication = snapshot
+        .flow
+        .data
+        .records
+        .iter()
+        .find(|row| row.input().node() == &key("publish_pull_request"))
+        .unwrap();
+      let attempt = snapshot
+        .flow
+        .attempts
+        .iter()
+        .find(|attempt| attempt.id() == publication.node_attempt_id())
+        .unwrap();
+      let node = snapshot
+        .admitted_flow
+        .closure()
+        .definition(publication.input().definition())
+        .unwrap()
+        .node(attempt.node_key())
+        .unwrap();
+      let adapter = FactoryFlowActionAdapter::new(Arc::new(FactoryCandidatePublicationAction::new(
+        node.action().unwrap().plugin().clone(),
+        publisher.clone(),
+        node.outcome(&key("published")).unwrap().clone(),
+      )));
+      let observer = |observed_at: octacity_server_domain::Timestamp| crate::FactoryNodeExecutionRequest {
+        run_id: snapshot.run.id(),
+        admitted: &snapshot.admitted_flow,
+        work: &snapshot.work,
+        input: publication.input(),
+        attempt,
+        build: None,
+        ownership: octacity_server_factory::FactoryClaimOwnership::new(
+          key("replacement"),
+          FactoryClaim::new(
+            FactoryClaimFence::new(FactoryDigest::from_bytes([49; 32])),
+            observed_at,
+            at(observed_at.unix_millis() + 1_000),
+          )
+          .unwrap(),
+        ),
+        observed_at,
+      };
+      let proof = crate::FactoryActionSnapshot::fixture(&snapshot);
+      let step = adapter
+        .observe_in_snapshot(observer(publication.observed_at()), None, proof)
+        .await
+        .expect("observation can use the review proof without reading the Run again");
+      let crate::FactoryNodeExecutionStep::Completed { record, .. } = step else {
+        panic!("observation must recover the original publication");
+      };
+      assert_eq!(record.payload(), publication.payload());
+      let step = adapter
+        .observe_in_snapshot(observer(attempt.deadline()), None, proof)
+        .await
+        .expect("settlement has the frozen review proof even when the publication store cannot read the Run");
+      assert!(matches!(step, crate::FactoryNodeExecutionStep::ExecutionStopped { .. }));
+      assert_eq!(publisher.requests.lock().unwrap().len(), 1);
     }
   });
 }
@@ -4799,8 +4869,11 @@ fn ticket_delivery_recovers_the_original_pr_after_the_publish_response_is_lost()
         .filter(|record| record.node_attempt_id() == attempts[0].id())
         .collect::<Vec<_>>();
       assert_eq!(receipts.len(), 1);
-      let requests = publisher.requests.lock().unwrap();
-      assert_eq!(requests.len(), 1);
+      let original = {
+        let requests = publisher.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        requests[0].clone()
+      };
       assert_eq!(publisher.writes.lock().unwrap().len(), 1);
       let retained = receipts[0].payload().value();
       let verified_facts = serde_json::to_value(receipts[0].discovery()).unwrap();
@@ -4808,7 +4881,7 @@ fn ticket_delivery_recovers_the_original_pr_after_the_publish_response_is_lost()
         verified_facts["review_url"], "https://forge.example/team/repository/pull/23",
         "Issue links need trusted facts independent of the outcome payload"
       );
-      assert_eq!(retained["receipt"], json!(requests[0].operation_id));
+      assert_eq!(retained["receipt"], json!(original.operation_id));
       assert_eq!(retained["external"]["review_identity"], "23");
       assert_eq!(retained["external"]["review_state"], "open");
       assert_eq!(
@@ -4817,8 +4890,54 @@ fn ticket_delivery_recovers_the_original_pr_after_the_publish_response_is_lost()
       );
       assert_eq!(
         retained["external"]["remote_head"],
-        json!(requests[0].candidate.candidate_revision())
+        json!(original.candidate.candidate_revision())
       );
+      // Re-read the same PR with the exact frozen review and verifier records.
+      // This action has no Run store of its own to load those records again.
+      let definition = snapshot
+        .admitted_flow
+        .closure()
+        .definition(receipts[0].input().definition())
+        .unwrap();
+      let node = definition.node(receipts[0].input().node()).unwrap();
+      let binding = node.action().unwrap();
+      let recovery = octacity_server_store::FactoryActionRecovery {
+        accepted_write: Some(octacity_server_store::FactoryPublicationWrite {
+          review_identity: Some(FactorySafeText::new("23").unwrap()),
+        }),
+        ..FlowResultRejection::PublicationUnconfirmed.into()
+      };
+      let confirmed = FactoryCandidatePublicationAction::new(
+        binding.plugin().clone(),
+        publisher.clone(),
+        node.outcome(&key("published")).unwrap().clone(),
+      )
+      .execute_in_snapshot(
+        crate::FactoryFlowActionRequest {
+          operation_id: original.operation_id,
+          work_id: snapshot.work.id(),
+          node_attempt_id: attempts[0].id(),
+          external_identity: snapshot.work.external_identity(),
+          subject: snapshot.work.subject(),
+          binding,
+          input: receipts[0].input(),
+          schemas: snapshot.admitted_flow.data_schemas(),
+          outcomes: node.outcomes(),
+          permissions: original.permissions,
+          budget: original.budget,
+          deadline: original.deadline,
+          started_at: original.started_at,
+          authority_expires_at: original.authority_expires_at,
+          claim_fence: snapshot.current_claim.as_ref().unwrap().claim.fence(),
+          observed_at: original.started_at,
+          recovery: Some(&recovery),
+        },
+        crate::FactoryActionSnapshot::fixture(&snapshot),
+      )
+      .await
+      .unwrap();
+      assert_eq!(confirmed.payload.value(), retained);
+      assert_eq!(publisher.requests.lock().unwrap().len(), 1);
     }
   });
 }

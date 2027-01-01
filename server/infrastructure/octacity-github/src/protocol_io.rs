@@ -1,7 +1,8 @@
 //! Bounded provider JSONL serving; protocol families never inherit another role's authority.
-use crate::{GithubPlugin, failure};
+use crate::{DeliveryExecution, GithubPlugin, failure};
 use octacity_delivery_protocol::{
-  Command, FailureClass, MAX_DELIVERY_MESSAGE_BYTES, Outcome, Request, Response, decode_request,
+  Command, DELIVERY_RECOVERY_DETAILS_ENV, DELIVERY_TIMEOUT_DIAGNOSTIC_ENV, DELIVERY_WRITE_ACK_ENV, FailureClass,
+  MAX_DELIVERY_MESSAGE_BYTES, Outcome, Request, Response, decode_request,
 };
 use std::io::{BufRead as _, Read as _, Write as _};
 use tokio_util::sync::CancellationToken;
@@ -60,8 +61,17 @@ pub async fn serve() -> std::io::Result<()> {
       Err(_) => failure(FailureClass::Permanent),
       Ok(plugin) => {
         let token = CancellationToken::new();
+        let execution = DeliveryExecution {
+          report_interruption: matches!(
+            request.command,
+            Command::Observe(_) | Command::Publish(_) | Command::ConfirmPublication { .. }
+          ) && std::env::var(DELIVERY_TIMEOUT_DIAGNOSTIC_ENV).is_ok_and(|value| value == "1"),
+          separate_write_ack: matches!(request.command, Command::Publish(_))
+            && std::env::var(DELIVERY_WRITE_ACK_ENV).is_ok_and(|value| value == "1"),
+          recovery_details: std::env::var(DELIVERY_RECOVERY_DETAILS_ENV).is_ok_and(|value| value == "1"),
+        };
         run_operation(
-          plugin.execute(&request, token.clone()),
+          plugin.execute_delivery(&request, token.clone(), execution),
           &mut input,
           token,
           |bytes| decode_request(bytes).is_ok_and(|cancel| same_cancellation(&request, &cancel)),

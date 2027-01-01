@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 use octacity_observability::Operation;
-use octacity_server_domain::{AttemptId, JobId, NetworkHost, ProjectId};
+use octacity_server_domain::{AttemptId, JobId, NetworkHost, ProjectId, Timestamp};
 use octacity_server_store::*;
 
 use super::{PostgresAuthoritativeStore, PostgresStore};
@@ -250,6 +250,36 @@ impl FactoryRunnerFailureReadStore for PostgresStore {
 
 #[async_trait]
 impl FactoryRunStore for PostgresStore {
+  async fn factory_publication_write_reserved(
+    &self,
+    run_id: octacity_server_factory::FactoryRunId,
+    attempt_id: octacity_server_factory::NodeAttemptId,
+    expires_at: Timestamp,
+  ) -> Result<bool, StoreError> {
+    crate::factory::execution::factory_run::publication_checkpoint::reserved(&self.pool, run_id, attempt_id, expires_at)
+      .await
+  }
+
+  async fn reserve_factory_publication_write(
+    &self,
+    claim: FactoryPublicationWriteClaim,
+    expires_at: Timestamp,
+  ) -> Result<FactoryPublicationReservation, StoreError> {
+    crate::factory::execution::factory_run::publication_checkpoint::reserve(&self.pool, claim, expires_at).await
+  }
+
+  async fn dispatch_factory_review_update<'dispatch>(
+    &self,
+    claim: FactoryPublicationWriteClaim,
+    expires_at: Timestamp,
+    dispatch: octacity_server_store::FactoryReviewUpdateDispatch<'dispatch>,
+  ) -> Result<(), StoreError> {
+    crate::factory::execution::factory_run::publication_checkpoint::dispatch_update(
+      &self.pool, claim, expires_at, dispatch,
+    )
+    .await
+  }
+
   async fn factory_run_snapshot(
     &self,
     run_id: octacity_server_factory::FactoryRunId,
@@ -268,8 +298,32 @@ impl FactoryRunStore for PostgresStore {
     crate::factory::execution::factory_run::claim(&self.pool, request).await
   }
 
+  async fn try_claim_publication_confirmation(
+    &self,
+    request: ClaimFactoryRun,
+    timeout: std::time::Duration,
+  ) -> Result<ClaimFactoryRunOutcome, StoreError> {
+    tokio::time::timeout(
+      timeout,
+      crate::factory::execution::factory_run::try_claim(&self.pool, request),
+    )
+    .await
+    .map_err(|_| StoreError::Unavailable)?
+  }
+
   async fn claim_factory_runs(&self, request: ClaimFactoryRuns) -> Result<Vec<ClaimedFactoryRun>, StoreError> {
     crate::factory::execution::factory_run::claim_batch(&self.pool, request).await
+  }
+
+  async fn yield_factory_run_claim(
+    &self,
+    run_id: octacity_server_factory::FactoryRunId,
+    expected_version: octacity_server_factory::FactoryRunVersion,
+    claim_id: octacity_server_factory::FactoryDigest,
+    observed_at: octacity_server_domain::Timestamp,
+  ) -> Result<(), StoreError> {
+    crate::factory::execution::factory_run::yield_claim(&self.pool, run_id, expected_version, claim_id, observed_at)
+      .await
   }
 
   async fn commit_factory_run_transition(

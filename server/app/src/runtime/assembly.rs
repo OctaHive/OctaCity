@@ -112,7 +112,12 @@ async fn load_runtime_file_inputs(config: &ServerConfig) -> Result<RuntimeFileIn
 impl RuntimeResources {
   pub(crate) async fn from_config(config: &ServerConfig) -> Result<Self, RuntimeAssemblyError> {
     let inputs = load_runtime_file_inputs(config).await?;
-    let pool = PgPoolOptions::new()
+    let pool_options = if config.factory().is_some() {
+      octacity_server_store_postgres::factory_pool_options()
+    } else {
+      PgPoolOptions::new()
+    };
+    let pool = pool_options
       .max_connections(config.postgres().max_connections)
       .acquire_timeout(config.readiness_check_timeout())
       .connect_lazy_with(inputs.database_options);
@@ -352,108 +357,26 @@ pub(super) async fn read_private_bytes(
   path: &Path,
   max_bytes: u64,
 ) -> Result<Zeroizing<Vec<u8>>, RuntimeAssemblyError> {
-  let path_metadata =
-    tokio::fs::symlink_metadata(path)
-      .await
-      .map_err(|source| RuntimeAssemblyError::ReadCredential {
+  use super::private_file::PrivateFileError;
+
+  super::private_file::read(path, max_bytes)
+    .await
+    .map_err(|error| match error {
+      PrivateFileError::Io(source) => RuntimeAssemblyError::ReadCredential {
         purpose,
         path: path.to_owned(),
         source,
-      })?;
-  if path_metadata.file_type().is_symlink() || !path_metadata.is_file() {
-    return Err(RuntimeAssemblyError::UnsafeCredentialFile {
-      purpose,
-      path: path.to_owned(),
-      reason: "must be a regular file and not a symbolic link",
-    });
-  }
-  #[cfg(unix)]
-  {
-    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-
-    validate_unix_credential_metadata(
-      path_metadata.permissions().mode(),
-      path_metadata.uid(),
-      rustix::process::geteuid().as_raw(),
-    )
-    .map_err(|reason| RuntimeAssemblyError::UnsafeCredentialFile {
-      purpose,
-      path: path.to_owned(),
-      reason,
-    })?;
-  }
-
-  let file = tokio::fs::File::open(path)
-    .await
-    .map_err(|source| RuntimeAssemblyError::ReadCredential {
-      purpose,
-      path: path.to_owned(),
-      source,
-    })?;
-  let opened_metadata = file
-    .metadata()
-    .await
-    .map_err(|source| RuntimeAssemblyError::ReadCredential {
-      purpose,
-      path: path.to_owned(),
-      source,
-    })?;
-  if !opened_metadata.is_file() {
-    return Err(RuntimeAssemblyError::UnsafeCredentialFile {
-      purpose,
-      path: path.to_owned(),
-      reason: "changed while it was being opened",
-    });
-  }
-  #[cfg(unix)]
-  {
-    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-    if (path_metadata.dev(), path_metadata.ino()) != (opened_metadata.dev(), opened_metadata.ino()) {
-      return Err(RuntimeAssemblyError::UnsafeCredentialFile {
+      },
+      PrivateFileError::Unsafe(reason) => RuntimeAssemblyError::UnsafeCredentialFile {
         purpose,
         path: path.to_owned(),
-        reason: "changed while it was being opened",
-      });
-    }
-    validate_unix_credential_metadata(
-      opened_metadata.permissions().mode(),
-      opened_metadata.uid(),
-      rustix::process::geteuid().as_raw(),
-    )
-    .map_err(|reason| RuntimeAssemblyError::UnsafeCredentialFile {
-      purpose,
-      path: path.to_owned(),
-      reason,
-    })?;
-  }
-  let mut bytes = Zeroizing::new(Vec::new());
-  file
-    .take(max_bytes + 1)
-    .read_to_end(&mut bytes)
-    .await
-    .map_err(|source| RuntimeAssemblyError::ReadCredential {
-      purpose,
-      path: path.to_owned(),
-      source,
-    })?;
-  if bytes.len() as u64 > max_bytes {
-    return Err(RuntimeAssemblyError::CredentialTooLarge {
-      purpose,
-      path: path.to_owned(),
-    });
-  }
-  Ok(bytes)
-}
-
-#[cfg(unix)]
-fn validate_unix_credential_metadata(mode: u32, owner_uid: u32, effective_uid: u32) -> Result<(), &'static str> {
-  if owner_uid != effective_uid {
-    return Err("must be owned by the server process owner");
-  }
-  if mode & 0o077 != 0 {
-    return Err("must not be accessible by group or other users");
-  }
-  Ok(())
+        reason,
+      },
+      PrivateFileError::TooLarge => RuntimeAssemblyError::CredentialTooLarge {
+        purpose,
+        path: path.to_owned(),
+      },
+    })
 }
 
 /// Failure to assemble the server's static runtime resources safely.
@@ -588,14 +511,5 @@ mod tests {
       read_credential("test", &link).await,
       Err(RuntimeAssemblyError::UnsafeCredentialFile { .. })
     ));
-  }
-
-  #[test]
-  fn credential_metadata_rejects_a_different_owner_uid() {
-    assert_eq!(validate_unix_credential_metadata(0o100600, 1000, 1000), Ok(()));
-    assert_eq!(
-      validate_unix_credential_metadata(0o100600, 0, 1000),
-      Err("must be owned by the server process owner")
-    );
   }
 }

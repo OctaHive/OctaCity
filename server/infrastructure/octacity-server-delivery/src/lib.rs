@@ -3,19 +3,35 @@
 #![deny(missing_docs)]
 
 use octacity_delivery_protocol::{
-  AdapterManifest, Capabilities, Command, DELIVERY_PROTOCOL_VERSION, MAX_DELIVERY_MESSAGE_BYTES, Outcome,
-  ProtocolRange, Request, decode_response,
+  AdapterManifest, Capabilities, Command, DELIVERY_HOST_CONTAINS_PROCESSES_ENV, DELIVERY_PROTOCOL_VERSION,
+  DELIVERY_RECOVERY_DETAILS_ENV, DELIVERY_TIMEOUT_DIAGNOSTIC_ENV, DELIVERY_WRITE_ACK_ENV, MAX_DELIVERY_MESSAGE_BYTES,
+  Outcome, ProtocolRange, Request, decode_response,
 };
 use octacity_server_adapter_host::{
-  AdapterRegistry, ProcessRequest, RegistryAdapter, VerifiedExecutable, cancel_request_id, execute_process,
-  load_verified_adapter,
+  AdapterRegistry, ProcessDispatchGate, ProcessRequest, RegistryAdapter, VerifiedExecutable, cancel_request_id,
+  execute_process_with_response_recovery, load_verified_adapter,
 };
-pub use octacity_server_adapter_host::{HostError, HostFailureClass, RegistryError};
-use std::{path::Path, time::Duration};
+pub use octacity_server_adapter_host::{HostError, HostFailureClass, OperationBudget, RegistryError};
+use std::{collections::BTreeMap, path::Path, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 /// Immutable operator inventory; repository or model input cannot install adapters.
 pub type DeliveryAdapterRegistry = AdapterRegistry<InstalledDeliveryAdapter>;
+/// Returns the operation timeout and cleanup grace that fit the effect and ownership windows.
+pub fn delivery_time_budget(
+  timeout: Duration,
+  grace: Duration,
+  effect_remaining: Duration,
+  authority_remaining: Duration,
+) -> (Duration, Duration) {
+  // Leave time to stop any work before the effect cutoff and to record its result under the lease.
+  let grace = grace.min(effect_remaining / 2).min(authority_remaining / 3);
+  let timeout = timeout
+    .min(effect_remaining - grace)
+    .min(authority_remaining - grace * 2);
+  (timeout, grace)
+}
+
 /// One pinned Delivery capability of a provider plugin.
 #[derive(Clone, Debug)]
 pub struct InstalledDeliveryAdapter {
@@ -62,6 +78,23 @@ impl InstalledDeliveryAdapter {
     self.executable.path().parent()
   }
 
+  /// Stops the process by the effect deadline and reserves time to settle the
+  /// result before ownership expires. The caller separately caps the operation
+  /// timeout by the remaining node time and budget.
+  pub async fn execute_before(
+    &self,
+    request: Request,
+    timeout: Duration,
+    grace: Duration,
+    effect_remaining: Duration,
+    authority_remaining: Duration,
+    cancellation: CancellationToken,
+  ) -> Result<Outcome, HostError> {
+    let (timeout, grace) = delivery_time_budget(timeout, grace, effect_remaining, authority_remaining);
+    let budget = OperationBudget::new(timeout, grace)?;
+    self.execute_with_budget(request, budget, cancellation, None).await
+  }
+
   /// Executes one bounded, correlated request with clean environment and whole-tree cleanup.
   /// Profile/capability validation happens before any protected handle is passed.
   pub async fn execute(
@@ -71,11 +104,25 @@ impl InstalledDeliveryAdapter {
     grace: Duration,
     cancellation: CancellationToken,
   ) -> Result<Outcome, HostError> {
+    let budget = OperationBudget::new(timeout, grace)?;
+    self.execute_with_budget(request, budget, cancellation, None).await
+  }
+
+  /// Runs one adapter request with the caller's deadline and optional frame authorization.
+  pub async fn execute_with_budget(
+    &self,
+    request: Request,
+    budget: OperationBudget,
+    cancellation: CancellationToken,
+    dispatch_gate: Option<&dyn ProcessDispatchGate>,
+  ) -> Result<Outcome, HostError> {
     request.validate().map_err(|_| invalid())?;
     let capabilities = &self.manifest.capabilities;
     let version = request.protocol_version;
     let (configuration, supported) = match &request.command {
-      Command::Observe(intent) => (Some(&intent.configuration_digest), capabilities.observe),
+      Command::Observe(intent) | Command::ConfirmPublication { intent, .. } => {
+        (Some(&intent.configuration_digest), capabilities.observe)
+      }
       Command::Publish(intent) => (Some(&intent.configuration_digest), capabilities.publish),
       Command::UpdateReviewBranch(intent) => (Some(&intent.configuration_digest), capabilities.publish),
       Command::ObserveReviewBranch(intent) => (Some(&intent.configuration_digest), capabilities.observe),
@@ -98,6 +145,7 @@ impl InstalledDeliveryAdapter {
     }
     let cancel = match &request.command {
       Command::Observe(_)
+      | Command::ConfirmPublication { .. }
       | Command::Publish(_)
       | Command::UpdateReviewBranch(_)
       | Command::ObserveReviewBranch(_)
@@ -112,6 +160,20 @@ impl InstalledDeliveryAdapter {
       }),
       Command::Cancel { .. } => None,
     };
+    let report_timeout = matches!(
+      &request.command,
+      Command::Observe(_) | Command::Publish(_) | Command::ConfirmPublication { .. }
+    );
+    let mut environment = BTreeMap::from([
+      (DELIVERY_HOST_CONTAINS_PROCESSES_ENV.to_owned(), "1".to_owned()),
+      (DELIVERY_RECOVERY_DETAILS_ENV.to_owned(), "1".to_owned()),
+    ]);
+    if report_timeout {
+      environment.insert(DELIVERY_TIMEOUT_DIAGNOSTIC_ENV.to_owned(), "1".to_owned());
+    }
+    if capabilities.write_acknowledgment && matches!(&request.command, Command::Publish(_)) {
+      environment.insert(DELIVERY_WRITE_ACK_ENV.to_owned(), "1".to_owned());
+    }
     let process = ProcessRequest::new(
       &self.executable,
       &request.request_id,
@@ -122,12 +184,34 @@ impl InstalledDeliveryAdapter {
         .transpose()
         .map_err(|_| invalid())?,
       MAX_DELIVERY_MESSAGE_BYTES,
-    );
-    execute_process(process, timeout, grace, cancellation, |frame| {
-      decode_response(frame, &request)
-        .map(|response| response.outcome)
-        .map_err(|error| error.to_string())
-    })
+    )
+    .with_launch(&[], &environment)
+    .with_dispatch_gate(dispatch_gate);
+    execute_process_with_response_recovery(
+      process,
+      budget,
+      cancellation,
+      |frame| {
+        let response = decode_response(frame, &request).map_err(|error| error.to_string())?;
+        if matches!(&response.outcome, Outcome::Failure(failure) if failure.class.is_timeout()) {
+          return Err("timeout diagnostic outside shutdown".to_owned());
+        }
+        Ok(response.outcome)
+      },
+      |frame| {
+        let outcome = decode_response(frame, &request).ok()?.outcome;
+        if matches!(&outcome, Outcome::WriteAccepted { .. })
+          || (report_timeout
+            && matches!(&outcome, Outcome::Failure(failure) if
+          failure.class.is_timeout() && failure.retry_after_millis.is_none()))
+        {
+          Some(outcome)
+        } else {
+          None
+        }
+      },
+      |outcome| matches!(outcome, Outcome::WriteAccepted { .. }),
+    )
     .await
   }
 }

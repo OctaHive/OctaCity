@@ -23,6 +23,13 @@ pub struct Request {
 pub enum Command {
   /// Observe exact external state without creating a write.
   Observe(DeliveryIntent),
+  /// Confirms a known PR without comparing or changing its public metadata.
+  ConfirmPublication {
+    /// Original authorized publication scope.
+    intent: DeliveryIntent,
+    /// Stable PR identity retained from the provider's write acknowledgment.
+    review_identity: String,
+  },
   /// Observe before publishing the accepted candidate for review, without merge.
   Publish(DeliveryIntent),
   /// Append one verified commit to the original review branch under an exact head fence.
@@ -212,7 +219,7 @@ impl Command {
   /// Stable identity used for the operation and its cooperative cancellation.
   pub fn delivery_id(&self) -> &str {
     match self {
-      Self::Observe(intent) | Self::Publish(intent) => &intent.delivery_id,
+      Self::Observe(intent) | Self::Publish(intent) | Self::ConfirmPublication { intent, .. } => &intent.delivery_id,
       Self::UpdateReviewBranch(intent) | Self::ObserveReviewBranch(intent) => &intent.delivery_id,
       Self::ObserveReviewBranchUpdate(intent)
       | Self::ObserveReviewBranchSummary(intent)
@@ -226,6 +233,7 @@ impl Request {
   pub fn validate(&self) -> Result<(), ProtocolError> {
     let version_supported = match self.command {
       Command::Observe(_) | Command::Publish(_) => self.protocol_version == DELIVERY_PROTOCOL_VERSION,
+      Command::ConfirmPublication { .. } => self.protocol_version == PUBLICATION_CONFIRMATION_PROTOCOL_VERSION,
       Command::ObserveReviewBranchUpdate(_) => self.protocol_version == REVIEW_BRANCH_UPDATE_PROTOCOL_VERSION,
       Command::ObserveReviewBranch(_) | Command::ObserveReviewBranchSummary(_) => {
         self.protocol_version == REVIEW_SUMMARY_PROTOCOL_VERSION
@@ -236,7 +244,10 @@ impl Request {
       ),
       Command::Cancel { .. } => matches!(
         self.protocol_version,
-        DELIVERY_PROTOCOL_VERSION | REVIEW_BRANCH_UPDATE_PROTOCOL_VERSION | REVIEW_SUMMARY_PROTOCOL_VERSION
+        DELIVERY_PROTOCOL_VERSION
+          | REVIEW_BRANCH_UPDATE_PROTOCOL_VERSION
+          | REVIEW_SUMMARY_PROTOCOL_VERSION
+          | PUBLICATION_CONFIRMATION_PROTOCOL_VERSION
       ),
     };
     if !version_supported {
@@ -245,6 +256,13 @@ impl Request {
     field(&self.request_id)?;
     match &self.command {
       Command::Observe(intent) | Command::Publish(intent) => intent.validate(),
+      Command::ConfirmPublication {
+        intent,
+        review_identity,
+      } => {
+        field(review_identity)?;
+        intent.validate()
+      }
       Command::UpdateReviewBranch(intent) | Command::ObserveReviewBranch(intent) => intent.validate(),
       Command::ObserveReviewBranchUpdate(intent)
       | Command::ObserveReviewBranchSummary(intent)

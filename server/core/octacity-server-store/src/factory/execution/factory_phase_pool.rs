@@ -607,7 +607,7 @@ pub fn observe_phase_pool_candidate(
   policy: &PhasePoolPolicy,
   entry: &PhasePoolEntry,
   snapshot: &FactoryRunSnapshot,
-  dependencies: &[Option<FactoryRunSnapshot>],
+  dependencies: &[Option<&FactoryRunSnapshot>],
   at: Timestamp,
 ) -> PhasePoolCandidate {
   let dependencies_ready = entry.input.dependencies.len() == dependencies.len()
@@ -617,9 +617,7 @@ pub fn observe_phase_pool_candidate(
       .iter()
       .zip(dependencies)
       .all(|(dep, snapshot)| {
-        snapshot
-          .as_ref()
-          .is_some_and(|snapshot| phase_pool_dependency_ready(dep, entry.project_id, snapshot))
+        snapshot.is_some_and(|snapshot| phase_pool_dependency_ready(dep, entry.project_id, snapshot))
       });
   let ready = derive_phase_pool_entry(policy, entry.input.clone(), snapshot).is_ok_and(|current| current == *entry)
     && snapshot
@@ -634,7 +632,7 @@ pub fn observe_phase_pool_candidate(
   let dependency_observations = dependencies
     .iter()
     .map(|snapshot| {
-      snapshot.as_ref().map(|snapshot| {
+      snapshot.map(|snapshot| {
         (
           &snapshot.run,
           &snapshot.flow.completions,
@@ -748,7 +746,13 @@ pub fn phase_pool_selection_active(
     })
     .collect::<Vec<_>>();
   if targets.is_empty() {
-    return phase_pool_profile_ready(&selection.entry, snapshot, at)
+    // Eligibility and budget are checked before selection and again before
+    // dispatch. Once admitted, a reservation only needs its expiry and cycle.
+    return snapshot
+      .flow
+      .data
+      .current_profile_selection(selection.entry.input.phase_input_digest)
+      .is_none_or(|profile| at < profile.deadline())
       && snapshot
         .flow
         .cycles
@@ -772,6 +776,32 @@ pub fn phase_pool_selection_active(
   })
 }
 
+fn reserved_phase_pool_budget(
+  policy: &PhasePoolPolicy,
+  active: &[PhasePoolSelection],
+) -> Result<BudgetUsage, StoreError> {
+  let policy_id = policy.digest();
+  if active.len() > usize::from(MAX_PHASE_POOL_WIP) || active.iter().any(|row| row.entry.policy_digest != policy_id) {
+    return Err(pool_invalid());
+  }
+  active.iter().try_fold(BudgetUsage::default(), |usage, selection| {
+    reserve_phase_budget(usage, selection.entry.input.reservation, policy.budget).ok_or_else(pool_invalid)
+  })
+}
+
+/// Checks whether the policy can admit any additional stage before reading its inputs.
+pub fn phase_pool_has_capacity(policy: &PhasePoolPolicy, active: &[PhasePoolSelection]) -> Result<bool, StoreError> {
+  policy.validate().map_err(|_| pool_invalid())?;
+  let used = reserved_phase_pool_budget(policy, active)?;
+  // Every valid stage reserves positive attempts and elapsed time. The other
+  // resources may be zero, so exhausting one of those is not conclusive.
+  Ok(
+    active.len() < usize::from(policy.max_wip)
+      && used.attempts < policy.budget.max_attempts()
+      && used.elapsed_millis < policy.budget.max_elapsed_millis(),
+  )
+}
+
 /// Pure bounded ordering and capacity intersection over frozen authoritative observations.
 pub fn plan_phase_pool_selection(
   policy: &PhasePoolPolicy,
@@ -783,19 +813,18 @@ pub fn plan_phase_pool_selection(
   policy.validate().map_err(|_| pool_invalid())?;
   if request.policy_digest != policy.digest()
     || candidates.len() > usize::from(MAX_PHASE_POOL_BATCH)
-    || active.len() > usize::from(MAX_PHASE_POOL_WIP)
-    || candidates.iter().any(|row| row.entry.policy_digest != policy.digest())
-    || active.iter().any(|row| row.entry.policy_digest != policy.digest())
+    || candidates
+      .iter()
+      .any(|row| row.entry.policy_digest != request.policy_digest)
   {
     return Err(pool_invalid());
   }
   let mut ordered = candidates.to_vec();
   ordered.sort_by(|left, right| compare_phase_pool_entries(policy, &left.entry, &right.entry));
   let pass_digest = digest("phase-pool-selection-input", &(policy, request, &ordered, active));
-  let mut usage = BudgetUsage::default();
+  let mut usage = reserved_phase_pool_budget(policy, active)?;
   let mut projects = std::collections::BTreeMap::<ProjectId, usize>::new();
   for selection in active {
-    usage = reserve_phase_budget(usage, selection.entry.input.reservation, policy.budget).ok_or_else(pool_invalid)?;
     *projects.entry(selection.entry.project_id).or_default() += 1;
   }
   let mut selected = Vec::new();

@@ -120,7 +120,7 @@ pub use factory::artifacts::factory_candidate_deliverables::{
 pub use factory::artifacts::factory_candidate_publication::{
   FactoryCandidatePublication, FactoryCandidatePublicationAction, FactoryCandidatePublicationRequest,
   FactoryCandidatePublisher, FactoryPublicationFacts, FactoryPublicationReview, FactoryReviewBranchUpdate,
-  FactoryReviewState, FactoryReviewSummaryObservation, FactoryReviewSummaryWorker,
+  FactoryReviewState, FactoryReviewSummaryObservation, FactoryReviewSummaryWorker, FactoryReviewUpdateAdmission,
 };
 pub use factory::artifacts::factory_execution_input_publisher::{
   FactoryExecutionDocument, FactoryExecutionInputPublisher,
@@ -168,7 +168,7 @@ pub use factory::execution::factory_flow::{
   FactoryFlowInputPreparer, FactoryFlowRunner, FactoryScopedValidationService,
 };
 pub use factory::execution::factory_node::{
-  FactoryExecutionClock, FactoryFlowCoordinator, FactoryFlowStep, FactoryNodeCancellationStep,
+  FactoryActionSnapshot, FactoryExecutionClock, FactoryFlowCoordinator, FactoryFlowStep, FactoryNodeCancellationStep,
   FactoryNodeExecutionRequest, FactoryNodeExecutionStep, FactoryNodeExecutor, FactoryNodeOutboxEffect,
   FactoryNodeRunner, FactoryNodeStep, FactoryNodeTarget, FactoryScopedValidationCall, SystemFactoryExecutionClock,
   prepare_factory_flow_input,
@@ -263,7 +263,9 @@ pub use integrations::work_source_observation::{
 };
 pub use issues::issue_reporter::*;
 pub use issues::issue_workflow::*;
-pub use octacity_server_factory::FactoryPublicationRejection;
+pub use octacity_server_factory::{
+  FactoryPublicationPhase, FactoryPublicationPreparationFailure, FactoryPublicationRejection,
+};
 
 pub use octacity_server_domain::{BuildSourceMode, BuildSourceSelection, ProjectId, RetentionHoldVersion, Timestamp};
 pub use octacity_server_orchestrator::{AttemptState, BuildState};

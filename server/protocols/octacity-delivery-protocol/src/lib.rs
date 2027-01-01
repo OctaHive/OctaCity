@@ -16,6 +16,8 @@ pub const DELIVERY_PROTOCOL_VERSION: u16 = 1;
 pub const REVIEW_BRANCH_UPDATE_PROTOCOL_VERSION: u16 = 2;
 /// Delivery protocol version with separate branch and managed-comment observations.
 pub const REVIEW_SUMMARY_PROTOCOL_VERSION: u16 = 3;
+/// Delivery protocol version that can confirm an acknowledged PR by its exact identity.
+pub const PUBLICATION_CONFIRMATION_PROTOCOL_VERSION: u16 = 4;
 /// Complete JSON frame ceiling; Artifact bytes travel through protected handles.
 pub const MAX_DELIVERY_MESSAGE_BYTES: usize = 64 * 1024;
 /// Maximum size of one logical identifier, revision or protected handle.

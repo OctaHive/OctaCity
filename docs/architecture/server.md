@@ -169,8 +169,79 @@ cooldown immediately and drains an already running owner pass.
 
 `ServerRuntime::start_with_factory` accepts a trusted `FactoryRuntimeInstaller`.
 The installer receives runtime-owned PostgreSQL journals, ordinary Build storage,
-retained object storage and the approved toolchain snapshot. It supplies exact
-immutable executor bindings, Project-scoped capability availability, a trusted
+retained object storage, the approved toolchain snapshot and the configured
+reconciliation interval. A custom installer supplies `FactoryRuntimeResources::runs`
+to `FactoryCandidatePublicationAction::with_run_store`. The executor registry
+rejects installation without the write journal before a Flow can start.
+An installer using `HostedFactoryCandidatePublisher` also passes
+`FactoryRuntimeResources::reconciliation_poll_interval` to
+`with_factory_poll_interval` to reserve time for a later confirmation pass.
+A newly recorded Delivery acknowledgment can resume its exact node under one
+nonblocking successor claim. The runtime timer bounds the entire continuation,
+and the store checks the live fence under lock before committing its result.
+The claim's audit operation identifies this read-only ownership so a regular
+pass can replace it after an interrupted response or process restart. That pass
+still checks the original attempt deadline under the Run lock when storing a
+receipt or an observation failure. A pass that starts after expiry can settle
+the original stop under a live lease. PostgreSQL checks that lease using its
+clock under the Run lock before resolving acknowledged attempts or reading the
+transition history and rechecks it before committing. A lease that expires while
+waiting for the lock leaves the acknowledgment for the next owner.
+
+The built-in publication action checks the selected review and validation records
+in the snapshot already verified by the Run owner. An opaque handle keeps
+unrelated Run data private from plugins. Both review-record and legacy
+review-expiry bindings use this path. An admitted attempt reuses the Run
+owner's snapshot for observation and for stopping the operation, including
+after a timeout. Newly prepared inputs still pass through a fresh Run read
+before admission.
+
+The hosted publisher requires a Run handoff to update an existing PR. After
+staging the candidate, PostgreSQL verifies the current attempt and records the
+handoff before sending. The Run lock covers the bounded transfer of the complete
+frame, including the pipe flush. A cancellation recorded first prevents that
+transfer. If PostgreSQL loses the sending transaction, the retained handoff
+rejects cancellation, lease replacement and transitions under the original
+claim until the handoff is settled or its lease expires. The store checks the
+deadline before each poll of the command transfer, including when a previously
+blocked write becomes ready at expiry. The adapter command and cleanup still
+use the configured step, evidence and lease limits. The Run lock is released
+before awaiting the provider. Provider observation and the exact branch-head check remain part of
+rework recovery.
+
+A custom publisher that updates an existing PR implements `publish_rework` and
+uses the provided admission for the command handoff only. It prepares the
+command and reads the provider result outside that handoff. A publisher that
+implements only `publish` continues to support initial publication and receives
+a capability refusal for rework.
+
+An acknowledged rollback or a failure to obtain a connection for the write
+reservation proves that this caller sent no POST. If its lease ends before the
+checkpoint can be saved, a successor can confirm absence of the reservation
+and re-read the PR. An empty read after evidence expiry then records
+`validation_expired` when the Flow has that rejection outcome. Older Flows
+without it continue read-only recovery even with a recorded refusal before POST.
+When the initial publication had reserved a write and then proved it sent no
+command, PostgreSQL removes the exact reservation with the configured rejection
+or recovery checkpoint. If local staging rejects the candidate proof, the
+publisher reports it as a refusal before dispatch. The action settles that
+refusal directly using the rejection accepted by the frozen Flow schema.
+Directory access and input size failures retain their own safe reasons in
+publication recovery. A closed PR, conflict or provider rejection found by the
+follow-up read keeps that proof. A retained Flow without a matching rejection
+outcome records it in the recovery checkpoint and continues reading.
+Earlier unfinished publications receive
+a backfilled reservation and continue by read-back only. Expected conflicts return the
+PostgreSQL connection after rollback. An abandoned operation discards its
+connection when it cannot finish the transaction.
+Claim selection excludes active review handoffs before applying the batch
+limit and rechecks the locked batch in one statement to see admissions committed
+after selection began.
+Phase selection checks capacity using indexed active reservations. It loads
+Run history only for eligible candidates and their dependencies after checking
+handoffs and available capacity. Run controls reuse the count already validated
+during snapshot loading to enforce the same record limit.
+The installer supplies exact immutable executor bindings, Project-scoped capability availability, a trusted
 input preparer and dependency readiness. Duplicate executor bindings fail startup;
 logical node names never select an executor. Installation is bounded by the
 configured readiness timeout. Provider-specific context selection, protected task
@@ -1682,14 +1753,27 @@ Platform requirements use the shared closed OS and architecture types at the
 configuration boundary, so an unsupported spelling cannot be published and
 fail later during JobSpec derivation.
 
-PostgreSQL describes storage shape with keys, foreign keys, unique indexes,
-nullability, and row-local checks. It does not own lifecycle transitions,
-hierarchy validity, sequence allocation, or append-only policy through stored
-routines or triggers. Cross-row decisions stay in Rust store operations and
-are serialized with an explicit transaction isolation level, row lock, or
-transaction-scoped advisory lock. This keeps the same core behavior available
-to another store adapter while PostgreSQL remains responsible for durable
-atomicity and structural integrity.
+PostgreSQL defines storage shape with keys, foreign keys, unique indexes,
+nullability, and row-local checks. Rust store operations own lifecycle
+decisions, hierarchy validity, sequence allocation, and append-only policy.
+They serialize cross-row decisions with transaction isolation, row locks, or
+transaction-scoped advisory locks. This keeps the core behavior available to
+other store adapters.
+
+Factory uses PostgreSQL triggers where older writers need the same transactional
+guarantees. They maintain the active phase reservation projection from the
+selection and Run journals. A deferred constraint checks the deadline of a new
+profiled Build intent at commit, including for a retry without a phase queue.
+The check reads profile and deadline metadata without rewriting the retained
+Build intent bytes.
+
+For Call diagnostics, PostgreSQL bounds the page of external attempts before
+joining their Build intents. The query projects the execution profile, selected
+Role Profile, Context, and permissions. It reversibly escapes NUL in a working
+copy and restores the original values in the projected JSON. The store streams
+this metadata and computes the Context and permission digests in Rust. The
+original Flow payload stays in the journal and the REST response exposes safe
+provenance and digests.
 
 Pipeline dependency policy is a typed immutable Pipeline value. A terminal
 Job mutation locks its Build and Attempt and loads the complete persisted Job

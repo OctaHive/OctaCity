@@ -699,7 +699,7 @@ pub enum StoreInputError {
 /// Backend-neutral failure from an authoritative atomic operation.
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum StoreError {
-  /// Ordinary dispatch waits for capacity without changing its immutable intent.
+  /// Dispatch or phase selection is temporarily unable to reserve execution capacity.
   #[error("execution capacity is unavailable")]
   CapacityUnavailable,
   /// Identical Project text inputs are already being prepared under a live owner lease.

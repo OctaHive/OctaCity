@@ -328,6 +328,7 @@ pub(crate) struct FactoryConfigurationMemoryState {
   pub(crate) evidence: BTreeSet<String>,
   pub(crate) audit: BTreeSet<RecordedManagementAuditFact>,
   pub(crate) factory_runs: BTreeMap<octacity_server_factory::FactoryRunId, StoredFactoryRun>,
+  pub(crate) review_handoffs: BTreeSet<octacity_server_factory::FactoryRunId>,
   pub(crate) unavailable_factory_snapshots: BTreeSet<octacity_server_factory::FactoryRunId>,
   pub(crate) unavailable_outbox_attempts: BTreeSet<FactoryDigest>,
   pub(crate) removed_outbox_on_settlement: BTreeSet<FactoryDigest>,

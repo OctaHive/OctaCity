@@ -302,6 +302,7 @@ impl FactoryNodeBuildOutputSource for Execution {
     }) {
       return Ok(FactoryNodeBuildOutputObservation::Verified(Box::new(outputs)));
     }
+    let fresh_until = builds.artifact_retained_until();
     let wire: serde_json::Value = serde_json::from_slice(&causality.input).unwrap();
     let schema = self.result_schema(profile.node.clone());
     let report = self.reports.get(&profile.node).cloned().unwrap_or_else(|| {
@@ -336,6 +337,7 @@ impl FactoryNodeBuildOutputSource for Execution {
         &request,
         requirement,
         FactoryDigest::content_sha256(&documents[0].bytes),
+        fresh_until,
       ) {
         value
       } else if requirement.output_kind() == EvidenceOutputKind::Artifact {
@@ -343,7 +345,7 @@ impl FactoryNodeBuildOutputSource for Execution {
       } else if requirement.kind() == &key("terminal_resolution") {
         serde_json::json!({"accepted":false,"outcome":"unresolved"})
       } else if requirement.kind() == &key("execution_facts") {
-        serde_json::json!({"outcome":"observed","candidate_revision":request.subject.exact().unwrap().base_revision(),"report_digest":FactoryDigest::content_sha256(&documents[0].bytes),"fresh_until":10000,"requirements_evidence":[]})
+        serde_json::json!({"outcome":"observed","candidate_revision":request.subject.exact().unwrap().base_revision(),"report_digest":FactoryDigest::content_sha256(&documents[0].bytes),"fresh_until":fresh_until,"requirements_evidence":[]})
       } else {
         self.facts[&profile.node].clone()
       };
@@ -377,7 +379,7 @@ impl FactoryNodeBuildOutputSource for Execution {
           ..Default::default()
         },
         verified_at: builds.created_at,
-        fresh_until: at(10000),
+        fresh_until,
       },
     )))
   }
@@ -388,6 +390,7 @@ pub(crate) fn fixture_capture_or_validation_value(
   request: &CreateFactoryBuild,
   requirement: &EvidenceRequirement,
   report_digest: FactoryDigest,
+  fresh_until: octacity_server_domain::Timestamp,
 ) -> Option<serde_json::Value> {
   let c = request.causality.as_ref();
   let wire: serde_json::Value = serde_json::from_slice(&c.input).unwrap();
@@ -395,14 +398,14 @@ pub(crate) fn fixture_capture_or_validation_value(
   match requirement.kind().as_str() {
     "candidate_facts" => Some(
       serde_json::json!({"candidate_revision":format!("implementation-{}",c.node_attempt_id),
-      "candidate_digest":FactoryDigest::from_bytes([11;32]),"input_digest":c.input_digest,"fresh_until":10000}),
+      "candidate_digest":FactoryDigest::from_bytes([11;32]),"input_digest":c.input_digest,"fresh_until":fresh_until}),
     ),
     "code_review_facts" | "classification_facts" => Some(serde_json::json!({"accepted":true,
-      "input_digest":c.input_digest,"report_digest":report_digest,"fresh_until":10000})),
+      "input_digest":c.input_digest,"report_digest":report_digest,"fresh_until":fresh_until})),
     "validation_facts" => Some(
       serde_json::json!({"accepted":true,"input_digest":c.input_digest,"report_digest":report_digest,
       "candidate_revision":input["candidate_revision"],"candidate_digest":input["candidate_digest"],
-      "protected_inventory":input["protected_inventory"],"covered_classes":input["classes"],"fresh_until":10000}),
+      "protected_inventory":input["protected_inventory"],"covered_classes":input["classes"],"fresh_until":fresh_until}),
     ),
     "change-set.bundle" | "change-set-manifest.json" => {
       Some(serde_json::json!({"fixture":"opaque immutable candidate Artifact"}))
@@ -2240,6 +2243,7 @@ fn append_request(
     claim_id: claim.id,
     owner: claim.owner.clone(),
     fence: claim.claim.fence(),
+    release_publication_write: None,
     committed_at: time,
     next_run: FactoryRun::restore(
       snapshot.run.id(),

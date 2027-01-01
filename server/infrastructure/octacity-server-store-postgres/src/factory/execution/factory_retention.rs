@@ -255,6 +255,8 @@ async fn delete_metadata_page(
     "WITH selected AS (SELECT ctid FROM factory_flow_profile_selections WHERE run_id=$1 ORDER BY ctid LIMIT $2) DELETE FROM factory_flow_profile_selections WHERE ctid IN (SELECT ctid FROM selected)",
     "WITH selected AS (SELECT ctid FROM factory_flow_inputs WHERE run_id = $1 AND NOT EXISTS (SELECT 1 FROM factory_flow_records WHERE factory_flow_records.run_id = factory_flow_inputs.run_id AND factory_flow_records.input_digest = factory_flow_inputs.id) AND NOT EXISTS (SELECT 1 FROM factory_flow_build_intents WHERE factory_flow_build_intents.run_id = factory_flow_inputs.run_id AND factory_flow_build_intents.input_digest = factory_flow_inputs.id) ORDER BY ctid LIMIT $2) DELETE FROM factory_flow_inputs WHERE ctid IN (SELECT ctid FROM selected)",
     "WITH selected AS (SELECT ctid FROM factory_flow_incoming WHERE run_id = $1 ORDER BY ctid LIMIT $2) DELETE FROM factory_flow_incoming WHERE ctid IN (SELECT ctid FROM selected)",
+    "WITH selected AS (SELECT entry_id FROM factory_phase_pool_active_reservations WHERE run_id = $1 ORDER BY entry_id LIMIT $2) \
+     DELETE FROM factory_phase_pool_active_reservations reservation USING selected WHERE reservation.entry_id = selected.entry_id",
     "WITH selected AS (SELECT ctid FROM factory_phase_pool_selections WHERE run_id = $1 ORDER BY ctid LIMIT $2) DELETE FROM factory_phase_pool_selections WHERE ctid IN (SELECT ctid FROM selected)",
     "WITH selected AS (SELECT ctid FROM factory_phase_pool_entries WHERE run_id = $1 ORDER BY ctid LIMIT $2) DELETE FROM factory_phase_pool_entries WHERE ctid IN (SELECT ctid FROM selected)",
     "WITH selected AS (SELECT ctid FROM factory_run_current WHERE run_id = $1 ORDER BY ctid LIMIT $2) \
@@ -264,6 +266,8 @@ async fn delete_metadata_page(
      DELETE FROM factory_outbox_records USING selected WHERE factory_outbox_records.id = selected.id",
     "WITH selected AS (SELECT ctid FROM factory_review_publication_checkpoints WHERE run_id = $1 ORDER BY ctid LIMIT $2) \
      DELETE FROM factory_review_publication_checkpoints WHERE ctid IN (SELECT ctid FROM selected)",
+    "WITH selected AS (SELECT run_id FROM factory_review_update_handoffs WHERE run_id = $1 LIMIT $2) \
+     DELETE FROM factory_review_update_handoffs USING selected WHERE factory_review_update_handoffs.run_id = selected.run_id",
     "WITH selected AS (SELECT ctid FROM factory_outbox_write_reservations WHERE run_id = $1 \
      AND NOT EXISTS (SELECT 1 FROM factory_outbox_records WHERE run_id = $1) ORDER BY ctid LIMIT $2) \
      DELETE FROM factory_outbox_write_reservations WHERE ctid IN (SELECT ctid FROM selected)",
@@ -275,6 +279,11 @@ async fn delete_metadata_page(
      DELETE FROM factory_artifact_references WHERE ctid IN (SELECT ctid FROM selected)",
     "WITH selected AS (SELECT ctid FROM factory_node_attempt_completions WHERE run_id = $1 ORDER BY ctid LIMIT $2) \
      DELETE FROM factory_node_attempt_completions WHERE ctid IN (SELECT ctid FROM selected)",
+    "WITH selected AS (SELECT reservation.attempt_id FROM factory_node_attempts AS node \
+       JOIN factory_publication_write_reservations AS reservation ON reservation.attempt_id = node.id \
+       WHERE node.run_id = $1 ORDER BY reservation.attempt_id LIMIT $2) \
+     DELETE FROM factory_publication_write_reservations AS reservation USING selected \
+     WHERE reservation.attempt_id = selected.attempt_id",
     "WITH selected AS (SELECT node.ctid FROM factory_node_attempts AS node \
        WHERE node.run_id = $1 \
          AND NOT EXISTS (SELECT 1 FROM factory_flow_runs AS child WHERE child.parent_node_attempt_id = node.id) \

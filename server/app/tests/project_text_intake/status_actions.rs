@@ -223,6 +223,8 @@ fn resources(store: Arc<PostgresStore>, pool: sqlx::PgPool) -> octacity_server::
   ))
   .unwrap();
   octacity_server::FactoryRuntimeResources {
+    reconciliation_poll_interval: std::time::Duration::ZERO,
+    delivery_staging_slots: Arc::new(tokio::sync::Semaphore::new(4)),
     local_effects: octacity_server_application::FactoryReporterWorkerSettings::new(
       "test-local-effects".parse().unwrap(),
       1000,

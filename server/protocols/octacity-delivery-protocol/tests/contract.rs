@@ -82,6 +82,56 @@ fn delivery_observation_must_match_the_exact_accepted_scope_and_remote_head() {
 }
 
 #[test]
+fn a_pre_write_timeout_cannot_describe_a_pull_request_write() {
+  use octacity_delivery_protocol::decode_response;
+
+  let request = decode_request(include_bytes!("../fixtures/publish-v1.json")).unwrap();
+  for (phase, allowed) in [
+    ("create_pull_request", false),
+    ("update_pull_request", false),
+    ("read_pull_request", true),
+    ("push_branch", true),
+  ] {
+    let reply = serde_json::json!({
+      "protocol_version": 1, "request_id": "request-1",
+      "outcome": {"status": "failure", "payload": {"class": {"before_write_timeout": phase}}}
+    });
+    let wire = serde_json::to_vec(&reply).unwrap();
+    assert_eq!(decode_response(&wire, &request).is_ok(), allowed, "{phase}");
+  }
+}
+
+#[test]
+fn a_write_acknowledgment_is_correlated_and_cannot_answer_an_observe_request() {
+  use octacity_delivery_protocol::{Command, Request, decode_response};
+
+  let request = decode_request(include_bytes!("../fixtures/publish-v1.json")).unwrap();
+  let Command::Publish(intent) = &request.command else {
+    unreachable!()
+  };
+  let mut response = serde_json::json!({
+    "protocol_version": request.protocol_version,
+    "request_id": request.request_id,
+    "outcome": {"status":"write_accepted", "payload": {
+      "delivery_id": intent.delivery_id, "review_identity": "23"
+    }}
+  });
+  let decode =
+    |response: &serde_json::Value, request: &Request| decode_response(&serde_json::to_vec(response).unwrap(), request);
+  assert!(decode(&response, &request).is_ok());
+  let observe = Request {
+    command: Command::Observe(intent.clone()),
+    ..request.clone()
+  };
+  assert!(decode(&response, &observe).is_err());
+  response["outcome"]["payload"]["delivery_id"] = serde_json::json!("e".repeat(64));
+  assert!(decode(&response, &request).is_err());
+  response["outcome"]["payload"]["delivery_id"] = serde_json::json!(intent.delivery_id);
+  response["outcome"]["payload"]["review_identity"] = serde_json::json!("https://unrelated.invalid/pull/23");
+  assert!(decode(&response, &request).is_err());
+}
+
+#[test]
 fn a_write_adapter_must_advertise_observe_before_retry_and_the_delivery_credential_class() {
   use octacity_delivery_protocol::AdapterManifest;
   let value = serde_json::json!({

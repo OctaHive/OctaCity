@@ -42,8 +42,9 @@ fn reconciler_retains_missing_execution_for_run_details_without_retrying_or_repl
     let worker = make_worker();
     let shutdown = FactoryReconciliationShutdown::new();
     let started = worker.run_once(time(10), time(20), &shutdown).await.unwrap();
-    assert_eq!(started.actions_committed, 1);
+    assert_eq!(started.failed, 0);
     let before = store.factory_run_snapshot(fixture.admission.run.id()).await.unwrap();
+    assert_eq!(before.flow.attempts.len(), 1);
     let transient = worker.run_once(time(10), time(20), &shutdown).await.unwrap();
     assert_eq!(transient.failed, 1);
     assert_eq!(
@@ -301,10 +302,11 @@ fn cancellation_retains_its_first_missing_execution_reason_until_recovery_and_a_
         .run_once(time(10), time(50), &shutdown)
         .await
         .unwrap()
-        .actions_committed,
-      1
+        .failed,
+      0
     );
     let before = store.factory_run_snapshot(fixture.admission.run.id()).await.unwrap();
+    assert_eq!(before.flow.attempts.len(), 1);
     crate::ManagementCommandUseCase::execute_management_command(
       &crate::FactoryControlHandlers::new(store.clone()),
       &crate::factory::admission::tests::factory_admission_tests::context(),

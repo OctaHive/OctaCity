@@ -260,6 +260,9 @@ pub struct FactoryRunSummaryDiagnostics {
   /// All affected attempts also expose their wait reason through node diagnostics.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub execution_unavailable: Option<FactoryRunNodeSummary>,
+  /// First active publication recovering an uncertain result in stable node order.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub publication_recovery: Option<FactoryRunPublicationRecovery>,
   /// Frozen input contract rejected the selected data before a node attempt was created.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub input_rejection: Option<crate::FactoryFlowInputRejection>,
@@ -272,6 +275,46 @@ pub struct FactoryRunSummaryDiagnostics {
   /// Latest escalation identity without private reason text.
   pub escalation: Option<octacity_server_factory::EscalationId>,
 }
+
+/// Safe diagnostics while the Run checks the result of an interrupted publication.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FactoryRunPublicationRecovery {
+  /// Exact active attempt for navigation.
+  pub node_attempt_id: octacity_server_factory::NodeAttemptId,
+  /// Configured step owning the publication.
+  pub node: FactoryKey,
+  /// Applicable timeout phase, when the interrupted call reported a timeout.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub phase: Option<octacity_server_factory::FactoryPublicationPhase>,
+  /// Local preparation failure reported before the adapter was invoked.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub preparation_failure: Option<octacity_server_factory::FactoryPublicationPreparationFailure>,
+}
+
+impl FactoryRunPublicationRecovery {
+  /// Projects only the current public reason, leaving write evidence in the private checkpoint.
+  #[must_use]
+  pub fn from_action(
+    node_attempt_id: octacity_server_factory::NodeAttemptId,
+    node: FactoryKey,
+    recovery: &crate::FactoryActionRecovery,
+  ) -> Option<Self> {
+    let (phase, preparation_failure) = match recovery.diagnostic_rejection() {
+      octacity_server_factory::FlowResultRejection::PublicationTimedOut { phase } => (Some(*phase), None),
+      octacity_server_factory::FlowResultRejection::PublicationPreparationFailed { failure } => (None, Some(*failure)),
+      octacity_server_factory::FlowResultRejection::PublicationUnconfirmed => (None, None),
+      _ => return None,
+    };
+    Some(Self {
+      node_attempt_id,
+      node,
+      phase,
+      preparation_failure,
+    })
+  }
+}
+
 /// Allowlisted result of a completed root Flow, without private result content.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
@@ -716,10 +759,26 @@ impl FactoryRunSummaryDiagnostics {
       ))
     });
     let active_node_count = active.len() as u64;
-    let execution_unavailable = active
+    let lifecycle = snapshot
+      .lifecycle_checkpoints
       .iter()
-      .find(|node| snapshot.execution_unavailable(node.id))
-      .cloned();
+      .find(|row| row.id == snapshot.current.lifecycle_checkpoint_id);
+    let active_lifecycle = lifecycle.filter(|_| !snapshot.run.state().is_terminal());
+    let execution_unavailable = active_lifecycle.and_then(|checkpoint| {
+      active
+        .iter()
+        .find(|node| checkpoint.unavailable_executions.contains(&node.id))
+        .cloned()
+    });
+    let publication_recovery = active_lifecycle.and_then(|checkpoint| {
+      active.iter().find_map(|node| {
+        FactoryRunPublicationRecovery::from_action(
+          node.id,
+          node.node.clone(),
+          checkpoint.recovering_actions.get(&node.id)?,
+        )
+      })
+    });
     active.truncate(MAX_FACTORY_RUN_SUMMARY_NODES);
     let usage = snapshot
       .budgets
@@ -855,17 +914,10 @@ impl FactoryRunSummaryDiagnostics {
         .collect(),
       failure_context,
       execution_failure,
-      input_rejection: snapshot
-        .lifecycle_checkpoints
-        .iter()
-        .find(|row| row.id == snapshot.current.lifecycle_checkpoint_id)
-        .and_then(|row| row.input_rejection.clone()),
+      input_rejection: lifecycle.and_then(|row| row.input_rejection.clone()),
       execution_unavailable,
-      flow_failure: snapshot
-        .lifecycle_checkpoints
-        .iter()
-        .find(|row| row.id == snapshot.current.lifecycle_checkpoint_id)
-        .and_then(|row| row.flow_failure.clone()),
+      publication_recovery,
+      flow_failure: lifecycle.and_then(|row| row.flow_failure.clone()),
       completion,
       base_revision: snapshot
         .work

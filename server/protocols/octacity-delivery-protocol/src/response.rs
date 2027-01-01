@@ -22,6 +22,14 @@ pub enum Outcome {
   Observed(Box<DeliveryReceipt>),
   /// Owned review exists but requires metadata repair before publication is complete.
   RepairRequired(Box<DeliveryReceipt>),
+  /// The forge accepted PR creation or repair. A separate read supplies the receipt.
+  WriteAccepted {
+    /// Exact original publication identity.
+    delivery_id: String,
+    /// Existing PR amended by a repair. Creation can return without a PR number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review_identity: Option<String>,
+  },
   /// This operation received acknowledgment for advancing the original review branch.
   ReviewBranchUpdated(Box<ReviewBranchUpdateReceipt>),
   /// The original PR contains the exact verified commit, with separate summary evidence.
@@ -48,19 +56,78 @@ pub enum FailureClass {
   Permanent,
   /// Remote unavailability or unknown response; observe before retry.
   Transient,
+  /// Publication stopped before any PR POST or PATCH. Read before dispatching again.
+  BeforeWriteTransient,
   /// Original operation was cancelled.
   Cancelled,
   /// Framing or normalized provider response violated its contract.
   ProtocolFault,
+  /// Active publication phase returned to a host observing a timeout.
+  Timeout(PublicationPhase),
+  /// A timeout during publication before the adapter sent any PR POST or PATCH.
+  BeforeWriteTimeout(PublicationPhase),
 }
+
+impl FailureClass {
+  /// Whether this outcome is a cooperative shutdown diagnostic.
+  #[must_use]
+  pub const fn is_timeout(self) -> bool {
+    matches!(self, Self::Timeout(_) | Self::BeforeWriteTimeout(_))
+  }
+}
+
+/// A host opts into receiving the active phase during cooperative shutdown.
+pub const DELIVERY_TIMEOUT_DIAGNOSTIC_ENV: &str = "OCTACITY_DELIVERY_TIMEOUT_DIAGNOSTIC";
+
+/// A host opts into receiving a write acknowledgment before read-back.
+pub const DELIVERY_WRITE_ACK_ENV: &str = "OCTACITY_DELIVERY_WRITE_ACK";
+
+/// A host opts into precise pre-write timeouts and retry delays beyond the legacy bound.
+pub const DELIVERY_RECOVERY_DETAILS_ENV: &str = "OCTACITY_DELIVERY_RECOVERY_DETAILS";
+
+/// Largest delay accepted by a host using the legacy Delivery response contract.
+pub const MAX_LEGACY_DELIVERY_RETRY_MILLIS: u64 = 3_600_000;
+
+/// A verified process host owns containment for Delivery and its subprocesses.
+pub const DELIVERY_HOST_CONTAINS_PROCESSES_ENV: &str = "OCTACITY_DELIVERY_HOST_CONTAINS_PROCESSES";
+
+/// Closed publication operations. Never contains a URL, ref, Git output or provider response.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PublicationPhase {
+  /// Preparing or verifying the local candidate.
+  PrepareCandidate,
+  /// Fetching the pinned base commit into the private scratch repository.
+  FetchBase,
+  /// Reading the base ref from the forge API.
+  ReadBaseRef,
+  /// Reading the candidate ref from the forge API.
+  ReadCandidateRef,
+  /// Reading pull request metadata from the forge API.
+  ReadPullRequest,
+  /// Pushing the verified candidate branch using the retained lease.
+  PushBranch,
+  /// Creating the pull request.
+  CreatePullRequest,
+  /// Updating the existing pull request's managed metadata.
+  UpdatePullRequest,
+}
+impl PublicationPhase {
+  /// Whether this phase can have sent a pull request POST or PATCH.
+  #[must_use]
+  pub const fn writes_pull_request(self) -> bool {
+    matches!(self, Self::CreatePullRequest | Self::UpdatePullRequest)
+  }
+}
+
 /// Failure projection intentionally has no free-form diagnostic field.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Failure {
   /// Provider-independent classification.
   pub class: FailureClass,
-  /// Optional retry hint; consuming policy still enforces its own bounds.
-  pub retry_after_millis: Option<u32>,
+  /// Optional retry hint in milliseconds, bounded by the consuming operation's deadline.
+  pub retry_after_millis: Option<u64>,
 }
 /// External review state observed from the provider, not inferred from a model.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -108,7 +175,7 @@ pub struct DeliveryReceipt {
   pub target: TargetPolicy,
   /// Actual published candidate branch, distinct from review state.
   pub branch_reference: String,
-  /// Actual current remote branch head.
+  /// Exact remote head. A numbered confirmation of a merged PR can use its retained head after branch deletion.
   pub remote_head: String,
   /// Existing review, or None for an observed partially completed delivery.
   pub review: Option<ReviewReference>,
@@ -211,10 +278,41 @@ impl Response {
     )
     .map_err(|_| ProtocolError::Invalid)?;
     match (&request.command, &self.outcome) {
-      (_, Outcome::Failure(failure)) if failure.retry_after_millis.is_none_or(|delay| delay <= 3_600_000) => Ok(()),
-      (Command::Observe(_), Outcome::Absent) => Ok(()),
+      (command, Outcome::Failure(failure))
+        if matches!(
+          failure.class,
+          FailureClass::BeforeWriteTransient | FailureClass::BeforeWriteTimeout(_)
+        ) =>
+      {
+        if matches!(command, Command::Publish(_))
+          && !matches!(failure.class, FailureClass::BeforeWriteTimeout(phase) if phase.writes_pull_request())
+        {
+          Ok(())
+        } else {
+          Err(ProtocolError::Invalid)
+        }
+      }
+      (_, Outcome::Failure(_)) => Ok(()),
+      (Command::Observe(_) | Command::ConfirmPublication { .. }, Outcome::Absent) => Ok(()),
       (Command::ObserveReviewBranchUpdate(_) | Command::ObserveReviewBranch(_), Outcome::Absent) => Ok(()),
       (Command::Observe(intent), Outcome::Observed(receipt)) => receipt.validate_for(intent),
+      (
+        Command::ConfirmPublication {
+          intent,
+          review_identity,
+        },
+        Outcome::Observed(receipt),
+      ) => {
+        receipt.validate_for(intent)?;
+        if receipt
+          .review
+          .as_ref()
+          .is_none_or(|review| &review.identity != review_identity)
+        {
+          return Err(ProtocolError::Invalid);
+        }
+        Ok(())
+      }
       (Command::Observe(intent), Outcome::RepairRequired(receipt)) => {
         receipt.validate_for(intent)?;
         if receipt
@@ -234,6 +332,18 @@ impl Response {
           .is_none_or(|review| review.state == ReviewState::Closed)
         {
           return Err(ProtocolError::Invalid);
+        }
+        Ok(())
+      }
+      (
+        Command::Publish(intent),
+        Outcome::WriteAccepted {
+          delivery_id,
+          review_identity,
+        },
+      ) if delivery_id == &intent.delivery_id => {
+        if let Some(identity) = review_identity {
+          validate_review_identity(identity)?;
         }
         Ok(())
       }
@@ -289,13 +399,9 @@ impl DeliveryReceipt {
       return Err(ProtocolError::Invalid);
     }
     if let Some(review) = &self.review {
-      field(&review.identity)?;
+      validate_review_identity(&review.identity)?;
       field(&review.base)?;
-      if !review
-        .identity
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:".contains(&byte))
-        || review.head != intent.candidate_revision
+      if review.head != intent.candidate_revision
         || (review.state != ReviewState::MergedExternally && review.base != intent.base_revision)
       {
         return Err(ProtocolError::Invalid);
@@ -303,4 +409,15 @@ impl DeliveryReceipt {
     }
     Ok(())
   }
+}
+
+fn validate_review_identity(identity: &str) -> Result<(), ProtocolError> {
+  field(identity)?;
+  if !identity
+    .bytes()
+    .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:".contains(&byte))
+  {
+    return Err(ProtocolError::Invalid);
+  }
+  Ok(())
 }

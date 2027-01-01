@@ -930,7 +930,32 @@ async fn completed_retention_removes_derived_action_bodies_and_checkpoint_in_bou
     .execute(&database.pool)
     .await
     .unwrap();
+  let attempt = octacity_server_factory::NodeAttemptId::from_uuid(uuid(500)).unwrap();
+  sqlx::query(
+    "INSERT INTO factory_node_attempts \
+     (id,run_id,flow_run_id,workflow_cycle_id,node_key,attempt_number,node_kind,input_digest,node_attempt,created_at) \
+     VALUES($1,$2,$2,$2,'publish',1,'trusted_action',decode(repeat('32',32),'hex'),'{}',to_timestamp(0))",
+  )
+  .bind(attempt.as_uuid())
+  .bind(run_id(3).as_uuid())
+  .execute(&database.pool)
+  .await
+  .unwrap();
+  sqlx::query("INSERT INTO factory_publication_write_reservations (attempt_id,fence,reservation_id) VALUES ($1,$2,$3)")
+    .bind(attempt.as_uuid())
+    .bind(vec![3_u8; 32])
+    .bind(vec![4_u8; 32])
+    .execute(&database.pool)
+    .await
+    .unwrap();
   let store = PostgresStore::new(database.pool.clone());
+  let observation_deadline = (database.future_times().await)(0);
+  assert!(
+    store
+      .factory_publication_write_reserved(run_id(3), attempt, observation_deadline)
+      .await
+      .unwrap()
+  );
   let owner = WorkerOwner::new("action-retention").unwrap();
   let operation = FactoryDigest::from_bytes([61; 32]);
   let checkpoint = FactoryReviewPublicationCheckpoint {
@@ -961,6 +986,12 @@ async fn completed_retention_removes_derived_action_bodies_and_checkpoint_in_bou
     }
   }
   assert!(complete);
+  assert!(
+    !store
+      .factory_publication_write_reserved(run_id(3), attempt, observation_deadline)
+      .await
+      .unwrap()
+  );
   assert_eq!(
     store
       .factory_review_publication_checkpoint(run_id(3), operation)

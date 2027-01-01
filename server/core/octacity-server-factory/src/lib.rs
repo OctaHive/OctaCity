@@ -11,8 +11,8 @@ mod build_limit_conflict;
 pub use build_limit_conflict::{FactoryBuildLimitConflict, FactoryBuildOutputLimit};
 
 pub use flow::{
-  CredentialCheckFailure, EnvironmentPreparationFailure, FactoryPublicationRejection, FlowPreparationFailure,
-  PUBLISH_CANDIDATE_ACTION,
+  CredentialCheckFailure, EnvironmentPreparationFailure, FactoryPublicationPhase, FactoryPublicationPreparationFailure,
+  FactoryPublicationRejection, FlowPreparationFailure, PUBLISH_CANDIDATE_ACTION,
 };
 pub use flow::{
   FlowIssueOutcomeLocation, FlowIssuePresentation, FlowIssuePresentationViolation, FlowIssueReferenceBinding,

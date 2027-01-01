@@ -1,5 +1,5 @@
 //! Fenced execution of configured nodes over one common append-only journal.
-use crate::ApplicationError;
+use crate::{ApplicationError, FactoryReconciliationError};
 use async_trait::async_trait;
 use octacity_server_domain::Timestamp;
 use octacity_server_factory::*;
@@ -34,6 +34,20 @@ pub struct FactoryNodeTarget {
   pub cycle_id: WorkflowCycleId,
   /// Operator-defined node key.
   pub node: FactoryKey,
+}
+
+/// Owner-verified proof view shared with built-in actions.
+/// Generic plugins cannot inspect the Run's other inputs or journal.
+#[derive(Clone, Copy)]
+pub struct FactoryActionSnapshot<'a>(pub(crate) &'a FactoryRunSnapshot);
+
+#[cfg(any(test, feature = "test-support"))]
+impl<'a> FactoryActionSnapshot<'a> {
+  /// Supplies a frozen owner snapshot to an application contract test.
+  #[must_use]
+  pub fn fixture(snapshot: &'a FactoryRunSnapshot) -> Self {
+    Self(snapshot)
+  }
 }
 /// Frozen request supplied only after its input and attempt have been committed.
 pub struct FactoryNodeExecutionRequest<'a> {
@@ -81,6 +95,20 @@ pub enum FactoryNodeExecutionStep {
   Waiting {
     /// Exact ordinary execution to retain, when execution uses a Build.
     execution: Option<Box<FlowBuildExecution>>,
+  },
+  /// A trusted action has an unknown outcome and can reconcile the same attempt.
+  RecoveringAction {
+    /// Evidence and scheduling retained for the next observation.
+    recovery: FactoryActionRecovery,
+    /// A proved pre-write failure can release this exact reservation with the checkpoint.
+    release: Option<octacity_server_store::FactoryPublicationWriteClaim>,
+  },
+  /// The configured action rejected publication before dispatch.
+  PublicationRejectedBeforeWrite {
+    /// Semantic failure of the exact attempt.
+    record: Box<FlowNodeRecord>,
+    /// Remove the exact write reservation together with this outcome.
+    release: octacity_server_store::FactoryPublicationWriteClaim,
   },
   /// The ordinary execution is confirmed stopped without verified consumption.
   StoppedWithoutUsage {
@@ -155,6 +183,11 @@ pub enum FactoryScopedValidationCall {
 /// Installed execution capabilities for closed primitive kinds, independent of phase names.
 #[async_trait]
 pub trait FactoryNodeExecutor: Send + Sync {
+  /// Validates required dependencies before advertising this executor.
+  fn validate_installation(&self) -> Result<(), ApplicationError> {
+    Ok(())
+  }
+
   /// Starts or reads a runner that the admitted Flow binds to a current Tester lease.
   async fn scoped_validation(
     &self,
@@ -171,11 +204,43 @@ pub trait FactoryNodeExecutor: Send + Sync {
     request: FactoryNodeExecutionRequest<'_>,
     requested_at: Timestamp,
   ) -> Result<FactoryNodeCancellationStep, ApplicationError>;
+
+  /// Stops the existing operation using the Run snapshot that selected it.
+  async fn cancel_in_snapshot(
+    &self,
+    request: FactoryNodeExecutionRequest<'_>,
+    requested_at: Timestamp,
+    _snapshot: FactoryActionSnapshot<'_>,
+  ) -> Result<FactoryNodeCancellationStep, ApplicationError> {
+    self.cancel(request, requested_at).await
+  }
   /// Observes the exact persisted operation; adapters must use stable identities before side effects.
   async fn observe(
     &self,
     request: FactoryNodeExecutionRequest<'_>,
   ) -> Result<FactoryNodeExecutionStep, ApplicationError>;
+
+  /// Continues the original action under its retained recovery state.
+  async fn observe_recovery(
+    &self,
+    request: FactoryNodeExecutionRequest<'_>,
+    _recovery: &FactoryActionRecovery,
+  ) -> Result<FactoryNodeExecutionStep, ApplicationError> {
+    self.observe(request).await
+  }
+
+  /// Observes against the same authoritative Run snapshot that selected the attempt.
+  async fn observe_in_snapshot(
+    &self,
+    request: FactoryNodeExecutionRequest<'_>,
+    recovery: Option<&FactoryActionRecovery>,
+    _snapshot: FactoryActionSnapshot<'_>,
+  ) -> Result<FactoryNodeExecutionStep, ApplicationError> {
+    match recovery {
+      Some(recovery) => self.observe_recovery(request, recovery).await,
+      None => self.observe(request).await,
+    }
+  }
 }
 /// One bounded owner reconciliation result.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -188,6 +253,32 @@ pub enum FactoryNodeStep {
   ExecutionStopped,
   /// Exact accepted result; configured transitions can now consume it.
   Completed(Box<FlowNodeRecord>),
+}
+
+pub(super) enum NodeReconciliation {
+  Step(FactoryNodeStep),
+  Confirm(Box<PublicationConfirmation>),
+}
+
+impl From<FactoryNodeStep> for NodeReconciliation {
+  fn from(step: FactoryNodeStep) -> Self {
+    Self::Step(step)
+  }
+}
+
+impl NodeReconciliation {
+  pub(super) fn into_step(self) -> FactoryNodeStep {
+    match self {
+      Self::Step(step) => step,
+      Self::Confirm(_) => FactoryNodeStep::Waiting,
+    }
+  }
+}
+
+pub(super) struct PublicationConfirmation {
+  pub(super) claim: ClaimFactoryRun,
+  pub(super) target: FactoryNodeTarget,
+  pub(super) attempt: NodeAttemptId,
 }
 /// Prepares input only from immutable incoming data, Work or retained predecessor results.
 pub fn prepare_factory_flow_input(
@@ -294,7 +385,30 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
     input: Option<FlowNodeInput>,
     at: Timestamp,
   ) -> Result<FactoryNodeStep, ApplicationError> {
+    Ok(self.run_step(run, claim_id, target, input, at).await?.into_step())
+  }
+
+  pub(super) async fn run_step(
+    &self,
+    run: FactoryRunId,
+    claim_id: FactoryDigest,
+    target: FactoryNodeTarget,
+    input: Option<FlowNodeInput>,
+    at: Timestamp,
+  ) -> Result<NodeReconciliation, ApplicationError> {
     let snapshot = self.store.factory_run_snapshot(run).await?;
+    self.run_loaded(&snapshot, claim_id, target, input, at, None).await
+  }
+
+  pub(super) async fn run_loaded(
+    &self,
+    snapshot: &FactoryRunSnapshot,
+    claim_id: FactoryDigest,
+    target: FactoryNodeTarget,
+    input: Option<FlowNodeInput>,
+    at: Timestamp,
+    confirm_attempt: Option<NodeAttemptId>,
+  ) -> Result<NodeReconciliation, ApplicationError> {
     let mut at = self.current_time(at)?;
     let claim = snapshot
       .current_claim
@@ -322,7 +436,7 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
       .iter()
       .find(|row| row.id() == target.cycle_id && row.flow_run_id() == flow.id())
       .ok_or_else(ApplicationError::invalid)?;
-    if !runtime(&snapshot).is_current_cycle(cycle.id()) {
+    if !runtime(snapshot).is_current_cycle(cycle.id()) {
       return Err(ApplicationError::invalid());
     }
     let definition = snapshot
@@ -340,13 +454,18 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
         row.flow_run_id() == flow.id() && row.workflow_cycle_id() == cycle.id() && row.node_key() == &target.node
       })
       .max_by_key(|row| row.number());
-    let retry_input = pending_node_retry(&snapshot, &target)?;
+    let retry_input = pending_node_retry(snapshot, &target)?;
     let retry = retry_input.as_ref().map(|(attempt, _)| *attempt);
     let attempt = match attempt {
       Some(_) if retry.is_some() => None,
-      Some(attempt) if ready_again(&snapshot, &target, attempt)? => None,
+      Some(attempt) if ready_again(snapshot, &target, attempt)? => None,
       other => other,
     };
+    if let Some(expected) = confirm_attempt
+      && attempt.is_none_or(|attempt| attempt.id() != expected || at >= attempt.deadline())
+    {
+      return Err(ApplicationError::PreconditionFailed);
+    }
     let mut input = input;
     let retry_build = retry.and_then(|previous| {
       snapshot
@@ -367,7 +486,7 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
         })
         .ok_or_else(ApplicationError::invalid)?;
       crate::factory::profiles::factory_profile_selection::validate_candidate(
-        &snapshot,
+        snapshot,
         self.profile_catalog.as_deref(),
         candidate,
       )
@@ -376,7 +495,7 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
     }
     let selection = if attempt.is_none() && retry.is_none() && node.profile_selection().is_some() {
       if let Some(append) = crate::factory::profiles::factory_profile_selection::prepare(
-        &snapshot,
+        snapshot,
         &target,
         input.clone(),
         at,
@@ -384,10 +503,10 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
       )
       .await?
       {
-        self.commit(&snapshot, append, at).await?;
-        return Ok(FactoryNodeStep::Advanced);
+        self.commit(snapshot, append, at).await?;
+        return Ok(FactoryNodeStep::Advanced.into());
       }
-      let frozen = crate::factory::profiles::factory_profile_selection::frozen_input(&snapshot, &target)?
+      let frozen = crate::factory::profiles::factory_profile_selection::frozen_input(snapshot, &target)?
         .ok_or_else(ApplicationError::invalid)?;
       let selection = snapshot
         .flow
@@ -402,18 +521,18 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
           && selection.recovery().is_none()
         {
           if let Some(selectors) = &self.profile_selectors {
-            selectors.advance(&snapshot, frozen, selection, at).await?;
+            selectors.advance(snapshot, frozen, selection, at).await?;
           } else {
             let next = selection
               .unavailable_selector(frozen, &snapshot.admitted_flow, at)
               .map_err(invalid)?;
             let mut append = FactoryRunHistoryAppend::default();
             append.flow.data.profile_selections.push(next);
-            self.commit(&snapshot, append, at).await?;
+            self.commit(snapshot, append, at).await?;
           }
-          return Ok(FactoryNodeStep::Advanced);
+          return Ok(FactoryNodeStep::Advanced.into());
         }
-        return Ok(FactoryNodeStep::Waiting);
+        return Ok(FactoryNodeStep::Waiting.into());
       }
       input = Some(frozen.clone());
       Some(selection)
@@ -438,7 +557,7 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
         .iter()
         .find(|record| record.node_attempt_id() == attempt.id())
       {
-        return Ok(FactoryNodeStep::Completed(Box::new(record.clone())));
+        return Ok(FactoryNodeStep::Completed(Box::new(record.clone())).into());
       }
       if let Some(receipt) = snapshot
         .flow
@@ -448,13 +567,16 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
         .find(|row| row.node_attempt_id() == attempt.id())
       {
         return match receipt.reason() {
-          FlowNodeStopReason::ExecutionFailed => Ok(FactoryNodeStep::ExecutionStopped),
+          FlowNodeStopReason::ExecutionFailed => Ok(FactoryNodeStep::ExecutionStopped.into()),
           FlowNodeStopReason::Cancelled { .. } => Err(ApplicationError::invalid()),
         };
       }
-      attempt.verify_observer(&ownership, at).map_err(invalid)?;
+      attempt
+        .verify_reconciliation_observer(&ownership, at, snapshot.recovering_action(attempt.id()).is_some())
+        .map_err(invalid)?;
       let mut append = FactoryRunHistoryAppend::default();
       let mut effects = vec![];
+      let mut release_publication_write = None;
       let (record, usage) = if node.kind() == FlowNodeKind::DeterministicGate {
         if attempt.result_deadline_passed(at) {
           return Err(ApplicationError::FactoryNodeExecutionTimedOut {
@@ -509,10 +631,10 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
         }) else {
           if snapshot.run.state() != FactoryRunState::Waiting {
             self
-              .commit_progress(&snapshot, append, at, GraphDisposition::Waiting, vec![])
+              .commit_progress(snapshot, append, at, GraphDisposition::Waiting, vec![])
               .await?;
           }
-          return Ok(FactoryNodeStep::Waiting);
+          return Ok(FactoryNodeStep::Waiting.into());
         };
         (
           Box::new(
@@ -537,7 +659,7 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
             snapshot
               .flow
               .data
-              .subflow_result(&snapshot.admitted_flow, runtime(&snapshot), attempt)
+              .subflow_result(&snapshot.admitted_flow, runtime(snapshot), attempt)
               .map_err(invalid)?
               .ok_or_else(ApplicationError::invalid)?,
           ),
@@ -578,27 +700,30 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
             .map_err(invalid)?,
           );
           self
-            .commit_progress(&snapshot, append, at, GraphDisposition::Waiting, vec![])
+            .commit_progress(snapshot, append, at, GraphDisposition::Waiting, vec![])
             .await?;
-          return Ok(FactoryNodeStep::ExecutionStopped);
+          return Ok(FactoryNodeStep::ExecutionStopped.into());
         }
+        let before_deadline = at < attempt.deadline();
+        let prior_recovery = snapshot.action_recovery(attempt.id());
+        let execution_request = FactoryNodeExecutionRequest {
+          run_id: snapshot.run.id(),
+          admitted: &snapshot.admitted_flow,
+          work: &snapshot.work,
+          input: frozen,
+          attempt,
+          build: snapshot
+            .flow
+            .data
+            .build_intents
+            .iter()
+            .find(|intent| intent.node().id() == attempt.id()),
+          ownership: ownership.clone(),
+          observed_at: at,
+        };
         let step = self
           .executor
-          .observe(FactoryNodeExecutionRequest {
-            run_id: snapshot.run.id(),
-            admitted: &snapshot.admitted_flow,
-            work: &snapshot.work,
-            input: frozen,
-            attempt,
-            build: snapshot
-              .flow
-              .data
-              .build_intents
-              .iter()
-              .find(|intent| intent.node().id() == attempt.id()),
-            ownership: ownership.clone(),
-            observed_at: at,
-          })
+          .observe_in_snapshot(execution_request, prior_recovery, FactoryActionSnapshot(snapshot))
           .await;
         at = self.current_time(at)?;
         attempt.verify_observer(&ownership, at).map_err(invalid)?;
@@ -638,14 +763,23 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
             .map_err(invalid)?,
           );
           self
-            .commit_progress(&snapshot, append, at, GraphDisposition::Waiting, vec![])
+            .commit_progress(snapshot, append, at, GraphDisposition::Waiting, vec![])
             .await?;
-          return Ok(FactoryNodeStep::ExecutionStopped);
+          return Ok(FactoryNodeStep::ExecutionStopped.into());
         }
         let step = match step {
           Err(ApplicationError::RetainedExecutionUnavailable) => {
-            self.retain_execution_wait(&snapshot, append, attempt.id(), at).await?;
-            return Ok(FactoryNodeStep::Waiting);
+            self.retain_execution_wait(snapshot, append, attempt.id(), at).await?;
+            return Ok(FactoryNodeStep::Waiting.into());
+          }
+          Err(error @ ApplicationError::Store(StoreError::Unavailable)) if before_deadline => {
+            let Some(recovery) = prior_recovery else {
+              return Err(error);
+            };
+            FactoryNodeExecutionStep::RecoveringAction {
+              recovery: recovery.clone(),
+              release: None,
+            }
           }
           other => other?,
         };
@@ -675,18 +809,65 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
               .with_execution_timed_out(execution_timed_out)
               .map_err(invalid)?,
             );
-            retain_execution(&snapshot, &mut append, Some(execution));
+            retain_execution(snapshot, &mut append, Some(execution));
             self
-              .commit_progress(&snapshot, append, at, GraphDisposition::Waiting, vec![])
+              .commit_progress(snapshot, append, at, GraphDisposition::Waiting, vec![])
               .await?;
-            return Ok(FactoryNodeStep::ExecutionStopped);
+            return Ok(FactoryNodeStep::ExecutionStopped.into());
+          }
+          FactoryNodeExecutionStep::RecoveringAction { mut recovery, release } => {
+            if let Some(previous) = prior_recovery {
+              recovery = recovery.after(previous);
+            }
+            let newly_acknowledged = recovery.accepted_write.is_some()
+              && prior_recovery.is_none_or(|previous| previous.accepted_write.is_none())
+              && recovery.retry_at.is_none_or(|retry_at| retry_at <= at);
+            if release.is_none() && prior_recovery == Some(&recovery) && append.record_count() == 0 {
+              // The provider read has ended. Yield only this fence, leaving the original reason
+              // and operator version intact while another worker can retry the same attempt.
+              match self
+                .store
+                .yield_factory_run_claim(snapshot.run.id(), snapshot.run.version(), claim_id, at)
+                .await
+              {
+                Ok(()) | Err(StoreError::Conflict { .. } | StoreError::Unavailable) => {}
+                Err(error) => return Err(error.into()),
+              }
+            } else {
+              let version = self
+                .commit_progress(
+                  snapshot,
+                  append,
+                  at,
+                  GraphDisposition::ActionRecovery(attempt.id(), recovery, release),
+                  vec![],
+                )
+                .await?;
+              let expires_at = claim.claim.expires_at().min(attempt.deadline());
+              if newly_acknowledged && at < expires_at {
+                // Reconciliation can preempt this read-only claim if the successor's reply is lost.
+                let claim = ClaimFactoryRun::for_publication_confirmation(
+                  snapshot.run.id(),
+                  version,
+                  &claim.owner,
+                  at,
+                  expires_at,
+                )?;
+                return Ok(NodeReconciliation::Confirm(Box::new(PublicationConfirmation {
+                  claim,
+                  target,
+                  attempt: attempt.id(),
+                })));
+              }
+            }
+            return Ok(FactoryNodeStep::Waiting.into());
           }
           FactoryNodeExecutionStep::Waiting { execution } => {
-            retain_execution(&snapshot, &mut append, execution);
+            retain_execution(snapshot, &mut append, execution);
             if snapshot.execution_unavailable(attempt.id()) {
               self
                 .commit_progress(
-                  &snapshot,
+                  snapshot,
                   append,
                   at,
                   GraphDisposition::ExecutionAvailable(attempt.id()),
@@ -694,9 +875,9 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
                 )
                 .await?;
             } else if append.record_count() != 0 {
-              self.commit(&snapshot, append, at).await?;
+              self.commit(snapshot, append, at).await?;
             }
-            return Ok(FactoryNodeStep::Waiting);
+            return Ok(FactoryNodeStep::Waiting.into());
           }
           FactoryNodeExecutionStep::ExecutionStopped {
             execution_timed_out,
@@ -708,6 +889,7 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
             usage,
             rejection,
           } => {
+            let rejection = rejection.or_else(|| snapshot.recovering_action(attempt.id()).cloned());
             append.flow.data.stops.push(
               FlowNodeStop::new(
                 attempt,
@@ -731,11 +913,11 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
               .with_environment_failure(environment_failure)
               .map_err(invalid)?,
             );
-            retain_execution(&snapshot, &mut append, execution);
+            retain_execution(snapshot, &mut append, execution);
             self
-              .commit_progress(&snapshot, append, at, GraphDisposition::Waiting, vec![])
+              .commit_progress(snapshot, append, at, GraphDisposition::Waiting, vec![])
               .await?;
-            return Ok(FactoryNodeStep::ExecutionStopped);
+            return Ok(FactoryNodeStep::ExecutionStopped.into());
           }
           FactoryNodeExecutionStep::Completed {
             record,
@@ -743,9 +925,13 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
             execution,
             outbox,
           } => {
-            retain_execution(&snapshot, &mut append, execution);
+            retain_execution(snapshot, &mut append, execution);
             effects = outbox;
             (record, usage)
+          }
+          FactoryNodeExecutionStep::PublicationRejectedBeforeWrite { record, release } => {
+            release_publication_write = Some(release);
+            (record, BudgetUsage::default())
           }
         }
       };
@@ -802,9 +988,15 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
         ));
       }
       self
-        .commit_progress(&snapshot, append, at, GraphDisposition::Running, outbox)
+        .commit_progress(
+          snapshot,
+          append,
+          at,
+          GraphDisposition::Running(release_publication_write),
+          outbox,
+        )
         .await?;
-      return Ok(FactoryNodeStep::Completed(record));
+      return Ok(FactoryNodeStep::Completed(record).into());
     }
     let input = if let Some((_, expected)) = retry_input {
       if input.as_ref().is_some_and(|row| row != &expected) {
@@ -814,7 +1006,7 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
     } else {
       input
         .map(Ok)
-        .unwrap_or_else(|| Self::prepare_input(&snapshot, &target))?
+        .unwrap_or_else(|| Self::prepare_input(snapshot, &target))?
     };
     if input.flow_run_id() != flow.id() || input.cycle_id() != cycle.id() || input.node() != &target.node {
       return Err(ApplicationError::invalid());
@@ -897,7 +1089,7 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
     if let Some(child_definition) = node.subflow_definition() {
       let child = FlowRun::nested(
         FlowRunId::from_uuid(attempt.id().as_uuid()).map_err(invalid)?,
-        run,
+        snapshot.run.id(),
         child_definition,
         FlowRunParent::new(flow.id(), attempt.id()),
       );
@@ -913,7 +1105,7 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
           input.clone(),
           &snapshot.admitted_flow,
           attempt.clone(),
-          current_usage(&snapshot)?,
+          current_usage(snapshot)?,
           i64::from(snapshot.work.priority().get()),
         )
       } else if let Some(selection) = selection {
@@ -921,7 +1113,7 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
           input.clone(),
           &snapshot.admitted_flow,
           attempt.clone(),
-          current_usage(&snapshot)?,
+          current_usage(snapshot)?,
           i64::from(snapshot.work.priority().get()),
           selection,
         )
@@ -930,13 +1122,13 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
           input.clone(),
           &snapshot.admitted_flow,
           attempt.clone(),
-          current_usage(&snapshot)?,
+          current_usage(snapshot)?,
           i64::from(snapshot.work.priority().get()),
         )
       }
       .map_err(invalid)?;
       intent
-        .verify_reservation(&snapshot.admitted_flow, runtime(&snapshot), &snapshot.flow.data)
+        .verify_reservation(&snapshot.admitted_flow, runtime(snapshot), &snapshot.flow.data)
         .map_err(invalid)?;
       append.flow.data.build_intents.push(intent);
     }
@@ -944,8 +1136,8 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
       append.flow.data.inputs.push(input);
     }
     append.flow.attempts.push(attempt);
-    self.commit(&snapshot, append, at).await?;
-    Ok(FactoryNodeStep::Advanced)
+    self.commit(snapshot, append, at).await?;
+    Ok(FactoryNodeStep::Advanced.into())
   }
   pub(crate) async fn commit(
     &self,
@@ -954,8 +1146,9 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
     at: Timestamp,
   ) -> Result<(), ApplicationError> {
     self
-      .commit_progress(snapshot, append, at, GraphDisposition::Running, vec![])
+      .commit_progress(snapshot, append, at, GraphDisposition::Running(None), vec![])
       .await
+      .map(|_| ())
   }
   /// Stops before dispatch when immutable selected data fails the frozen input contract.
   pub(crate) async fn reject_input(
@@ -973,6 +1166,7 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
         vec![],
       )
       .await
+      .map(|_| ())
   }
   /// Retains a permanent, payload-free Flow failure under the current claim.
   pub(crate) async fn fail_flow(
@@ -990,6 +1184,7 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
         vec![],
       )
       .await
+      .map(|_| ())
   }
 
   /// Completes only the root Flow; the store independently verifies its terminal proof.
@@ -1008,6 +1203,7 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
         vec![],
       )
       .await
+      .map(|_| ())
   }
   /// Reconciles at most one effectful stop receipt before finalizing the root.
   /// Returns true only after every pending operation is independently stopped.
@@ -1047,10 +1243,12 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
         .find(|row| row.digest().ok() == Some(attempt.input_digest()))
         .ok_or_else(ApplicationError::invalid)?;
       let ownership = FactoryClaimOwnership::new(claim.owner.clone(), claim.claim);
-      attempt.verify_observer(&ownership, at).map_err(invalid)?;
+      attempt
+        .verify_reconciliation_observer(&ownership, at, snapshot.recovering_action(attempt.id()).is_some())
+        .map_err(invalid)?;
       let step = self
         .executor
-        .cancel(
+        .cancel_in_snapshot(
           FactoryNodeExecutionRequest {
             run_id: snapshot.run.id(),
             admitted: &snapshot.admitted_flow,
@@ -1067,6 +1265,7 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
             observed_at: at,
           },
           requested_at,
+          FactoryActionSnapshot(snapshot),
         )
         .await;
       at = self.current_time(at)?;
@@ -1166,7 +1365,7 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
     at: Timestamp,
     disposition: GraphDisposition,
     outbox: Vec<FactoryOutboxRecord>,
-  ) -> Result<(), ApplicationError> {
+  ) -> Result<FactoryRunVersion, ApplicationError> {
     let failed = runtime(snapshot).failed_node_attempts().any(|attempt| {
       !append
         .flow
@@ -1242,10 +1441,11 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
       .ok_or_else(ApplicationError::invalid)?;
     let mut checkpoint = previous.advance(version, at);
     checkpoint.progress = match &disposition {
-      GraphDisposition::Running
+      GraphDisposition::Running(_)
       | GraphDisposition::InputRejected(_)
       | GraphDisposition::FlowFailed(_)
       | GraphDisposition::Waiting
+      | GraphDisposition::ActionRecovery(..)
       | GraphDisposition::ExecutionUnavailable(_)
       | GraphDisposition::ExecutionAvailable(_) => FactoryLifecycleProgress::FlowRunning {
         root: snapshot.admitted_flow.root_run().id(),
@@ -1268,12 +1468,17 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
       _ => {}
     }
     checkpoint.awaiting_terminal_usage = None;
-    checkpoint.unavailable_executions.retain(|id| {
+    let remains_active = |id: &octacity_server_factory::NodeAttemptId| {
       !matches!(disposition, GraphDisposition::Cancelled)
         && !append.flow.completions.iter().any(|row| row.node_attempt_id() == *id)
         && !append.flow.data.stops.iter().any(|row| row.node_attempt_id() == *id)
-    });
+    };
+    checkpoint.unavailable_executions.retain(remains_active);
+    checkpoint.recovering_actions.retain(|id, _| remains_active(id));
     match &disposition {
+      GraphDisposition::ActionRecovery(attempt, recovery, _) => {
+        checkpoint.recovering_actions.insert(*attempt, recovery.clone());
+      }
       GraphDisposition::ExecutionUnavailable(attempt) => {
         if !checkpoint.unavailable_executions.contains(attempt) {
           checkpoint.unavailable_executions.push(*attempt);
@@ -1324,6 +1529,10 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
       claim_id: claim.id,
       owner: claim.owner.clone(),
       fence: claim.claim.fence(),
+      release_publication_write: match disposition {
+        GraphDisposition::Running(release) | GraphDisposition::ActionRecovery(_, _, release) => release,
+        _ => None,
+      },
       committed_at: at,
       next_run: FactoryRun::restore(
         snapshot.run.id(),
@@ -1334,16 +1543,18 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
           GraphDisposition::Resolved(_) => FactoryRunState::Completed,
           GraphDisposition::InputRejected(_) => FactoryRunState::Stopped,
           GraphDisposition::FlowFailed(_) => FactoryRunState::Stopped,
-          GraphDisposition::Running
+          GraphDisposition::Running(_)
           | GraphDisposition::Waiting
+          | GraphDisposition::ActionRecovery(..)
           | GraphDisposition::ExecutionUnavailable(_)
           | GraphDisposition::ExecutionAvailable(_)
             if failed || checkpoint.input_rejection.is_some() || checkpoint.flow_failure.is_some() =>
           {
             FactoryRunState::Stopped
           }
-          GraphDisposition::Running => FactoryRunState::Running,
+          GraphDisposition::Running(_) => FactoryRunState::Running,
           GraphDisposition::Waiting
+          | GraphDisposition::ActionRecovery(..)
           | GraphDisposition::ExecutionUnavailable(_)
           | GraphDisposition::ExecutionAvailable(_) => FactoryRunState::Waiting,
           GraphDisposition::Cancelled => FactoryRunState::Cancelled,
@@ -1360,9 +1571,9 @@ impl<S: FactoryRunStore, E: FactoryNodeExecutor> FactoryNodeRunner<S, E> {
     };
     let observation =
       crate::factory::execution::factory_observability::FactoryTransitionObservation::new(snapshot, &transition);
-    self.store.commit_factory_run_transition(transition).await?;
+    let committed = self.store.commit_factory_run_transition(transition).await?;
     observation.emit();
-    Ok(())
+    Ok(committed.version)
   }
 }
 fn current_usage(snapshot: &FactoryRunSnapshot) -> Result<BudgetUsage, ApplicationError> {
@@ -1388,9 +1599,14 @@ fn invalid(_: FactoryError) -> ApplicationError {
 
 enum GraphDisposition {
   FlowFailed(FactoryFlowFailure),
-  Running,
+  Running(Option<octacity_server_store::FactoryPublicationWriteClaim>),
   InputRejected(FactoryFlowInputRejection),
   Waiting,
+  ActionRecovery(
+    octacity_server_factory::NodeAttemptId,
+    FactoryActionRecovery,
+    Option<octacity_server_store::FactoryPublicationWriteClaim>,
+  ),
   ExecutionUnavailable(octacity_server_factory::NodeAttemptId),
   ExecutionAvailable(octacity_server_factory::NodeAttemptId),
   Resolved(FactoryKey),
@@ -1423,16 +1639,33 @@ pub enum FactoryFlowStep {
   /// Technical execution was cancelled without selecting a logical terminal.
   Cancelled,
 }
+
 /// Composition boundary for configured graph execution, independent of business phases.
 #[async_trait]
 pub trait FactoryFlowCoordinator: Send + Sync {
-  /// Reconciles at most one durable operation under the current stored claim.
+  /// Reconciles one node under the stored claim. A newly acknowledged publication
+  /// can follow with one read-only confirmation under a successor claim.
   async fn reconcile_flow(
     &self,
     run: FactoryRunId,
     claim: FactoryDigest,
     at: Timestamp,
   ) -> Result<FactoryFlowStep, ApplicationError>;
+
+  /// Validates and reconciles a batch claim under its exact Run version and lease.
+  async fn reconcile_claimed_flow(
+    &self,
+    store: &dyn FactoryRunStore,
+    claimed: &ClaimedFactoryRun,
+    clock: &dyn FactoryExecutionClock,
+  ) -> Result<FactoryFlowStep, FactoryReconciliationError> {
+    let snapshot = store.factory_run_snapshot(claimed.run_id).await?;
+    super::factory_reconciliation::validate_claimed_snapshot(&snapshot, claimed)?;
+    self
+      .reconcile_flow(claimed.run_id, claimed.record.id, clock.now()?)
+      .await
+      .map_err(Into::into)
+  }
 }
 
 // A completed attempt is replayed until a later accepted control edge (or an

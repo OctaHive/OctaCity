@@ -7,8 +7,8 @@ use octacity_server_factory::{
 };
 use octacity_server_store::{
   CurrentFactoryConfigurationPage, CurrentFactoryConfigurationSummary, FactoryFlowFailureReason,
-  FactoryRunListVisibility, FactoryRunPage, FactoryRunSummary, IssuePrExecutionStop, IssuePrRunStatus, ListFactoryRuns,
-  ListProjectFactoryConfigurations, ReadVisibilityKind, StoreError,
+  FactoryRunListVisibility, FactoryRunPage, FactoryRunPublicationRecovery, FactoryRunSummary, IssuePrExecutionStop,
+  IssuePrRunStatus, ListFactoryRuns, ListProjectFactoryConfigurations, ReadVisibilityKind, StoreError,
 };
 use sqlx::{FromRow, PgPool, Postgres, Transaction, types::Json};
 
@@ -85,8 +85,16 @@ struct RunSummaryRow {
 struct RunDetailsRow {
   #[sqlx(flatten)]
   summary: RunSummaryRow,
+  publication_recovery: Option<Json<PublicationRecoveryRow>>,
   legacy_gate: Option<Json<FlowGateBinding>>,
   legacy_record: Option<Vec<u8>>,
+}
+
+#[derive(serde::Deserialize)]
+struct PublicationRecoveryRow {
+  node_attempt_id: octacity_server_factory::NodeAttemptId,
+  node: FactoryKey,
+  recovery: octacity_server_store::FactoryActionRecovery,
 }
 
 #[derive(serde::Deserialize)]
@@ -285,12 +293,23 @@ pub(crate) async fn read_run(
             work.source_kind, work.external_identity, run.state, run.version, discovery.diagnostics, completion.source AS completion, \
             FLOOR(EXTRACT(EPOCH FROM run.admitted_at) * 1000)::BIGINT AS admitted_at_millis, \
             FLOOR(EXTRACT(EPOCH FROM run.updated_at) * 1000)::BIGINT AS updated_at_millis, \
-            completion.legacy_eligibility_gate AS legacy_gate, legacy.document AS legacy_record \
+            completion.legacy_eligibility_gate AS legacy_gate, legacy.document AS legacy_record, \
+            publication.item AS publication_recovery \
      FROM factory_runs AS run \
      JOIN factory_work_envelopes AS work ON work.id = run.work_envelope_id \
      JOIN factory_run_discovery discovery ON discovery.id = run.id \
+     JOIN factory_run_current current ON current.run_id = run.id \
+     JOIN factory_lifecycle_checkpoints lifecycle ON lifecycle.id = current.lifecycle_checkpoint_id \
      LEFT JOIN factory_run_completion_discovery completion ON completion.id = run.id \
      LEFT JOIN factory_flow_records legacy ON legacy.node_attempt_id = completion.legacy_eligibility_attempt_id \
+     LEFT JOIN LATERAL ( \
+       SELECT jsonb_build_object('node_attempt_id', node.id, 'node', node.node_key, 'recovery', reason.value) AS item \
+       FROM jsonb_each(lifecycle.lifecycle -> 'recovering_actions') AS reason \
+       JOIN factory_node_attempts node ON node.id = reason.key::uuid AND node.run_id = run.id \
+       WHERE run.state NOT IN ('cancelled', 'completed') \
+         AND reason.value ->> 'kind' IN ('publication_timed_out', 'publication_unconfirmed', 'publication_preparation_failed') \
+       ORDER BY node.flow_run_id, node.workflow_cycle_id, node.node_key, node.attempt_number LIMIT 1 \
+     ) publication ON TRUE \
      WHERE run.id = $1 AND run.visible",
   )
   .bind(run_id.as_uuid())
@@ -343,6 +362,9 @@ pub(crate) async fn read_issue_pr_run_statuses(
 }
 
 fn decode_run_details(mut row: RunDetailsRow) -> Result<FactoryRunSummary, StoreError> {
+  row.summary.diagnostics.0.publication_recovery = row
+    .publication_recovery
+    .and_then(|Json(row)| FactoryRunPublicationRecovery::from_action(row.node_attempt_id, row.node, &row.recovery));
   if let (Some(Json(completion)), Some(Json(gate)), Some(document)) =
     (&mut row.summary.completion, row.legacy_gate, row.legacy_record)
     && let Some(eligibility) = &mut completion.eligibility

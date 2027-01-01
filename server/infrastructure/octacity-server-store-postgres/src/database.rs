@@ -17,6 +17,13 @@ impl CancellationSafeCheckout {
     })
   }
 
+  pub(crate) fn try_acquire(pool: &PgPool) -> Result<Self, StoreError> {
+    Ok(Self {
+      connection: pool.try_acquire().ok_or(StoreError::Unavailable)?,
+      reusable: false,
+    })
+  }
+
   pub(crate) fn connection(&mut self) -> &mut PgConnection {
     &mut self.connection
   }
@@ -28,6 +35,36 @@ impl CancellationSafeCheckout {
   }
 }
 
+const ABANDONED_LOCK_WAIT_MILLIS: i32 = 3_000;
+
+pub(crate) async fn configure_factory_connection(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
+  cap_disconnect_polling(connection, false).await.map(|_| ())
+}
+
+/// Starts a Run transaction with a local fallback for pools without disconnect polling.
+pub(crate) async fn begin_factory_run(
+  connection: &mut PgConnection,
+  read_only: bool,
+) -> Result<Transaction<'_, Postgres>, StoreError> {
+  let mode = if read_only {
+    " ISOLATION LEVEL REPEATABLE READ READ ONLY"
+  } else {
+    ""
+  };
+  // Use one round trip. A shared connection keeps its configured lock timeout on commit or rollback.
+  connection
+    .begin_with(sqlx::AssertSqlSafe(format!(
+      "BEGIN{mode};
+       SELECT CASE WHEN COALESCE(current_setting('client_connection_check_interval', true), '0') = '0' THEN
+         (SELECT CASE WHEN setting::integer NOT BETWEEN 1 AND {ABANDONED_LOCK_WAIT_MILLIS}
+                  THEN pg_catalog.set_config(name, '{ABANDONED_LOCK_WAIT_MILLIS}', true) END
+          FROM pg_catalog.pg_settings WHERE name = 'lock_timeout')
+       END"
+    )))
+    .await
+    .map_err(unavailable)
+}
+
 impl Drop for CancellationSafeCheckout {
   fn drop(&mut self) {
     if !self.reusable {
@@ -36,6 +73,20 @@ impl Drop for CancellationSafeCheckout {
       self.connection.close_on_drop();
     }
   }
+}
+
+/// Separates the operation result from failure to finish its transaction.
+/// A checked-out connection can be reused after either commit or rollback succeeds.
+pub(crate) async fn settle_cancellable_transaction<T>(
+  transaction: Transaction<'_, Postgres>,
+  result: Result<T, StoreError>,
+) -> Result<Result<T, StoreError>, StoreError> {
+  if result.is_ok() {
+    transaction.commit().await.map_err(unavailable)?;
+  } else {
+    transaction.rollback().await.map_err(unavailable)?;
+  }
+  Ok(result)
 }
 
 /// Starts a transaction that stops holding locks when its checkout is closed.
@@ -68,7 +119,13 @@ pub(crate) async fn cap_abandoned_lock_wait(
     cap_disconnect_polling(connection, false).await?
   };
   if !polling {
-    cap_timeout(connection, "lock_timeout", 3_000, transaction_local).await?;
+    cap_timeout(
+      connection,
+      "lock_timeout",
+      ABANDONED_LOCK_WAIT_MILLIS,
+      transaction_local,
+    )
+    .await?;
   }
   Ok(())
 }
@@ -126,14 +183,16 @@ pub(crate) enum NowaitRow<T> {
   Contended,
 }
 
+pub(crate) fn lock_not_available(error: &sqlx::Error) -> bool {
+  error.as_database_error().and_then(|error| error.code()).as_deref() == Some("55P03")
+}
+
 /// Distinguishes an expected NOWAIT collision from a missing row or backend failure.
 pub(crate) fn nowait_row<T>(result: Result<Option<T>, sqlx::Error>) -> Result<NowaitRow<T>, StoreError> {
   match result {
     Ok(Some(row)) => Ok(NowaitRow::Locked(row)),
     Ok(None) => Ok(NowaitRow::Missing),
-    Err(error) if error.as_database_error().and_then(|error| error.code()).as_deref() == Some("55P03") => {
-      Ok(NowaitRow::Contended)
-    }
+    Err(error) if lock_not_available(&error) => Ok(NowaitRow::Contended),
     Err(error) => Err(unavailable(error)),
   }
 }

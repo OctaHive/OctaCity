@@ -1,6 +1,8 @@
 //! Trusted retained-input reads from Build, Source and Project publication authorities.
 use crate::{ApplicationError, VerifiedFactoryArtifact};
-use octacity_artifact_store::{ArtifactByteReader, ArtifactObject, ArtifactStoreError, MAX_ARTIFACT_READ_BYTES};
+use octacity_artifact_store::{
+  ArtifactByteReader, ArtifactIntegrityError, ArtifactObject, ArtifactStoreError, MAX_ARTIFACT_READ_BYTES,
+};
 use octacity_server_domain::{ProjectId, Timestamp};
 use octacity_server_factory::{FactoryArtifactReference, FactoryDigest};
 use octacity_server_store::{
@@ -186,6 +188,14 @@ impl<A: ArtifactRecordStore, S: BuildQueryStore, B: ArtifactByteReader> FactoryA
     self.read_with_policy(request, ArtifactReadPolicy::Trusted).await
   }
 
+  /// Reads a pinned publication input, keeping a proven content mismatch distinct from a backend outage.
+  pub async fn read_publication_input(
+    &self,
+    request: ReadFactoryArtifact,
+  ) -> Result<FactoryRetainedArtifact, ApplicationError> {
+    self.read_with_policy(request, ArtifactReadPolicy::Publication).await
+  }
+
   /// Reads pinned historical evidence. Definitive storage failures are invalid
   /// evidence, while transient reads remain retryable.
   pub(crate) async fn read_retained_evidence(
@@ -261,6 +271,19 @@ impl<A: ArtifactRecordStore, S: BuildQueryStore, B: ArtifactByteReader> FactoryA
       .map_err(|error| match (policy, error) {
         (_, ArtifactReadError::Selection(error)) => error,
         (_, ArtifactReadError::NotRetained) => ApplicationError::invalid(),
+        (
+          ArtifactReadPolicy::Publication,
+          ArtifactReadError::Integrity
+          | ArtifactReadError::Storage(ArtifactStoreError::Integrity {
+            reason:
+              ArtifactIntegrityError::SizeMismatch
+              | ArtifactIntegrityError::DigestMismatch
+              | ArtifactIntegrityError::PublishedMetadataMismatch
+              | ArtifactIntegrityError::BodyMismatch,
+          }),
+        ) => ApplicationError::PublicationRejected(
+          octacity_server_factory::FactoryPublicationRejection::CandidateProofMismatch,
+        ),
         (
           ArtifactReadPolicy::RetainedEvidence,
           ArtifactReadError::Integrity
@@ -427,6 +450,7 @@ impl<A: ArtifactRecordStore, S: BuildQueryStore, B: ArtifactByteReader> FactoryA
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ArtifactReadPolicy {
   Trusted,
+  Publication,
   Model,
   RetainedEvidence,
 }

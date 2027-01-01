@@ -4197,7 +4197,8 @@ test ! -e /tmp/shared.env
             adapter = stage_publication(root, catalog, project, repository, "trial", token, b"adapter", "d" * 64, None)
             import tomllib
             manifest = tomllib.loads((adapter / "github/adapter.toml").read_text(encoding="utf-8"))
-            self.assertEqual(manifest["protocol"], {"min": 1, "max": 3})
+            self.assertEqual(manifest["protocol"], {"min": 1, "max": 4})
+            self.assertIs(manifest["capabilities"]["write_acknowledgment"], True)
             row, = catalog["delivery"]
             target, = row["policies"]
             self.assertTrue(target["draft"]["review"]["draft"])
@@ -4243,6 +4244,7 @@ test ! -e /tmp/shared.env
 
     @unittest.skipUnless(os.name == "posix", "private publication requires POSIX ownership")
     def test_publication_upgrade_retains_original_provider_and_adds_the_new_exact_version(self):
+        import hashlib
         import tempfile
         from factory_delivery_setup import stage_publication
         with tempfile.TemporaryDirectory() as directory:
@@ -4253,6 +4255,23 @@ test ! -e /tmp/shared.env
             catalog = {}
             original = stage_publication(root / "first", catalog, project, repository,
                                          "trial", "original-private-grant", b"adapter-v1", "d" * 64, None)
+            original_manifest = original / "github/adapter.toml"
+            executable_digest = hashlib.sha256(b"adapter-v1").hexdigest()
+            configuration_digest = hashlib.sha256((original / "github/github-plugin.toml").read_bytes()).hexdigest()
+            for version in (4, 3):
+                with self.subTest(protocol_max=version):
+                    historical = (
+                        'manifest_version = 1\nadapter_id = "github"\nexecutable = "octacity-github"\n'
+                        f'executable_sha256 = "{executable_digest}"\n[protocol]\nmin = 1\nmax = {version}\n'
+                        '[capabilities]\nobserve = true\npublish = true\ncancel = true\n'
+                        'idempotency = "observe_before_retry"\ncredential_class = "delivery_write"\n'
+                        f'configuration_digest = "{configuration_digest}"\n'
+                    ).encode("utf-8")
+                    original_manifest.write_bytes(historical)
+                    replayed = stage_publication(root / f"first-replayed-{version}", catalog,
+                                                 project, repository, "trial", "original-private-grant",
+                                                 b"adapter-v1", "d" * 64, original)
+                    self.assertEqual((replayed / "github/adapter.toml").read_bytes(), historical)
             original_profile = copy.deepcopy(catalog["delivery"][0])
             before = {p.relative_to(original): p.read_bytes() for p in original.rglob("*") if p.is_file()}
             upgraded = stage_publication(root / "upgrade", catalog, project, repository,
@@ -4264,6 +4283,8 @@ test ! -e /tmp/shared.env
                 installed = upgraded / Path(profile["adapter_root"]).relative_to("/run/octacity-delivery")
                 self.assertEqual((installed / "github/octacity-github").read_bytes(), expected)
                 self.assertEqual(profile["policies"][0]["input_directory"], profile["adapter_root"] + "/github/inputs")
+            retained_root = upgraded / Path(catalog["delivery"][0]["adapter_root"]).relative_to("/run/octacity-delivery")
+            self.assertEqual((retained_root / "github/adapter.toml").read_bytes(), original_manifest.read_bytes())
             self.assertEqual({p.relative_to(original): p.read_bytes() for p in original.rglob("*") if p.is_file()}, before)
             retained = copy.deepcopy((catalog, project))
             stage_publication(root / "repeat", catalog, project, repository,

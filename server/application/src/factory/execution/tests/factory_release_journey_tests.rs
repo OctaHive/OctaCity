@@ -715,7 +715,8 @@ async fn journey(
       reference("fixture.publisher"),
       publisher.clone(),
       original.outcome(&key("published")).unwrap().clone(),
-    ),
+    )
+    .with_run_store(store.clone()),
   )));
   let plain = Arc::new(FactoryNodeBuildAdapter::new(execution.clone(), execution.clone()));
   let promotion_identity = before

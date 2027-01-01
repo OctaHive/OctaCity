@@ -20,6 +20,7 @@ mod listeners;
 mod local_management;
 mod maintenance;
 mod notifications;
+mod private_file;
 mod reporting;
 mod sources;
 mod telemetry;

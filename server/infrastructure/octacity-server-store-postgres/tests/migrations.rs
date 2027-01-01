@@ -16,6 +16,77 @@ use support::TestDatabase;
 
 #[tokio::test]
 #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+async fn phase_pool_upgrade_allows_an_existing_reader_to_finish_its_write() {
+  use std::time::Duration;
+
+  let database = TestDatabase::empty().await;
+  let previous = Migrator::with_migrations(
+    MIGRATOR
+      .iter()
+      .filter(|migration| migration.version < 174)
+      .cloned()
+      .collect(),
+  );
+  octacity_server_store_postgres::run_migrator(&database.pool, &previous)
+    .await
+    .unwrap();
+  let mut selector = database.pool.begin().await.unwrap();
+  sqlx::query("SELECT 1 FROM factory_phase_pool_selections LIMIT 1")
+    .execute(&mut *selector)
+    .await
+    .unwrap();
+  let upgrader = sqlx::postgres::PgPoolOptions::new()
+    .max_connections(1)
+    .connect_with((*database.pool.connect_options()).clone())
+    .await
+    .unwrap();
+  let upgrader_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+    .fetch_one(&upgrader)
+    .await
+    .unwrap();
+  let upgrade = tokio::spawn(async move { octacity_server_store_postgres::migrate(&upgrader).await });
+  tokio::time::timeout(Duration::from_secs(8), async {
+    loop {
+      let waiting: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND relation = 'factory_phase_pool_selections'::regclass AND NOT granted)",
+      )
+      .bind(upgrader_pid)
+      .fetch_one(&mut *selector)
+      .await
+      .unwrap();
+      if waiting {
+        break;
+      }
+      tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+  })
+  .await
+  .expect("the upgrade must wait for the in-flight selection reader");
+
+  // The old selector must still be able to acquire the ordinary write lock
+  // before it commits. The empty statement avoids needing a fabricated receipt.
+  let write = sqlx::query("DELETE FROM factory_phase_pool_selections WHERE FALSE")
+    .execute(&mut *selector)
+    .await;
+  let committed = selector.commit().await;
+  let migrated = upgrade.await.unwrap();
+  database.cleanup().await;
+  assert!(
+    write.is_ok(),
+    "the selection write must finish during upgrade: {write:?}"
+  );
+  assert!(
+    committed.is_ok(),
+    "the selection transaction must commit: {committed:?}"
+  );
+  assert!(
+    migrated.is_ok(),
+    "the upgrade must complete after the selection: {migrated:?}"
+  );
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly configured disposable PostgreSQL service"]
 async fn migration_preserves_stricter_postgres_timeouts() {
   let require_fallback = std::env::var_os("OCTACITY_POSTGRES_REQUIRE_LOCK_TIMEOUT_FALLBACK").is_some();
   for (configured, expected_polling, expected_fallback) in [(100, 100, 100), (5_000, 1_000, 3_000), (0, 1_000, 3_000)] {
@@ -328,7 +399,7 @@ async fn completed_issue_publication_recovery_does_not_read_history_on_readiness
 const SNAPSHOT_PROJECT_ID: &str = "0199a6f4-d56c-7440-9aa2-6a320f862795";
 const LEGACY_IDEMPOTENCY_SCOPE: &str = "schema-rehearsal";
 const LEGACY_IDEMPOTENCY_KEY: &str = "legacy-writer";
-const FACTORY_TABLES: [&str; 58] = [
+const FACTORY_TABLES: [&str; 61] = [
   "factory_roles",
   "factory_runtime_settings",
   "factory_project_policies",
@@ -370,11 +441,14 @@ const FACTORY_TABLES: [&str; 58] = [
   "factory_outbox_current",
   "factory_outbox_records",
   "factory_outbox_write_reservations",
+  "factory_publication_write_reservations",
   "factory_phase_pool_policies",
   "factory_phase_pool_entries",
   "factory_phase_pool_passes",
   "factory_phase_pool_selections",
+  "factory_phase_pool_active_reservations",
   "factory_review_publication_checkpoints",
+  "factory_review_update_handoffs",
   "factory_run_budgets",
   "factory_run_claims",
   "factory_run_controls",
@@ -891,21 +965,26 @@ async fn verify_migration(pool: &sqlx::PgPool) -> Result<(), Box<dyn std::error:
     );
   }
 
-  // Migration 0155 copies the Run's immutable order for legacy inserts into
-  // PR rework history. Keep that exception explicit in the schema contract.
+  // Keep the projections needed by older binaries explicit in the contract.
   let application_triggers: Vec<String> = sqlx::query_scalar(
     "SELECT format('%s.%s -> %s', relation.relname, trigger.tgname, trigger.tgfoid::regprocedure) \
      FROM pg_trigger AS trigger \
      JOIN pg_class AS relation ON relation.oid = trigger.tgrelid \
      JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace \
-     WHERE namespace.nspname = 'public' AND NOT trigger.tgisinternal",
+     WHERE namespace.nspname = 'public' AND NOT trigger.tgisinternal ORDER BY 1",
   )
   .fetch_all(pool)
   .await?;
   assert_eq!(
     application_triggers,
-    ["delivery_pr_rework_intents.delivery_pr_rework_set_admitted_at -> delivery_pr_rework_set_admitted_at()"],
-    "only the legacy PR rework admission-order projection may use a trigger"
+    [
+      "delivery_pr_rework_intents.delivery_pr_rework_set_admitted_at -> delivery_pr_rework_set_admitted_at()",
+      "factory_flow_build_intents.factory_profile_commit_deadline -> factory_check_profile_commit_deadline()",
+      "factory_node_attempts.factory_phase_pool_record_legacy_dispatch -> factory_phase_pool_record_legacy_dispatch()",
+      "factory_phase_pool_selections.factory_phase_pool_project_receipt -> factory_phase_pool_project_receipt()",
+      "factory_runs.factory_phase_pool_release_closed -> factory_phase_pool_release_closed()",
+    ],
+    "only PR rework, the profile deadline and Phase Pool compatibility projections may use triggers"
   );
 
   let plpgsql_routines: Vec<String> = sqlx::query_scalar(
@@ -913,14 +992,20 @@ async fn verify_migration(pool: &sqlx::PgPool) -> Result<(), Box<dyn std::error:
      FROM pg_proc AS routine \
      JOIN pg_namespace AS namespace ON namespace.oid = routine.pronamespace \
      JOIN pg_language AS language ON language.oid = routine.prolang \
-     WHERE namespace.nspname = 'public' AND language.lanname = 'plpgsql'",
+     WHERE namespace.nspname = 'public' AND language.lanname = 'plpgsql' ORDER BY 1",
   )
   .fetch_all(pool)
   .await?;
   assert_eq!(
     plpgsql_routines,
-    ["delivery_pr_rework_set_admitted_at() -> trigger"],
-    "only the legacy PR rework projection may use a stored PL/pgSQL routine"
+    [
+      "delivery_pr_rework_set_admitted_at() -> trigger",
+      "factory_check_profile_commit_deadline() -> trigger",
+      "factory_phase_pool_project_receipt() -> trigger",
+      "factory_phase_pool_record_legacy_dispatch() -> trigger",
+      "factory_phase_pool_release_closed() -> trigger",
+    ],
+    "only PR rework, the profile deadline and Phase Pool compatibility projections may use stored PL/pgSQL routines"
   );
   verify_security_scoped_idempotency(pool).await?;
   verify_definition_discovery_indexes(pool).await?;

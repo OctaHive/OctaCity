@@ -1604,7 +1604,57 @@ Node Attempt and ordinary Build intent together, using the frozen input and
 original selection deadline. Execution permissions and budget narrow to the pinned
 profile, including its elapsed-time watchdog; the Node Attempt keeps the enclosing
 stage reservation. Configured phase pools retain their normal ready queue and
-capacity admission before attempt allocation. Before publishing a choice or selected
+capacity admission before attempt allocation. The worker bypasses a candidate
+whose PR write handoff is committed, including a handoff committed while the
+queue is being read. A locked row needed for ordering, dependencies or active
+capacity defers that policy to another pass. A handoff or cursor that changes
+during selection also defers that policy while unrelated work proceeds.
+Queue continuation tracks live entries, dependencies and the reservations
+that currently consume capacity. When the original window of a selected but
+undispatched profile expires, the queue releases its reservation and
+reconsiders higher-ranked entries even if an unrelated operation holds the Run
+lock. Expiry and Node Attempt admission claim the same reservation row. A
+committed admission retains capacity until completion or a confirmed stop.
+For queued work, PostgreSQL checks the admission deadline against its clock
+after locking the reservation. For every profiled attempt, the current Server
+checks the Attempt deadline and the owner lease after writing the journal.
+PostgreSQL also checks the deadline in the new Build intent at commit, including
+for older workers and steps without a phase queue. A technical retry uses its
+own Attempt deadline even when it inherits the original profile. Expiry rolls
+back the Attempt, budget charge and any dispatch marker in that transaction.
+Migration 0173 reads retained history once to recover deadlines for eligible
+undispatched selections. Migration 0174 takes its final lock on selection
+receipts before building the table of current capacity holds. The backfill
+collects attempt history once for each eligible Run, then matches receipts by
+Run, Flow, cycle, node and frozen input digest using a temporary index. The
+migration transaction drops that index and its table. The backfill retains
+open attempts and pending reservations for the current cycle. A worker that
+already read the receipt table can finish its write before the upgrade proceeds.
+If the journal tables are busy, migration readiness retries the upgrade. The
+receipt insert and the Run journal maintain the same reservation table for both
+server versions. Older selectors retain the receipt index on policy and entry
+ID while the new selector reads current reservations. An older worker preserves
+the original profile deadline. A replacement owner can recover the reservation.
+An attempt appended by an older worker holds capacity until its Run settles it.
+Expiry seeks due reservations by policy. The capacity pass briefly locks the
+live reservations, checks Run visibility by ID and fetches the original
+receipts by entry ID. Under the same lock it checks for an expired, undispatched
+reservation that the expiry sweep skipped. A busy reservation defers that
+policy. A pool at its WIP limit or with its attempts or elapsed-time budget
+fully reserved records an empty pass before reading candidates or their Run
+journals. Every candidate requires positive attempts and elapsed time. With
+free capacity, only candidates and their dependencies need those journals.
+The Run and profile budget checks still apply at dispatch.
+Completion, confirmed stop, cycle supersession and terminal Run transitions
+release the applicable holds in the same transaction as the journal. Admission
+records the exact Attempt ID for indexed completion and stop lookups. A pending
+hold uses its Flow's current cycle, and an open Attempt keeps its hold across
+a cycle change. The original selection and replay receipt stay available.
+Retention removes any leftover reservation in a bounded page before deleting
+its receipt.
+Management counts and pages use the same eligibility filter as the queue.
+Retention of a completed selection leaves the continuation valid.
+Before publishing a choice or selected
 intent, the owner rechecks its exclusive deadline with a fresh clock reading,
 including after asynchronous catalog qualification.
 

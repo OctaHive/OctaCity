@@ -27,8 +27,12 @@ use std::sync::Arc;
 /// Runtime-owned resources supplied to trusted installed capability compilers.
 /// No task-authored routing or mutable provider aliases select an installation.
 pub struct FactoryRuntimeResources {
+  /// Delay between Factory reconciliation passes, including publication confirmation.
+  pub reconciliation_poll_interval: std::time::Duration,
   /// Existing Factory worker claim and batch bounds for deferred local effects.
   pub local_effects: octacity_server_application::FactoryReporterWorkerSettings,
+  /// Shared limit for Delivery artifact staging, including writes still running after a timeout.
+  pub delivery_staging_slots: Arc<tokio::sync::Semaphore>,
   /// Common durable Run, configuration, input and result journal.
   pub runs: Arc<PostgresStore>,
   /// Ordinary atomic signed Build execution and cancellation.
@@ -294,6 +298,7 @@ impl FactoryRuntimeResources {
       reader,
       directories,
       Arc::new(octacity_server_application::SystemFactoryExecutionClock),
+      self.delivery_staging_slots.clone(),
     )
     .map(|material| Arc::new(material) as Arc<dyn super::FactoryDeliveryMaterializer>)
   }
@@ -814,6 +819,8 @@ pub(super) async fn prepare(
     (Some(policy), Some(installer)) => match tokio::time::timeout(
       config.readiness_check_timeout(),
       installer.install(FactoryRuntimeResources {
+        reconciliation_poll_interval: policy.poll_interval(),
+        delivery_staging_slots: Arc::new(tokio::sync::Semaphore::new(usize::from(policy.concurrency()))),
         local_effects: octacity_server_application::FactoryReporterWorkerSettings::new(
           "factory.local-effects"
             .parse()
@@ -904,6 +911,7 @@ pub(super) fn assemble(
         installed.inputs,
         Arc::new(octacity_server_application::SystemFactoryExecutionClock),
       )
+      .with_publication_confirmation_timer(|remaining| Box::pin(tokio::time::sleep(remaining)))
       .with_profile_catalog(registration_store.clone());
       if let Some(selectors) = installed.profile_selectors {
         flow = flow.with_profile_selectors(selectors);

@@ -19,26 +19,7 @@ impl From<FailureClass> for WorkApiFailure {
   }
 }
 pub(crate) fn throttled(headers: &http::HeaderMap) -> WorkApiFailure {
-  let delay = (|| {
-    let retry = match headers.get("retry-after") {
-      Some(v) => Some(v.to_str().ok()?.parse::<u64>().ok()?.checked_mul(1000)?),
-      None => None,
-    };
-    let reset = if headers.get("x-ratelimit-remaining").is_some_and(|v| v == "0") {
-      match headers.get("x-ratelimit-reset") {
-        Some(value) => {
-          let epoch = value.to_str().ok()?.parse::<u64>().ok()?.checked_mul(1000)?;
-          let now = u64::try_from(chrono::Utc::now().timestamp_millis()).ok()?;
-          Some(epoch.saturating_sub(now))
-        }
-        None => Some(60_000),
-      }
-    } else {
-      None
-    };
-    Some(retry.into_iter().chain(reset).max().unwrap_or(60_000)).filter(|v| *v <= 3_600_000)
-  })();
-  match delay {
+  match retry_delay_millis(headers).filter(|delay| *delay <= 3_600_000) {
     Some(delay) => WorkApiFailure {
       class: FailureClass::Transient,
       status: None,
@@ -46,6 +27,37 @@ pub(crate) fn throttled(headers: &http::HeaderMap) -> WorkApiFailure {
     },
     None => FailureClass::Permanent.into(),
   }
+}
+
+pub(crate) fn retry_delay_millis(headers: &http::HeaderMap) -> Option<u64> {
+  let now = chrono::Utc::now().timestamp_millis();
+  let retry_header = headers.get(http::header::RETRY_AFTER);
+  let retry = retry_header.and_then(|value| {
+    let value = value.to_str().ok()?.trim();
+    Some(
+      if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
+        value.parse::<u64>().unwrap_or(u64::MAX).saturating_mul(1000)
+      } else {
+        let until = chrono::DateTime::parse_from_rfc2822(value).ok()?.timestamp_millis();
+        until.saturating_sub(now).max(0) as u64
+      },
+    )
+  });
+  let quota_exhausted = headers.get("x-ratelimit-remaining").is_some_and(|value| value == "0");
+  let reset = quota_exhausted
+    .then(|| match headers.get("x-ratelimit-reset") {
+      Some(value) => {
+        let epoch = value.to_str().ok()?.parse::<u64>().ok()?.saturating_mul(1000);
+        Some(epoch.saturating_sub(u64::try_from(now).ok()?))
+      }
+      None => Some(60_000),
+    })
+    .flatten();
+  retry
+    .into_iter()
+    .chain(reset)
+    .max()
+    .or_else(|| (!quota_exhausted && retry_header.is_none()).then_some(60_000))
 }
 
 pub(crate) fn is_throttled(status: reqwest::StatusCode, headers: &http::HeaderMap) -> bool {

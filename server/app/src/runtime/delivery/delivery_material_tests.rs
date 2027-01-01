@@ -1,12 +1,19 @@
 //! Public retained-input handoff to a private installed delivery connector.
 use super::{FactoryDeliveryInputs, FactoryDeliveryMaterializer, delivery_artifact_input};
 use crate::runtime::RetainedFactoryDeliveryMaterializer;
-use octacity_artifact_store::{ArtifactByteReader, ArtifactObject, ArtifactStoreError};
-use octacity_server_application::{ApplicationError, FactoryArtifactReader, FactoryExecutionClock};
+use octacity_artifact_store::{ArtifactByteReader, ArtifactIntegrityError, ArtifactObject, ArtifactStoreError};
+use octacity_server_application::{
+  ApplicationError, FactoryArtifactReader, FactoryCandidatePublicationRequest, FactoryExecutionClock,
+};
 use octacity_server_domain::*;
 use octacity_server_factory::*;
 use octacity_server_store::{testing::*, *};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+  collections::BTreeMap,
+  os::unix::fs::DirBuilderExt as _,
+  sync::{Arc, Mutex},
+  time::Duration,
+};
 fn at(n: i64) -> Timestamp {
   Timestamp::from_unix_millis(n).unwrap()
 }
@@ -16,11 +23,11 @@ impl FactoryExecutionClock for Clock {
     Ok(at(10))
   }
 }
-struct Bytes(BTreeMap<ArtifactId, Vec<u8>>);
+struct Bytes(Mutex<BTreeMap<ArtifactId, Result<Vec<u8>, ArtifactStoreError>>>);
 #[async_trait::async_trait]
 impl ArtifactByteReader for Bytes {
   async fn read_published(&self, object: &ArtifactObject, _: u64) -> Result<Vec<u8>, ArtifactStoreError> {
-    Ok(self.0[&object.artifact_id()].clone())
+    self.0.lock().unwrap()[&object.artifact_id()].clone()
   }
 }
 struct Builds {
@@ -120,8 +127,40 @@ async fn published(
     .unwrap();
   FactoryArtifactReference::new(id, FactoryDigest::from_bytes(digest), body.len() as u64).unwrap()
 }
-#[tokio::test]
-async fn retained_delivery_materialization_stages_exact_private_bytes_and_replays_without_overwrite() {
+#[test]
+fn retained_delivery_materialization_stages_exact_private_bytes_and_replays_without_overwrite() {
+  tokio::runtime::Builder::new_current_thread()
+    .enable_all()
+    .max_blocking_threads(1)
+    .build()
+    .unwrap()
+    .block_on(check_retained_delivery_materialization(false));
+}
+
+#[test]
+fn cancelled_delivery_staging_keeps_its_running_disk_write_slot() {
+  tokio::runtime::Builder::new_current_thread()
+    .enable_all()
+    .max_blocking_threads(3)
+    .build()
+    .unwrap()
+    .block_on(check_retained_delivery_materialization(true));
+}
+
+async fn abandon_staging_during_disk_write(
+  material: &impl FactoryDeliveryMaterializer,
+  request: &FactoryCandidatePublicationRequest,
+  inputs: &FactoryDeliveryInputs,
+  started: &mut tokio::sync::mpsc::UnboundedReceiver<()>,
+) {
+  let mut staging = std::pin::pin!(material.stage(request, inputs));
+  tokio::select! {
+    result = &mut staging => panic!("a running disk write cannot have finished: {result:?}"),
+    entered = started.recv() => assert_eq!(entered, Some(())),
+  }
+}
+
+async fn check_retained_delivery_materialization(check_active_retry: bool) {
   use sha2::{Digest as _, Sha256};
   let project = ProjectId::generate();
   let lease = ArtifactLeaseFixture {
@@ -157,17 +196,18 @@ async fn retained_delivery_materialization_stages_exact_private_bytes_and_replay
     .parse()
     .unwrap();
   assert_ne!(candidate_digest, manifest.content_digest());
+  let bytes = Arc::new(Bytes(Mutex::new(BTreeMap::from([
+    (bundle.artifact_id(), Ok(b"private-candidate-canary".to_vec())),
+    (manifest.artifact_id(), Ok(manifest_bytes.clone())),
+    (alternate_bundle.artifact_id(), Ok(b"other-candidate-bytes".to_vec())),
+  ]))));
   let reader = Arc::new(FactoryArtifactReader::new(
     store,
     Arc::new(Builds {
       project,
       id: lease.build_id,
     }),
-    Arc::new(Bytes(BTreeMap::from([
-      (bundle.artifact_id(), b"private-candidate-canary".to_vec()),
-      (manifest.artifact_id(), manifest_bytes.clone()),
-      (alternate_bundle.artifact_id(), b"other-candidate-bytes".to_vec()),
-    ]))),
+    bytes.clone(),
   ));
   let root = tempfile::tempdir().unwrap();
   #[cfg(unix)]
@@ -219,12 +259,163 @@ async fn retained_delivery_materialization_stages_exact_private_bytes_and_replay
       size_bytes: manifest.encoded_size(),
     },
   };
-  let material = RetainedFactoryDeliveryMaterializer::new(
+  let mut material = RetainedFactoryDeliveryMaterializer::new(
     reader,
     BTreeMap::from([(target, root.path().to_owned())]),
     Arc::new(Clock),
+    Arc::new(tokio::sync::Semaphore::new(2)),
   )
   .unwrap();
+  if check_active_retry {
+    let (enter, mut started) = tokio::sync::mpsc::unbounded_channel();
+    let (finish, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    material.before_input_sync = Some(Arc::new(move || {
+      let _ = enter.send(());
+      let _ = held.lock().unwrap().recv();
+    }));
+    abandon_staging_during_disk_write(&material, &request, &inputs, &mut started).await;
+    let mut retry = std::pin::pin!(material.stage(&request, &inputs));
+    tokio::select! {
+      result = &mut retry => panic!("a retry must wait for the pending write instead of returning {result:?}"),
+      () = tokio::time::sleep(Duration::from_millis(50)) => {},
+    }
+    assert!(
+      started.try_recv().is_err(),
+      "a retry cannot start another write while its predecessor still holds the disk slot"
+    );
+
+    let operation = |byte| {
+      let mut next = request.clone();
+      next.operation_id = FactoryDigest::from_bytes([byte; 32]);
+      let next_inputs = FactoryDeliveryInputs {
+        bundle: delivery_artifact_input(next.operation_id, "bundle", &next.bundle),
+        manifest: delivery_artifact_input(next.operation_id, "manifest", &next.manifest),
+      };
+      (next, next_inputs)
+    };
+    let (second, second_inputs) = operation(2);
+    tokio::time::timeout(
+      Duration::from_secs(2),
+      abandon_staging_during_disk_write(&material, &second, &second_inputs, &mut started),
+    )
+    .await
+    .expect("waiting for the first operation must leave the other slot available");
+    let (third, third_inputs) = operation(3);
+    let other = tokio::time::timeout(Duration::from_millis(50), material.stage(&third, &third_inputs)).await;
+    assert!(
+      other.is_err(),
+      "other operations must wait for the configured file capacity"
+    );
+    assert!(started.try_recv().is_err());
+    drop(finish);
+    tokio::time::timeout(Duration::from_secs(2), retry)
+      .await
+      .unwrap()
+      .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), material.stage(&third, &third_inputs))
+      .await
+      .unwrap()
+      .unwrap();
+    return;
+  }
+  let (occupied, entered) = tokio::sync::oneshot::channel();
+  let (release, blocker) = std::sync::mpsc::channel();
+  let occupied_worker = tokio::task::spawn_blocking(move || {
+    occupied.send(()).unwrap();
+    blocker.recv().unwrap();
+  });
+  entered.await.unwrap();
+  let result = tokio::time::timeout(std::time::Duration::from_millis(50), material.stage(&request, &inputs)).await;
+  release.send(()).unwrap();
+  occupied_worker.await.unwrap();
+  tokio::task::spawn_blocking(|| ()).await.unwrap();
+  assert!(
+    result.is_err(),
+    "queued disk work must not hold up the preparation timeout"
+  );
+  assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+
+  for reason in [
+    ArtifactIntegrityError::MissingGeneration,
+    ArtifactIntegrityError::DigestMismatch,
+  ] {
+    let original = bytes
+      .0
+      .lock()
+      .unwrap()
+      .insert(bundle.artifact_id(), Err(ArtifactStoreError::Integrity { reason }))
+      .unwrap();
+    let failure = material.stage(&request, &inputs).await.unwrap_err();
+    bytes.0.lock().unwrap().insert(bundle.artifact_id(), original);
+    if reason == ArtifactIntegrityError::MissingGeneration {
+      assert!(
+        matches!(failure, ApplicationError::Store(StoreError::Unavailable)),
+        "a missing storage generation remains retryable: {failure:?}"
+      );
+    } else {
+      assert!(matches!(
+        failure,
+        ApplicationError::PublicationRejected(FactoryPublicationRejection::CandidateProofMismatch)
+      ));
+    }
+  }
+
+  let replace_byte = |id| bytes.0.lock().unwrap().get_mut(&id).unwrap().as_mut().unwrap()[0] ^= 1;
+  let mut corrupted = Vec::new();
+  for artifact in [&bundle, &manifest] {
+    replace_byte(artifact.artifact_id());
+    corrupted.push(material.stage(&request, &inputs).await.unwrap_err());
+    replace_byte(artifact.artifact_id());
+  }
+  assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+
+  let directory = root.path().to_owned();
+  material.before_input_sync = Some(Arc::new(move || std::fs::remove_dir_all(&directory).unwrap()));
+  let interrupted_directory = material.stage(&request, &inputs).await.unwrap_err();
+  material.before_input_sync = None;
+  std::fs::DirBuilder::new().mode(0o700).create(root.path()).unwrap();
+  assert!(
+    corrupted.iter().all(|error| matches!(
+      error,
+      ApplicationError::PublicationRejected(FactoryPublicationRejection::CandidateProofMismatch)
+    )),
+    "corrupted retained inputs must reject the candidate before staging: {corrupted:?}; interrupted directory: {interrupted_directory:?}",
+  );
+  assert!(
+    matches!(interrupted_directory, ApplicationError::PublicationBeforeWrite(ref recovery)
+    if recovery.rejection == FlowResultRejection::PublicationPreparationFailed {
+      failure: FactoryPublicationPreparationFailure::DirectoryUnavailable,
+    }),
+    "disappearing directory must retain a preparation diagnosis: {interrupted_directory:?}",
+  );
+
+  let mut small_budget = request.clone();
+  small_budget.budget = BudgetLimit::new(1, 1000, 1, 1, 1).unwrap();
+  let over_budget = material.stage(&small_budget, &inputs).await.unwrap_err();
+  assert!(
+    matches!(over_budget, ApplicationError::PublicationBeforeWrite(ref recovery)
+    if recovery.rejection == FlowResultRejection::PublicationPreparationFailed {
+      failure: FactoryPublicationPreparationFailure::ArtifactSizeLimit,
+    }),
+    "artifact size limits must retain a preparation diagnosis: {over_budget:?}",
+  );
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let public_directory = material.stage(&request, &inputs).await.unwrap_err();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+      matches!(public_directory, ApplicationError::PublicationBeforeWrite(ref recovery)
+      if recovery.rejection == FlowResultRejection::PublicationPreparationFailed {
+        failure: FactoryPublicationPreparationFailure::DirectoryUnavailable,
+      }),
+      "directory policy must retain a preparation diagnosis: {public_directory:?}",
+    );
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+  }
+
   for field in ["digest", "revision", "base", "bundle"] {
     let mut substituted = request.clone();
     let subject = request.candidate.exact();
@@ -265,7 +456,12 @@ async fn retained_delivery_materialization_stages_exact_private_bytes_and_replay
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
   }
   material.stage(&request, &inputs).await.unwrap();
-  material.stage(&request, &inputs).await.unwrap();
+  material.before_input_sync = Some(Arc::new(|| panic!("retained inputs must not need another disk write")));
+  material
+    .stage(&request, &inputs)
+    .await
+    .expect("exact staged inputs must be reusable without a new disk write");
+  material.before_input_sync = None;
   let path = |handle: &str| root.path().join(format!("{}.bin", hex::encode(Sha256::digest(handle))));
   let bundle_path = path(&inputs.bundle.handle);
   assert_eq!(std::fs::read(&bundle_path).unwrap(), b"private-candidate-canary");
@@ -279,6 +475,17 @@ async fn retained_delivery_materialization_stages_exact_private_bytes_and_replay
     );
   }
   std::fs::write(&bundle_path, b"unrelated-connector-input").unwrap();
-  assert!(material.stage(&request, &inputs).await.is_err());
+  let manifest_path = path(&inputs.manifest.handle);
+  std::fs::remove_file(&manifest_path).unwrap();
+  assert!(matches!(
+    material.stage(&request, &inputs).await,
+    Err(ApplicationError::PublicationRejected(
+      FactoryPublicationRejection::CandidateProofMismatch
+    ))
+  ));
   assert_eq!(std::fs::read(&bundle_path).unwrap(), b"unrelated-connector-input");
+  assert!(
+    !manifest_path.exists(),
+    "a conflicting bundle must stop before staging the manifest"
+  );
 }

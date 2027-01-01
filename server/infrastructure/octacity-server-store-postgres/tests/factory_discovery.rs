@@ -3,6 +3,9 @@ mod support;
 #[path = "factory_discovery/input_rejection.rs"]
 mod input_rejection;
 
+#[path = "factory_discovery/call_diagnostics.rs"]
+mod call_diagnostics;
+
 #[path = "factory_discovery/completion.rs"]
 mod completion;
 
@@ -917,6 +920,7 @@ async fn resolve_generic_node_journal(store: &impl octacity_server_store::Factor
       claim_id: claim.id,
       owner: claim.owner.clone(),
       fence: claim.claim.fence(),
+      release_publication_write: None,
       committed_at: time(22),
       next_run: FactoryRun::restore(
         run_id,
@@ -2155,6 +2159,250 @@ mod run_contract {
 
   #[tokio::test]
   #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+  async fn phase_pool_skips_the_lock_and_history_of_an_unrelated_run_with_an_active_handoff() {
+    use octacity_server_factory::FindingSeverity;
+    use octacity_server_store::{FactoryPhasePoolStore as _, testing::phase_pool_contract_input};
+
+    let setup = Setup::new().await;
+    let budget = BudgetLimit::new(1, 1, 1, 1, 1).unwrap();
+    let guarded = setup
+      .pool_run(1, pool_settings(FindingSeverity::High), budget)
+      .await
+      .run
+      .id();
+    let eligible = setup
+      .pool_run(2, pool_settings(FindingSeverity::Low), budget)
+      .await
+      .run
+      .id();
+    for (run, severity) in [(guarded, FindingSeverity::High), (eligible, FindingSeverity::Low)] {
+      let snapshot = octacity_server_store::testing::freeze_phase_pool_contract_input(&setup.postgres, run).await;
+      setup
+        .postgres
+        .publish_phase_ready(pool_policy(), phase_pool_contract_input(&snapshot, severity))
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+      "INSERT INTO factory_review_update_handoffs (run_id,handoff_id,expires_at) \
+       VALUES ($1,$2,clock_timestamp() + INTERVAL '1 minute')",
+    )
+    .bind(guarded.as_uuid())
+    .bind(digest(9).as_bytes().as_slice())
+    .execute(&setup.database.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE factory_run_budgets SET usage=JSONB_BUILD_OBJECT('attempts','invalid') WHERE run_id=$1")
+      .bind(guarded.as_uuid())
+      .execute(&setup.database.pool)
+      .await
+      .unwrap();
+
+    let mut sender = setup.database.pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM factory_runs WHERE id=$1 FOR UPDATE")
+      .bind(guarded.as_uuid())
+      .fetch_one(&mut *sender)
+      .await
+      .unwrap();
+    let selected = tokio::time::timeout(
+      std::time::Duration::from_secs(2),
+      setup.postgres.select_phase_ready(pool_request(112)),
+    )
+    .await;
+    sender.rollback().await.unwrap();
+    let selected = selected
+      .expect("independent work must progress while the sender holds the Run lock")
+      .unwrap();
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].entry.input.run_id, eligible);
+    setup.cleanup().await;
+  }
+
+  #[tokio::test]
+  #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+  async fn phase_pool_skips_a_handoff_committed_during_selection() {
+    check_phase_pool_handoff_change_during_selection(false).await;
+  }
+
+  #[tokio::test]
+  #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+  async fn phase_pool_defers_its_policy_when_a_handoff_ends_during_selection() {
+    check_phase_pool_handoff_change_during_selection(true).await;
+  }
+
+  async fn check_phase_pool_handoff_change_during_selection(handoff_ends: bool) {
+    use octacity_server_factory::FindingSeverity;
+    use octacity_server_store::{FactoryPhasePoolStore as _, testing::phase_pool_contract_input};
+    use std::time::Duration;
+
+    let setup = Setup::new().await;
+    let mut runs = Vec::new();
+    for (index, severity) in [FindingSeverity::High, FindingSeverity::Low].into_iter().enumerate() {
+      let run = setup
+        .pool_run(index, pool_settings(severity), BudgetLimit::new(1, 1, 1, 1, 1).unwrap())
+        .await
+        .run
+        .id();
+      let snapshot = octacity_server_store::testing::freeze_phase_pool_contract_input(&setup.postgres, run).await;
+      setup
+        .postgres
+        .publish_phase_ready(pool_policy(), phase_pool_contract_input(&snapshot, severity))
+        .await
+        .unwrap();
+      runs.push(run);
+    }
+    let [guarded, eligible]: [_; 2] = runs.try_into().unwrap();
+    let install_handoff = || async {
+      sqlx::query(
+        "INSERT INTO factory_review_update_handoffs (run_id,handoff_id,expires_at) \
+         VALUES ($1,$2,clock_timestamp() + INTERVAL '1 minute')",
+      )
+      .bind(guarded.as_uuid())
+      .bind(digest(9).as_bytes().as_slice())
+      .execute(&setup.database.pool)
+      .await
+      .unwrap();
+    };
+    if handoff_ends {
+      install_handoff().await;
+    }
+
+    // Pause the selector's first handoff read with its snapshot already taken.
+    // The writer uses the real table through the normal search path.
+    const READ_GATE: i64 = 48071;
+    sqlx::raw_sql(
+      "CREATE SCHEMA phase_race;
+       CREATE VIEW phase_race.factory_review_update_handoffs AS
+       WITH observed AS MATERIALIZED (
+         SELECT run_id, expires_at FROM public.factory_review_update_handoffs
+         UNION ALL SELECT NULL::uuid, NULL::timestamptz FROM pg_advisory_xact_lock(48071)
+       ) SELECT * FROM observed WHERE run_id IS NOT NULL;",
+    )
+    .execute(&setup.database.pool)
+    .await
+    .unwrap();
+    let pool = sqlx::PgPool::connect_with(
+      (*setup.database.pool.connect_options())
+        .clone()
+        .options([("search_path", "phase_race,public")]),
+    )
+    .await
+    .unwrap();
+    let mut gate = setup.database.pool.begin().await.unwrap();
+    let gate_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+      .fetch_one(&mut *gate)
+      .await
+      .unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+      .bind(READ_GATE)
+      .execute(&mut *gate)
+      .await
+      .unwrap();
+    let selector = PostgresStore::new(pool.clone());
+    let selection = tokio::spawn(async move { selector.select_phase_ready(pool_request(115)).await });
+    setup.database.wait_for_blocked_backend(gate_pid).await;
+
+    if handoff_ends {
+      sqlx::query("DELETE FROM factory_review_update_handoffs WHERE run_id=$1")
+        .bind(guarded.as_uuid())
+        .execute(&setup.database.pool)
+        .await
+        .unwrap();
+    } else {
+      install_handoff().await;
+    }
+    let mut sender = setup.database.pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM factory_runs WHERE id=$1 FOR UPDATE")
+      .bind(guarded.as_uuid())
+      .fetch_one(&mut *sender)
+      .await
+      .unwrap();
+    gate.commit().await.unwrap();
+
+    let result = tokio::time::timeout(Duration::from_secs(3), selection).await;
+    sender.rollback().await.unwrap();
+    let selection = result
+      .expect("the concurrent handoff must not delay independent work")
+      .unwrap();
+    if handoff_ends {
+      assert!(
+        matches!(selection, Err(StoreError::CapacityUnavailable)),
+        "a changed handoff must defer only this policy: {selection:?}"
+      );
+      let replay = setup.postgres.select_phase_ready(pool_request(115)).await.unwrap();
+      assert_eq!(replay[0].entry.input.run_id, guarded);
+    } else {
+      let selected = selection.unwrap();
+      assert_eq!(selected.len(), 1);
+      assert_eq!(selected[0].entry.input.run_id, eligible);
+    }
+    pool.close().await;
+    setup.cleanup().await;
+  }
+
+  #[tokio::test]
+  #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+  async fn phase_pool_reconsiders_the_first_page_when_a_handoff_ends() {
+    use octacity_server_factory::{FindingSeverity, MAX_PHASE_POOL_BATCH};
+    use octacity_server_store::{FactoryPhasePoolStore as _, testing::phase_pool_contract_input};
+
+    let batch = usize::from(MAX_PHASE_POOL_BATCH);
+    let setup = Setup::with_capacity(u32::from(MAX_PHASE_POOL_BATCH) + 1).await;
+    let budget = BudgetLimit::new(1, 1, 1, 1, 1).unwrap();
+    let mut runs = Vec::new();
+    for index in 0..=batch {
+      let severity = if index == batch {
+        FindingSeverity::Low
+      } else {
+        FindingSeverity::High
+      };
+      let mut settings = pool_settings(severity);
+      if (1..batch).contains(&index) {
+        settings
+          .capabilities
+          .insert(ImmutableReference::new(key("missing.tool"), key("v1"), digest(90)));
+      }
+      let run = setup.pool_run(index, settings, budget).await.run.id();
+      runs.push(run);
+      let snapshot = octacity_server_store::testing::freeze_phase_pool_contract_input(&setup.postgres, run).await;
+      setup
+        .postgres
+        .publish_phase_ready(pool_policy(), phase_pool_contract_input(&snapshot, severity))
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+      "INSERT INTO factory_review_update_handoffs (run_id,handoff_id,expires_at) \
+       VALUES ($1,$2,clock_timestamp() + INTERVAL '1 minute')",
+    )
+    .bind(runs[0].as_uuid())
+    .bind(digest(9).as_bytes().as_slice())
+    .execute(&setup.database.pool)
+    .await
+    .unwrap();
+    assert!(
+      setup
+        .postgres
+        .select_phase_ready(pool_request(113))
+        .await
+        .unwrap()
+        .is_empty()
+    );
+
+    sqlx::query("DELETE FROM factory_review_update_handoffs WHERE run_id=$1")
+      .bind(runs[0].as_uuid())
+      .execute(&setup.database.pool)
+      .await
+      .unwrap();
+    let restarted = PostgresStore::new(setup.database.pool.clone());
+    let selected = restarted.select_phase_ready(pool_request(114)).await.unwrap();
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].entry.input.run_id, runs[0]);
+    setup.cleanup().await;
+  }
+
+  #[tokio::test]
+  #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
   async fn phase_pool_discards_stale_version_and_candidate_inputs_before_claiming() {
     use octacity_server_store::{FactoryPhasePoolStore as _, testing::phase_pool_contract_input};
     let setup = Setup::new().await;
@@ -2273,6 +2521,1493 @@ mod run_contract {
 
   #[tokio::test]
   #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+  async fn phase_pool_reconsiders_the_first_page_when_an_undispatched_profile_expires() {
+    check_phase_pool_profile_expiry(ProfileAdmission::Undispatched).await;
+  }
+
+  #[tokio::test]
+  #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+  async fn phase_pool_keeps_a_committed_attempt_after_its_profile_deadline() {
+    check_phase_pool_profile_expiry(ProfileAdmission::BeforeDeadline).await;
+  }
+
+  #[tokio::test]
+  #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+  async fn phase_pool_rejects_an_attempt_blocked_past_its_profile_deadline() {
+    check_phase_pool_profile_expiry(ProfileAdmission::BlockedPastDeadline).await;
+  }
+
+  #[tokio::test]
+  #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+  async fn phase_pool_rolls_back_an_attempt_whose_budget_write_waits_past_its_deadline() {
+    check_phase_pool_profile_expiry(ProfileAdmission::BudgetWriteBlockedPastDeadline).await;
+  }
+
+  #[tokio::test]
+  #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+  async fn phase_pool_counts_and_recovers_a_receipt_written_by_an_older_worker() {
+    check_phase_pool_profile_expiry(ProfileAdmission::LegacyReceipt).await;
+  }
+
+  #[tokio::test]
+  #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+  async fn phase_pool_counts_an_older_workers_attempt_until_that_run_finishes() {
+    check_phase_pool_profile_expiry(ProfileAdmission::LegacyDispatch).await;
+  }
+
+  #[tokio::test]
+  #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+  async fn phase_pool_rejects_an_older_workers_commit_after_the_profile_deadline() {
+    check_phase_pool_profile_expiry(ProfileAdmission::LegacyLateCommit).await;
+  }
+
+  #[tokio::test]
+  #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+  async fn phase_pool_rejects_an_older_workers_commit_after_the_profile_retry_deadline() {
+    check_phase_pool_profile_expiry(ProfileAdmission::LegacyRetry {
+      pooled: true,
+      late: true,
+    })
+    .await;
+  }
+
+  #[tokio::test]
+  #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+  async fn a_late_profile_retry_with_nul_is_rejected_by_its_deadline_without_a_phase_pool() {
+    check_phase_pool_profile_expiry(ProfileAdmission::LegacyRetry {
+      pooled: false,
+      late: true,
+    })
+    .await;
+  }
+
+  #[tokio::test]
+  #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+  async fn a_timely_profile_retry_preserves_nul_input_and_call_diagnostics_without_a_phase_pool() {
+    check_phase_pool_profile_expiry(ProfileAdmission::LegacyRetry {
+      pooled: false,
+      late: false,
+    })
+    .await;
+  }
+
+  #[tokio::test]
+  #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+  async fn phase_pool_checks_expiry_when_dispatch_rolls_back_after_the_expiry_sweep() {
+    check_phase_pool_profile_expiry(ProfileAdmission::RollbackDuringExpiry).await;
+  }
+
+  #[tokio::test]
+  #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+  async fn phase_pool_counts_a_live_reservation_without_reading_its_journal() {
+    check_full_pool_without_journal_reads(pool_policy()).await;
+  }
+
+  #[tokio::test]
+  #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+  async fn phase_pool_skips_candidate_journals_when_a_required_resource_is_exhausted() {
+    for budget in [BudgetLimit::new(1, 10, 10, 10, 10), BudgetLimit::new(10, 1, 10, 10, 10)] {
+      check_full_pool_without_journal_reads(octacity_server_factory::PhasePoolPolicy {
+        budget: budget.unwrap(),
+        max_wip: 2,
+        max_project_wip: 2,
+        ..pool_policy()
+      })
+      .await;
+    }
+  }
+
+  #[tokio::test]
+  #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+  async fn phase_pool_run_version_update_does_not_read_prior_attempts() {
+    use octacity_server_factory::FindingSeverity;
+    use octacity_server_store::{FactoryPhasePoolStore as _, testing::*};
+
+    let setup = Setup::new().await;
+    let limits = BudgetLimit::new(1, 1, 1, 1, 1).unwrap();
+    let severity = FindingSeverity::High;
+    let run = setup.pool_run(0, pool_settings(severity), limits).await.run;
+    let snapshot = freeze_phase_pool_contract_input(&setup.postgres, run.id()).await;
+    setup
+      .postgres
+      .publish_phase_ready(pool_policy(), phase_pool_contract_input(&snapshot, severity))
+      .await
+      .unwrap();
+    let selected = setup.postgres.select_phase_ready(pool_request(85)).await.unwrap();
+    assert_eq!(selected.len(), 1);
+
+    let other = setup.pool_run(1, pool_settings(severity), limits).await.run;
+    let snapshot = freeze_phase_pool_contract_input(&setup.postgres, other.id()).await;
+    setup
+      .postgres
+      .publish_phase_ready(pool_policy(), phase_pool_contract_input(&snapshot, severity))
+      .await
+      .unwrap();
+
+    let mut journal = setup.database.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE factory_node_attempts IN ACCESS EXCLUSIVE MODE")
+      .execute(&mut *journal)
+      .await
+      .unwrap();
+    let mut worker = setup.database.pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL lock_timeout = '500ms'")
+      .execute(&mut *worker)
+      .await
+      .unwrap();
+    // The old binary also advances the Run directly. No attempt, stop,
+    // completion or cycle changed during this version update.
+    let outcome = sqlx::query("UPDATE factory_runs SET version = version + 1 WHERE id = $1")
+      .bind(run.id().as_uuid())
+      .execute(&mut *worker)
+      .await;
+    if outcome.is_ok() {
+      worker.commit().await.unwrap();
+    } else {
+      worker.rollback().await.unwrap();
+    }
+    journal.rollback().await.unwrap();
+    assert_eq!(
+      outcome
+        .expect("reconciling a Run must not read its attempt journal")
+        .rows_affected(),
+      1
+    );
+    assert_eq!(
+      setup.postgres.select_phase_ready(pool_request(85)).await.unwrap(),
+      selected
+    );
+    assert!(
+      setup
+        .postgres
+        .select_phase_ready(pool_request(86))
+        .await
+        .unwrap()
+        .is_empty()
+    );
+    setup.cleanup().await;
+  }
+
+  async fn check_full_pool_without_journal_reads(policy: octacity_server_factory::PhasePoolPolicy) {
+    use octacity_server_factory::FindingSeverity;
+    use octacity_server_store::{FactoryPhasePoolStore as _, testing::*};
+    use std::time::Duration;
+
+    let setup = Setup::new().await;
+    let reservation = BudgetLimit::new(1, 1, 1, 1, 1).unwrap();
+    let severity = FindingSeverity::High;
+    let settings = || octacity_server_factory::FlowPoolSettings {
+      policy: policy.clone(),
+      ..pool_settings(severity)
+    };
+    let request = |byte| octacity_server_store::SelectPhasePool {
+      policy_digest: policy.digest(),
+      ..pool_request(byte)
+    };
+    let run = setup.pool_run(0, settings(), reservation).await.run;
+    let snapshot = freeze_phase_pool_contract_input(&setup.postgres, run.id()).await;
+    setup
+      .postgres
+      .publish_phase_ready(policy.clone(), phase_pool_contract_input(&snapshot, severity))
+      .await
+      .unwrap();
+    let selected = setup.postgres.select_phase_ready(request(85)).await.unwrap();
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].entry.input.run_id, run.id());
+
+    let other = setup.pool_run(1, settings(), reservation).await.run;
+    let snapshot = freeze_phase_pool_contract_input(&setup.postgres, other.id()).await;
+    setup
+      .postgres
+      .publish_phase_ready(policy.clone(), phase_pool_contract_input(&snapshot, severity))
+      .await
+      .unwrap();
+    let mut journal_writer = setup.database.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE factory_run_budgets IN ACCESS EXCLUSIVE MODE")
+      .execute(&mut *journal_writer)
+      .await
+      .unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(2), setup.postgres.select_phase_ready(request(86))).await;
+    journal_writer.rollback().await.unwrap();
+    assert!(
+      result
+        .expect("a full pool must finish without reading either Run's journal")
+        .unwrap()
+        .is_empty()
+    );
+
+    assert!(setup.postgres.select_phase_ready(request(86)).await.unwrap().is_empty());
+    setup.cleanup().await;
+  }
+
+  #[tokio::test]
+  #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+  async fn phase_pool_capacity_plan_reads_only_the_runs_referenced_by_reservations() {
+    const RUNS: i32 = 8_000;
+    const ACTIVE: i32 = 900;
+    let database = TestDatabase::empty().await;
+    let mut transaction = database.pool.begin().await.unwrap();
+    // Keep only the columns and indexes used by the production query. This
+    // scales the plan fixture independently of immutable Run documents.
+    sqlx::raw_sql(
+      "CREATE TEMP TABLE factory_runs (id UUID PRIMARY KEY, visible BOOLEAN NOT NULL, state TEXT NOT NULL);
+       CREATE TEMP TABLE factory_phase_pool_selections (entry_id BYTEA PRIMARY KEY, selection JSONB NOT NULL);
+       CREATE TEMP TABLE factory_phase_pool_active_reservations (
+         entry_id BYTEA PRIMARY KEY, policy_id BYTEA NOT NULL, run_id UUID NOT NULL,
+         dispatched BOOLEAN NOT NULL DEFAULT FALSE, profile_deadline_millis BIGINT);
+       CREATE INDEX ON factory_phase_pool_active_reservations (policy_id, entry_id);",
+    )
+    .execute(&mut *transaction)
+    .await
+    .unwrap();
+    sqlx::query(
+      "INSERT INTO factory_runs SELECT md5(n::text)::uuid, true, CASE WHEN n <= $1 THEN 'running' ELSE 'completed' END
+       FROM generate_series(1, $2) n",
+    )
+    .bind(ACTIVE)
+    .bind(RUNS)
+    .execute(&mut *transaction)
+    .await
+    .unwrap();
+    sqlx::query(
+      "WITH receipts AS (
+         INSERT INTO factory_phase_pool_selections SELECT sha256(int4send(n)), jsonb_build_object('sequence', n)
+         FROM generate_series(1, $1) n RETURNING entry_id, selection
+       )
+       INSERT INTO factory_phase_pool_active_reservations (entry_id,policy_id,run_id)
+       SELECT entry_id, $2, md5(selection->>'sequence')::uuid FROM receipts WHERE (selection->>'sequence')::int <= $3",
+    )
+    .bind(RUNS)
+    .bind(digest(85).as_bytes().as_slice())
+    .bind(ACTIVE)
+    .execute(&mut *transaction)
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+      "ANALYZE factory_runs; ANALYZE factory_phase_pool_selections; ANALYZE factory_phase_pool_active_reservations",
+    )
+    .execute(&mut *transaction)
+    .await
+    .unwrap();
+    let Json(plan) = sqlx::query_scalar::<_, Json<Value>>(concat!(
+      "EXPLAIN (ANALYZE, FORMAT JSON, TIMING OFF) ",
+      include_str!("../src/factory/execution/factory_run/active_phase_reservations.sql")
+    ))
+    .bind(digest(85).as_bytes().as_slice())
+    .bind(i64::from(octacity_server_factory::MAX_PHASE_POOL_WIP) + 1)
+    .fetch_one(&mut *transaction)
+    .await
+    .unwrap();
+    transaction.rollback().await.unwrap();
+    database.cleanup().await;
+    let plan = &plan[0]["Plan"];
+    assert_eq!(plan["Actual Rows"].as_f64(), Some(f64::from(ACTIVE)));
+    let visited = phase_pool_plan_rows(plan, &["factory_runs"]);
+    assert!(
+      visited <= f64::from(ACTIVE * 2),
+      "capacity visited {visited} Run rows: {plan}"
+    );
+  }
+
+  fn phase_pool_plan_rows(plan: &Value, relations: &[&str]) -> f64 {
+    let loops = plan["Actual Loops"].as_f64().unwrap_or_default();
+    let rows = if plan["Relation Name"]
+      .as_str()
+      .is_some_and(|relation| relations.contains(&relation))
+    {
+      plan["Actual Rows"].as_f64().unwrap_or_default()
+    } else {
+      0.0
+    };
+    loops
+      * (rows
+        + plan["Rows Removed by Filter"].as_f64().unwrap_or_default()
+        + plan["Rows Removed by Join Filter"].as_f64().unwrap_or_default())
+      + plan["Plans"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|child| phase_pool_plan_rows(child, relations))
+        .sum::<f64>()
+  }
+
+  #[tokio::test]
+  #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+  async fn phase_pool_upgrade_matches_attempts_without_rescanning_retry_history() {
+    const HISTORY: i32 = 800;
+    const ARCHIVED: i32 = 25_000;
+    let database = TestDatabase::migrated().await;
+    let mut transaction = database.pool.begin().await.unwrap();
+    // Keep the production indexes without creating unrelated Work and claim fixtures.
+    sqlx::raw_sql(
+      "CREATE TEMP TABLE factory_runs (id uuid PRIMARY KEY, visible boolean, state text);
+       CREATE TEMP TABLE factory_workflow_cycles (LIKE public.factory_workflow_cycles INCLUDING INDEXES);
+       CREATE TEMP TABLE factory_flow_inputs (LIKE public.factory_flow_inputs INCLUDING INDEXES);
+       CREATE TEMP TABLE factory_node_attempts (LIKE public.factory_node_attempts INCLUDING INDEXES);
+       CREATE TEMP TABLE factory_node_attempt_completions (LIKE public.factory_node_attempt_completions INCLUDING INDEXES);
+       CREATE TEMP TABLE factory_node_stops (LIKE public.factory_node_stops INCLUDING INDEXES);
+       CREATE TEMP TABLE factory_phase_pool_selections (LIKE public.factory_phase_pool_selections INCLUDING INDEXES);
+       ALTER TABLE factory_phase_pool_selections ADD COLUMN dispatch_started boolean, ADD COLUMN profile_deadline_millis bigint;
+       CREATE TEMP TABLE factory_phase_pool_active_reservations (LIKE public.factory_phase_pool_active_reservations INCLUDING INDEXES);",
+    )
+    .execute(&mut *transaction)
+    .await
+    .unwrap();
+    sqlx::query(
+      "CREATE TEMP TABLE backfill_history AS
+       SELECT n, $3::uuid AS run_id, $4::uuid AS flow_id, $5::uuid AS cycle_id, FALSE AS archived,
+              gen_random_uuid() AS attempt_id, sha256(int4send(n)) AS input_digest
+       FROM generate_series(1, $1) n
+       UNION ALL
+       SELECT n, gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), TRUE,
+              gen_random_uuid(), sha256(int4send(n))
+       FROM generate_series($1 + 1, $1 + $2) n",
+    )
+    .bind(HISTORY)
+    .bind(ARCHIVED)
+    .bind(uuid::Uuid::new_v4())
+    .bind(uuid::Uuid::new_v4())
+    .bind(uuid::Uuid::new_v4())
+    .execute(&mut *transaction)
+    .await
+    .unwrap();
+    sqlx::query(
+      "INSERT INTO factory_runs
+       SELECT DISTINCT run_id, TRUE, CASE WHEN archived THEN 'completed' ELSE 'running' END FROM backfill_history",
+    )
+    .execute(&mut *transaction)
+    .await
+    .unwrap();
+    sqlx::query(
+      "WITH selected AS (
+         INSERT INTO factory_phase_pool_selections
+           (entry_id,pass_id,policy_id,run_id,flow_run_id,cycle_id,node_key,generation,claim_id,selection)
+         SELECT input_digest, '', '', run_id, flow_id, cycle_id, 'work', n, '',
+                jsonb_build_object('entry',jsonb_build_object('input',jsonb_build_object('phase_input_digest',encode(input_digest,'hex'))))
+         FROM backfill_history
+       ), frozen AS (
+         INSERT INTO factory_flow_inputs (run_id,id,flow_run_id,cycle_id,generation,schema_reference,document)
+         SELECT run_id,input_digest,flow_id,cycle_id,n,'{}','{}' FROM backfill_history
+       ), attempts AS (
+         INSERT INTO factory_node_attempts
+           (id,run_id,flow_run_id,workflow_cycle_id,node_key,attempt_number,node_kind,input_digest,node_attempt,created_at)
+         SELECT attempt_id,run_id,flow_id,cycle_id,'work',n,'build_command',input_digest,'{}',clock_timestamp()
+         FROM backfill_history
+       )
+       INSERT INTO factory_node_stops (run_id,node_attempt_id,id,document)
+       SELECT run_id,attempt_id,input_digest,'{}' FROM backfill_history WHERE n < $1",
+    )
+    .bind(HISTORY)
+    .execute(&mut *transaction)
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+      "ANALYZE factory_runs; ANALYZE factory_phase_pool_selections; ANALYZE factory_node_attempts;
+       ANALYZE factory_flow_inputs; ANALYZE factory_node_stops;",
+    )
+    .execute(&mut *transaction)
+    .await
+    .unwrap();
+    let migration = include_str!("../migrations/0174_factory_phase_pool_active_reservations.sql");
+    let (_, backfill) = migration.split_once("-- Backfill attempt history.\n").unwrap();
+    let (prepare, backfill) = backfill.split_once("-- Backfill active reservations.\n").unwrap();
+    let (history_query, create_lookup) = prepare.split_once(";\n").unwrap();
+    let (backfill, _) = backfill.split_once(";\n").unwrap();
+    let explain = |query| {
+      sqlx::query_scalar::<_, Json<Value>>(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN (ANALYZE, FORMAT JSON, TIMING OFF) {query}"
+      )))
+    };
+    let Json(history_plan) = explain(history_query).fetch_one(&mut *transaction).await.unwrap();
+    sqlx::raw_sql(create_lookup).execute(&mut *transaction).await.unwrap();
+    let Json(backfill_plan) = explain(backfill).fetch_one(&mut *transaction).await.unwrap();
+    let active: Vec<Option<uuid::Uuid>> =
+      sqlx::query_scalar("SELECT node_attempt_id FROM factory_phase_pool_active_reservations")
+        .fetch_all(&mut *transaction)
+        .await
+        .unwrap();
+    let open = sqlx::query_scalar("SELECT attempt_id FROM backfill_history WHERE n = $1")
+      .bind(HISTORY)
+      .fetch_one(&mut *transaction)
+      .await
+      .unwrap();
+    transaction.rollback().await.unwrap();
+    database.cleanup().await;
+    assert_eq!(active, [Some(open)]);
+    for (plan, attempts) in [
+      (&history_plan, "factory_node_attempts"),
+      (&backfill_plan, "factory_phase_pool_backfill_attempts"),
+    ] {
+      let plan = &plan[0]["Plan"];
+      let examined = phase_pool_plan_rows(plan, &[attempts]);
+      // Allow the archive filter once per statement and count discarded join
+      // pairs as well as visits to the original or staged attempt history.
+      assert!(
+        (f64::from(HISTORY)..=f64::from(ARCHIVED + HISTORY * 2)).contains(&examined),
+        "0174 examined {examined} rows for {HISTORY} retries and {ARCHIVED} archived Runs: {plan}"
+      );
+    }
+  }
+
+  #[tokio::test]
+  #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+  async fn phase_pool_legacy_selector_keeps_its_policy_index_after_upgrade() {
+    const OTHER_RECEIPTS: i32 = 8_000;
+    let database = TestDatabase::migrated().await;
+    let mut transaction = database.pool.begin().await.unwrap();
+    // Clone the migrated indexes while avoiding unrelated Run and claim
+    // fixtures. The old selector starts with this ordered policy lookup.
+    sqlx::raw_sql(
+      "CREATE TEMP TABLE factory_phase_pool_selections (LIKE public.factory_phase_pool_selections INCLUDING INDEXES)",
+    )
+    .execute(&mut *transaction)
+    .await
+    .unwrap();
+    sqlx::query(
+      "INSERT INTO factory_phase_pool_selections
+        (entry_id, pass_id, policy_id, run_id, flow_run_id, cycle_id, node_key, generation, claim_id, selection)
+       SELECT sha256(int4send(n)), $1, CASE WHEN n = 0 THEN $1 ELSE $2 END,
+              $3, $3, $3, 'work', n, $1, '{}'
+       FROM generate_series(0, $4) n",
+    )
+    .bind(digest(85).as_bytes().as_slice())
+    .bind(digest(86).as_bytes().as_slice())
+    .bind(uuid::Uuid::new_v4())
+    .bind(OTHER_RECEIPTS)
+    .execute(&mut *transaction)
+    .await
+    .unwrap();
+    sqlx::query("ANALYZE factory_phase_pool_selections")
+      .execute(&mut *transaction)
+      .await
+      .unwrap();
+    let Json(plan) = sqlx::query_scalar::<_, Json<Value>>(
+      "EXPLAIN (ANALYZE, FORMAT JSON, TIMING OFF)
+       SELECT selection FROM factory_phase_pool_selections WHERE policy_id = $1 ORDER BY entry_id LIMIT $2",
+    )
+    .bind(digest(85).as_bytes().as_slice())
+    .bind(i64::from(octacity_server_factory::MAX_PHASE_POOL_WIP) + 1)
+    .fetch_one(&mut *transaction)
+    .await
+    .unwrap();
+    transaction.rollback().await.unwrap();
+    database.cleanup().await;
+    let plan = &plan[0]["Plan"];
+    assert_eq!(plan["Actual Rows"].as_f64(), Some(1.0));
+    let visited = phase_pool_plan_rows(plan, &["factory_phase_pool_selections"]);
+    assert!(
+      visited <= 16.0,
+      "the old selector visited {visited} receipts for one policy: {plan}"
+    );
+  }
+
+  #[tokio::test]
+  #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+  async fn phase_pool_reservation_plans_skip_retained_history_after_upgrade() {
+    use octacity_server_factory::FindingSeverity;
+    use octacity_server_store::{FactoryPhasePoolStore as _, testing::*};
+    use octacity_server_store_postgres::{MIGRATOR, migrate, run_migrator};
+
+    const HISTORY: i32 = 8_000;
+    const RESERVATIONS: &[&str] = &[
+      "factory_phase_pool_selections",
+      "factory_phase_pool_active_reservations",
+    ];
+    let database = TestDatabase::empty().await;
+    let previous = sqlx::migrate::Migrator::with_migrations(
+      MIGRATOR
+        .iter()
+        .filter(|migration| migration.version <= 172)
+        .cloned()
+        .collect(),
+    );
+    run_migrator(&database.pool, &previous).await.unwrap();
+    let setup = Setup::with_database(database, 20).await;
+    let settings = pool_settings(FindingSeverity::Low);
+    let policy = settings.policy.clone();
+    let run = setup
+      .pool_run(0, settings, BudgetLimit::new(1, 1, 1, 1, 1).unwrap())
+      .await
+      .run;
+    let snapshot = freeze_phase_pool_contract_input(&setup.postgres, run.id()).await;
+    let entry = setup
+      .postgres
+      .publish_phase_ready(policy, phase_pool_contract_input(&snapshot, FindingSeverity::Low))
+      .await
+      .unwrap();
+    let owner = claim(&snapshot.run, "profile.plan", 82, 10, 200);
+    setup.postgres.claim_factory_run(owner.clone()).await.unwrap();
+    let mut transaction = setup.database.pool.begin().await.unwrap();
+    sqlx::query("UPDATE factory_workflow_cycles SET cycle_number = 2 WHERE id = $1")
+      .bind(entry.input.cycle_id.as_uuid())
+      .execute(&mut *transaction)
+      .await
+      .unwrap();
+    let historical_cycle = uuid::Uuid::new_v4();
+    sqlx::query(
+      "INSERT INTO factory_workflow_cycles (id, factory_run_id, flow_run_id, cycle_number, created_at)
+       VALUES ($1, $2, $3, 1, to_timestamp(1))",
+    )
+    .bind(historical_cycle)
+    .bind(run.id().as_uuid())
+    .bind(entry.input.flow_run_id.as_uuid())
+    .execute(&mut *transaction)
+    .await
+    .unwrap();
+    sqlx::query(
+      "WITH pass AS (
+         INSERT INTO factory_phase_pool_passes (id, policy_id, request, selections)
+         VALUES ($1, $2, '{}', '[]') RETURNING id
+       ), history AS (
+         INSERT INTO factory_phase_pool_entries
+           (id, policy_id, run_id, run_version, flow_run_id, cycle_id, node_key, generation, rank_one, rank_two, rank_three, work_id, entry)
+         SELECT sha256(int4send(n)), policy_id, run_id, run_version, flow_run_id, $3, node_key, n,
+                rank_one, rank_two, rank_three, work_id, entry
+         FROM factory_phase_pool_entries CROSS JOIN generate_series(0, $4 - 1) n WHERE id = $5
+         RETURNING id, policy_id, run_id, flow_run_id, cycle_id, node_key, generation
+       ), candidates AS (
+         SELECT id, policy_id, run_id, flow_run_id, cycle_id, node_key, generation FROM history
+         UNION ALL
+         SELECT id, policy_id, run_id, flow_run_id, cycle_id, node_key, generation
+         FROM factory_phase_pool_entries WHERE id = $5
+       )
+       INSERT INTO factory_phase_pool_selections
+         (entry_id, pass_id, policy_id, run_id, flow_run_id, cycle_id, node_key, claim_id, selection, generation)
+       SELECT candidates.id, pass.id, policy_id, run_id, flow_run_id, cycle_id, node_key, $6, $7, generation
+       FROM candidates CROSS JOIN pass",
+    )
+    .bind(digest(83).as_bytes().as_slice())
+    .bind(entry.policy_digest.as_bytes().as_slice())
+    .bind(historical_cycle)
+    .bind(HISTORY)
+    .bind(entry.id.as_bytes().as_slice())
+    .bind(owner.record.id.as_bytes().as_slice())
+    .bind(Json(serde_json::json!({"entry": &entry})))
+    .execute(&mut *transaction)
+    .await
+    .unwrap();
+    sqlx::query(
+      "INSERT INTO factory_node_attempts
+         (id, run_id, flow_run_id, workflow_cycle_id, node_key, attempt_number, node_kind, input_digest, node_attempt, created_at)
+       VALUES ($1, $2, $3, $4, $5, 1, 'trusted_action', $6, '{}', to_timestamp(1))",
+    )
+    .bind(uuid::Uuid::new_v4())
+    .bind(run.id().as_uuid())
+    .bind(entry.input.flow_run_id.as_uuid())
+    .bind(historical_cycle)
+    .bind(entry.input.node.as_str())
+    .bind(entry.input.phase_input_digest.as_bytes().as_slice())
+    .execute(&mut *transaction)
+    .await
+    .unwrap();
+    sqlx::query(
+      "INSERT INTO factory_flow_profile_selections (run_id, id, input_digest, document) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(run.id().as_uuid())
+    .bind(digest(84).as_bytes().as_slice())
+    .bind(entry.input.phase_input_digest.as_bytes().as_slice())
+    .bind(br#"{"deadline":100}"#.as_slice())
+    .execute(&mut *transaction)
+    .await
+    .unwrap();
+    transaction.commit().await.unwrap();
+    migrate(&setup.database.pool).await.unwrap();
+    sqlx::raw_sql(
+      "ANALYZE factory_phase_pool_selections; ANALYZE factory_phase_pool_active_reservations; ANALYZE factory_runs;",
+    )
+    .execute(&setup.database.pool)
+    .await
+    .unwrap();
+
+    // The older cycle has one open attempt. Count it both before and after the
+    // current cycle's undispatched reservation expires.
+    for expected in [2.0, 1.0] {
+      let Json(plan) = sqlx::query_scalar::<_, Json<Value>>(concat!(
+        "EXPLAIN (ANALYZE, FORMAT JSON, TIMING OFF) ",
+        include_str!("../src/factory/execution/factory_run/active_phase_reservations.sql")
+      ))
+      .bind(entry.policy_digest.as_bytes().as_slice())
+      .bind(i64::from(octacity_server_factory::MAX_PHASE_POOL_WIP) + 1)
+      .fetch_one(&setup.database.pool)
+      .await
+      .unwrap();
+      assert_eq!(plan[0]["Plan"]["Actual Rows"].as_f64(), Some(expected));
+      let examined = phase_pool_plan_rows(&plan[0]["Plan"], RESERVATIONS);
+      assert!(
+        examined <= 64.0,
+        "counting active reservations examined {examined} rows for {HISTORY} historical selections: {plan}"
+      );
+
+      let Json(plan) = sqlx::query_scalar::<_, Json<Value>>(concat!(
+        "EXPLAIN (ANALYZE, FORMAT JSON, TIMING OFF) ",
+        include_str!("../src/factory/execution/factory_run/expire_phase_reservations.sql")
+      ))
+      .bind(entry.policy_digest.as_bytes().as_slice())
+      .bind(100_i64)
+      .bind(i64::from(octacity_server_factory::MAX_PHASE_POOL_WIP))
+      .fetch_one(&setup.database.pool)
+      .await
+      .unwrap();
+      let examined = phase_pool_plan_rows(&plan[0]["Plan"], RESERVATIONS);
+      assert!(
+        examined <= 64.0,
+        "expiry examined {examined} rows for {HISTORY} historical selections: {plan}"
+      );
+      let due_remains: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM factory_phase_pool_active_reservations WHERE entry_id = $1)")
+          .bind(entry.id.as_bytes().as_slice())
+          .fetch_one(&setup.database.pool)
+          .await
+          .unwrap();
+      assert!(!due_remains, "the pass must release the due legacy selection");
+    }
+    assert_eq!(
+      sqlx::query_scalar::<_, i64>("SELECT count(*) FROM factory_phase_pool_selections")
+        .fetch_one(&setup.database.pool)
+        .await
+        .unwrap(),
+      i64::from(HISTORY) + 1
+    );
+    setup.cleanup().await;
+  }
+
+  #[derive(PartialEq, Eq)]
+  enum ProfileAdmission {
+    Undispatched,
+    BeforeDeadline,
+    BlockedPastDeadline,
+    BudgetWriteBlockedPastDeadline,
+    LegacyReceipt,
+    LegacyDispatch,
+    LegacyLateCommit,
+    LegacyRetry { pooled: bool, late: bool },
+    RollbackDuringExpiry,
+  }
+
+  async fn append_legacy_profile_build(
+    writer: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    intent: &octacity_server_factory::FlowBuildIntent,
+  ) {
+    let node = intent.node();
+    let run = node.factory_run_id().as_uuid();
+    let input_digest = node.input_digest();
+    sqlx::query(
+      "INSERT INTO factory_node_attempts
+         (id,run_id,flow_run_id,workflow_cycle_id,node_key,attempt_number,node_kind,input_digest,node_attempt,created_at)
+       VALUES ($1,$2,$3,$4,$5,$6,'build_command',$7,$8,to_timestamp($9::double precision / 1000))",
+    )
+    .bind(node.id().as_uuid())
+    .bind(run)
+    .bind(node.flow_run_id().as_uuid())
+    .bind(node.workflow_cycle_id().as_uuid())
+    .bind(node.node_key().as_str())
+    .bind(i64::try_from(node.number().get()).unwrap())
+    .bind(input_digest.as_bytes().as_slice())
+    .bind(Json(node))
+    .bind(node.started_at().unix_millis())
+    .execute(&mut **writer)
+    .await
+    .unwrap();
+    sqlx::query(
+      "INSERT INTO factory_flow_build_intents (run_id,node_attempt_id,operation_id,input_digest,document)
+       VALUES ($1,$2,$3,$4,$5)",
+    )
+    .bind(run)
+    .bind(node.id().as_uuid())
+    .bind(intent.operation_id().unwrap().as_bytes().as_slice())
+    .bind(input_digest.as_bytes().as_slice())
+    .bind(serde_json::to_vec(intent).unwrap())
+    .execute(&mut **writer)
+    .await
+    .unwrap();
+  }
+
+  async fn check_legacy_profile_retry(
+    database: &TestDatabase,
+    previous_entry: Option<FactoryDigest>,
+    retry: &octacity_server_factory::FlowBuildIntent,
+    original_deadline: Timestamp,
+    late: bool,
+  ) {
+    let node = retry.node();
+    let run = node.factory_run_id().as_uuid();
+    let input = retry.input();
+    let input_digest = input.digest().unwrap();
+    let entry = digest(90);
+    let mut selector = database.pool.begin().await.unwrap();
+    sqlx::query(
+      "INSERT INTO factory_flow_inputs (run_id,id,flow_run_id,cycle_id,generation,schema_reference,document)
+       VALUES ($1,$2,$3,$4,$5,$6,$7)",
+    )
+    .bind(run)
+    .bind(input_digest.as_bytes().as_slice())
+    .bind(input.flow_run_id().as_uuid())
+    .bind(input.cycle_id().as_uuid())
+    .bind(i64::from(input.generation()))
+    .bind(Json(input.payload().schema()))
+    .bind(serde_json::to_vec(input).unwrap())
+    .execute(&mut *selector)
+    .await
+    .unwrap();
+    if let Some(previous_entry) = previous_entry {
+      sqlx::query(
+        "WITH ready AS (
+         INSERT INTO factory_phase_pool_entries
+           (id,policy_id,run_id,run_version,flow_run_id,cycle_id,node_key,generation,rank_one,rank_two,rank_three,work_id,entry)
+         SELECT $2,e.policy_id,e.run_id,r.version,e.flow_run_id,e.cycle_id,e.node_key,$3,
+                e.rank_one,e.rank_two,e.rank_three,e.work_id,e.entry
+         FROM factory_phase_pool_entries e JOIN factory_runs r ON r.id=e.run_id WHERE e.id=$1
+         RETURNING id
+       )
+       INSERT INTO factory_phase_pool_selections (entry_id,pass_id,policy_id,run_id,flow_run_id,cycle_id,node_key,claim_id,selection,generation)
+       SELECT ready.id,s.pass_id,s.policy_id,s.run_id,s.flow_run_id,s.cycle_id,s.node_key,s.claim_id,
+              jsonb_set(s.selection,'{entry,input,phase_input_digest}',to_jsonb(encode($4,'hex'))),$3
+       FROM factory_phase_pool_selections s CROSS JOIN ready WHERE s.entry_id=$1",
+      )
+      .bind(previous_entry.as_bytes().as_slice())
+      .bind(entry.as_bytes().as_slice())
+      .bind(i64::from(input.generation()))
+      .bind(input_digest.as_bytes().as_slice())
+      .execute(&mut *selector)
+      .await
+      .unwrap();
+    }
+    selector.commit().await.unwrap();
+
+    let mut writer = database.pool.begin().await.unwrap();
+    append_legacy_profile_build(&mut writer, retry).await;
+    let next_version: i64 =
+      sqlx::query_scalar("UPDATE factory_runs SET version = version + 1 WHERE id = $1 RETURNING version")
+        .bind(run)
+        .fetch_one(&mut *writer)
+        .await
+        .unwrap();
+
+    assert!(database.database_time_millis().await < node.deadline().unix_millis());
+    let cutoff = if late { node.deadline() } else { original_deadline };
+    sqlx::query("SELECT pg_sleep(GREATEST(0, $1::double precision / 1000 - EXTRACT(EPOCH FROM clock_timestamp())))")
+      .bind(cutoff.unix_millis() + 1)
+      .execute(&mut *writer)
+      .await
+      .unwrap();
+    let result = writer.commit().await;
+    if late {
+      assert!(
+        matches!(&result, Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some("23514")),
+        "committing an expired legacy profile retry must fail: {result:?}"
+      );
+    } else {
+      result.expect("the first attempt's deadline must not expire its retry");
+    }
+    let (attempt_present, intent_document, version): (bool, Option<Vec<u8>>, i64) = sqlx::query_as(
+      "SELECT EXISTS(SELECT 1 FROM factory_node_attempts WHERE id = $1),
+              (SELECT document FROM factory_flow_build_intents WHERE node_attempt_id = $1), version
+       FROM factory_runs WHERE id = $2",
+    )
+    .bind(node.id().as_uuid())
+    .bind(run)
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+      (attempt_present, intent_document, version),
+      (
+        !late,
+        (!late).then(|| serde_json::to_vec(retry).unwrap()),
+        next_version - i64::from(late)
+      )
+    );
+    if previous_entry.is_some() {
+      let dispatched: bool =
+        sqlx::query_scalar("SELECT dispatched FROM factory_phase_pool_active_reservations WHERE entry_id = $1")
+          .bind(entry.as_bytes().as_slice())
+          .fetch_one(&database.pool)
+          .await
+          .unwrap();
+      assert_eq!(dispatched, !late);
+    }
+  }
+
+  async fn stop_phase_pool_attempt(
+    store: &PostgresStore,
+    run: FactoryRunId,
+    claim: &FactoryRunClaimRecord,
+    stopped_at: Timestamp,
+  ) {
+    use octacity_server_factory::{FactoryClaimOwnership, FlowNodeStop, FlowNodeStopReason};
+    use octacity_server_store::testing::factory_flow_contract_transition;
+
+    let snapshot = store.factory_run_snapshot(run).await.unwrap();
+    let mut stop = factory_flow_contract_transition(&snapshot, claim, stopped_at.unix_millis());
+    stop.next_run = FactoryRun::restore(
+      run,
+      snapshot.run.configuration().clone(),
+      &snapshot.work,
+      snapshot.run.subject().clone(),
+      FactoryRunState::Stopped,
+      stop.next_run.version(),
+    )
+    .unwrap();
+    stop.append.flow.data.stops.push(
+      FlowNodeStop::new(
+        &snapshot.flow.attempts[0],
+        FactoryClaimOwnership::new(claim.owner.clone(), claim.claim),
+        FlowNodeStopReason::ExecutionFailed,
+        stopped_at,
+        BudgetUsage::default(),
+        None,
+      )
+      .unwrap(),
+    );
+    store.commit_factory_run_transition(stop).await.unwrap();
+  }
+
+  async fn check_phase_pool_profile_expiry(admission_case: ProfileAdmission) {
+    use octacity_server_factory::{
+      ContextManifest, ContextManifestId, FactoryClaimOwnership, FindingSeverity, FlowBuildIntent, FlowDataSchema,
+      FlowProfileSelectionRecord, FlowValueSchema, MAX_PHASE_POOL_BATCH, NodeAttempt, NodeAttemptId, NodeAttemptInput,
+      NodeAttemptNumber, NodeExecutionIdentity,
+    };
+    use octacity_server_store::{FactoryPhasePoolStore as _, testing::*};
+
+    let pooled = !matches!(admission_case, ProfileAdmission::LegacyRetry { pooled: false, .. });
+    let batch = if admission_case == ProfileAdmission::Undispatched {
+      usize::from(MAX_PHASE_POOL_BATCH)
+    } else {
+      0
+    };
+    let setup = Setup::with_capacity(u32::from(MAX_PHASE_POOL_BATCH) + 2).await;
+    let custom_input = (!pooled).then(|| {
+      let schema = FlowDataSchema::new(
+        key("custom.text"),
+        key("v1"),
+        FlowValueSchema::String {
+          min_bytes: 0,
+          max_bytes: 64,
+        },
+      )
+      .unwrap();
+      (schema, Value::String("before\0after, literal \\u0000".into()))
+    });
+    let (profile, profile_input, _) =
+      factory_profile_selection_contract_fixture_with_input(Some("baseline"), custom_input);
+    let reservation = profile.flow.closure().definitions()[0].nodes()[0].budget();
+    let policy = octacity_server_factory::PhasePoolPolicy {
+      max_wip: 2,
+      budget: reservation,
+      ..pool_policy()
+    };
+    let settings = |severity| octacity_server_factory::FlowPoolSettings {
+      policy: policy.clone(),
+      ..pool_settings(severity)
+    };
+    let (store, repository, configuration) = projection_configuration_with_draft(&setup.database, &profile, |draft| {
+      if pooled {
+        octacity_server_factory::testing::with_contract_pool(draft, settings(FindingSeverity::Low), reservation)
+      } else {
+        draft
+      }
+    })
+    .await;
+    let admission = admission_from_configuration(
+      733,
+      744,
+      "phase-profile-timeout",
+      1,
+      &configuration.configuration,
+      &repository,
+    );
+    store
+      .create_factory_configuration(management_mutation_with_request(
+        configuration,
+        "phase-profile-configuration",
+      ))
+      .await
+      .unwrap();
+    let reserved_run = admission.run.id();
+    store
+      .admit_factory_work(management_mutation_with_request(admission, "phase-profile-intake"))
+      .await
+      .unwrap();
+    let origin = setup.database.database_time_millis().await + 3_000;
+    let at = |millis| time(origin + millis);
+    let snapshot = store.factory_run_snapshot(reserved_run).await.unwrap();
+    let owner_until = if pooled { at(90) } else { at(60_000) };
+    let owner = claim(
+      &snapshot.run,
+      "profile.selector",
+      81,
+      origin + 10,
+      owner_until.unix_millis(),
+    );
+    store.claim_factory_run(owner.clone()).await.unwrap();
+    let input = octacity_server_factory::FlowNodeInput::new(
+      &snapshot.work,
+      &snapshot.admitted_flow,
+      snapshot.admitted_flow.root_run(),
+      snapshot.admitted_flow.initial_cycle(),
+      profile_input.node().clone(),
+      profile_input.payload().clone(),
+    )
+    .unwrap();
+    let context = ContextManifest::new(
+      ContextManifestId::generate(),
+      input.context_subject().unwrap(),
+      digest(131),
+      vec![],
+    )
+    .unwrap();
+    let input = input.with_context(context, vec![]).unwrap();
+    let choice = FlowProfileSelectionRecord::select(&input, &snapshot.admitted_flow, at(11)).unwrap();
+    assert!(choice.candidate().is_some());
+    let deadline = choice.deadline();
+    let mut transition = factory_flow_contract_transition(&snapshot, &owner.record, origin + 11);
+    transition.append.flow.data.inputs.push(input.clone());
+    transition.append.flow.data.profile_selections.push(choice.clone());
+    store.commit_factory_run_transition(transition).await.unwrap();
+    let snapshot = store.factory_run_snapshot(reserved_run).await.unwrap();
+    let request = |byte, observed_at| octacity_server_store::SelectPhasePool {
+      policy_digest: policy.digest(),
+      observed_at,
+      expires_at: if byte == 127 && admission_case == ProfileAdmission::LegacyReceipt {
+        at(110)
+      } else {
+        time(deadline.unix_millis() + 10_000)
+      },
+      ..pool_request(byte)
+    };
+    let (reserved, claim) = if pooled {
+      store
+        .publish_phase_ready(
+          policy.clone(),
+          phase_pool_contract_input(&snapshot, FindingSeverity::Low),
+        )
+        .await
+        .unwrap();
+      let reserved = store.select_phase_ready(request(127, at(100))).await.unwrap();
+      assert_eq!(reserved[0].entry.input.run_id, reserved_run);
+      let claim = reserved[0].run_claim();
+      (reserved, claim)
+    } else {
+      (Vec::new(), owner.record)
+    };
+    if matches!(
+      admission_case,
+      ProfileAdmission::LegacyReceipt | ProfileAdmission::LegacyDispatch | ProfileAdmission::LegacyLateCommit
+    ) {
+      let entry = reserved[0].entry.id;
+      let mut legacy = setup.database.pool.begin().await.unwrap();
+      sqlx::query("DELETE FROM factory_phase_pool_active_reservations WHERE entry_id = $1")
+        .bind(entry.as_bytes().as_slice())
+        .execute(&mut *legacy)
+        .await
+        .unwrap();
+      // Re-create the same receipt using only the columns written by the
+      // previous binary. Its pass, owner and frozen profile remain intact.
+      sqlx::query(
+        "WITH previous AS (
+           DELETE FROM factory_phase_pool_selections WHERE entry_id = $1
+           RETURNING entry_id, pass_id, policy_id, run_id, flow_run_id, cycle_id, node_key, claim_id, selection, generation
+         )
+         INSERT INTO factory_phase_pool_selections
+           (entry_id, pass_id, policy_id, run_id, flow_run_id, cycle_id, node_key, claim_id, selection, generation)
+         SELECT * FROM previous",
+      )
+      .bind(entry.as_bytes().as_slice())
+      .execute(&mut *legacy)
+      .await
+      .unwrap();
+      legacy.commit().await.unwrap();
+    }
+    let admitted = &snapshot.admitted_flow;
+    let definition = admitted.closure().definition(input.definition()).unwrap();
+    let node = definition.node(input.node()).unwrap();
+    let profile = &node.profile_selection().unwrap().candidates[choice.candidate().unwrap()];
+    let execution = admitted
+      .execution_binding(definition.reference(), node.key(), Some(profile.profile.reference()))
+      .unwrap();
+    let make_attempt = |number, input_digest, started_at, deadline| {
+      NodeAttempt::new(
+        admitted.root_run(),
+        admitted.initial_cycle(),
+        definition,
+        NodeAttemptInput {
+          id: NodeAttemptId::generate(),
+          node_key: node.key().clone(),
+          node_kind: node.kind(),
+          number,
+          input_digest,
+          budget: node.budget(),
+          started_at,
+          deadline,
+          execution: NodeExecutionIdentity::External(execution.tool.clone()),
+          ownership: FactoryClaimOwnership::new(claim.owner.clone(), claim.claim),
+        },
+      )
+      .unwrap()
+    };
+    let attempt = make_attempt(NodeAttemptNumber::INITIAL, input.digest().unwrap(), at(101), deadline);
+    let intent = FlowBuildIntent::selected(
+      input,
+      admitted,
+      attempt.clone(),
+      BudgetUsage::default(),
+      i64::from(snapshot.work.priority().get()),
+      &choice,
+    )
+    .unwrap();
+    let current = store.factory_run_snapshot(reserved_run).await.unwrap();
+    if matches!(
+      admission_case,
+      ProfileAdmission::LegacyDispatch | ProfileAdmission::LegacyLateCommit
+    ) {
+      // The old binary appends the attempt and advances Run without changing
+      // the reservation table. Capacity reads must see the same commit.
+      let mut legacy = setup.database.pool.begin().await.unwrap();
+      if admission_case == ProfileAdmission::LegacyLateCommit {
+        sqlx::query(
+          "INSERT INTO factory_run_budgets (id, run_id, run_version, usage, recorded_at)
+           SELECT $1, id, version + 1, $2, clock_timestamp() FROM factory_runs WHERE id = $3",
+        )
+        .bind(digest(89).as_bytes().as_slice())
+        .bind(Json(BudgetUsage {
+          attempts: 1,
+          ..Default::default()
+        }))
+        .bind(reserved_run.as_uuid())
+        .execute(&mut *legacy)
+        .await
+        .unwrap();
+      }
+      append_legacy_profile_build(&mut legacy, &intent).await;
+      sqlx::query("UPDATE factory_runs SET version = version + 1 WHERE id = $1")
+        .bind(reserved_run.as_uuid())
+        .execute(&mut *legacy)
+        .await
+        .unwrap();
+      if admission_case == ProfileAdmission::LegacyLateCommit {
+        sqlx::query(
+          "SELECT pg_sleep(GREATEST(0, $1::double precision / 1000 - EXTRACT(EPOCH FROM clock_timestamp())))",
+        )
+        .bind(deadline.unix_millis() + 1)
+        .execute(&mut *legacy)
+        .await
+        .unwrap();
+        let result = legacy.commit().await;
+        assert!(
+          matches!(&result, Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some("23514")),
+          "committing an expired legacy attempt must fail: {result:?}"
+        );
+        assert_eq!(store.factory_run_snapshot(reserved_run).await.unwrap(), current);
+        setup.cleanup().await;
+        return;
+      }
+      legacy.commit().await.unwrap();
+    }
+    let mut dispatch = factory_flow_contract_transition(&current, &claim, origin + 101);
+    dispatch.budget = FactoryBudgetRecord::new(
+      reserved_run,
+      dispatch.next_run.version(),
+      BudgetUsage {
+        attempts: 1,
+        ..Default::default()
+      },
+      at(101),
+    );
+    dispatch.current.budget_id = dispatch.budget.id;
+    dispatch.append.flow.attempts.push(attempt);
+    dispatch.append.flow.data.build_intents.push(intent);
+    if let ProfileAdmission::LegacyRetry { late, .. } = admission_case {
+      let attempt = &dispatch.append.flow.attempts[0];
+      let intent = &dispatch.append.flow.data.build_intents[0];
+      store.commit_factory_run_transition(dispatch.clone()).await.unwrap();
+      stop_phase_pool_attempt(&store, reserved_run, &claim, at(102)).await;
+
+      let input = intent.input().retry().unwrap();
+      let retry = make_attempt(
+        NodeAttemptNumber::new(2).unwrap(),
+        input.digest().unwrap(),
+        at(3_101),
+        time(deadline.unix_millis() + 3_000),
+      )
+      .with_retry_of(attempt)
+      .unwrap();
+      let retry = intent
+        .retry(
+          input,
+          admitted,
+          retry,
+          BudgetUsage {
+            attempts: 1,
+            ..Default::default()
+          },
+          i64::from(current.work.priority().get()),
+        )
+        .unwrap();
+      check_legacy_profile_retry(
+        &setup.database,
+        reserved.first().map(|row| row.entry.id),
+        &retry,
+        deadline,
+        late,
+      )
+      .await;
+      if !late {
+        let restarted = PostgresStore::new(setup.database.pool.clone());
+        let mut expected = [intent, &retry];
+        expected.sort_by_key(|intent| intent.node().id().as_uuid());
+        let mut after = None;
+        for (intent, has_next) in expected.into_iter().zip([true, false]) {
+          let page = restarted
+            .list_factory_run_diagnostics(
+              ListFactoryRunDiagnostics::new(reserved_run, FactoryRunDiagnosticKind::Call, after, 1).unwrap(),
+            )
+            .await
+            .unwrap();
+          let [
+            FactoryRunDiagnosticRecord::Call {
+              node,
+              profile: Some(profile),
+            },
+          ] = page.items.as_slice()
+          else {
+            panic!("each page must contain one call with frozen profile metadata");
+          };
+          let context = intent.input().context().unwrap();
+          assert_eq!(node.as_ref(), intent.node());
+          assert_eq!(profile.selected_profile.as_ref(), intent.selected_profile());
+          assert_eq!(profile.operation_id, intent.operation_id().unwrap());
+          assert_eq!(profile.context_id, context.id());
+          assert_eq!(profile.context_digest, context.digest().unwrap());
+          assert_eq!(profile.permission_digest, intent.permissions().digest());
+          assert_eq!(profile.task_digest, intent.profile().task_digest);
+          assert_eq!(page.next, has_next.then(|| page.items[0].cursor()));
+          after = page.next;
+        }
+      }
+      setup.cleanup().await;
+      return;
+    }
+    if matches!(
+      admission_case,
+      ProfileAdmission::BlockedPastDeadline | ProfileAdmission::BudgetWriteBlockedPastDeadline
+    ) {
+      let mut blocker = setup.database.pool.begin().await.unwrap();
+      if admission_case == ProfileAdmission::BudgetWriteBlockedPastDeadline {
+        // The reservation check can read through SHARE, but INSERT cannot.
+        sqlx::query("LOCK TABLE factory_run_budgets IN SHARE MODE")
+          .execute(&mut *blocker)
+          .await
+          .unwrap();
+      } else {
+        sqlx::query("SELECT entry_id FROM factory_phase_pool_active_reservations WHERE entry_id = $1 FOR UPDATE")
+          .bind(reserved[0].entry.id.as_bytes().as_slice())
+          .fetch_one(&mut *blocker)
+          .await
+          .unwrap();
+      }
+      assert!(setup.database.database_time_millis().await < deadline.unix_millis());
+      let (dispatch, released) = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        tokio::join!(
+          store.commit_factory_run_transition(dispatch),
+          setup
+            .database
+            .release_blocker_at(blocker, deadline.unix_millis() + 1, None)
+        )
+      })
+      .await
+      .unwrap();
+      released.unwrap();
+      assert!(matches!(dispatch, Err(StoreError::Conflict { .. })), "{dispatch:?}");
+      assert_eq!(store.factory_run_snapshot(reserved_run).await.unwrap(), current);
+      setup.cleanup().await;
+      return;
+    }
+    if admission_case == ProfileAdmission::BeforeDeadline {
+      store.commit_factory_run_transition(dispatch.clone()).await.unwrap();
+    }
+
+    let mut first = None;
+    for index in 0..=batch {
+      let severity = if index == batch {
+        FindingSeverity::Low
+      } else {
+        FindingSeverity::High
+      };
+      let run = setup
+        .pool_run(index, settings(severity), BudgetLimit::new(1, 1, 1, 1, 1).unwrap())
+        .await
+        .run
+        .id();
+      first.get_or_insert(run);
+      let snapshot = freeze_phase_pool_contract_input(&store, run).await;
+      store
+        .publish_phase_ready(policy.clone(), phase_pool_contract_input(&snapshot, severity))
+        .await
+        .unwrap();
+    }
+    assert!(
+      store
+        .select_phase_ready(request(128, time(deadline.unix_millis() - 1)))
+        .await
+        .unwrap()
+        .is_empty()
+    );
+    let restarted = PostgresStore::new(setup.database.pool.clone());
+    if admission_case == ProfileAdmission::LegacyReceipt {
+      let after_lease = claim.claim.expires_at().unix_millis();
+      let current = restarted.factory_run_snapshot(reserved_run).await.unwrap();
+      let replacement =
+        crate::run_contract::claim(&current.run, "pool.recovered", 84, after_lease, after_lease + 5_000);
+      restarted.claim_factory_run(replacement.clone()).await.unwrap();
+      assert_eq!(
+        restarted
+          .phase_pool_selection_for_claim(reserved_run, replacement.record.id)
+          .await
+          .unwrap(),
+        Some(reserved[0].clone()),
+      );
+      let next = restarted.select_phase_ready(request(129, deadline)).await.unwrap();
+      assert_eq!(
+        next[0].entry.input.run_id,
+        first.unwrap(),
+        "the old receipt keeps its original deadline"
+      );
+      setup.cleanup().await;
+      return;
+    }
+    if admission_case == ProfileAdmission::LegacyDispatch {
+      assert!(
+        restarted
+          .select_phase_ready(request(129, deadline))
+          .await
+          .unwrap()
+          .is_empty()
+      );
+      sqlx::query("UPDATE factory_runs SET state = 'cancelled', version = version + 1 WHERE id = $1")
+        .bind(reserved_run.as_uuid())
+        .execute(&setup.database.pool)
+        .await
+        .unwrap();
+      let selected = restarted.select_phase_ready(request(130, deadline)).await.unwrap();
+      assert_eq!(selected[0].entry.input.run_id, first.unwrap());
+      let active: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM factory_phase_pool_active_reservations WHERE run_id = $1)")
+          .bind(reserved_run.as_uuid())
+          .fetch_one(&setup.database.pool)
+          .await
+          .unwrap();
+      assert!(!active, "the old Run writer also releases the physical reservation");
+      setup.cleanup().await;
+      return;
+    }
+    if admission_case == ProfileAdmission::BeforeDeadline {
+      assert!(
+        restarted
+          .select_phase_ready(request(129, deadline))
+          .await
+          .unwrap()
+          .is_empty()
+      );
+      let stopped_at = time(deadline.unix_millis() + 1);
+      stop_phase_pool_attempt(&restarted, reserved_run, &claim, stopped_at).await;
+      let mut blocker = setup.database.pool.begin().await.unwrap();
+      sqlx::query("SELECT id FROM factory_runs WHERE id = $1 FOR UPDATE")
+        .bind(reserved_run.as_uuid())
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+      let selected = restarted.select_phase_ready(request(130, stopped_at)).await.unwrap();
+      assert_eq!(selected[0].entry.input.run_id, first.unwrap());
+      blocker.rollback().await.unwrap();
+      setup.cleanup().await;
+      return;
+    }
+    if admission_case == ProfileAdmission::RollbackDuringExpiry {
+      // Stop the capacity read after the expiry sweep, before it locks the
+      // reservation. The dispatcher is still holding the row during the sweep.
+      sqlx::raw_sql(
+        "CREATE SCHEMA expiry_race;
+         CREATE FUNCTION expiry_race.wait_for_dispatch_rollback() RETURNS BOOLEAN LANGUAGE SQL VOLATILE
+         AS 'SELECT TRUE FROM pg_advisory_xact_lock(48072)';
+         CREATE VIEW expiry_race.factory_runs AS
+         SELECT * FROM public.factory_runs WHERE expiry_race.wait_for_dispatch_rollback();",
+      )
+      .execute(&setup.database.pool)
+      .await
+      .unwrap();
+      let race_pool = sqlx::PgPool::connect_with(
+        (*setup.database.pool.connect_options())
+          .clone()
+          .options([("search_path", "expiry_race,public")]),
+      )
+      .await
+      .unwrap();
+      let mut gate = setup.database.pool.begin().await.unwrap();
+      let gate_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *gate)
+        .await
+        .unwrap();
+      sqlx::query("SELECT pg_advisory_xact_lock(48072)")
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+      let mut admission = setup.database.pool.begin().await.unwrap();
+      sqlx::query("UPDATE factory_phase_pool_active_reservations SET dispatched = TRUE WHERE entry_id = $1")
+        .bind(reserved[0].entry.id.as_bytes().as_slice())
+        .execute(&mut *admission)
+        .await
+        .unwrap();
+      let selector = PostgresStore::new(race_pool.clone());
+      let at_deadline = request(129, deadline);
+      let passing = tokio::spawn(async move { selector.select_phase_ready(at_deadline).await });
+      setup.database.wait_for_blocked_backend(gate_pid).await;
+      admission.rollback().await.unwrap();
+      gate.commit().await.unwrap();
+      let selected = passing.await.unwrap().unwrap();
+      race_pool.close().await;
+      setup.cleanup().await;
+      assert_eq!(selected.len(), 1, "the rolled-back dispatch must not occupy capacity");
+      assert_eq!(selected[0].entry.input.run_id, first.unwrap());
+      return;
+    }
+    let mut blocker = setup.database.pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM factory_runs WHERE id = $1 FOR UPDATE")
+      .bind(reserved_run.as_uuid())
+      .fetch_one(&mut *blocker)
+      .await
+      .unwrap();
+    let mut admission_lock = setup.database.pool.begin().await.unwrap();
+    sqlx::query("SELECT entry_id FROM factory_phase_pool_active_reservations WHERE entry_id = $1 FOR UPDATE")
+      .bind(reserved[0].entry.id.as_bytes().as_slice())
+      .fetch_one(&mut *admission_lock)
+      .await
+      .unwrap();
+    let select = || {
+      tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        restarted.select_phase_ready(request(129, deadline)),
+      )
+    };
+    assert!(matches!(select().await.unwrap(), Err(StoreError::CapacityUnavailable)));
+    admission_lock.rollback().await.unwrap();
+    let selected = select().await.unwrap().unwrap();
+    assert_eq!(
+      selected[0].entry.input.run_id,
+      first.unwrap(),
+      "an expired profile releases capacity at the front of the queue even when its Run is locked"
+    );
+    blocker.rollback().await.unwrap();
+    assert!(matches!(
+      restarted.commit_factory_run_transition(dispatch).await,
+      Err(StoreError::Conflict { .. })
+    ));
+    assert!(
+      restarted
+        .factory_run_snapshot(reserved_run)
+        .await
+        .unwrap()
+        .flow
+        .attempts
+        .is_empty()
+    );
+    assert_eq!(
+      restarted.select_phase_ready(request(127, at(100))).await.unwrap(),
+      reserved
+    );
+    setup.cleanup().await;
+  }
+
+  #[tokio::test]
+  #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
+  async fn phase_pool_continuation_ignores_retention_of_completed_selections() {
+    use octacity_server_factory::{FindingSeverity, MAX_PHASE_POOL_BATCH};
+    use octacity_server_store::{
+      FactoryPhasePoolStore as _,
+      testing::{FactoryPhasePoolContractScenario, phase_pool_contract_input},
+    };
+
+    let batch = usize::from(MAX_PHASE_POOL_BATCH);
+    let setup = Setup::with_capacity(u32::from(MAX_PHASE_POOL_BATCH) + 3).await;
+    let scenario = FactoryPhasePoolContractScenario::ScanInvalidation { lease_blocked: false };
+    let policy = scenario.policy();
+    let request = |byte| octacity_server_store::SelectPhasePool {
+      policy_digest: policy.digest(),
+      ..pool_request(byte)
+    };
+    let mut archived = Vec::new();
+    for (index, severity) in [FindingSeverity::High, FindingSeverity::Critical]
+      .into_iter()
+      .enumerate()
+    {
+      let mut settings = pool_settings(severity);
+      settings.policy = policy.clone();
+      settings.project_priority += 1;
+      let run = setup
+        .pool_run(batch + 1 + index, settings, BudgetLimit::new(1, 1, 1, 1, 1).unwrap())
+        .await
+        .run
+        .id();
+      let snapshot = octacity_server_store::testing::freeze_phase_pool_contract_input(&setup.postgres, run).await;
+      setup
+        .postgres
+        .publish_phase_ready(policy.clone(), phase_pool_contract_input(&snapshot, severity))
+        .await
+        .unwrap();
+      let selection = setup
+        .postgres
+        .select_phase_ready(request(123 + index as u8))
+        .await
+        .unwrap();
+      assert_eq!(selection[0].entry.input.run_id, run);
+      sqlx::query("UPDATE factory_runs SET state='cancelled' WHERE id=$1")
+        .bind(run.as_uuid())
+        .execute(&setup.database.pool)
+        .await
+        .unwrap();
+      archived.push(run.as_uuid());
+    }
+
+    let runs = phase_pool_runs(&setup, batch + 1, scenario).await;
+    for (index, run) in runs.iter().enumerate() {
+      let snapshot = octacity_server_store::testing::freeze_phase_pool_contract_input(&setup.postgres, *run).await;
+      let severity = if index == batch {
+        FindingSeverity::Low
+      } else {
+        FindingSeverity::Critical
+      };
+      setup
+        .postgres
+        .publish_phase_ready(policy.clone(), phase_pool_contract_input(&snapshot, severity))
+        .await
+        .unwrap();
+    }
+    assert!(
+      setup
+        .postgres
+        .select_phase_ready(request(125))
+        .await
+        .unwrap()
+        .is_empty()
+    );
+    sqlx::query("UPDATE factory_runs SET visible=false, hidden_at=clock_timestamp() WHERE id=ANY($1)")
+      .bind(archived)
+      .execute(&setup.database.pool)
+      .await
+      .unwrap();
+
+    let restarted = PostgresStore::new(setup.database.pool.clone());
+    let selected = restarted.select_phase_ready(request(126)).await.unwrap();
+    assert_eq!(
+      selected.len(),
+      1,
+      "hiding completed selections must not reset queue progress"
+    );
+    assert_eq!(selected[0].entry.input.run_id, runs[batch]);
+    setup.cleanup().await;
+  }
+
+  #[tokio::test]
+  #[ignore = "requires an explicitly configured disposable PostgreSQL service"]
   async fn durable_phase_pool_contract_matches_memory_and_survives_client_restart() {
     use octacity_server_store::{FactoryPhasePoolStore as _, testing::verify_factory_phase_pool_contract};
     let setup = Setup::new().await;
@@ -2312,6 +4047,17 @@ mod run_contract {
     use octacity_server_store::{
       AdvanceFactoryRetentionWork, ClaimFactoryRetentionWork, FactoryRetentionStore as _, WorkerOwner,
     };
+    // A terminal Run with a stale projection must still retire in bounded
+    // pages. One page removes the reservation before another removes its receipt.
+    sqlx::query(
+      "INSERT INTO factory_phase_pool_active_reservations (entry_id,policy_id,run_id)
+       SELECT entry_id,policy_id,run_id FROM factory_phase_pool_selections WHERE run_id=$1",
+    )
+    .bind(runs[2].as_uuid())
+    .execute(&setup.database.pool)
+    .await
+    .unwrap();
+    let mut removed_reservation_first = false;
     let owner = WorkerOwner::new("pool.retention").unwrap();
     for observed in 410..460 {
       let claims = setup
@@ -2332,8 +4078,22 @@ mod run_contract {
           )
           .await
           .unwrap();
+        if claim.run_id == runs[2] {
+          removed_reservation_first |= sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM factory_phase_pool_selections WHERE run_id=$1)
+              AND NOT EXISTS (SELECT 1 FROM factory_phase_pool_active_reservations WHERE run_id=$1)",
+          )
+          .bind(claim.run_id.as_uuid())
+          .fetch_one(&setup.database.pool)
+          .await
+          .unwrap();
+        }
       }
     }
+    assert!(
+      removed_reservation_first,
+      "a retention page must release the projection before deleting the receipt"
+    );
     for run in [runs[2], runs[4]] {
       let retained: i64 = sqlx::query_scalar("SELECT (SELECT COUNT(*) FROM factory_phase_pool_entries WHERE run_id = $1) + (SELECT COUNT(*) FROM factory_phase_pool_selections WHERE run_id = $1) + (SELECT COUNT(*) FROM factory_run_claims WHERE run_id = $1)").bind(run.as_uuid()).fetch_one(&setup.database.pool).await.unwrap();
       assert_eq!(
@@ -2590,6 +4350,26 @@ mod run_contract {
     let after = setup.postgres.factory_run_snapshot(run).await.unwrap();
     assert_eq!(after.outbox.len(), before.outbox.len() + 1);
     assert!(after.outbox.contains(&claims[0].record));
+    let cancel = octacity_server_store::testing::management_mutation(octacity_server_store::ApplyFactoryRunControl {
+      run_id: run,
+      expected_version: after.run.version(),
+      intent: octacity_server_store::FactoryRunControlIntent::Cancel,
+      idempotency_key: idempotency("cancel-run-at-snapshot-capacity"),
+      requested_at: time(12),
+    });
+    assert!(matches!(
+      octacity_server_store::FactoryRunControlStore::apply_factory_run_control(&setup.postgres, cancel).await,
+      Err(StoreError::InvalidInput { .. })
+    ));
+    assert!(
+      setup
+        .postgres
+        .factory_run_snapshot(run)
+        .await
+        .unwrap()
+        .controls
+        .is_empty()
+    );
     setup.cleanup().await;
   }
 
@@ -3069,7 +4849,10 @@ mod run_contract {
     }
 
     async fn with_capacity(max_runs: u32) -> Self {
-      let database = TestDatabase::migrated().await;
+      Self::with_database(TestDatabase::migrated().await, max_runs).await
+    }
+
+    async fn with_database(database: TestDatabase, max_runs: u32) -> Self {
       let postgres = PostgresStore::new(database.pool.clone());
       let owner_project_id = project_id(uuid::Uuid::new_v4().as_u128());
       let foreign_project_id = project_id(uuid::Uuid::new_v4().as_u128());
@@ -3256,6 +5039,7 @@ mod run_contract {
       claim_id: claim.id,
       owner: claim.owner.clone(),
       fence: claim.claim.fence(),
+      release_publication_write: None,
       committed_at: time(committed_at),
       next_run,
       budget,
@@ -3407,6 +5191,16 @@ async fn projection_configuration(
   database: &TestDatabase,
   admission: &octacity_server_store::PublishedFactoryAdmission,
 ) -> (PostgresStore, PublishedRepository, CreateFactoryConfiguration) {
+  projection_configuration_with_draft(database, admission, |draft| draft).await
+}
+
+async fn projection_configuration_with_draft(
+  database: &TestDatabase,
+  admission: &octacity_server_store::PublishedFactoryAdmission,
+  configure: impl FnOnce(
+    octacity_server_factory::FactoryConfigurationDraft,
+  ) -> octacity_server_factory::FactoryConfigurationDraft,
+) -> (PostgresStore, PublishedRepository, CreateFactoryConfiguration) {
   use octacity_server_factory::FactoryFlowConfiguration;
   let postgres = PostgresStore::new(database.pool.clone());
   let work = &admission.work;
@@ -3425,6 +5219,7 @@ async fn projection_configuration(
     )
     .unwrap(),
   );
+  configured.draft = configure(configured.draft);
   let selection_choices = octacity_server_store::testing::factory_profile_selection_capabilities(&admission.flow);
   let mut entries = configured.choices.entries();
   let selection_entries = selection_choices.entries();

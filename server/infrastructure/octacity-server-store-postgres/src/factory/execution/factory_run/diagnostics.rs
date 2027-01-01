@@ -1,12 +1,13 @@
 use std::str::FromStr;
 
+use futures_util::TryStreamExt as _;
 use octacity_server_domain::EntityKind;
 use octacity_server_factory::FactoryDigest;
 use octacity_server_store::{
-  FactoryRunDiagnosticKind, FactoryRunDiagnosticPage, FactoryRunDiagnosticRecord, ListFactoryRunDiagnostics,
-  StoreError, StoreInputError, StoreOperation,
+  FactoryCallProfileDiagnostic, FactoryRunDiagnosticKind, FactoryRunDiagnosticPage, FactoryRunDiagnosticRecord,
+  ListFactoryRunDiagnostics, StoreError, StoreInputError, StoreOperation,
 };
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, de::DeserializeOwned};
 use sqlx::{PgPool, types::Json};
 
 use crate::database::unavailable;
@@ -131,57 +132,61 @@ pub(crate) async fn list_diagnostics(
   page(records, usize::from(request.limit.get()))
 }
 
-/// Reads only the bounded invocations selected by identity. Protected Context and
-/// permissions are reconstructed internally to hash their canonical contracts;
-/// only the explicit profile allowlist crosses the application boundary.
+/// Streams the bounded metadata projection and hashes the exact Context and permissions in Rust.
 async fn call_rows(
   pool: &PgPool,
   request: &ListFactoryRunDiagnostics,
   limit: i64,
 ) -> Result<Vec<FactoryRunDiagnosticRecord>, StoreError> {
-  use octacity_server_factory::{ContextManifest, FactoryPermissionSet, FlowBuildProfile, NodeAttempt};
+  use octacity_server_factory::{
+    ContextManifest, FactoryPermissionSet, FactoryRoleProfileRef, FlowBuildProfile, NodeAttempt,
+  };
+
+  #[derive(Deserialize)]
+  struct CallMetadata {
+    profile: FlowBuildProfile,
+    context: ContextManifest,
+    permissions: FactoryPermissionSet,
+    selected_profile: Option<FactoryRoleProfileRef>,
+  }
+
   let after = request
     .after
     .as_ref()
     .map(|key| uuid::Uuid::from_str(key.as_str()))
     .transpose()
     .map_err(|_| invalid_cursor())?;
-  let rows = sqlx::query_as::<_, (Json<NodeAttempt>, Option<Vec<u8>>, Option<Json<FlowBuildProfile>>, Option<Json<ContextManifest>>, Option<Json<FactoryPermissionSet>>, Option<Json<octacity_server_factory::FactoryRoleProfileRef>>)>(
-    "SELECT node.node_attempt, intent.operation_id, data.document -> 'profile', data.document -> 'input' -> 'context', data.document -> 'permissions', data.document -> 'selection' -> 'profile' \
-     FROM (SELECT id, run_id, node_attempt FROM factory_node_attempts WHERE run_id = $1 \
-       AND ($2::uuid IS NULL OR id > $2) AND node_attempt -> 'execution' ->> 'kind' = 'external' ORDER BY id LIMIT $3) node \
-     LEFT JOIN factory_flow_build_intents intent ON intent.run_id = node.run_id AND intent.node_attempt_id = node.id \
-     LEFT JOIN LATERAL (SELECT convert_from(intent.document,'UTF8')::jsonb AS document) data ON TRUE ORDER BY node.id"
-  ).bind(request.run_id.as_uuid()).bind(after).bind(limit).fetch_all(pool).await.map_err(unavailable)?;
-  rows
-    .into_iter()
-    .map(
-      |(Json(node), operation, profile, context, permissions, selected_profile)| {
-        let profile = match (operation, profile, context, permissions) {
-          (Some(operation), Some(Json(profile)), Some(Json(context)), Some(Json(permissions))) => {
-            Some(Box::new(octacity_server_store::FactoryCallProfileDiagnostic {
-              selected_profile: selected_profile.map(|Json(profile)| profile),
-              operation_id: super::digest(&operation)?,
-              context_id: context.id(),
-              context_digest: context.digest().map_err(|_| StoreError::Unavailable)?,
-              tool: profile.tool,
-              plugin: profile.plugin,
-              model_or_tool: profile.model_or_tool,
-              task_digest: profile.task_digest,
-              permission_digest: permissions.digest(),
-              build_configuration: profile.build_configuration,
-            }))
-          }
-          (None, None, None, None) => None,
-          _ => return Err(StoreError::Unavailable),
-        };
-        Ok(FactoryRunDiagnosticRecord::Call {
-          node: Box::new(node),
-          profile,
-        })
-      },
-    )
-    .collect()
+  let mut rows =
+    sqlx::query_as::<_, (Json<NodeAttempt>, Option<Vec<u8>>, Option<String>)>(include_str!("call_diagnostics.sql"))
+      .bind(request.run_id.as_uuid())
+      .bind(after)
+      .bind(limit)
+      .fetch(pool);
+  let mut calls = Vec::new();
+  while let Some((Json(node), operation, metadata)) = rows.try_next().await.map_err(unavailable)? {
+    let profile = match (operation, metadata) {
+      (Some(operation), Some(metadata)) => {
+        let metadata: CallMetadata = serde_json::from_str(&metadata).map_err(|_| StoreError::Unavailable)?;
+        Some(Box::new(
+          FactoryCallProfileDiagnostic::from_frozen_metadata(
+            super::digest(&operation)?,
+            metadata.selected_profile,
+            &metadata.profile,
+            &metadata.context,
+            &metadata.permissions,
+          )
+          .map_err(|_| StoreError::Unavailable)?,
+        ))
+      }
+      (None, None) => None,
+      _ => return Err(StoreError::Unavailable),
+    };
+    calls.push(FactoryRunDiagnosticRecord::Call {
+      node: Box::new(node),
+      profile,
+    });
+  }
+  Ok(calls)
 }
 
 async fn uuid_rows<T>(

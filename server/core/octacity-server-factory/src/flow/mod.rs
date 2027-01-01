@@ -4,7 +4,7 @@ mod discovery;
 pub use discovery::{FactoryPrUpdateVerification, FlowDiscoveryFacts, FlowDiscoveryKind};
 mod rejection;
 mod stop;
-pub use rejection::FlowResultRejection;
+pub use rejection::{FactoryPublicationPhase, FactoryPublicationPreparationFailure, FlowResultRejection};
 pub use stop::{
   CredentialCheckFailure, EnvironmentPreparationFailure, FlowNodeStop, FlowNodeStopReason, FlowPreparationFailure,
 };

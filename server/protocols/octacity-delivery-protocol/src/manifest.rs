@@ -31,6 +31,9 @@ pub struct Capabilities {
   pub observe: bool,
   /// Publish an exact accepted candidate and create/update its review.
   pub publish: bool,
+  /// Declares split write acknowledgments that the host can budget a follow-up read for.
+  #[serde(default)]
+  pub write_acknowledgment: bool,
   /// Cooperatively cancel the original operation.
   pub cancel: bool,
   /// Verified stable replay semantics.

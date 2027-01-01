@@ -51,6 +51,123 @@ details and serialized summary restoration. Unrelated private findings stay out
 of the public projection. Human approval still proceeds through independent
 protected validation and PR publication, including after a long human wait.
 
+PR publication tests exercise a shallow fetch of the exact admitted base using
+real Git, including a push whose acknowledgement is lost. A retained bundle
+with multiple prerequisites qualifies through a fetch of the same base with
+its history. Host tests exercise a stalled adapter, bounded shutdown, a
+late response, and preservation of the configured timeout with a longer
+claim. A legacy process that delays a write after cancellation is terminated
+within the review and checks window. The GitHub adapter regression force-kills
+the hosting group during Git execution and confirms that Git cannot finish its
+local operation independently. Another hosted regression completes publication
+with the exact candidate SHA after a helper keeps the Git pipes open. The GitHub
+and VCS adapters share the bounded drain and retain their own output limits.
+A successful POST or PATCH with an empty body returns a write acknowledgment
+to a host that requests it. The adapter sends the acknowledgment before any
+confirmation read. The POST regression returns a number and next edits the
+description before confirming by that number. A stalled-body regression
+confirms the PR by its marker within the original timeout. A numbered merge
+remains confirmable after branch deletion or recreation, and an open PR with
+a different current head remains a conflict. A temporary 404 after recreation
+leaves the same numbered read eligible for retry. The host retains a correlated
+acknowledgment received before or during shutdown even when the process
+crashes, times out or exceeds protocol output bounds. The response boundary test delivers cancellation
+as a frame completes and checks that only a full acknowledgment can survive it.
+A separate timeout test retains the status-based acknowledgment when the adapter
+responds during shutdown after a slow body read. The hosted publisher test
+simulates the full poll interval after adapter teardown to verify the reserve
+for a later pass. Legacy manifests exercise slow artifact staging and a slow
+adapter response within the manual publication limit, with polling configured.
+A batch regression holds another Run open while the acknowledged publication
+claims its own follow-up and commits the exact PR receipt after a single POST.
+The disposable PostgreSQL tests hold the Run lock during acquisition and the
+configuration lock during receipt commit. An expired continuation cannot commit
+its receipt, and the original acknowledgment stays available. A new process
+owner replaces a read-only claim after a lost response before the attempt ends.
+Cleanup of the old claim cannot release the replacement. The application test
+stalls the confirmation read and checks that the batch finishes with the ACK
+retained. A published-preset test confirms the PR using the same frozen review
+and verifier proofs through a publication action without a Run store of its own.
+When the initial write cannot fit the confirmation window, Run diagnostics
+show that the publication request was withheld. The summary regression covers
+both recovery and the execution failure display. The recovery test exercises
+a pre-send refusal, a later accepted write, a temporarily absent PR, and one
+final receipt. PostgreSQL also reads an older checkpoint with both the refusal
+and an ACK and projects the wait for confirmation.
+Preparation regressions hold a disk write open after cancellation. A retry of
+the same operation waits without occupying a second slot, and exact staged
+inputs remain reusable when another disk write cannot complete.
+A protocol test rejects pre-write timeout reports for PR creation and update.
+These failures still reject ordinary receipts.
+Legacy hosts still receive the receipt from the original request. Run recovery
+tests cover temporarily empty reads after a worker restart for both a retained
+acknowledgment and an unknown write result. A regression drops the worker
+after the provider write and before a recovery transition. The replacement
+reads the same PR without dispatching again. PostgreSQL tests the durable
+reservation, same-claim replay, and expiry while a worker waits for the Run lock.
+A deferred PostgreSQL failure rolls back both the reservation release and its retry
+checkpoint. A replacement claims the Run only after the committed cooldown.
+The store rejects a release when a retry checkpoint lacks proof that no PR write
+was sent, and retains the original reservation in that case.
+An upgrade test resumes a pre-0169 publication attempt without a receipt and
+verifies that its successor can only read back the publication. The hosted
+regressions restore a missing interpreter, distinguish a broken pipe before
+the request terminator from a crash after receiving the command, and verify
+that a preparation timeout leaves time to retain the failure under the active
+lease. A PostgreSQL regression allows proven legacy staging failure to settle
+under a live lease after the manual step expires and still refuses new dispatch
+at that deadline. The PostgreSQL tests reject a legacy worker's late commit of
+a profiled retry with and without a phase reservation. They accept an unqueued
+retry that commits after its predecessor's deadline and within its own window.
+The unqueued cases include both a NUL and a literal Unicode escape in the Flow
+input. The test verifies that the accepted Build intent retains its exact bytes
+and that both Calls return their frozen metadata on separate pages of the same
+Run. The full-page Call test uses the production SQL to measure the binary
+result with 256 KiB Flow inputs. It also checks that the projected fields
+round-trip NUL, the temporary escape marker, and literal Unicode escapes.
+The 0174 plan test uses `EXPLAIN ANALYZE` to check the history read and the
+receipt join with 800 attempts on one active Run and 25,000 archived Runs. It
+bounds row visits and checks that the backfill retains the open attempt.
+The production materializer test occupies the filesystem
+worker and checks that cancellation leaves no staged inputs, even after the
+worker becomes available. A second test stalls already-running disk writes,
+cancels their callers, and checks both replay inhibition and the shared limit
+for different publications. The numbered PR test covers a deleted head ref
+for closed, merged and open PRs. A closed PR follows the configured conflict
+outcome. A stalled fetch returns the closed
+`fetch_base` phase during shutdown. A partial response followed by a diagnostic
+frame retains the host timeout without accepting a phase from the second frame.
+The server bridge regression separates the configured step budget from a longer
+claim. Its adapter responds after half of the step budget has elapsed.
+The workflow regressions exercise both a timed-out write and a lost response
+without a timeout. The transaction that starts recovery yields its claim so a
+different worker can claim the original Run before the attempt deadline.
+The successor must present the current claim and the same attempt must have a
+retained recovery checkpoint.
+Repeated failed reads yield only the current claim and retain the
+original publication diagnosis, Run version, and budget history. Failed
+cancellation at expiry preserves that history too. PostgreSQL rejects a stale
+release after takeover. PostgreSQL and the in-memory store skip a yielded fence
+on exact batch replay, including when the Run advanced before the yield.
+A replacement observer finds the original receipt after the evidence expires,
+including when its first read is temporarily unavailable. Confirmation preserves
+human edits to the exact PR metadata before and after the write cutoff. Tests
+exercise numbered confirmation after replacing the description and reject replies
+with the wrong number, repository, branch or SHA. The hosted test checks that an
+older adapter still receives an ordinary v1 observation.
+A read-only cooldown that crosses the cutoff returns `validation_expired`
+when the next read finds no PR. The regression covers throttling both before
+dispatch and during the read after an expired write was refused. Tests cover a GitHub
+`Retry-After` header from a read in seconds and HTTP-date form, including a
+delay of more than an hour for negotiated hosts and a malformed quota reset.
+Legacy hosts receive the original bounded response. The queue skips that Run
+until the timestamp. The first known timeout phase survives the cooldown and
+can refine an earlier unconfirmed state. A restarted PostgreSQL store
+retains the write acknowledgment and retry timestamp. The Run summary exposes
+the retained step and phase while recovery is pending.
+At the attempt deadline the journal retains the initial timeout and the accounting
+confirmed by shutdown. Older adapters can report the host-level deadline.
+
 The exhaustion regression supplies different errors for the first and final
 candidates. The close action must show the final candidate and its exact public
 check failure. The review regression also submits a blank optional explanation

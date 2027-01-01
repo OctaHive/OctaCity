@@ -109,7 +109,8 @@ async fn released_delivery_qualifies_pr_rework() {
   let before_publication_index = sqlx::migrate::Migrator::with_migrations(
     MIGRATOR
       .iter()
-      .filter(|migration| migration.version < 157)
+      // Keep the legacy publication projection while running the current write guard and phase pools.
+      .filter(|migration| migration.version < 157 || matches!(migration.version, 169 | 171..=174))
       .cloned()
       .collect(),
   );
@@ -175,7 +176,17 @@ async fn released_delivery_qualifies_pr_rework() {
     seeded: Default::default(),
   }));
   let execution = Arc::new(execution);
-  let first = execute_delivery(&database, &admission, execution.clone(), git.clone(), 10, true).await;
+  let origin = database.database_time_millis().await + 15 * 60 * 1000;
+  let live_tick = |tick| origin + tick;
+  let first = execute_delivery(
+    &database,
+    &admission,
+    execution.clone(),
+    git.clone(),
+    live_tick(10),
+    true,
+  )
+  .await;
   assert_eq!(first.1, key("delivered_for_review"));
   let snapshot = first.0;
   assert!(
@@ -191,7 +202,7 @@ async fn released_delivery_qualifies_pr_rework() {
   assert_eq!(publishing.payload().value()["candidate_revision"], json!(original));
   assert_eq!(lineage.run_id, snapshot.run.id());
   assert_eq!(git.publications.lock().unwrap().len(), 1);
-  let monitored = enroll(&store, &snapshot, &lineage).await;
+  let monitored = enroll(&store, &snapshot, &lineage, at(live_tick(149))).await;
 
   let review = PrReworkTrigger::HumanReview { id: 501 };
   let review_note = "Keep the original ordering in the response.";
@@ -202,30 +213,43 @@ async fn released_delivery_qualifies_pr_rework() {
     &original,
     (review.clone(), review_note),
     &git,
-    150,
+    live_tick(150),
   )
   .await;
+  git
+    .yield_before_rework
+    .lock()
+    .unwrap()
+    .replace((PostgresStore::new(database.pool.clone()), first.run.id()));
   git.lose_acknowledgement.store(true, Ordering::SeqCst);
-  let (reviewed, terminal) = execute_delivery(&database, &first, execution.clone(), git.clone(), 150, true).await;
+  let (reviewed, terminal) =
+    execute_delivery(&database, &first, execution.clone(), git.clone(), live_tick(150), true).await;
   assert_eq!(terminal, key("pull_request_updated"));
+  assert!(git.yield_before_rework.lock().unwrap().is_none());
   let corrected = assert_verified_update(&reviewed, &original, &git, review_note);
   assert_eq!(git.recoveries.load(Ordering::SeqCst), 1);
   assert_eq!(git.publications.lock().unwrap().len(), 2);
 
   // The old review cannot admit another Run on a subsequent observation.
   let restarted = PostgresStore::new(database.pool.clone());
-  let claim = claim(&database, &restarted, 300).await;
-  let old_feedback = observation(&monitored, &corrected, &review, 301);
+  let claim = claim(&database, &restarted, live_tick(300)).await;
+  let old_feedback = observation(&monitored, &corrected, &review, live_tick(301));
   assert!(matches!(
     restarted
-      .reconcile_pr_rework(&scope(), &claim, &old_feedback, &[review], at(301))
+      .reconcile_pr_rework(&scope(), &claim, &old_feedback, &[review], at(live_tick(301)))
       .await
       .unwrap(),
     PrReworkDecision::Idle
   ));
   assert!(
     restarted
-      .finish_pr_monitor(&scope(), &claim, at(302), at(303), PrMonitorPoll::Retained)
+      .finish_pr_monitor(
+        &scope(),
+        &claim,
+        at(live_tick(302)),
+        at(live_tick(303)),
+        PrMonitorPoll::Retained
+      )
       .await
       .unwrap()
   );
@@ -241,11 +265,11 @@ async fn released_delivery_qualifies_pr_rework() {
     &corrected,
     (check, check_note),
     &git,
-    303,
+    live_tick(303),
   )
   .await;
-  // Upgrade a 0156 database containing an original receipt, a legacy update,
-  // and a newer admitted Run without a publication.
+  // Backfill the legacy publication projection with an original receipt, a
+  // legacy update, and a newer admitted Run without a publication.
   migrate(&database.pool).await.unwrap();
   let issue_store = Arc::new(PostgresStore::new(database.pool.clone()));
   let policy = Arc::new(TrustedNetworkManagementPolicy);
@@ -317,7 +341,15 @@ async fn released_delivery_qualifies_pr_rework() {
     ]
   );
   assert_eq!(reader.reads.load(Ordering::SeqCst), 0);
-  let (checked, terminal) = execute_delivery(&database, &second, execution.clone(), git.clone(), 303, false).await;
+  let (checked, terminal) = execute_delivery(
+    &database,
+    &second,
+    execution.clone(),
+    git.clone(),
+    live_tick(303),
+    false,
+  )
+  .await;
   assert_eq!(terminal, key("pull_request_updated"));
   let checked_head = assert_verified_update(&checked, &corrected, &git, check_note);
   assert_eq!(git.publications.lock().unwrap().len(), 3);
@@ -332,12 +364,12 @@ async fn released_delivery_qualifies_pr_rework() {
       "Keep the public response stable.",
     ),
     &git,
-    450,
+    live_tick(450),
   )
   .await;
   let concurrent = git.commit(Some(&checked_head), "Human updated the PR");
   git.move_head(checked_head.as_str(), &concurrent);
-  let (conflicted, _) = execute_delivery(&database, &third, execution, git.clone(), 450, false).await;
+  let (conflicted, _) = execute_delivery(&database, &third, execution, git.clone(), live_tick(450), false).await;
   let diagnostics = FactoryRunSummaryDiagnostics::from_snapshot(&conflicted).unwrap();
   assert_eq!(
     diagnostics.completion.unwrap().publication_failure,
@@ -360,6 +392,7 @@ async fn released_delivery_qualifies_pr_rework() {
     (504, 650, "credentials_unavailable"),
     (505, 700, "execution_timed_out"),
   ] {
+    let tick = live_tick(tick);
     let admission = round(
       &database,
       &monitored,
@@ -701,6 +734,7 @@ async fn enroll(
   store: &PostgresStore,
   origin: &FactoryRunSnapshot,
   lineage: &IssueWorkAssociation,
+  enrolled_at: Timestamp,
 ) -> IssueCodeReviewAssociation {
   let confirmed = confirmed_pr_monitor_publication(
     origin,
@@ -752,7 +786,7 @@ async fn enroll(
         receipt: confirmed.publication.receipt,
       },
       idempotency_key: "qualification-pr".parse().unwrap(),
-      attached_at: at(149),
+      attached_at: enrolled_at,
     }))
     .await
     .unwrap()
@@ -764,7 +798,7 @@ async fn enroll(
       FactoryDigest::from_bytes([5; 32]),
       &confirmed.branch,
       std::num::NonZeroU16::new(6),
-      at(149),
+      enrolled_at,
     )
     .await
     .unwrap();
@@ -773,7 +807,7 @@ async fn enroll(
 
 async fn claim(database: &postgres_support::TestDatabase, store: &PostgresStore, tick: i64) -> PrMonitorClaim {
   // The execution fixtures use logical time. The fenced Store also checks the actual database deadline.
-  let expires = at(database.database_time_millis().await + 60_000);
+  let expires = at(database.database_time_millis().await.max(tick) + 60_000);
   let mut claims = store.claim_pr_monitors(&scope(), at(tick), expires, 1).await.unwrap();
   claims.pop().expect("one enrolled PR is due")
 }
@@ -1151,17 +1185,34 @@ async fn execute_delivery(
   for tick in start + 1..start + 130 {
     execution.clock.store(tick, Ordering::SeqCst);
     match owner.reconcile_flow(id, claim.id, at(tick)).await {
-      Ok(FactoryFlowStep::Advanced | FactoryFlowStep::Waiting) => {}
-      Ok(FactoryFlowStep::Resolved(terminal)) => {
-        return (store.factory_run_snapshot(id).await.unwrap(), terminal);
-      }
-      Err(ApplicationError::Store(StoreError::Unavailable))
-        if publisher.acknowledgement_lost.swap(false, Ordering::SeqCst) =>
+      Err(ApplicationError::Store(StoreError::Conflict { .. }))
+        if publisher.yielded_during_read.swap(false, Ordering::SeqCst) =>
       {
+        assert_eq!(publisher.publications.lock().unwrap().len(), 1);
+        assert!(!publisher.acknowledgement_lost.load(Ordering::SeqCst));
+        claim = requirements_contract::claim_run(store.as_ref(), id, tick).await;
+      }
+      Ok(FactoryFlowStep::Waiting) if publisher.acknowledgement_lost.swap(false, Ordering::SeqCst) => {
+        let waiting = store.factory_run_snapshot(id).await.unwrap();
+        assert!(waiting.current_claim.is_none());
+        let publication = waiting
+          .flow
+          .attempts
+          .iter()
+          .find(|row| row.node_key() == &key("publish_pull_request"))
+          .unwrap();
+        assert_eq!(
+          waiting.recovering_action(publication.id()),
+          Some(&FlowResultRejection::PublicationUnconfirmed)
+        );
         store = new_store();
         claim = requirements_contract::claim_run(store.as_ref(), id, tick).await;
         owner = make_owner(store.clone());
         publisher.recoveries.fetch_add(1, Ordering::SeqCst);
+      }
+      Ok(FactoryFlowStep::Advanced | FactoryFlowStep::Waiting) => {}
+      Ok(FactoryFlowStep::Resolved(terminal)) => {
+        return (store.factory_run_snapshot(id).await.unwrap(), terminal);
       }
       progress => panic!("released Delivery at tick {tick}: {progress:?}"),
     }
@@ -1183,6 +1234,8 @@ struct LocalReview {
   lose_acknowledgement: AtomicBool,
   acknowledgement_lost: AtomicBool,
   unavailable_observation: AtomicBool,
+  yield_before_rework: Mutex<Option<(PostgresStore, FactoryRunId)>>,
+  yielded_during_read: AtomicBool,
   recoveries: std::sync::atomic::AtomicUsize,
 }
 
@@ -1194,6 +1247,8 @@ impl LocalReview {
       lose_acknowledgement: AtomicBool::new(false),
       acknowledgement_lost: AtomicBool::new(false),
       unavailable_observation: AtomicBool::new(false),
+      yield_before_rework: Mutex::default(),
+      yielded_during_read: AtomicBool::new(false),
       recoveries: Default::default(),
     };
     remote.git(&["init", "--bare", "--object-format=sha1"], "");
@@ -1269,6 +1324,14 @@ impl RevisionResolver for LocalReview {
 
 #[async_trait]
 impl FactoryCandidatePublisher for LocalReview {
+  async fn publish_rework(
+    &self,
+    request: &FactoryCandidatePublicationRequest,
+    admission: octacity_server_application::FactoryReviewUpdateAdmission<'_>,
+  ) -> Result<FactoryCandidatePublication, ApplicationError> {
+    admission.dispatch(request.started_at, self.publish(request)).await?
+  }
+
   async fn observe(
     &self,
     request: &FactoryCandidatePublicationRequest,
@@ -1285,6 +1348,22 @@ impl FactoryCandidatePublisher for LocalReview {
       .cloned();
     if found.is_none() && request.rework.as_ref().is_some_and(|update| update.head != self.head()) {
       return Err(ApplicationError::PreconditionFailed);
+    }
+    if found.is_none() && request.rework.is_some() {
+      let yield_claim = self.yield_before_rework.lock().unwrap().take();
+      if let Some((store, run)) = yield_claim {
+        let snapshot = store.factory_run_snapshot(run).await.unwrap();
+        store
+          .yield_factory_run_claim(
+            run,
+            snapshot.run.version(),
+            snapshot.current_claim.unwrap().id,
+            request.started_at,
+          )
+          .await
+          .unwrap();
+        self.yielded_during_read.store(true, Ordering::SeqCst);
+      }
     }
     Ok(found)
   }
